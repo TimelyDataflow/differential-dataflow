@@ -152,6 +152,18 @@ impl<T> ColTimes<T> {
         ColTimes { lanes, len: rows.len(), _t: PhantomData }
     }
 
+    /// Rows `(sources[r], u)` for each `(r, u)` of `runs` and `rows`, in order, one lane at a time.
+    /// A coordinate missing from a source reads as zero.
+    pub(crate) fn gather_from(sources: &[&Self], runs: &[usize], rows: &[usize]) -> Self {
+        debug_assert_eq!(runs.len(), rows.len());
+        let width = sources.iter().map(|s| s.width()).max().unwrap_or(0);
+        let lanes = (0..width).map(|j| {
+            let lane: Vec<Option<&[u64]>> = sources.iter().map(|s| s.lanes.get(j).map(Vec::as_slice)).collect();
+            runs.iter().zip(rows).map(|(&r, &u)| lane[r].map_or(0, |l| l[u])).collect()
+        }).collect();
+        ColTimes { lanes, len: runs.len(), _t: PhantomData }
+    }
+
     /// The owned time at row `i`. Reserve for boundaries where DD wants a timestamp.
     pub fn get(&self, i: usize) -> T where T: Lanes {
         T::from_coordinates(self.lanes.iter().map(|lane| lane[i]))
@@ -355,6 +367,11 @@ mod tests {
         wide.push_range(&narrow, 0, 2);
         assert_eq!(wide.to_vec(), vec![t(0, &[1, 2, 3]), values[0].clone(), values[1].clone()]);
         assert_eq!(source.gather(&[4, 0, 4]).to_vec(), vec![values[4].clone(), values[0].clone(), values[4].clone()]);
+        let (runs, rows) = ([1, 0, 2, 1, 0], [0, 3, 1, 1, 4]);
+        let got = ColTimes::gather_from(&[&source, &narrow, &wide], &runs, &rows);
+        let mut want = ColTimes::new();
+        for (&r, &u) in runs.iter().zip(&rows) { want.push_ref([&source, &narrow, &wide][r], u); }
+        assert_eq!((got.width(), got.to_vec()), (want.width(), want.to_vec()));
     }
 
     /// The lane order must agree with the timestamp's own `Ord` for every pair: the chunk sorts and
