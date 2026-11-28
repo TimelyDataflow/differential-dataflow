@@ -363,8 +363,8 @@ impl ProxyHalfJoinBackend<Time, NativeBatch, Run> for CorgiHalfJoinBackend {
 
         // Each row keeps its update's own time, which the unit's capabilities cover: the driver
         // ships the block stamped with all of them.
-        let mut times = ColTimes::new();
-        for (&r, &u) in rs.iter().zip(&us) { times.push_ref(runs[r].times(), u); }
+        let sources: Vec<&ColTimes<Time>> = runs.iter().map(|run| run.times()).collect();
+        let times = ColTimes::gather_from(&sources, &rs, &us);
         let diffs = match &kept {
             None => std::mem::take(&mut matches.diffs),
             Some(kept) => kept.iter().map(|&i| matches.diffs[i]).collect(),
