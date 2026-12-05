@@ -55,8 +55,28 @@ fn feeds(tick: u64) -> Vec<(usize, i64, i64, i64)> {
     rows
 }
 
+/// Many rows of few keys each tick, each added and, two ticks later, half of them retracted: a key
+/// has many rows on both sides of each half join.
+fn hot_feeds(tick: u64) -> Vec<(usize, i64, i64, i64)> {
+    let mut rows = Vec::new();
+    for i in 0..40 {
+        let row = |tick: u64| ((i % 2) as usize, (i % 5 == 0) as i64, (40 * tick + i) as i64);
+        let (input, k, v) = row(tick);
+        rows.push((input, k, v, 1));
+        if tick >= 2 && i % 4 < 2 {
+            let (input, k, v) = row(tick - 2);
+            rows.push((input, k, v, -1));
+        }
+    }
+    rows
+}
+
 /// Every export after each tick, by name.
-fn run(workers: usize) -> Vec<[Vec<(String, String, i64)>; 4]> {
+fn run(workers: usize) -> Vec<[Vec<(String, String, i64)>; 4]> { run_with(workers, feeds, 1) }
+
+/// Every export after each `every` ticks of `feeds`, by name: with `every` above one, the rows
+/// of several times are released together.
+fn run_with(workers: usize, feeds: fn(u64) -> Vec<(usize, i64, i64, i64)>, every: u64) -> Vec<[Vec<(String, String, i64)>; 4]> {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
         let mut program = lower::lower_tree(parse::pipe::parse(PROGRAM));
@@ -69,6 +89,7 @@ fn run(workers: usize) -> Vec<[Vec<(String, String, i64)>; 4]> {
                     server.feed("p", &input.into(), &format!("{k},{v} diff={d}"), tick).unwrap();
                 }
             }
+            if (tick + 1) % every != 0 { continue; }
             for input in [0, 1] {
                 server.seal("p", &input.into(), &Antichain::from_elem(host_time(tick + 1))).unwrap();
             }
@@ -88,6 +109,18 @@ fn delta_joins_are_joins() {
             assert!(!join.is_empty() && !reach_join.is_empty(), "tick {tick}: the joins have rows");
             assert_eq!(delta, join, "tick {tick}, {workers} workers: the delta join");
             assert_eq!(reach_delta, reach_join, "tick {tick}, {workers} workers: reachability");
+        }
+    }
+}
+
+/// A key with many rows on both sides, at many times, released one tick at a time and several.
+#[test]
+fn delta_joins_of_hot_keys_are_joins() {
+    for every in [1, 8] {
+        for (spin, [delta, join, reach_delta, reach_join]) in run_with(1, hot_feeds, every).into_iter().enumerate() {
+            assert!(join.len() > 256, "spin {spin}: the join has many rows");
+            assert_eq!(delta, join, "spin {spin}, every {every}: the delta join");
+            assert_eq!(reach_delta, reach_join, "spin {spin}, every {every}: reachability");
         }
     }
 }

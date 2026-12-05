@@ -488,6 +488,9 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             let (mut next, mut join) = (0, vec![0; w]);
             while next * w < found.len() && found.len() <= REPLAY * w {
                 for other in 0..rows.len() / w + found.len() / w {
+                    // Past the bound the label is replayed, and its candidates are not used: stop,
+                    // so that the list each join is looked up in stays short.
+                    if found.len() > REPLAY * w { break; }
                     let time = if other < rows.len() / w { &rows[other * w..][..w] } else { &found[(other - rows.len() / w) * w..][..w] };
                     let candidate = &found[next * w..][..w];
                     if le(time, candidate) { continue; }
