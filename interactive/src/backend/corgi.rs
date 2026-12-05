@@ -333,7 +333,8 @@ impl Backend for CorgiBackend {
         // The proxy-join seam drives the backend blockwise under the driver's fuel; the backend
         // compiles the projection once, now, at both inputs' shapes, and emits corgi columns
         // directly as `CorgiContainer`s — column-native, no row round-trip.
-        let backend = CorgiJoinBackend::new(&projection.on_join_columns(), [k, v0, v1]);
+        let shapes = [k, v0, v1];
+        let backend = CorgiJoinBackend::new(&projection.on_join_columns(), shapes.clone());
         // An import is read as of its time. Reading one input as of a time `s` or both gives the
         // same output when the other's times are at or beyond `s` (`(t0 ∨ s) ∨ t1 = t0 ∨ t1`
         // then), as every program time is; two imports share one time. So the join reads both
@@ -341,8 +342,14 @@ impl Backend for CorgiBackend {
         // Arrangements the program built have `since` at the minimum, where the wrapper returns
         // after one comparison per unit, so every join is wrapped and compiles to one operator.
         let since = differential_dataflow::lattice::Lattice::join(&l.since, &r.since);
+        // PROTOTYPE: a join that implements `JoinTactic` itself, to compare with the proxy.
+        if std::env::var("DDIR_JOIN").is_ok_and(|v| v == "direct") {
+            let tactic = crate::runtime::join_direct::CorgiJoinTactic::new(&projection.on_join_columns(), shapes, since);
+            let tactic = crate::runtime::join_direct::Timed { inner: tactic, name: "direct", spent: Default::default() };
+            return join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", tactic).as_collection();
+        }
         let backend = BackendFrontier::new(backend, Antichain::from_elem(since));
-        join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", ProxyJoinTactic::new(backend)).as_collection()
+        join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", crate::runtime::join_direct::Timed { inner: ProxyJoinTactic::new(backend), name: "proxy", spent: Default::default() }).as_collection()
     }
 
     fn half_join<'s>(stream: Collection<'s, Time, CC>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
@@ -363,18 +370,33 @@ impl Backend for CorgiBackend {
         let Shape::Prod(mut v0) = v0 else { panic!("half_join: a stream value of shape {v0}, not (val, time)") };
         let Arr { arranged, since } = arrangement;
         let backend = CorgiHalfJoinBackend::new(projection, level.width(), [k, v0.swap_remove(0), v1]);
-        let backend = BackendFrontier::new(backend, Antichain::from_elem(since));
         let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
-        half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), ProxyHalfJoinTactic::new(backend, strict)).as_collection()
+        // PROTOTYPE: a half join that implements `HalfJoinTactic` itself, to compare with the proxy.
+        if std::env::var("DDIR_HALF_JOIN").is_ok_and(|v| v == "direct") {
+            let tactic = crate::runtime::half_join::CorgiHalfJoinTactic::new(backend, strict, &since);
+            let tactic = crate::runtime::half_join::Timed { inner: tactic, name: "halfjoin tactic direct", spent: Default::default() };
+            let batcher = crate::runtime::half_join::Timed { inner: HalfJoinBatcher::new(strict, level.width()).unsorted(), name: "halfjoin batcher", spent: Default::default() };
+            return half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, batcher, tactic).as_collection();
+        }
+        let backend = BackendFrontier::new(backend, Antichain::from_elem(since));
+        half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, crate::runtime::half_join::Timed { inner: HalfJoinBatcher::new(strict, level.width()), name: "halfjoin batcher", spent: Default::default() }, crate::runtime::half_join::Timed { inner: ProxyHalfJoinTactic::new(backend, strict), name: "halfjoin tactic proxy", spent: Default::default() }).as_collection()
     }
     fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s> {
         // Amortize columnar corrections while reusing sweep scratch across wide presentations.
+        let shape_direct = shape.clone();
         let backend = CorgiReduceBackend::new(reducer.clone(), limit, shape);
         // An import is read as of its time; the output is the program's own, read as it is.
         // As for the join, the wrapper at the minimum is one comparison per unit.
         let Arr { arranged, since } = a;
+        // PROTOTYPE: a reduce that implements `ReduceTactic` itself, to compare with the proxy.
+        if std::env::var("DDIR_REDUCE").is_ok_and(|v| v == "direct") {
+            let tactic = crate::runtime::reduce_direct::CorgiReduceTactic::new(reducer.clone(), limit, shape_direct, since);
+            let tactic = crate::runtime::reduce_direct::Timed { inner: tactic, name: "direct", spent: Default::default(), retires: 0 };
+            return Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic));
+        }
         let backend = BackendFrontier::new(backend, Antichain::from_elem(since));
-        Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", ProxyReduceTactic::new(backend).with_key_batch_size(256)))
+        let tactic = crate::runtime::reduce_direct::Timed { inner: ProxyReduceTactic::new(backend).with_key_batch_size(256), name: "proxy", spent: Default::default(), retires: 0 };
+        Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic))
     }
 
     fn inspect<'s>(c: Collection<'s, Time, CC>, label: String) -> Collection<'s, Time, CC> {

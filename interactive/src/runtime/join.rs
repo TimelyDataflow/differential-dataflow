@@ -106,6 +106,11 @@ impl<T: ColTime> CorgiJoinBackend<T> {
     }
 }
 
+impl<T: ColTime> CorgiJoinBackend<T> {
+    /// The narrowed projection and what it reads, for a join that uses no proxy tactic.
+    pub(super) fn into_parts(self) -> (Graph<NumOp>, Reads<3>) { (self.graph, self.reads) }
+}
+
 impl<T: ColTime> ProxyJoinBackend<T, CBatch<T>, CBatch<T>> for CorgiJoinBackend<T> {
     type Key = i64;
     type V0 = u64;

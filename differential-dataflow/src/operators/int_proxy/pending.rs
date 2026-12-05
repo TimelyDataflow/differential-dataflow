@@ -3,8 +3,10 @@ use std::ops::Range;
 use timely::progress::{Antichain, frontier::AntichainRef, Timestamp};
 
 /// Activated associations refer to a shared time table, sorted by (key, time).
-pub(super) struct Due<T, K> {
+pub struct Due<T, K> {
+    /// The distinct activated times, ascending.
     pub times: Vec<T>,
+    /// Each `(key, index into times)`, ascending.
     pub rows: Vec<(K, usize)>,
 }
 
@@ -83,11 +85,13 @@ impl<T: Timestamp, K: Copy + Ord> Run<T, K> {
     }
 }
 
-pub(super) struct Pending<T, K = u64> { runs: Vec<Option<Run<T, K>>> }
+/// The `(time, key)` associations a reduce carries from one retire to a later one.
+pub struct Pending<T, K = u64> { runs: Vec<Option<Run<T, K>>> }
 impl<T, K> Default for Pending<T, K> {
     fn default() -> Self { Self { runs: vec![] } }
 }
 impl<T: Timestamp, K: Copy + Ord> Pending<T, K> {
+    /// Carry these associations.
     pub fn insert(&mut self, pairs: Vec<(T, K)>) {
         if pairs.is_empty() { return; }
         let mut run = Run::new(pairs);
@@ -98,6 +102,8 @@ impl<T: Timestamp, K: Copy + Ord> Pending<T, K> {
             else { self.runs[level] = Some(run); break; }
         }
     }
+    /// The lower envelope of the carried times: what the operator must hold capabilities for.
+    /// Empty exactly when nothing is carried.
     pub fn frontier(&self) -> Antichain<T> {
         let mut frontier = Antichain::new();
         for run in self.runs.iter().flatten() {
@@ -105,6 +111,7 @@ impl<T: Timestamp, K: Copy + Ord> Pending<T, K> {
         }
         frontier
     }
+    /// Remove and return the associations whose times are not beyond `upper`.
     pub fn activate(&mut self, upper: AntichainRef<T>) -> Due<T, K> {
         let mut due = Due { times: vec![], rows: vec![] };
         for bin in &mut self.runs {

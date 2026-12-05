@@ -64,7 +64,7 @@ impl Pool {
 }
 
 /// The rows `refs` names, each a `(column, row)` of `columns`, as one column.
-fn gather_refs(columns: &[CValue], refs: impl Iterator<Item = (usize, usize)>) -> CValue {
+pub(super) fn gather_refs(columns: &[CValue], refs: impl Iterator<Item = (usize, usize)>) -> CValue {
     let srcs: Vec<Option<&CValue>> = columns.iter().map(Some).collect();
     let (tags, offs): (Vec<usize>, Vec<usize>) = refs.unzip();
     gather_lanes(&srcs, &tags, &offs)
@@ -72,7 +72,7 @@ fn gather_refs(columns: &[CValue], refs: impl Iterator<Item = (usize, usize)>) -
 
 /// Where each of a list of chunks holds some ascending keys: per chunk, the `(key index, rows)` of
 /// each key it holds, in key order.
-type Matches = Vec<Vec<(usize, Range<usize>)>>;
+pub(super) type Matches = Vec<Vec<(usize, Range<usize>)>>;
 
 /// Each bracket of `input`, ending at `ends`, cut to its first `k` entries, or `None` if none is
 /// longer. A bracket's ids ascend in value order, so these are its first `k` values.
@@ -91,16 +91,16 @@ fn first_entries(k: usize, ends: &[usize], input: &[(u64, Diff)]) -> Option<(Vec
 
 /// What a reduce's lambda reads of its input `(key, vals)`, `vals` a list of `(val, diff)`, as
 /// Corgi's demand analysis finds it. Each key's list keeps its length and order whatever is read.
-struct Reads {
+pub(super) struct Reads {
     /// Whether the key is read at all. A key read only in part is gathered whole.
-    key: bool,
+    pub(super) key: bool,
     /// The demand on each value: the value columns are projected by it before they are gathered.
-    value: Demand,
+    pub(super) value: Demand,
     /// The demand on the input once its values are gathered so, which projects it to the shape
     /// the narrowed graph takes.
-    argument: Demand,
+    pub(super) argument: Demand,
     /// That shape, `(key, vals)` projected by the lambda's demand.
-    shape: Shape,
+    pub(super) shape: Shape,
 }
 
 impl Reads {
@@ -236,13 +236,19 @@ impl<T> CorgiReduceBackend<T> {
             retire: Retire::default(),
         }
     }
+
+    /// The compiled reducer: its graph, what it reads, whether equal projected values may be
+    /// consolidated, and its limit.
+    pub(super) fn into_parts(self) -> (Graph<NumOp>, Reads, bool, Option<usize>) {
+        (self.graph, self.reads, self.project_values, self.limit)
+    }
 }
 
 /// Where `chunks` hold the ascending `keys`.
 ///
 /// Both the keys and stored identifier lane are sorted; [`matching_ranges`] chooses between
 /// merging them and searching the keys in lockstep.
-fn search<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], keys: &[i64]) -> Matches {
+pub(super) fn search<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], keys: &[i64]) -> Matches {
     let mut scratch = Vec::new();
     chunks.iter().map(|chunk| {
         let mut found = Vec::new();
@@ -341,7 +347,7 @@ fn split_real_keys<T: ColTime>(
     (labels, rows, Some(label_keys))
 }
 
-fn chunks_of<T>(batches: &[CBatch<T>]) -> Vec<&CorgiChunk<T, Diff>>
+pub(super) fn chunks_of<T>(batches: &[CBatch<T>]) -> Vec<&CorgiChunk<T, Diff>>
 where
     T: ColTime,
 {
@@ -350,7 +356,7 @@ where
 
 /// A retire's keys, ascending: those the novel batches touch, and the `changed` set the harness
 /// supplies.
-fn retire_keys<T: ColTime>(novel_chunks: &[&CorgiChunk<T, Diff>], changed: &[i64]) -> Vec<i64> {
+pub(super) fn retire_keys<T: ColTime>(novel_chunks: &[&CorgiChunk<T, Diff>], changed: &[i64]) -> Vec<i64> {
     let mut keys: Vec<i64> = novel_chunks.iter().flat_map(|chunk| key_ids(chunk.keys())).chain(changed.iter().copied()).collect();
     keys.sort_unstable();
     keys.dedup();

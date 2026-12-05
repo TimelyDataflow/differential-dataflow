@@ -219,12 +219,20 @@ pub(crate) struct HalfJoinBatcher {
     ladder: MergeLadder<TimeMerger>,
     /// The minimal times among retained updates.
     lower: Antichain<Time>,
+    /// Release rows in identifier order. Without it, rows are released in the order they are
+    /// held, and arrivals that are not blocked are released as they came, uncopied.
+    sorted: bool,
 }
 
 impl HalfJoinBatcher {
     pub(crate) fn new(strict: bool, width: usize) -> Self {
-        HalfJoinBatcher { strict, width, stage: Vec::new(), ladder: MergeLadder::new(None, 0), lower: Antichain::new() }
+        HalfJoinBatcher { strict, width, stage: Vec::new(), ladder: MergeLadder::new(None, 0), lower: Antichain::new(), sorted: true }
     }
+}
+
+impl HalfJoinBatcher {
+    /// Release rows as they are held, for a tactic that does not need them in identifier order.
+    pub(crate) fn unsorted(mut self) -> Self { self.sorted = false; self }
 }
 
 impl Batcher<CC> for HalfJoinBatcher {
@@ -254,11 +262,14 @@ impl Extract for HalfJoinBatcher {
         let (mut staged, mut blocked) = (Vec::new(), Vec::new());
         for c in std::mem::take(&mut self.stage) {
             let Some(b) = &bound_col else { staged.push(c); continue };
-            let (now, later): (Vec<usize>, Vec<usize>) = (0..c.times.len()).partition(|&i| match c.times.cmp_cross(i, b, 0) {
+            let unblocked = |i: usize| match c.times.cmp_cross(i, b, 0) {
                 Ordering::Less => true,
                 Ordering::Equal => strict,
                 Ordering::Greater => false,
-            });
+            };
+            // Most arrivals are released whole; look before listing rows.
+            if (0..c.times.len()).all(unblocked) { staged.push(c); continue; }
+            let (now, later): (Vec<usize>, Vec<usize>) = (0..c.times.len()).partition(|&i| unblocked(i));
             if later.is_empty() { staged.push(c); }
             else if now.is_empty() { blocked.push(c); }
             else {
@@ -283,21 +294,26 @@ impl Extract for HalfJoinBatcher {
         for chunk in self.ladder.chains().flatten() {
             for t in chunk.lower.elements() { self.lower.insert(t.clone()); }
         }
-        let released = (!released.is_empty() || !staged.is_empty()).then(|| into_runs(released, staged, width));
+        let released = (!released.is_empty() || !staged.is_empty()).then(|| into_runs(released, staged, width, self.sorted));
         (released, self.lower.borrow())
     }
 }
 
-/// Released rows, from chunks and from arrivals released on arrival, as runs in identifier order.
+/// Released rows, from chunks and from arrivals released on arrival, as runs: in identifier order
+/// if `sorted`, and otherwise as they are held, an arrival being one run, uncopied.
 /// Each source is dropped once its runs are formed.
-fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize) -> Vec<Run> {
+fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize, sorted: bool) -> Vec<Run> {
     let mut runs = Vec::new();
     for chunk in released {
         let CValue::Prod(fields) = &chunk.rows else { panic!("half_join: a time chunk that is not (t, key, val)") };
-        Part { keys: fields[1].clone(), vals: &fields[2], times: PartTimes::Lanes(chunk.lanes()), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, width, &mut runs);
+        Part { keys: fields[1].clone(), vals: &fields[2], times: PartTimes::Lanes(chunk.lanes()), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, width, sorted, &mut runs);
     }
     for c in staged {
-        Part { keys: c.keys.clone(), vals: &c.vals, times: PartTimes::Col(&c.times), diffs: &c.diffs, rows: 0..c.diffs.len() }.runs(RUN, width, &mut runs);
+        if !sorted {
+            runs.push(Run { keys: crate::runtime::chunk::present_key(c.keys), vals: c.vals, times: c.times, diffs: c.diffs });
+            continue;
+        }
+        Part { keys: c.keys.clone(), vals: &c.vals, times: PartTimes::Col(&c.times), diffs: &c.diffs, rows: 0..c.diffs.len() }.runs(RUN, width, true, &mut runs);
     }
     runs
 }

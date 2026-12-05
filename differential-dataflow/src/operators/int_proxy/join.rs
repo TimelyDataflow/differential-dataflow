@@ -292,7 +292,7 @@ fn join_key<T, R0, R1, RO, K: Copy + Ord, V0: Copy + Ord, V1: Copy + Ord>(
 /// `emit` receives every produced `(id0, id1, joined time, multiplied diff)`. Both histories
 /// must be pre-loaded (`load`/`load_iter`) and are fully drained. For small histories a plain
 /// cross product is cheaper; callers should gate on size.
-fn bilinear_wave<V0, V1, T, R0, R1, RO>(
+pub fn bilinear_wave<V0, V1, T, R0, R1, RO>(
     h0: &mut ValueHistory<V0, T, R0>,
     h1: &mut ValueHistory<V1, T, R1>,
     mut emit: impl FnMut(V0, V1, T, RO),

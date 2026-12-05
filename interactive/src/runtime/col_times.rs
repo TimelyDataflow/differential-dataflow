@@ -113,6 +113,16 @@ impl<T> ColTimes<T> {
         self.len += 1;
     }
 
+    /// Coordinate `j` of row `i`, zero beyond the column's width.
+    pub(crate) fn coordinate(&self, j: usize, i: usize) -> u64 { self.at(j, i) }
+
+    /// Append the time with these coordinates, absent ones being zero.
+    pub(crate) fn push_coordinates(&mut self, coords: &[u64]) {
+        self.widen(coords.len());
+        for (j, lane) in self.lanes.iter_mut().enumerate() { lane.push(coords.get(j).copied().unwrap_or(0)); }
+        self.len += 1;
+    }
+
     /// The number of lanes.
     pub(crate) fn width(&self) -> usize { self.lanes.len() }
 
@@ -195,6 +205,11 @@ impl<T> ColTimes<T> {
             }
         }
         Ordering::Equal
+    }
+
+    /// Whether row `i` is at or before the time with these coordinates, absent ones being zero.
+    pub(crate) fn row_le(&self, i: usize, coords: &[u64]) -> bool {
+        self.lanes.iter().enumerate().all(|(j, lane)| lane[i] <= coords.get(j).copied().unwrap_or(0))
     }
 
     /// Whether row `i` is less than or equal to row `j` in the partial order.

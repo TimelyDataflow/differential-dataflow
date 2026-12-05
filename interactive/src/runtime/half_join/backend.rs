@@ -71,6 +71,11 @@ impl CorgiHalfJoinBackend {
     }
 }
 
+impl CorgiHalfJoinBackend {
+    /// The narrowed projection, what it reads, and the lanes in a time, for a half join that uses no proxy tactic.
+    pub(super) fn into_parts(self) -> (Graph<NumOp>, Reads<4>, usize) { (self.graph, self.reads, self.width) }
+}
+
 /// The unit's non-empty arranged chunks, in the order the arranged coordinates index.
 fn arranged_chunks(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time, Diff>> {
     let chunks: Vec<_> = batches.iter().flat_map(|b| b.chunks.iter().filter(|c| c.len() > 0)).collect();
@@ -79,7 +84,7 @@ fn arranged_chunks(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time, Diff>> {
 }
 
 /// A run's values as its fields `[val, time as data]`.
-fn run_fields(run: &Run) -> &[CValue] {
+pub(super) fn run_fields(run: &Run) -> &[CValue] {
     match run.vals() {
         CValue::Prod(fields) => &fields[..],
         _ => panic!("half_join: a stream value that is not (val, time)"),

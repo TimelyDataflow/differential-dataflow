@@ -2,6 +2,34 @@
 //!
 //! A conventional differential reduce against ordered, copyable proxies.
 //! The backend supplies their interpretation.
+//!
+//! # As a recipe
+//!
+//! A backend may instead implement [`ReduceTactic`] itself, in its own representation.
+//! This module is then the reference, and [`Sweep`] is the part to reproduce exactly.
+//! Four things in it look like conveniences and are not.
+//!
+//! 1.  **The times to evaluate at depend on values and diffs, not only on times.**
+//!     It is tempting to read the schedule as the join-closure of the key's times at or above a novel time.
+//!     That set is correct but too large.
+//!     As the sweep moves forward it advances the records it has visited by the meet of the times still to come.
+//!     Records of one value whose advanced times agree have their diffs added, and are dropped when the sum is zero.
+//!     A dropped record's time forms no further joins.
+//!     A schedule computed from times alone keeps that time, evaluates where nothing can change, and pends times that hold capabilities for nothing.
+//!     This cannot be fixed by cancelling once up front: the meet rises as the sweep proceeds, and more cancels with each step.
+//!     The schedule needs values only up to equality, and diffs only up to addition and a test for zero.
+//!     The equality must be exact, as cancelling two distinct values that share a hash loses a time.
+//!
+//! 2.  **Seeds are the raw novel times.**
+//!     Take them from the novel batches before any consolidation or advancement, and add the times due from earlier retires.
+//!     A novel record that nets to zero against the history still seeds its time.
+//!
+//! 3.  **An evaluation sees the retire's own earlier corrections.**
+//!     The output accumulated at a time includes what this retire has already emitted at lesser times.
+//!
+//! 4.  **Pended times go to [`Pending`], and its frontier is what `retire` returns.**
+//!     A time at or beyond the upper bound is not evaluated; it seeds the retire that admits it.
+//!     Returning a frontier that does not cover a pended time loses the work, and one that covers too much stalls the dataflow.
 
 use super::pending::Pending;
 
@@ -466,7 +494,7 @@ fn update_meet<T: Lattice + Clone>(meet: &mut Option<T>, other: Option<&T>) {
 /// witness duty, which is what lets them net and advance. Coverage is invariant under that move:
 /// the witness clause reads only times, and consolidation cancels only equal-time pairs whose time
 /// the seed list retains.
-struct Sweep<T, RIn, ROut, VIn, VOut> {
+pub struct Sweep<T, RIn, ROut, VIn, VOut> {
     /// The accumulated input (novel and prior, merged and netted) and output: join partners, and
     /// the accumulations to evaluate over. Both may be advanced freely — witness duty lives in
     /// `seeds`, not in any record.
@@ -510,7 +538,7 @@ enum Tick<T> {
 
 impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VIn: Copy + Ord, VOut: Copy + Ord> Sweep<T, RIn, ROut, VIn, VOut> {
     /// An empty sweep, to be `load`ed and reused for successive keys.
-    fn new() -> Self {
+    pub fn new() -> Self {
         Sweep {
             input: ValueHistory::new(), output: ValueHistory::new(),
             seeds: Vec::new(), seed_meets: Vec::new(), seed_pos: 0,
@@ -527,7 +555,7 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
     /// netted (novel and prior together): a cancelled record's time survives in the seed list, so
     /// netting loses nothing, and every record is a mere partner/accumulant that the meet may
     /// advance freely.
-    fn load(
+    pub fn load(
         &mut self,
         owed: impl Iterator<Item = T>,
         novel_times: impl Iterator<Item = T>,
@@ -576,7 +604,7 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
     ///
     /// Times at or beyond `upper` that the schedule reaches are appended to `pended` for the caller
     /// to carry into a later round.
-    fn next_crossing(&mut self, upper: &Antichain<T>, pended: &mut Vec<T>) -> Option<T> {
+    pub fn next_crossing(&mut self, upper: &Antichain<T>, pended: &mut Vec<T>) -> Option<T> {
         loop {
             // A crossing leaves its step half-finished, because `settle` must see the corrections
             // the caller commits. Finishing it is the first thing the next call does.
@@ -703,7 +731,7 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
     }
 
     /// The input accumulation at the suspended time.
-    fn input_at(&self, at: &T, into: &mut Vec<(VIn, RIn)>) {
+    pub fn input_at(&self, at: &T, into: &mut Vec<(VIn, RIn)>) {
         for ((id, time), diff) in self.input.buffer().iter() {
             if time.less_equal(at) { into.push((*id, diff.clone())); }
         }
@@ -711,7 +739,7 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
     }
 
     /// The tentative output accumulation at the suspended time, including this sweep's corrections.
-    fn output_at(&self, at: &T, into: &mut Vec<(VOut, ROut)>) {
+    pub fn output_at(&self, at: &T, into: &mut Vec<(VOut, ROut)>) {
         for ((id, time), diff) in self.output.buffer().iter().chain(self.produced.iter()) {
             if time.less_equal(at) { into.push((*id, diff.clone())); }
         }
@@ -719,7 +747,7 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
     }
 
     /// Record the corrections evaluated at the suspended time, and collapse them by the meet.
-    fn commit(&mut self, at: &T, corrections: impl Iterator<Item = (VOut, ROut)>) {
+    pub fn commit(&mut self, at: &T, corrections: impl Iterator<Item = (VOut, ROut)>) {
         let before = self.produced.len();
         for (id, diff) in corrections { self.produced.push(((id, at.clone()), diff)); }
         if self.produced.len() > before {

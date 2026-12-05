@@ -48,7 +48,7 @@ mod history;
 
 pub mod join;
 pub mod reduce;
-mod pending;
+pub mod pending;
 pub mod frontier;
 pub mod vec_backend;
 

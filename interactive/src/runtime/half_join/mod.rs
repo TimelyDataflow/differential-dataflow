@@ -32,9 +32,11 @@ use crate::ir::{Diff, Time};
 
 mod backend;
 mod batcher;
+mod direct;
 
 pub(crate) use backend::CorgiHalfJoinBackend;
 pub(crate) use batcher::HalfJoinBatcher;
+pub(crate) use direct::{CorgiHalfJoinTactic, Timed};
 
 type CC = CorgiContainer<Time, Diff>;
 type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time, Diff>>>;
@@ -60,7 +62,7 @@ impl Run {
         let width = times.width();
         let part = Part { keys, vals: &vals, times: PartTimes::Col(&times), diffs: &diffs, rows: 0..n };
         let mut runs = Vec::new();
-        part.runs(n.max(1), width, &mut runs);
+        part.runs(n.max(1), width, true, &mut runs);
         runs.pop().unwrap_or_else(|| Run { keys: present_key(part.keys.clone()), vals: vals.clone(), times: times.clone(), diffs: Vec::new() })
     }
     pub(crate) fn len(&self) -> usize { self.diffs.len() }
@@ -81,14 +83,15 @@ struct Part<'a> {
 
 impl Part<'_> {
     /// The part's rows as runs of at most `size` rows, their times written as `width` lanes. Each
-    /// run is sorted and gathered from one window of the part, so its reads stay within it.
-    fn runs(&self, size: usize, width: usize, out: &mut Vec<Run>) {
+    /// run is gathered from one window of the part, so its reads stay within it, and is put in
+    /// identifier order if `sorted`.
+    fn runs(&self, size: usize, width: usize, sorted: bool, out: &mut Vec<Run>) {
         let keys = present_key(self.keys.clone());
         let ids = ident(&keys);
         for lo in self.rows.clone().step_by(size) {
             let hi = (lo + size).min(self.rows.end);
             let mut order: Vec<(i64, usize)> = (lo..hi).map(|i| (ids[i], i)).collect();
-            order.sort_unstable_by_key(|&(id, _)| id);
+            if sorted { order.sort_unstable_by_key(|&(id, _)| id); }
             let rows: Vec<usize> = order.into_iter().map(|(_, i)| i).collect();
             let lanes = (0..width).map(|k| rows.iter().map(|&i| self.times.at(k, i)).collect()).collect();
             out.push(Run {
