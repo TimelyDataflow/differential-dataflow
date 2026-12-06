@@ -16,7 +16,7 @@
 //! ```
 //!
 //! The sort order is compatible with `<=`: a time sorts after every time below it.
-//! No step needs a time as a value of its own, apart from the two calls to `pending`.
+//! No step needs a time as a value of its own, apart from the calls to `pending` and the replay.
 //!
 //! Steps marked `[call]` are calls into the columnar framework. Each is made once for all the
 //! keys at hand, never once per key. The rest is loops over integer columns.
@@ -32,41 +32,37 @@
 //!      if the input is read as of `since`: an input row's time reads as (stored ∨ since)
 //!        (skipped when `since` is at or before all of lower, as it then changes no time read here)
 //!
-//!   2. CANDIDATES: per key, the times to evaluate at
+//!   2. KINDS: per key
 //!      seeds(key) = its owed times and its novel rows' times, as stored, before any netting
-//!      a. one seed, and every other row r has time(r) <= seed or beyond(time(r) ∨ seed):
-//!           candidates = [seed]
+//!      a. one seed, not beyond, and every other row r has time(r) <= seed or beyond(time(r) ∨ seed):
+//!           the key is evaluated once, at its seed
 //!           later rows = those with beyond(time(r) ∨ seed), each carrying time(r) ∨ seed
-//!      b. otherwise, close the seeds under joins with the key's row times and with each other:
-//!           C = seeds
-//!           repeat until C stops growing:
-//!             for c in C, for t a row time of the key or a member of C, with not (t <= c):
-//!               j = c ∨ t
-//!               if beyond(j): pend (j, key)      -- not expanded; a later retire starts from it
-//!               else: add j to C
-//!           a seed that is itself beyond is pended, not evaluated
-//!         [call: sort by (key, time), distinct] keeps C small between rounds
-//!      number each key's candidates in sort order: 0, 1, 2, ...
+//!      b. any other key is replayed, in step 5
 //!
-//!   3. WAVES: wave w is every key's candidate number w, called `at`; a key leaves when it has no more
+//!   3. EVALUATE the keys of kind (a), all together, each at its seed, called `at`
 //!      a. take each input row r of the key with time(r) <= at
 //!         [call: sort by (key, value)], sum the diffs of equal values, drop zeros
-//!         shortcut: a key of kind (a) that one novel batch holds needs no sort; its rows are the list
-//!      b. [call: lambda] over the wave's lists
+//!         shortcut: a key that one novel batch holds needs no sort; its rows are the list
+//!      b. [call: lambda] over the keys' lists
 //!         wanted(key) = its rows, (value, diff)
-//!      c. have(key) = the key's output rows with time <= at
-//!                   + the changes shipped in earlier waves for the key at times <= at
-//!         change(key) = wanted(key) - have(key), by value
-//!         [call: sort by (key, value)] over the wanted rows and the have rows, sum diffs, drop zeros
-//!         ship change(key) at time `at`
-//!         shortcut: a key with one candidate ships wanted, and its output rows negated;
+//!      c. ship wanted(key) at time `at`, and the key's output rows with time <= at, negated;
 //!           the seal nets them
 //!
 //!   4. PENDS of kind (a), by value, so that cancelling rows pend nothing
 //!      [call: sort by (key, value)] the later rows, input and output alike
 //!      sum diffs per (key, value, time ∨ seed); pend (time ∨ seed, key) for each nonzero sum
 //!
-//!   5. SEAL
+//!   5. REPLAY the keys of kind (b), each through DD's [`Sweep`], a round at a time
+//!      [call: sort by (key, value)] the keys' input rows: a value's name is its rank
+//!      [call: hash, equal rows] the keys' output rows: equal values share a name
+//!      load each key's sweep with its seeds, and its input and output rows as (name, time, diff)
+//!      a round is every key's next time, as its sweep gives it; a key leaves when it has no more
+//!        [call: lambda] over each key's input as of its time
+//!        [call: hash, equal rows] name the values returned
+//!        ship what the key wants, less what it has, at its time; and tell its sweep
+//!      the sweep pends the times it reaches that are beyond
+//!
+//!   6. SEAL
 //!      pending.insert(all pends)
 //!      [call: sort by (key, value, time)], sum diffs, drop zeros: the output batch, maybe empty
 //!      return (batch, pending.frontier())
@@ -76,43 +72,25 @@
 //!
 //! * Seeds are taken before netting. A novel row that cancels against the history still seeds.
 //! * A pended time is not expanded in this retire. The retire that admits it finds its joins.
-//! * `have` counts this retire's own earlier changes, not only the stored output.
+//! * What a replayed key has at a time counts this retire's own earlier changes, not only the
+//!   stored output.
 //! * The frontier returned is `pending`'s. A pend left out loses work; a pend too many holds a
 //!   capability until its retire.
 //!
-//! # Why waves
+//! # The two kinds
 //!
-//! The lambda's input at a candidate does not depend on the earlier candidates' changes, so every
-//! (key, candidate) could be handed to one lambda call. Two things forbid that in general.
+//! * Kind (a) is on the time columns where the batches store them: it builds no time value, and
+//!   copies no row. It is exact: step 4 drops a pend whose rows cancel.
+//! * Kind (b) goes through its times in order once, keeping a running sum per value and
+//!   compacting as it goes. That is [`Sweep`], which is exact, and is the reference: see the
+//!   recipe in DD's `int_proxy::reduce`. This is the one place that builds time values: the
+//!   sweep takes them. The key's row locations, times and diffs are first copied into columns.
+//! * The rounds go in sequence because each time's changes depend on the changes before it.
 //!
-//! * Resources. A key with many candidates and many values would have its values laid out once
-//!   per candidate, all at the same time. A wave holds each key's values once.
-//! * Diffs that cannot be negated. Step 3c subtracts. Where a diff type has no negation, the
-//!   reducer itself must be shown what the key has so far and say what to add, so each candidate
-//!   needs the changes of the ones before it, and they must go in sequence.
-//!
-//! # What is exact, and what it costs
-//!
-//! * Kind (a) is exact: step 4 drops a pend whose rows cancel.
-//! * Kind (b) is correct and may do too much. The closure looks at times only. Rows that cancel
-//!   still form joins, so it may evaluate where nothing changes, and pend a time for nothing.
-//!   The exact schedule needs the values: see the recipe in DD's `int_proxy::reduce`.
-//! * A key of kind (b) with `S` candidates and `H` rows costs `S * H` row tests in steps 2 and 3.
-//!   A key with many candidates should instead go through its times in order once, keeping a
-//!   running sum per value and compacting as it goes. That is DD's [`Sweep`], which is also exact.
-//!
-//! # What this file does today
-//!
-//! Kind (a) is as written, on the time columns where the batches store them: it builds no time
-//! value, and copies no row.
-//!
-//! Kind (b) is as written, on coordinates, for a key with at most [`REPLAY`] candidates. Its row
-//! locations, times and diffs are first copied into columns, by key. Step 2b's sort is not
-//! used: with so few candidates each is compared with the others.
-//!
-//! A key with more candidates is replayed through DD's [`Sweep`], a round at a time, each round
-//! being every such key's next time. This is the one place that builds time values: the sweep
-//! takes them.
+//! An earlier version had a third path, for a key with two to four times: the times closed under
+//! joins, on coordinates, with no sweep. It was two to three and a half times faster on such
+//! keys, and was removed to leave two paths. Making the sweep cheap for a key with few times
+//! is the follow-up.
 //!
 //! # Known limits
 //!
@@ -148,9 +126,6 @@ type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
 /// A `(column, row)`.
 type At = (usize, usize);
 
-/// A label planned for more evaluations than this is replayed rather than rescanned.
-const REPLAY: usize = 4;
-
 /// A reduce over corgi chunks.
 pub(crate) struct CorgiReduceTactic<T: ColTime> {
     /// The reducer's graph, narrowed to what it reads.
@@ -183,25 +158,6 @@ impl<T> Rows<T> {
     fn new() -> Self { Rows { src: Vec::new(), times: ColTimes::default(), diffs: Vec::new(), starts: Vec::new() } }
     fn of(&self, label: usize) -> Range<usize> { self.starts[label]..self.starts[label + 1] }
 }
-
-/// The times to evaluate each label at, as coordinates, `width` to a time: label `l` has times
-/// `starts[l]..starts[l + 1]`, in an order that puts a time after those before it.
-struct Plan {
-    times: Vec<u64>,
-    width: usize,
-    starts: Vec<usize>,
-    /// Labels with too many times to rescan at each; `times` holds none for them.
-    replay: Vec<usize>,
-}
-
-impl Plan {
-    fn count(&self, label: usize) -> usize { self.starts[label + 1] - self.starts[label] }
-    fn time(&self, index: usize) -> &[u64] { &self.times[index * self.width..][..self.width] }
-}
-
-/// A change to a label's output: a value in the pool, the row holding its key, and a diff.
-#[derive(Clone, Copy)]
-struct Change { label: usize, val: At, key: At, diff: Diff }
 
 /// The output rows of a retire, as coordinates until the batch is built.
 struct Shipped<T> { keys: Vec<At>, vals: Vec<At>, times: ColTimes<T>, diffs: Vec<Diff> }
@@ -461,104 +417,6 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         }
     }
 
-    /// The times to evaluate each label at, with the times beyond the upper bound sent to `pend`.
-    ///
-    /// A label's times are its seeds, closed under joins with its rows' times and with each other.
-    /// A join at or beyond the bound is pended and goes no further. A label with more than
-    /// [`REPLAY`] times is left to be replayed, and pends nothing here.
-    fn plan(&self, retire: &Retire<T>, idents: &[i64], input: &Rows<T>, output: &Rows<T>, owed: &[(i64, &T)], pend: &mut Vec<(T, i64)>) -> Plan {
-        let w = retire.width;
-        let mut plan = Plan { times: Vec::new(), width: w, starts: vec![0], replay: Vec::new() };
-        // One label's candidates, its rows' times, and its pends, as coordinates, `w` to a time.
-        let (mut found, mut rows, mut pends) = (Vec::<u64>::new(), Vec::<u64>::new(), Vec::<u64>::new());
-        let le = |a: &[u64], b: &[u64]| a.iter().zip(b).all(|(a, b)| a <= b);
-        let mut at = 0;
-        for (label, &ident) in idents.iter().enumerate() {
-            found.clear();
-            rows.clear();
-            pends.clear();
-            // The seeds: the times owed to the identifier, which labels that share it share, and
-            // the novel rows' times.
-            while at < owed.len() && owed[at].0 < ident { at += 1; }
-            for (_, time) in owed[at..].iter().take_while(|o| o.0 == ident) {
-                found.extend(time.coordinates().chain(std::iter::repeat(0)).take(w));
-            }
-            for row in input.of(label) {
-                let into = if input.src[row].0 >= retire.prior { &mut found } else { &mut rows };
-                into.extend((0..w).map(|j| input.times.coordinate(j, row)));
-            }
-            for row in output.of(label) { rows.extend((0..w).map(|j| output.times.coordinate(j, row))); }
-            // A seed at or beyond the bound is pended. The rest are the first candidates.
-            let mut seeds = std::mem::take(&mut found);
-            for seed in seeds.chunks(w) {
-                if retire.beyond(|j| seed[j]) { pends.extend_from_slice(seed); }
-                else if found.len() <= REPLAY * w && !found.chunks(w).any(|time| time == seed) { found.extend_from_slice(seed); }
-            }
-            // Join each candidate with each row time and each other candidate.
-            let (mut next, mut join) = (0, vec![0; w]);
-            while next * w < found.len() && found.len() <= REPLAY * w {
-                for other in 0..rows.len() / w + found.len() / w {
-                    // Past the bound the label is replayed, and its candidates are not used: stop,
-                    // so that the list each join is looked up in stays short.
-                    if found.len() > REPLAY * w { break; }
-                    let time = if other < rows.len() / w { &rows[other * w..][..w] } else { &found[(other - rows.len() / w) * w..][..w] };
-                    let candidate = &found[next * w..][..w];
-                    if le(time, candidate) { continue; }
-                    for j in 0..w { join[j] = time[j].max(candidate[j]); }
-                    if retire.beyond(|j| join[j]) { pends.extend_from_slice(&join); }
-                    else if !found.chunks(w).any(|time| time == &join[..]) { found.extend_from_slice(&join); }
-                }
-                next += 1;
-            }
-            seeds.clear();
-            if found.len() > REPLAY * w {
-                plan.replay.push(label);
-            } else {
-                // In coordinate order, which puts a time after those before it.
-                let mut order: Vec<&[u64]> = found.chunks(w).collect();
-                order.sort();
-                for time in order { plan.times.extend_from_slice(time); }
-                pend.extend(pends.chunks(w).map(|time| (T::from_coordinates(time.iter().copied()), ident)));
-            }
-            plan.starts.push(plan.times.len() / w);
-        }
-        plan
-    }
-
-    /// What the lambda wants for each label, from its selected input rows: the output values, their
-    /// diffs, and per label with any, its end among them and the row holding its key.
-    fn desired(&self, retire: &Retire<T>, input: &Rows<T>, rows: &[usize], labels: &[u64]) -> Option<(CValue, Vec<Diff>, Vec<(usize, usize, At)>)> {
-        if rows.is_empty() { return None; }
-        // Consolidate each label's rows by value.
-        let sorted = gather_refs(&retire.sort_cols, rows.iter().map(|&row| input.src[row]));
-        let (perm, groups) = sort_blocks(labels, &sorted);
-        let (mut kept, mut diffs, mut blocks) = (Vec::new(), Vec::new(), Vec::<(usize, usize, At)>::new());
-        let (mut q, mut start) = (0, 0);
-        while q < perm.len() {
-            let (first, group) = (perm[q], groups[q]);
-            let mut diff = input.diffs[rows[first]];
-            q += 1;
-            while q < perm.len() && groups[q] == group {
-                diff += input.diffs[rows[perm[q]]];
-                q += 1;
-            }
-            if diff == 0 { continue; }
-            let label = labels[first] as usize;
-            if blocks.last().is_none_or(|block| block.0 != label) {
-                start = kept.len();
-                blocks.push((label, start, input.src[rows[first]]));
-            }
-            // A limit hands the lambda each label's first values only.
-            if self.limit.is_none_or(|limit| kept.len() - start < limit) {
-                kept.push(first);
-                diffs.push(diff);
-                blocks.last_mut().unwrap().1 = kept.len();
-            }
-        }
-        if blocks.is_empty() { return None; }
-        Some(self.apply(retire, kept.iter().map(|&at| input.src[rows[at]]), diffs, blocks))
-    }
-
     /// The lambda over lists of input values: each value where the input chunks hold it, with its
     /// diff, and per list its end and the row holding its key. Returns the output values, their
     /// diffs, and the lists with their ends among the output.
@@ -580,9 +438,9 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         (out_vals, out_diffs, blocks)
     }
 
-    /// Evaluate the labels planned for replay, each through a [`Sweep`], a round at a time: every
-    /// label's next time at once.
-    fn replay(&self, retire: &Retire<T>, idents: &[i64], input: &Rows<T>, output: &Rows<T>, plan: &Plan, owed: &[(i64, &T)], upper: &Antichain<T>, pool: &mut Vec<CValue>, shipped: &mut Shipped<T>, pend: &mut Vec<(T, i64)>) {
+    /// Evaluate a window's labels, each through a [`Sweep`], a round at a time: every label's
+    /// next time at once.
+    fn replay(&self, retire: &Retire<T>, idents: &[i64], input: &Rows<T>, output: &Rows<T>, owed: &[(i64, &T)], upper: &Antichain<T>, pool: &mut Vec<CValue>, shipped: &mut Shipped<T>, pend: &mut Vec<(T, i64)>) {
         /// One label's replay.
         struct Replay<T> {
             ident: i64,
@@ -652,13 +510,13 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         // Each label's replay, and what its sweep is loaded with once its output values are named.
         // Input values are named by rank, so that names ascend as values do: one sort, of every
         // label's input rows.
-        let rows: Vec<(usize, usize)> = plan.replay.iter().enumerate().flat_map(|(index, &label)| input.of(label).map(move |row| (index, row))).collect();
+        let rows: Vec<(usize, usize)> = (0..idents.len()).flat_map(|label| input.of(label).map(move |row| (label, row))).collect();
         let (perm, groups) = if rows.is_empty() { (Vec::new(), Vec::new()) } else {
             let indexes: Vec<u64> = rows.iter().map(|row| row.0 as u64).collect();
             sort_blocks(&indexes, &gather_refs(&retire.sort_cols, rows.iter().map(|row| input.src[row.1])))
         };
         let mut q = 0;
-        let (mut live, loads): (Vec<Replay<T>>, Vec<_>) = plan.replay.iter().enumerate().map(|(index, &label)| {
+        let (mut live, loads): (Vec<Replay<T>>, Vec<_>) = (0..idents.len()).map(|label| {
             let ident = idents[label];
             let lo = owed.partition_point(|o| o.0 < ident);
             let owed = owed[lo..].iter().take_while(move |o| o.0 == ident).map(|o| o.1.clone());
@@ -667,7 +525,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             novel.dedup();
             // The label's rows are next in the sorted order, by value.
             let (mut inputs, mut edits) = (Vec::new(), Vec::<(u64, T, Diff)>::new());
-            while q < perm.len() && rows[perm[q]].0 == index {
+            while q < perm.len() && rows[perm[q]].0 == label {
                 let row = rows[perm[q]].1;
                 if inputs.is_empty() || groups[q] != groups[q - 1] { inputs.push(input.src[row]); }
                 edits.push((inputs.len() as u64 - 1, input.times.get(row), input.diffs[row]));
@@ -749,76 +607,6 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                 replay.at = replay.sweep.next_crossing(upper, &mut pended);
                 pend.extend(pended.drain(..).map(|time| (time, replay.ident)));
             }
-        }
-    }
-
-    /// Evaluate a window's labels at their planned times, a wave at a time.
-    fn evaluate(&self, retire: &Retire<T>, input: &Rows<T>, output: &Rows<T>, plan: &Plan, pool: &mut Vec<CValue>, shipped: &mut Shipped<T>) {
-        let mut live: Vec<usize> = (0..plan.starts.len() - 1).filter(|&label| plan.count(label) > 0).collect();
-        // The corrections so far of labels with evaluations to come, each with its time's index.
-        let mut carried: Vec<(Change, usize)> = Vec::new();
-        let (mut rows, mut labels, mut changes) = (Vec::new(), Vec::new(), Vec::<Change>::new());
-        let mut wave = 0;
-        while !live.is_empty() {
-            rows.clear();
-            labels.clear();
-            changes.clear();
-            // Each label's rows at or before its time: input to reduce, and output to retract.
-            for &label in &live {
-                let coords = plan.time(plan.starts[label] + wave);
-                for row in input.of(label) {
-                    if input.times.row_le(row, coords) {
-                        rows.push(row);
-                        labels.push(label as u64);
-                    }
-                }
-                for row in output.of(label) {
-                    if output.times.row_le(row, coords) {
-                        let (chunk, at) = output.src[row];
-                        changes.push(Change { label, val: (chunk - retire.ins.len(), at), key: output.src[row], diff: -output.diffs[row] });
-                    }
-                }
-            }
-            for (change, time) in &carried {
-                if plan.time(*time).iter().zip(plan.time(plan.starts[change.label] + wave)).all(|(a, b)| a <= b) {
-                    changes.push(Change { diff: -change.diff, ..*change });
-                }
-            }
-            // With nothing to retract, what the lambda wants is the correction.
-            let net = !changes.is_empty();
-            if let Some((vals, diffs, blocks)) = self.desired(retire, input, &rows, &labels) {
-                let (column, mut row) = (pool.len(), 0);
-                pool.push(vals);
-                for (label, end, key) in blocks {
-                    changes.extend((row..end).map(|row| Change { label, val: (column, row), key, diff: diffs[row] }));
-                    row = end;
-                }
-            }
-            if net {
-                // Net each label's changes by value.
-                changes.sort_by_key(|change| change.label);
-                let labels: Vec<u64> = changes.iter().map(|change| change.label as u64).collect();
-                let (perm, groups) = sort_blocks(&labels, &gather_refs(pool, changes.iter().map(|change| change.val)));
-                let (mut q, mut netted) = (0, Vec::new());
-                while q < perm.len() {
-                    let (mut change, group) = (changes[perm[q]], groups[q]);
-                    q += 1;
-                    while q < perm.len() && groups[q] == group {
-                        change.diff += changes[perm[q]].diff;
-                        q += 1;
-                    }
-                    if change.diff != 0 { netted.push(change); }
-                }
-                changes = netted;
-            }
-            for change in &changes {
-                let time = plan.starts[change.label] + wave;
-                shipped.push(change.key, change.val, plan.time(time), change.diff);
-                if plan.count(change.label) > wave + 1 { carried.push((*change, time)); }
-            }
-            wave += 1;
-            live.retain(|&label| plan.count(label) > wave);
-            carried.retain(|(change, _)| plan.count(change.label) > wave);
         }
     }
 }
@@ -965,7 +753,7 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
         let mut rows_held = vec![0; keys.len()];
         for (key, rows) in in_found.iter().flatten() { rows_held[*key] += rows.len(); }
 
-        // The pool of output values: the output chunks' own, then what each wave's lambda returns.
+        // The pool of output values: the output chunks' own, then what each lambda call returns.
         let mut pool: Vec<CValue> = retire.outs.iter().map(|chunk| chunk.vals().clone()).collect();
         let mut shipped = Shipped { keys: Vec::new(), vals: Vec::new(), times: ColTimes::default(), diffs: Vec::new() };
         let mut start = 0;
@@ -981,14 +769,12 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
             // The one-time keys are evaluated out of the chunks.
             let one_time = self.one_time(&retire, &keys[window.clone()], &window, &in_found, &out_found, &owed, &colliding);
             self.complete(&retire, &keys[window.clone()], &one_time, &mut pool, &mut shipped, &mut pend);
-            // The rest have their rows collected, and are planned.
+            // The rest have their rows collected, and are replayed.
             if one_time.is.contains(&false) {
                 let (mut input, output, label_keys) = window_rows(&retire, &in_found, &out_found, window, &one_time.is, &colliding);
                 if as_of { input.times.advance_by(since.borrow(), input.times.len()); }
                 let idents: Vec<i64> = label_keys.iter().map(|&key| keys[start + key]).collect();
-                let plan = self.plan(&retire, &idents, &input, &output, &owed, &mut pend);
-                self.evaluate(&retire, &input, &output, &plan, &mut pool, &mut shipped);
-                if !plan.replay.is_empty() { self.replay(&retire, &idents, &input, &output, &plan, &owed, upper, &mut pool, &mut shipped, &mut pend); }
+                self.replay(&retire, &idents, &input, &output, &owed, upper, &mut pool, &mut shipped, &mut pend);
             }
             start = end;
         }
@@ -1041,7 +827,7 @@ mod tests {
     }
 
     /// The direct tactic and the proxy tactic produce the same output, retire by retire: over
-    /// three retires of rows at many incomparable times, for labels with few times and with many,
+    /// three retires of rows at many incomparable times, for labels with one time and with many,
     /// for each reducer, and for real keys that share an identifier.
     #[test]
     fn agrees_with_the_proxy_tactic() {
@@ -1098,10 +884,10 @@ mod tests {
                     assert!(!late || proxy.iter().all(|(shipped, _)| shipped.keys().all(|(_, _, time)| timely::PartialOrder::less_equal(&since, time))));
                     assert_eq!(direct, proxy, "{reducer:?}, rows={count}, forged={forged}, late={late}");
                 }
-                // Some labels here have more times than are rescanned.
+                // Some labels here have several times in the first retire, and are replayed.
                 let mut times = BTreeMap::<u64, std::collections::BTreeSet<&Time>>::new();
                 for row in rows.iter().filter(|r| r.2.iter().next().copied().unwrap_or(0) == 0) { times.entry(row.0).or_default().insert(&row.2); }
-                replayed |= times.values().any(|times| times.len() > REPLAY);
+                replayed |= times.values().any(|times| times.len() > 1);
             }
         }
         assert!(replayed);
