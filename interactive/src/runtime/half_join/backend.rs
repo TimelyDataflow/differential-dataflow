@@ -620,6 +620,10 @@ mod tests {
                         }
                     }
                     let key = if hashed { Shape::Prod(vec![Shape::Int, Shape::Int]) } else { Shape::Int };
+                    // The half join that uses no proxy tactic meets the same.
+                    let mut direct = super::super::CorgiHalfJoinTactic::new(CorgiHalfJoinBackend::new(&pairing(), 2, [key.clone(), Shape::Int, Shape::Int]), strict, &Time::minimum());
+                    let direct: Vec<_> = direct.prep(runs.clone(), batches.clone(), lower.clone()).flat_map(|c| c.into_updates()).collect();
+                    assert_eq!(consolidated(direct), consolidated(expect.clone()), "direct: seed {seed}, strict {strict}, hashed {hashed}");
                     let mut tactic = tactic(strict, [key, Shape::Int, Shape::Int]);
                     let mut got = Vec::new();
                     for c in tactic.prep(runs, batches, lower.clone()) {
@@ -633,6 +637,30 @@ mod tests {
             }
         }
     }
+    /// The direct half join forms no pair for arranged rows that cancel: here each value is added
+    /// in one batch and removed in a later one, both before the released rows, and the projection
+    /// does not read the time.
+    #[test]
+    fn direct_nets_its_output() {
+        let vs: Vec<i64> = (0..50).collect();
+        let batches: Vec<NativeBatch> = [(t(0, 0), 1), (t(1, 0), -1)].into_iter().map(|(time, diff)| {
+            Rc::new(columns_to_batch(present_key(ints(&[1; 50])), ints(&vs), std::iter::repeat_n(time, 50).collect(), vec![diff; 50]))
+        }).collect();
+        // One value more is added and stays.
+        let stays = Rc::new(columns_to_batch(present_key(ints(&[1])), ints(&[99]), [t(1, 0)].into_iter().collect(), vec![1]));
+        let run = Run::new(ints(&[1; 3]), CValue::Prod(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3]);
+        let projection = Lambda::new("let (k, ((v0, v1), _)) = input in (k, (v0, v1))".into(), &corgi::Scope::default());
+        let backend = || CorgiHalfJoinBackend::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int]);
+        let lower = Antichain::from_elem(t(2, 0));
+        let mut direct = super::super::CorgiHalfJoinTactic::new(backend(), false, &Time::minimum());
+        assert_eq!(direct.prep(vec![run.clone()], batches.clone(), lower.clone()).count(), 0, "all rows cancel");
+        let batches: Vec<NativeBatch> = batches.into_iter().chain([stays]).collect();
+        let got: Vec<_> = direct.prep(vec![run.clone()], batches.clone(), lower.clone()).flat_map(|c| c.into_updates()).collect();
+        assert_eq!(got.len(), 3, "one row for each released row");
+        let mut proxy = ProxyHalfJoinTactic::new(backend(), false);
+        assert_eq!(consolidated(got), consolidated(proxy.prep(vec![run], batches, lower).flat_map(|c| c.into_updates()).collect()));
+    }
+
     /// Narrowed to what its projection reads, a half join gives the unnarrowed half join's rows:
     /// over wide update and arranged values, keys read or not, integer and hashed keys, and a
     /// projection that reads nothing.
