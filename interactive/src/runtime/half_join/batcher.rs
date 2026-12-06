@@ -1,5 +1,5 @@
 //! The half join's batcher: arrivals wait in a merge ladder of chains in time order, and what
-//! the frontier unblocks leaves the fronts of the chains as runs in identifier order.
+//! the frontier unblocks leaves the fronts of the chains as runs, in the order they are held.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -17,7 +17,7 @@ use crate::runtime::chunk::concat_blocks;
 use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::ir::{Diff, Time};
 
-use super::{gather_rows, Part, PartTimes, Run, CC};
+use super::{gather_rows, Part, Run, CC};
 
 /// The most rows in one [`Run`]. Small under test, so that units hold many runs.
 const RUN: usize = if cfg!(test) { 4 } else { 1 << 16 };
@@ -208,8 +208,8 @@ impl Merger for TimeMerger {
 ///
 /// Updates wait in a merge ladder of chains in time order, so what a frontier releases from each
 /// chain is a prefix: whole chunks from its front, and part of at most one more. Arrivals the
-/// frontier already unblocks skip the ladder. What one extraction releases is put in identifier
-/// order, ready to meet the arrangement in its order.
+/// frontier already unblocks skip the ladder, and are released as they came, uncopied. Released
+/// rows are in no order of keys: the tactic sorts them as it takes them.
 pub(crate) struct HalfJoinBatcher {
     strict: bool,
     /// The number of lanes in a time: the scope depth, plus one.
@@ -254,11 +254,14 @@ impl Extract for HalfJoinBatcher {
         let (mut staged, mut blocked) = (Vec::new(), Vec::new());
         for c in std::mem::take(&mut self.stage) {
             let Some(b) = &bound_col else { staged.push(c); continue };
-            let (now, later): (Vec<usize>, Vec<usize>) = (0..c.times.len()).partition(|&i| match c.times.cmp_cross(i, b, 0) {
+            let unblocked = |i: usize| match c.times.cmp_cross(i, b, 0) {
                 Ordering::Less => true,
                 Ordering::Equal => strict,
                 Ordering::Greater => false,
-            });
+            };
+            // Most arrivals are released whole; look before listing rows.
+            if (0..c.times.len()).all(unblocked) { staged.push(c); continue; }
+            let (now, later): (Vec<usize>, Vec<usize>) = (0..c.times.len()).partition(|&i| unblocked(i));
             if later.is_empty() { staged.push(c); }
             else if now.is_empty() { blocked.push(c); }
             else {
@@ -288,16 +291,16 @@ impl Extract for HalfJoinBatcher {
     }
 }
 
-/// Released rows, from chunks and from arrivals released on arrival, as runs in identifier order.
-/// Each source is dropped once its runs are formed.
+/// Released rows, from chunks and from arrivals released on arrival, as runs, in the order they
+/// are held: an arrival is one run, uncopied. Each source is dropped once its runs are formed.
 fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize) -> Vec<Run> {
     let mut runs = Vec::new();
     for chunk in released {
         let CValue::Prod(fields) = &chunk.rows else { panic!("half_join: a time chunk that is not (t, key, val)") };
-        Part { keys: fields[1].clone(), vals: &fields[2], times: PartTimes::Lanes(chunk.lanes()), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, width, &mut runs);
+        Part { keys: fields[1].clone(), vals: &fields[2], times: chunk.lanes(), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, width, &mut runs);
     }
     for c in staged {
-        Part { keys: c.keys.clone(), vals: &c.vals, times: PartTimes::Col(&c.times), diffs: &c.diffs, rows: 0..c.diffs.len() }.runs(RUN, width, &mut runs);
+        runs.push(Run { keys: crate::runtime::chunk::present_key(c.keys), vals: c.vals, times: c.times, diffs: c.diffs });
     }
     runs
 }
@@ -306,7 +309,7 @@ fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize) -> Vec<Run
 mod tests {
     use super::*;
     use super::super::test_util::*;
-    use crate::runtime::chunk::{ident, recover_key};
+    use crate::runtime::chunk::recover_key;
     use crate::runtime::container::CorgiContainer;
 
     /// The batcher releases what the frontier's least element unblocks, and bounds what it keeps.
@@ -333,7 +336,7 @@ mod tests {
 
     /// Against a model that holds each update until the frontier unblocks it: over rounds of random
     /// arrivals, some already unblocked, and an advancing frontier, each extraction releases exactly
-    /// the unblocked updates, in identifier order, and reports a bound that covers every update it
+    /// the unblocked updates, and reports a bound that covers every update it
     /// keeps and holds only times it keeps.
     #[test]
     fn releases_what_the_model_releases() {
@@ -361,7 +364,6 @@ mod tests {
                     let lower = lower.to_owned();
                     let mut got = Vec::new();
                     for chunk in out.unwrap_or_default() {
-                        assert!(ident(chunk.keys()).windows(2).all(|w| w[0] <= w[1]), "released updates are in identifier order");
                         let c = CorgiContainer { keys: recover_key(chunk.keys()), vals: chunk.vals().clone(), times: chunk.times().clone(), diffs: chunk.diffs().to_vec() };
                         got.extend(c.into_updates());
                     }

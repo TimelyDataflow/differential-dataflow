@@ -1,67 +1,128 @@
-//! The corgi `ProxyReduceBackend`: the value semantics for the DD `ProxyReduceTactic`.
+//! The corgi reduce: DD's [`ReduceTactic`], over corgi chunks.
 //!
-//! The tactic (differential's `operators::int_proxy::reduce`) owns ALL time/lattice logic over
-//! integer proxies `(key_id, value_id, time, diff)`; this backend supplies only:
+//! # The algorithm, with times as columns of integers
 //!
-//!   * ids — a key's id is the identifier its arrangement is sorted by (the key itself when it is a
-//!     primitive integer, else its hash lane). A value's id names a row in a pool of columns: the
-//!     chunks' own value columns, and the output columns this backend builds. Within a window, a
-//!     key's equal input values share one id, found by corgi's segmented sort. A proven weighted
-//!     sum compares projected values here; other reducers keep whole-value identity. Output values are
-//!     matched to the current output by structural comparison. Nothing hashes values.
-//!   * collisions — a hashed key's identifier may hold several real keys. Chunks sort each
-//!     identifier's rows by real key, so a window finds them with two comparisons per run. Their
-//!     ids are then per real key, input and output alike: a colliding bracket is split by real key
-//!     before it is reduced, its output is matched by key as well as value, and every output id
-//!     records the row holding its key, which is what `emit` reads.
-//!   * the value callback — `reduce_lambda` runs ONE crossing per wave over every `(key, time)`
-//!     bracket, evaluating its expression over every bracket's key and `(val, diff)` list.
-//!     The resulting `(val, diff)` lists supply the desired output columns, never DDIR rows.
-//!     Only what the expression reads is gathered: its demand on its input, found once when the
-//!     backend is built, decides whether keys are gathered, and which fields of the values.
-//!   * materialize — gather the emitted keys and values from the pools' columns and seal a
-//!     `CorgiChunk` batch column-natively.
+//! A time is a row of integer coordinates, one column to a coordinate, and a missing coordinate
+//! is zero. The algorithm needs four things of times, each a column operation:
 //!
-//! Presentation assigns value ids in structural order (signed integers, lexicographic lists).
-//! Reduction expressions read their input lists in that order.
+//! ```text
+//!   s <= t      every coordinate of s is <= that of t
+//!   s ∨ t       the coordinate-wise max           (the join)
+//!   beyond(t)   some element u of upper has u <= t
+//!   order       sort rows by their coordinates, first coordinate first
+//! ```
 //!
-//! The changed-key restriction is honored by presenting only the changed keys: novel batches are
-//! read whole (delta-sized), the accumulated history is scanned and filtered to the changed hashes
-//! (a columnar semijoin — matching the row-wise tactic's read).
+//! The sort order is compatible with `<=`: a time sorts after every time below it.
+//! No step needs a time as a value of its own, apart from the calls to `pending` and the replay.
+//!
+//! Steps marked `[call]` are calls into the columnar framework. Each is made once for all the
+//! keys at hand, never once per key. The rest is loops over integer columns.
+//!
+//! ```text
+//! retire(prior input, output, novel input, lower, upper, held):
+//!
+//!   1. FRAME
+//!      if every held time is beyond upper: return (nothing, held)
+//!      owed = pending.activate(upper)            -- (key, time) carried from earlier retires
+//!      keys = the keys of the novel rows and of owed
+//!      find each key's rows in each batch        -- as row ranges; nothing is copied
+//!      if the input is read as of `since`: an input row's time reads as (stored ∨ since)
+//!        (skipped when `since` is at or before all of lower, as it then changes no time read here)
+//!
+//!   2. KINDS: per key
+//!      seeds(key) = its owed times and its novel rows' times, as stored, before any netting
+//!      a. one seed, not beyond, and every other row r has time(r) <= seed or beyond(time(r) ∨ seed):
+//!           the key is evaluated once, at its seed
+//!           later rows = those with beyond(time(r) ∨ seed), each carrying time(r) ∨ seed
+//!      b. any other key is replayed, in step 5
+//!
+//!   3. EVALUATE the keys of kind (a), all together, each at its seed, called `at`
+//!      a. take each input row r of the key with time(r) <= at
+//!         [call: sort by (key, value)], sum the diffs of equal values, drop zeros
+//!         shortcut: a key that one novel batch holds needs no sort; its rows are the list
+//!      b. [call: lambda] over the keys' lists
+//!         wanted(key) = its rows, (value, diff)
+//!      c. ship wanted(key) at time `at`, and the key's output rows with time <= at, negated;
+//!           the seal nets them
+//!
+//!   4. PENDS of kind (a), by value, so that cancelling rows pend nothing
+//!      [call: sort by (key, value)] the later rows, input and output alike
+//!      sum diffs per (key, value, time ∨ seed); pend (time ∨ seed, key) for each nonzero sum
+//!
+//!   5. REPLAY the keys of kind (b), each through DD's [`Sweep`], a round at a time
+//!      [call: sort by (key, value)] the keys' input rows: a value's name is its rank
+//!      [call: hash, equal rows] the keys' output rows: equal values share a name
+//!      load each key's sweep with its seeds, and its input and output rows as (name, time, diff)
+//!      a round is every key's next time, as its sweep gives it; a key leaves when it has no more
+//!        [call: lambda] over each key's input as of its time
+//!        [call: hash, equal rows] name the values returned
+//!        ship what the key wants, less what it has, at its time; and tell its sweep
+//!      the sweep pends the times it reaches that are beyond
+//!
+//!   6. SEAL
+//!      pending.insert(all pends)
+//!      [call: sort by (key, value, time)], sum diffs, drop zeros: the output batch, maybe empty
+//!      return (batch, pending.frontier())
+//! ```
+//!
+//! # What must hold
+//!
+//! * Seeds are taken before netting. A novel row that cancels against the history still seeds.
+//! * A pended time is not expanded in this retire. The retire that admits it finds its joins.
+//! * What a replayed key has at a time counts this retire's own earlier changes, not only the
+//!   stored output.
+//! * The frontier returned is `pending`'s. A pend left out loses work; a pend too many holds a
+//!   capability until its retire.
+//!
+//! # The two kinds
+//!
+//! * Kind (a) is on the time columns where the batches store them: it builds no time value, and
+//!   copies no row. It is exact: step 4 drops a pend whose rows cancel.
+//! * Kind (b) goes through its times in order once, keeping a running sum per value and
+//!   compacting as it goes. That is [`Sweep`], which is exact, and is the reference: see the
+//!   recipe in DD's `int_proxy::reduce`. This is the one place that builds time values: the
+//!   sweep takes them. The key's row locations, times and diffs are first copied into columns.
+//! * The rounds go in sequence because each time's changes depend on the changes before it.
+//!
+//! An earlier version had a third path, for a key with two to four times: the times closed under
+//! joins, on coordinates, with no sweep. It was two to three and a half times faster on such
+//! keys, and was removed to leave two paths. Making the sweep cheap for a key with few times
+//! is the follow-up.
+//!
+//! # Known limits
+//!
+//! * A replayed key is evaluated at each time its sweep stops at, and each evaluation reads the
+//!   key's accumulated rows. A key with `H` rows at `H` times that stay apart costs in proportion
+//!   to `H * H`, though few of those times change the output. DD's proxy tactic costs the same,
+//!   as both use [`Sweep`].
+//! * A round makes one lambda call for all replayed keys, so there are as many calls as the
+//!   longest replay has times.
 
 use std::ops::Range;
 use std::rc::Rc;
 
-use differential_dataflow::consolidation::consolidate;
-use differential_dataflow::trace::Description;
-use differential_dataflow::trace::chunk::ChunkBatch;
-use differential_dataflow::operators::int_proxy::{KeyPosition, ProxyBridge};
-use differential_dataflow::operators::int_proxy::reduce::{ProxyReduceBackend, ReduceInstance, ReduceWindow};
+use timely::progress::Antichain;
 
-use corgi::arrange::{compare_at, equal_idx, gather_lanes, sort_blocks};
+use differential_dataflow::consolidation::consolidate;
+use differential_dataflow::operators::int_proxy::pending::Pending;
+use differential_dataflow::operators::int_proxy::reduce::Sweep;
+use differential_dataflow::operators::reduce::ReduceTactic;
+use differential_dataflow::trace::chunk::ChunkBatch;
+use differential_dataflow::trace::{Description, Span};
+
+use corgi::arrange::{equal_idx, gather_lanes, sort_blocks};
 use corgi::{Bounds, Demand, Graph, NumOp, Shape, Value as CValue};
 
+use crate::ir::{Diff, Reducer};
+use crate::lambda::compile_reduce;
+use crate::runtime::chunk::{colliding_keys, columns_to_batch, ident, key_ids, key_is_hashed, recover_key, recover_key_ref, CorgiChunk};
 use crate::runtime::col_times::{ColTime, ColTimes};
 use crate::runtime::search::matching_ranges;
-use crate::runtime::chunk::{colliding_keys, columns_to_batch, ident, key_ids, key_is_hashed, recover_key, recover_key_ref, CorgiChunk};
-use crate::lambda::compile_reduce;
-use crate::ir::{Diff, Reducer};
 
 type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
 
-/// Values named by id: id `i` is row `refs[i].1` of `columns[refs[i].0]`.
-#[derive(Default)]
-struct Pool {
-    columns: Vec<CValue>,
-    refs: Vec<(usize, usize)>,
-}
-
-impl Pool {
-    /// The values `ids` name, as one column.
-    fn gather(&self, ids: &[u64]) -> CValue {
-        gather_refs(&self.columns, ids.iter().map(|&id| self.refs[id as usize]))
-    }
-}
+/// A `(column, row)`.
+type At = (usize, usize);
 
 /// The rows `refs` names, each a `(column, row)` of `columns`, as one column.
 fn gather_refs(columns: &[CValue], refs: impl Iterator<Item = (usize, usize)>) -> CValue {
@@ -72,22 +133,7 @@ fn gather_refs(columns: &[CValue], refs: impl Iterator<Item = (usize, usize)>) -
 
 /// Where each of a list of chunks holds some ascending keys: per chunk, the `(key index, rows)` of
 /// each key it holds, in key order.
-type Matches = Vec<Vec<(usize, Range<usize>)>>;
-
-/// Each bracket of `input`, ending at `ends`, cut to its first `k` entries, or `None` if none is
-/// longer. A bracket's ids ascend in value order, so these are its first `k` values.
-fn first_entries(k: usize, ends: &[usize], input: &[(u64, Diff)]) -> Option<(Vec<usize>, Vec<(u64, Diff)>)> {
-    let mut start = 0;
-    if !ends.iter().any(|&end| end - std::mem::replace(&mut start, end) > k) { return None; }
-    let (mut kept_ends, mut kept) = (Vec::with_capacity(ends.len()), Vec::new());
-    start = 0;
-    for &end in ends {
-        kept.extend_from_slice(&input[start..end.min(start + k)]);
-        kept_ends.push(kept.len());
-        start = end;
-    }
-    Some((kept_ends, kept))
-}
+pub(super) type Matches = Vec<Vec<(usize, Range<usize>)>>;
 
 /// What a reduce's lambda reads of its input `(key, vals)`, `vals` a list of `(val, diff)`, as
 /// Corgi's demand analysis finds it. Each key's list keeps its length and order whatever is read.
@@ -128,116 +174,6 @@ impl Reads {
     }
 }
 
-/// A corgi reduce backend for a single `Reducer`.
-///
-/// Each retire goes: `begin`; then per window, `next_window` presents a run of keys' input and
-/// output as integer records, `reduce_corrections` computes the output each key wants and how it
-/// differs from what it has, and `emit` records the difference; finally `finish` builds the batch.
-pub(crate) struct CorgiReduceBackend<T> {
-    /// A `Reducer::Expr`'s graph, compiled at the key and value shapes it reads and narrowed to
-    /// what it reads of them: it takes its input projected by `reads.argument`.
-    graph: Graph<NumOp>,
-    /// What the graph reads of its input.
-    reads: Reads,
-    /// The reducer is invariant under consolidation of equal projected values.
-    project_values: bool,
-    /// How many of each key's first values the graph is handed, if not all.
-    limit: Option<usize>,
-    /// The current window's input values: its chunks' value columns, projected by `reads.value`.
-    input: Pool,
-    /// The current retire's output values: its output chunks' value columns, then those built here.
-    output: Pool,
-    /// For each output id, the row of `key_columns` holding its key. An output id names a key and a
-    /// value together, as two keys may share an identifier and hold equal values.
-    output_keys: Vec<(usize, usize)>,
-    /// The current retire's input then output chunks' key columns.
-    key_columns: Vec<CValue>,
-    /// The output emitted so far: key rows in `key_columns`, value ids, times, and diffs.
-    rows: (Vec<(usize, usize)>, Vec<u64>, ColTimes<T>, Vec<Diff>),
-    /// Input records per window, bounding what the presentations cost at once.
-    window_size: usize,
-    /// The retire in progress.
-    retire: Retire,
-}
-
-/// A retire's keys and where its input chunks hold them, found once by its first window.
-#[derive(Default)]
-struct Retire {
-    /// The retire's keys, ascending.
-    keys: Vec<i64>,
-    /// The input records each key holds, novel and prior.
-    held: Vec<usize>,
-    /// Where the input chunks, prior then novel, hold the keys.
-    input: Matches,
-    /// The current window, as a range of `keys`.
-    window: Range<usize>,
-    /// The window's identifiers that hold more than one real key, ascending.
-    colliding: Vec<i64>,
-}
-
-impl Retire {
-    /// Advance to the next window: the next keys, until they hold `budget` input records. A key is
-    /// never split, so a window holds at least one. Returns `false` once there are no keys left.
-    fn advance(&mut self, budget: usize) -> bool {
-        let start = self.window.end;
-        let (mut stop, mut records) = (start, 0);
-        while stop < self.keys.len() && (records < budget || self.held[stop] == 0) {
-            records += self.held[stop];
-            stop += 1;
-        }
-        self.window = start..stop;
-        stop > start
-    }
-
-    /// Where the input chunks hold the window's keys, as indices into the window. Moves the matches
-    /// out, rather than copying them, when the window is the whole retire.
-    fn input_matches(&mut self) -> Matches {
-        let Range { start, end } = self.window.clone();
-        if end - start == self.keys.len() {
-            return std::mem::take(&mut self.input);
-        }
-        self.input.iter().map(|found| {
-            let (lo, hi) = (found.partition_point(|m| m.0 < start), found.partition_point(|m| m.0 < end));
-            found[lo..hi].iter().map(|(index, rows)| (index - start, rows.clone())).collect()
-        }).collect()
-    }
-}
-
-impl<T> CorgiReduceBackend<T> {
-    /// A backend for input of `shape`, covering the key space in windows of `1 << 12` input
-    /// records.
-    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, shape: (Shape, Shape)) -> Self { Self::with_window(reducer, limit, shape, 1 << 12) }
-
-    /// A backend with an explicit window budget, in presented input records. A `Reducer::Expr`
-    /// compiles here, at `shape`; a type error is a panic with corgi's message, which install's
-    /// type check keeps from being reached.
-    pub(crate) fn with_window(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), window_size: usize) -> Self {
-        let Reducer::Expr(lambda) = reducer;
-        let compiled = compile_reduce(&lambda, &kshape, &vshape)
-            .unwrap_or_else(|e| panic!("reduce: type error at shapes ({kshape}, {vshape}): {e}"));
-        // The graph rebuilt to read only what it reads, and the demand saying what that is.
-        let input = Shape::Prod(vec![kshape, Shape::List(Box::new(Shape::Prod(vec![vshape, Shape::Int])))]);
-        // A limit observes whole-value order and entry boundaries. Demand alone does not prove
-        // that merging those entries is valid; the sum analysis also checks disappearing groups.
-        let project_values = limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
-        let narrowed = corgi::narrow(compiled, &Demand::All)
-            .unwrap_or_else(|e| panic!("reduce: narrowing a compiled graph at {input}: {e}"));
-        CorgiReduceBackend {
-            graph: narrowed.graph,
-            reads: Reads::new(narrowed.input, &input),
-            project_values,
-            limit,
-            input: Pool::default(),
-            output: Pool::default(),
-            output_keys: Vec::new(),
-            key_columns: Vec::new(),
-            rows: (Vec::new(), Vec::new(), ColTimes::default(), Vec::new()),
-            window_size: window_size.max(1),
-            retire: Retire::default(),
-        }
-    }
-}
-
 /// Where `chunks` hold the ascending `keys`.
 ///
 /// Both the keys and stored identifier lane are sorted; [`matching_ranges`] chooses between
@@ -250,95 +186,6 @@ fn search<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], keys: &[i64]) -> Matches 
         matching_ranges(keys, ident(chunk.keys()), &mut scratch, &mut found);
         found
     }).collect()
-}
-
-/// Present the records `chunks` hold for `keys`, at `matches`, into `bridge`, sorted by
-/// `((key, id), time)` and consolidated.
-///
-/// Each key's rows are sorted by value, and each run of equal values gets one id: the next index
-/// of `refs`, where it is recorded as the `(chunk, row)` of one of its rows. The keys `colliding`
-/// marks (by index; empty when none do) hold several real keys under one identifier: their rows are
-/// first split by real key, so that an id names one real key's value, and the row it is recorded
-/// at holds that key.
-fn present<T: ColTime + Ord>(
-    chunks: &[&CorgiChunk<T, Diff>],
-    keys: &[i64],
-    matches: &Matches,
-    colliding: &[bool],
-    projected: Option<&[CValue]>,
-    refs: &mut Vec<(usize, usize)>,
-    bridge: &mut ProxyBridge<T, Diff, i64>,
-) {
-    // The matched `(chunk, row)`s, key by key, and each one's key index.
-    let mut runs: Vec<_> = matches.iter().enumerate()
-        .flat_map(|(chunk, found)| found.iter().map(move |(key, rows)| (*key, chunk, rows.clone())))
-        .collect();
-    runs.sort_by_key(|run| run.0);
-    let (mut labels, mut rows) = (Vec::new(), Vec::new());
-    for (key, chunk, range) in runs {
-        labels.extend(range.clone().map(|_| key as u64));
-        rows.extend(range.map(|row| (chunk, row)));
-    }
-    if rows.is_empty() {
-        return;
-    }
-    // Each label's key index; the identity unless real keys split some labels.
-    let mut label_keys = None;
-    if colliding.contains(&true) {
-        (labels, rows, label_keys) = split_real_keys(chunks, colliding, labels, rows);
-    }
-    let key_of = |label: u64| label_keys.as_ref().map_or(label as usize, |keys: &Vec<usize>| keys[label as usize]);
-    // Output and unproven input reducers retain whole-value identity and order.
-    let whole;
-    let vals = if let Some(projected) = projected { projected } else {
-        whole = chunks.iter().map(|chunk| chunk.vals().clone()).collect::<Vec<_>>();
-        &whole
-    };
-    let (sorted, groups) = sort_blocks(&labels, &gather_refs(vals, rows.iter().copied()));
-    let update = |(chunk, row): (usize, usize)| (chunks[chunk].times().get(row), chunks[chunk].diffs()[row]);
-    let (mut start, mut updates) = (0, Vec::new());
-    for group in groups.chunk_by(|a, b| a == b) {
-        let members = &sorted[start..start + group.len()];
-        start += group.len();
-        updates.extend(members.iter().map(|&i| update(rows[i])));
-        consolidate(&mut updates);
-        if !updates.is_empty() {
-            let (key, id) = (keys[key_of(labels[members[0]])], refs.len() as u64);
-            refs.push(rows[members[0]]);
-            bridge.extend(updates.drain(..).map(|(time, diff)| ((key, id), time, diff)));
-        }
-    }
-}
-
-/// Relabel the rows of the `colliding` key indices so that each real key gets its own label.
-///
-/// Takes rows labelled by key index, ascending, and returns them reordered so the new labels
-/// ascend, with each new label's key index. Rows of other keys keep one label per key.
-fn split_real_keys<T: ColTime>(
-    chunks: &[&CorgiChunk<T, Diff>],
-    colliding: &[bool],
-    labels: Vec<u64>,
-    rows: Vec<(usize, usize)>,
-) -> (Vec<u64>, Vec<(usize, usize)>, Option<Vec<usize>>) {
-    // Rank the colliding rows' real keys within their key index.
-    let subset: Vec<usize> = (0..rows.len()).filter(|&i| colliding[labels[i] as usize]).collect();
-    let key_columns: Vec<CValue> = chunks.iter().map(|chunk| chunk.keys().clone()).collect();
-    let subset_labels: Vec<u64> = subset.iter().map(|&i| labels[i]).collect();
-    let (perm, ranks) = sort_blocks(&subset_labels, &gather_refs(&key_columns, subset.iter().map(|&i| rows[i])));
-    let mut rank = vec![0; rows.len()];
-    for (&at, &r) in perm.iter().zip(&ranks) { rank[subset[at]] = r; }
-    // Each row's `(key index, rank)`, densely renumbered.
-    let mut pairs: Vec<(u64, u64)> = labels.iter().copied().zip(rank).collect();
-    let mut order: Vec<usize> = (0..rows.len()).collect();
-    order.sort_by_key(|&i| pairs[i]);
-    let rows = order.iter().map(|&i| rows[i]).collect();
-    pairs = order.into_iter().map(|i| pairs[i]).collect();
-    let (mut labels, mut label_keys) = (Vec::with_capacity(pairs.len()), Vec::new());
-    for (i, pair) in pairs.iter().enumerate() {
-        if i == 0 || pairs[i - 1] != *pair { label_keys.push(pair.0 as usize); }
-        labels.push(label_keys.len() as u64 - 1);
-    }
-    (labels, rows, Some(label_keys))
 }
 
 fn chunks_of<T>(batches: &[CBatch<T>]) -> Vec<&CorgiChunk<T, Diff>>
@@ -357,53 +204,319 @@ fn retire_keys<T: ColTime>(novel_chunks: &[&CorgiChunk<T, Diff>], changed: &[i64
     keys
 }
 
-impl<T> CorgiReduceBackend<T>
-where
-    T: ColTime + Ord,
-{
-    /// The expression crossing for a wave: every
-    /// bracket's key and its values, as a list of `(val, diff)`, through the lambda's graph at once.
-    /// Returns the output values, their diffs, and each bracket's end among them.
+/// A reduce over corgi chunks.
+pub(crate) struct CorgiReduceTactic<T: ColTime> {
+    /// The reducer's graph, narrowed to what it reads.
+    graph: Graph<NumOp>,
+    /// What the graph reads of its input.
+    reads: Reads,
+    /// The reducer is invariant under consolidation of equal projected values.
+    project_values: bool,
+    /// How many of each key's first values the graph is handed, if not all.
+    limit: Option<usize>,
+    /// The input is read as of this time.
+    since: T,
+    /// The times carried between retires, by key identifier.
+    pending: Pending<T, i64>,
+    /// Input rows per window.
+    budget: usize,
+}
+
+/// One side's rows for a window, grouped by label.
+struct Rows<T> {
+    /// Each row's chunk and row in it.
+    src: Vec<At>,
+    times: ColTimes<T>,
+    diffs: Vec<Diff>,
+    /// Label `l` holds rows `starts[l]..starts[l + 1]`.
+    starts: Vec<usize>,
+}
+
+impl<T> Rows<T> {
+    fn new() -> Self { Rows { src: Vec::new(), times: ColTimes::default(), diffs: Vec::new(), starts: Vec::new() } }
+    fn of(&self, label: usize) -> Range<usize> { self.starts[label]..self.starts[label + 1] }
+}
+
+/// The output rows of a retire, as coordinates until the batch is built.
+struct Shipped<T> { keys: Vec<At>, vals: Vec<At>, times: ColTimes<T>, diffs: Vec<Diff> }
+
+/// The retire's chunks and the columns its coordinates name.
+struct Retire<'a, T: ColTime> {
+    /// Input chunks, prior then novel; `ins[prior..]` are novel.
+    ins: Vec<&'a CorgiChunk<T, Diff>>,
+    prior: usize,
+    outs: Vec<&'a CorgiChunk<T, Diff>>,
+    /// The input then output chunks' key columns.
+    key_cols: Vec<CValue>,
+    /// The input chunks' values, as consolidated: whole, or projected when that is sound.
+    sort_cols: Vec<CValue>,
+    /// The input chunks' values as the lambda reads them, where that differs from `sort_cols`.
+    read_cols: Option<Vec<CValue>>,
+    /// The retire's upper bound, each element as coordinates.
+    upper: Vec<Vec<u64>>,
+    /// The time an input row is read as of, as coordinates; empty when rows read as stored.
+    floor: Vec<u64>,
+    /// The most coordinates any time here has.
+    width: usize,
+}
+
+impl<T: ColTime> Retire<'_, T> {
+    /// The chunk a row's `(column, row)` names: the input chunks, then the output chunks.
+    fn chunk(&self, column: usize) -> &CorgiChunk<T, Diff> {
+        if column < self.ins.len() { self.ins[column] } else { self.outs[column - self.ins.len()] }
+    }
+    /// A chunk's time columns as they are read: `width` of them, each the stored column, which is
+    /// empty where the chunk holds none, and the least value a row reads as.
+    fn lanes(&self, column: usize) -> Vec<(&[u64], u64)> {
+        let stored = self.chunk(column).times().raw_lanes();
+        (0..self.width).map(|j| {
+            let floor = if column < self.ins.len() { self.floor.get(j).copied().unwrap_or(0) } else { 0 };
+            (stored.get(j).map_or(&[][..], |lane| &lane[..]), floor)
+        }).collect()
+    }
+    /// Whether the time with coordinates `time(j)` is at or beyond the upper bound.
+    fn beyond(&self, time: impl Fn(usize) -> u64) -> bool {
+        self.upper.iter().any(|bound| bound.iter().enumerate().all(|(j, x)| *x <= time(j)))
+    }
+}
+
+/// The part of one chunk's matches that is of the keys `window`.
+fn part<'a>(found: &'a [(usize, Range<usize>)], window: &Range<usize>) -> &'a [(usize, Range<usize>)] {
+    &found[found.partition_point(|m| m.0 < window.start)..found.partition_point(|m| m.0 < window.end)]
+}
+
+/// One side's rows for the window's one-time candidates, key by key and in chunk order.
+struct Held {
+    /// Key `k` has rows `starts[k]..starts[k + 1]`.
+    starts: Vec<usize>,
+    at: Vec<At>,
+    diffs: Vec<Diff>,
+    /// For a row at or before its key's time, `BEFORE`. For any other, where `joins` holds the
+    /// join of its time with its key's: `width` coordinates from that multiple of `width`.
+    later: Vec<u32>,
+    joins: Vec<u64>,
+}
+
+/// Marks a row at or before its key's time.
+const BEFORE: u32 = u32::MAX;
+
+/// The window's one-time keys.
+struct OneTime {
+    is: Vec<bool>,
+    /// Each key's time, as `retire.width` coordinates.
+    times: Vec<u64>,
+    input: Held,
+    output: Held,
+}
+
+impl Held {
+    /// The rows that chunks hold for the window's candidates, those `is` marks; chunk `c` of
+    /// `found` is column `base + c`.
     ///
-    /// The harness presents each bracket consolidated, so its diffs are non-zero and its value ids
-    /// ascend, which is value order: `present` numbers each key's values in sorted order. The
-    /// brackets are presented as they are. One with no input has no output, and the lambda does not
-    /// see it.
-    fn reduce_lambda(&self, ends: &[usize], input: &[(u64, Diff)]) -> (CValue, Vec<Diff>, Vec<usize>) {
-        // A limit hands the lambda each bracket's first values only; nothing past them is gathered.
-        let limited = self.limit.and_then(|k| first_entries(k, ends, input));
-        let (ends, input) = limited.as_ref().map_or((ends, input), |(ends, input)| (&ends[..], &input[..]));
-        // Per bracket with input: its index, its end in `input`, and the row holding its key.
-        let (mut blocks, mut key_refs) = (Vec::new(), Vec::new());
-        let mut start = 0;
-        for (bi, &end) in ends.iter().enumerate() {
-            if end > start {
-                blocks.push((bi, end));
-                key_refs.push(self.input.refs[input[start].0 as usize]);
-            }
-            start = end;
+    /// Each row of a chunk before `novel` is tested against its key's time, in `times`, where the
+    /// chunk stores it. A row that is neither at or before that time, nor joins with it to a time
+    /// at or beyond the upper bound, ends its key's candidacy. Later chunks hold novel rows, which
+    /// are at their key's time.
+    fn new<T: ColTime>(retire: &Retire<T>, found: &Matches, base: usize, novel: usize, window: &Range<usize>, is: &mut [bool], times: &[u64]) -> Self {
+        let w = retire.width;
+        // Candidacies end as rows are read; the keys whose rows are read are fixed first.
+        let read = is.to_vec();
+        let mut starts = vec![0; window.len() + 1];
+        for (key, rows) in found.iter().flat_map(|found| part(found, window)) {
+            if read[key - window.start] { starts[key - window.start + 1] += rows.len(); }
         }
-        if blocks.is_empty() {
-            return (CValue::Unit(0), Vec::new(), vec![0; ends.len()]);
-        }
-        let vals = match self.reads.value {
-            Demand::None => CValue::Unit(input.len()),
-            _ => self.input.gather(&input.iter().map(|&(id, _)| id).collect::<Vec<_>>()),
-        };
-        let diffs = CValue::i64(input.iter().map(|&(_, diff)| diff).collect());
-        // Projected values may tie; whole ones ascend.
-        if cfg!(debug_assertions) && self.reads.value == Demand::All {
-            let mut start = 0;
-            for &(_, end) in &blocks {
-                for i in start + 1..end {
-                    assert!(compare_at(&vals, i - 1, &vals, i).is_lt(), "reduce: a bracket's values are not strictly ascending");
+        for k in 0..window.len() { starts[k + 1] += starts[k]; }
+        let mut next = starts.clone();
+        let total = starts[window.len()];
+        let (mut at, mut diffs, mut later, mut joins) = (vec![(0, 0); total], vec![0; total], vec![BEFORE; total], Vec::new());
+        for (chunk, found) in found.iter().enumerate() {
+            let lanes = retire.lanes(base + chunk);
+            let changes = retire.chunk(base + chunk).diffs();
+            for (key, rows) in part(found, window) {
+                let k = key - window.start;
+                if !read[k] { continue; }
+                let time = &times[k * w..][..w];
+                for row in rows.clone() {
+                    let to = next[k];
+                    next[k] += 1;
+                    at[to] = (base + chunk, row);
+                    diffs[to] = changes[row];
+                    if chunk >= novel || !is[k] { continue; }
+                    let coordinate = |j: usize| lanes[j].0.get(row).copied().unwrap_or(0).max(lanes[j].1);
+                    if (0..w).all(|j| coordinate(j) <= time[j]) { continue; }
+                    later[to] = (joins.len() / w) as u32;
+                    joins.extend((0..w).map(|j| coordinate(j).max(time[j])));
+                    if !retire.beyond(|j| joins[joins.len() - w + j]) { is[k] = false; }
                 }
-                start = end;
             }
-            assert!(input.iter().all(|&(_, diff)| diff != 0), "reduce: a bracket holds a zero diff");
         }
-        let keys = if self.reads.key { recover_key(&gather_refs(&self.key_columns, key_refs.into_iter())) } else { CValue::Unit(key_refs.len()) };
-        let lists = CValue::List(Bounds::offsets(blocks.iter().map(|b| b.1).collect()), Box::new(CValue::Prod(vec![vals, diffs])));
+        Held { starts, at, diffs, later, joins }
+    }
+}
+
+/// Which of the window's identifiers hold several real keys; empty when none can.
+fn collisions<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &Matches, window: &Range<usize>) -> Vec<bool> {
+    let chunks = || retire.ins.iter().chain(&retire.outs);
+    if !chunks().any(|chunk| key_is_hashed(chunk.keys())) { return Vec::new(); }
+    let columns: Vec<&CValue> = chunks().map(|chunk| recover_key_ref(chunk.keys())).collect();
+    let runs = in_found.iter().chain(out_found).enumerate()
+        .flat_map(|(chunk, found)| part(found, window).iter().map(move |(key, rows)| (*key - window.start, chunk, rows.start, rows.end)));
+    let colliding = colliding_keys(window.len(), &columns, runs);
+    if colliding.contains(&true) { colliding } else { Vec::new() }
+}
+
+impl<T: ColTime + Ord> CorgiReduceTactic<T> {
+    /// A reduce of input of these key and value shapes, read as of `since`. The reducer compiles
+    /// here; a type error is a panic with corgi's message, which install's type check keeps from
+    /// being reached.
+    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), since: T) -> Self {
+        let Reducer::Expr(lambda) = reducer;
+        let compiled = compile_reduce(&lambda, &kshape, &vshape)
+            .unwrap_or_else(|e| panic!("reduce: type error at shapes ({kshape}, {vshape}): {e}"));
+        // The graph rebuilt to read only what it reads, and the demand saying what that is.
+        let input = Shape::Prod(vec![kshape, Shape::List(Box::new(Shape::Prod(vec![vshape, Shape::Int])))]);
+        // A limit observes whole-value order and entry boundaries. Demand alone does not prove
+        // that merging those entries is valid; the sum analysis also checks disappearing groups.
+        let project_values = limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
+        let narrowed = corgi::narrow(compiled, &Demand::All)
+            .unwrap_or_else(|e| panic!("reduce: narrowing a compiled graph at {input}: {e}"));
+        CorgiReduceTactic { graph: narrowed.graph, reads: Reads::new(narrowed.input, &input), project_values, limit, since, pending: Pending::default(), budget: 1 << 20 }
+    }
+
+    /// The window's one-time keys, with their rows.
+    ///
+    /// A key is one-time when its owed times and its novel rows' times are one time `t`, not at or
+    /// beyond the upper bound, and each of its other rows is at or before `t` or joins with `t` to
+    /// a time at or beyond the bound. It is then evaluated once, at `t`. An identifier that holds
+    /// several real keys is not treated as one-time.
+    ///
+    /// Reads time columns where they are stored, and builds no time.
+    fn one_time(&self, retire: &Retire<T>, idents: &[i64], window: &Range<usize>, in_found: &Matches, out_found: &Matches, owed: &[(i64, &T)], colliding: &[bool]) -> OneTime {
+        let w = retire.width;
+        // Per key: no seed yet, one seed, or more.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Seeds { None, One, Many }
+        let mut seeds = vec![Seeds::None; idents.len()];
+        let mut times = vec![0; idents.len() * w];
+        let mut seed = |k: usize, coordinate: &dyn Fn(usize) -> u64| {
+            let slot = &mut times[k * w..][..w];
+            match seeds[k] {
+                Seeds::None => {
+                    for (j, x) in slot.iter_mut().enumerate() { *x = coordinate(j); }
+                    seeds[k] = Seeds::One;
+                }
+                Seeds::One => if slot.iter().enumerate().any(|(j, x)| *x != coordinate(j)) { seeds[k] = Seeds::Many; },
+                Seeds::Many => {}
+            }
+        };
+        // The owed times; they and the identifiers ascend.
+        let (mut k, mut coords) = (0, Vec::new());
+        if let (Some(first), Some(last)) = (idents.first(), idents.last()) {
+            for (ident, time) in &owed[owed.partition_point(|o| o.0 < *first)..owed.partition_point(|o| o.0 <= *last)] {
+                while idents[k] < *ident { k += 1; }
+                coords.clear();
+                coords.extend(time.coordinates());
+                seed(k, &|j| coords.get(j).copied().unwrap_or(0));
+            }
+        }
+        // The novel rows' times.
+        for chunk in retire.prior..retire.ins.len() {
+            let lanes = retire.lanes(chunk);
+            for (key, rows) in part(&in_found[chunk], window) {
+                for row in rows.clone() { seed(key - window.start, &|j| lanes[j].0.get(row).copied().unwrap_or(0).max(lanes[j].1)); }
+            }
+        }
+        let mut is: Vec<bool> = (0..idents.len()).map(|k| {
+            seeds[k] == Seeds::One && !colliding.get(k).copied().unwrap_or(false) && !retire.beyond(|j| times[k * w + j])
+        }).collect();
+        let input = Held::new(retire, in_found, 0, retire.prior, window, &mut is, &times);
+        let output = Held::new(retire, out_found, retire.ins.len(), usize::MAX, window, &mut is, &times);
+        OneTime { is, times, input, output }
+    }
+
+    /// Evaluate the window's one-time keys, each at its time, out of the chunks: one lambda call
+    /// for all of them, their output at or before their times retracted, and the joins of their
+    /// later rows with their times sent to `pend`.
+    ///
+    /// What the lambda returns is shipped beside the retractions; sealing the batch nets the two.
+    fn complete(&self, retire: &Retire<T>, idents: &[i64], keys: &OneTime, pool: &mut Vec<CValue>, shipped: &mut Shipped<T>, pend: &mut Vec<(T, i64)>) {
+        let w = retire.width;
+        let OneTime { is, times, input, output } = keys;
+        let time = |k: usize| &times[k * w..][..w];
+        let limit = self.limit.unwrap_or(usize::MAX);
+        // The lambda's lists: values where the chunks hold them, their diffs, and per list its
+        // key, its end, and a row holding the key.
+        let (mut vals, mut diffs, mut blocks) = (Vec::<At>::new(), Vec::<Diff>::new(), Vec::<(usize, usize, At)>::new());
+        // Rows to net by value, with their keys. The times they carry, each after its key.
+        let (mut rows, mut labels, mut carried) = (Vec::<usize>::new(), Vec::<u64>::new(), Vec::<u64>::new());
+        for k in (0..idents.len()).filter(|k| is[*k]) {
+            let block = input.starts[k]..input.starts[k + 1];
+            let Some(&first) = input.at.get(block.start).filter(|_| !block.is_empty()) else { continue };
+            // One novel chunk holds the key: its rows are at the key's time, and a chunk holds a
+            // value once at a time, so they are the key's values, in order and netted.
+            if first.0 >= retire.prior && retire.floor.is_empty() && input.at[block.clone()].iter().all(|at| at.0 == first.0) {
+                let block = block.start..block.end.min(block.start.saturating_add(limit));
+                vals.extend_from_slice(&input.at[block.clone()]);
+                diffs.extend_from_slice(&input.diffs[block.start..block.start + block.len()]);
+                blocks.push((k, vals.len(), first));
+            } else {
+                labels.extend(std::iter::repeat_n(k as u64, block.len()));
+                rows.extend(block);
+            }
+        }
+        let (mut open, mut start) = (usize::MAX, 0);
+        net(retire, input, &rows, &labels, &retire.sort_cols, 0, &mut carried, |k, at, count| {
+            if open != k {
+                (open, start) = (k, vals.len());
+                blocks.push((k, start, at));
+            }
+            if vals.len() - start < limit {
+                vals.push(at);
+                diffs.push(count);
+                blocks.last_mut().unwrap().1 = vals.len();
+            }
+        });
+        // The output at or before each key's time is retracted at that time; the rest is netted
+        // for the times it carries.
+        rows.clear();
+        labels.clear();
+        for k in (0..idents.len()).filter(|k| is[*k]) {
+            for row in output.starts[k]..output.starts[k + 1] {
+                let at = output.at[row];
+                if output.later[row] == BEFORE {
+                    shipped.push(at, (at.0 - retire.ins.len(), at.1), time(k), -output.diffs[row]);
+                } else {
+                    rows.push(row);
+                    labels.push(k as u64);
+                }
+            }
+        }
+        net(retire, output, &rows, &labels, &pool[..retire.outs.len()], retire.ins.len(), &mut carried, |_, _, _| unreachable!("the rows are not at or before their key's time"));
+        // Each key pends a time once, however many of its values carry it.
+        let mut carried: Vec<&[u64]> = carried.chunks(w + 1).collect();
+        carried.sort_unstable();
+        carried.dedup();
+        pend.extend(carried.into_iter().map(|entry| (T::from_coordinates(entry[1..].iter().copied()), idents[entry[0] as usize])));
+        if blocks.is_empty() { return; }
+        let (out_vals, out_diffs, blocks) = self.apply(retire, vals.into_iter(), diffs, blocks);
+        let (column, mut row) = (pool.len(), 0);
+        pool.push(out_vals);
+        for (k, end, key) in blocks {
+            for row in row..end { shipped.push(key, (column, row), time(k), out_diffs[row]); }
+            row = end;
+        }
+    }
+
+    /// The lambda over lists of input values: each value where the input chunks hold it, with its
+    /// diff, and per list its end and the row holding its key. Returns the output values, their
+    /// diffs, and the lists with their ends among the output.
+    fn apply(&self, retire: &Retire<T>, vals: impl ExactSizeIterator<Item = At>, diffs: Vec<Diff>, mut blocks: Vec<(usize, usize, At)>) -> (CValue, Vec<Diff>, Vec<(usize, usize, At)>) {
+        let vals = match self.reads.value {
+            Demand::None => CValue::Unit(vals.len()),
+            _ => gather_refs(retire.read_cols.as_ref().unwrap_or(&retire.sort_cols), vals),
+        };
+        let keys = if self.reads.key { recover_key(&gather_refs(&retire.key_cols, blocks.iter().map(|block| block.2))) } else { CValue::Unit(blocks.len()) };
+        let lists = CValue::List(Bounds::offsets(blocks.iter().map(|block| block.1).collect()), Box::new(CValue::Prod(vec![vals, CValue::i64(diffs)])));
         let argument = self.reads.argument.project(CValue::Prod(vec![keys, lists])).expect("the reduce's input has the shape its demand is on");
         let shape = corgi::shape_of_value(&argument);
         assert!(shape == self.reads.shape, "reduce: input read as {shape} reached an operator narrowed to {}", self.reads.shape);
@@ -411,306 +524,385 @@ where
         let mut fields = elems.into_prod("reduce output").unwrap();
         let out_diffs = fields.pop().unwrap().into_i64("reduce output diffs").unwrap().to_vec();
         let out_vals = fields.pop().unwrap();
+        for (block, end) in blocks.iter_mut().zip(bounds.to_vec()) { block.1 = end; }
+        (out_vals, out_diffs, blocks)
+    }
 
-        // Each bracket's end among the output rows; brackets without input add none.
-        let list_ends = bounds.to_vec();
-        let (mut out_ends, mut blocks, mut emitted) = (Vec::with_capacity(ends.len()), blocks.iter().zip(list_ends).peekable(), 0);
-        for bi in 0..ends.len() {
-            if let Some((_, end)) = blocks.next_if(|((b, _), _)| *b == bi) { emitted = end; }
-            out_ends.push(emitted);
+    /// Evaluate a window's labels, each through a [`Sweep`], a round at a time: every label's
+    /// next time at once.
+    fn replay(&self, retire: &Retire<T>, idents: &[i64], input: &Rows<T>, output: &Rows<T>, owed: &[(i64, &T)], upper: &Antichain<T>, pool: &mut Vec<CValue>, shipped: &mut Shipped<T>, pend: &mut Vec<(T, i64)>) {
+        /// One label's replay.
+        struct Replay<T> {
+            ident: i64,
+            sweep: Sweep<T, Diff, Diff, u64, u64>,
+            /// Where the input chunks hold each input value, by its name: its rank among the label's.
+            inputs: Vec<At>,
+            /// Where the pool holds each output value, by its name; and the names by value hash.
+            outputs: Vec<At>,
+            named: std::collections::HashMap<u64, Vec<u64>>,
+            /// A row holding the label's key.
+            key: At,
+            at: Option<T>,
         }
-        (out_vals, out_diffs, out_ends)
+        /// The names of some output values, each asked as a replay, the value's hash, and where
+        /// the pool holds it. A value takes the name its replay has for an equal value, or a new one.
+        ///
+        /// Values are compared only where their hashes agree, and all at once: each round is one
+        /// [call: equal rows] for each pair of pool columns. A value new to its replay is named
+        /// without a comparison. A second round is needed only for values that met no name in the
+        /// first and share a hash: the first of them is named, and the rest are compared with it.
+        fn name_all<T>(live: &mut [Replay<T>], pool: &[CValue], asks: &[(usize, u64, At)]) -> Vec<u64> {
+            let mut names = vec![u64::MAX; asks.len()];
+            // How many of its replay's names of its hash each ask has been compared with.
+            let mut tried = vec![0; asks.len()];
+            let mut open: Vec<usize> = (0..asks.len()).collect();
+            // Each comparison: the two pool columns, the two rows, the ask, and the name it is for.
+            let mut pairs = Vec::new();
+            let (mut left, mut right) = (Vec::new(), Vec::new());
+            while !open.is_empty() {
+                pairs.clear();
+                for &ask in &open {
+                    let (replay, hash, at) = asks[ask];
+                    let Some(held) = live[replay].named.get(&hash) else { continue };
+                    for &name in &held[tried[ask]..] {
+                        let other = live[replay].outputs[name as usize];
+                        pairs.push((other.0, at.0, other.1, at.1, ask, name));
+                    }
+                    tried[ask] = held.len();
+                }
+                pairs.sort_unstable();
+                for group in pairs.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+                    left.clear();
+                    right.clear();
+                    left.extend(group.iter().map(|pair| pair.2));
+                    right.extend(group.iter().map(|pair| pair.3));
+                    let signs = equal_idx(&pool[group[0].0], &pool[group[0].1], &left, &right);
+                    for (pair, sign) in group.iter().zip(signs) { if sign == 0 { names[pair.4] = pair.5; } }
+                }
+                // Of the values that met no name, the first of each hash takes a new one. The
+                // rest have that name yet to meet.
+                open.retain(|&ask| {
+                    if names[ask] != u64::MAX { return false; }
+                    let (replay, hash, at) = asks[ask];
+                    let replay = &mut live[replay];
+                    let held = replay.named.entry(hash).or_default();
+                    if tried[ask] < held.len() { return true; }
+                    names[ask] = replay.outputs.len() as u64;
+                    held.push(names[ask]);
+                    replay.outputs.push(at);
+                    false
+                });
+            }
+            names
+        }
+
+        let mut pended = Vec::new();
+        // Each label's replay, and what its sweep is loaded with once its output values are named.
+        // Input values are named by rank, so that names ascend as values do: one sort, of every
+        // label's input rows.
+        let rows: Vec<(usize, usize)> = (0..idents.len()).flat_map(|label| input.of(label).map(move |row| (label, row))).collect();
+        let (perm, groups) = if rows.is_empty() { (Vec::new(), Vec::new()) } else {
+            let indexes: Vec<u64> = rows.iter().map(|row| row.0 as u64).collect();
+            sort_blocks(&indexes, &gather_refs(&retire.sort_cols, rows.iter().map(|row| input.src[row.1])))
+        };
+        let mut q = 0;
+        let (mut live, loads): (Vec<Replay<T>>, Vec<_>) = (0..idents.len()).map(|label| {
+            let ident = idents[label];
+            let lo = owed.partition_point(|o| o.0 < ident);
+            let owed = owed[lo..].iter().take_while(move |o| o.0 == ident).map(|o| o.1.clone());
+            let mut novel: Vec<T> = input.of(label).filter(|&row| input.src[row].0 >= retire.prior).map(|row| input.times.get(row)).collect();
+            novel.sort();
+            novel.dedup();
+            // The label's rows are next in the sorted order, by value.
+            let (mut inputs, mut edits) = (Vec::new(), Vec::<(u64, T, Diff)>::new());
+            while q < perm.len() && rows[perm[q]].0 == label {
+                let row = rows[perm[q]].1;
+                if inputs.is_empty() || groups[q] != groups[q - 1] { inputs.push(input.src[row]); }
+                edits.push((inputs.len() as u64 - 1, input.times.get(row), input.diffs[row]));
+                q += 1;
+            }
+            // Output values are named as they are met.
+            let key = input.of(label).next().map(|row| input.src[row]).or_else(|| output.of(label).next().map(|row| output.src[row])).expect("a label has rows");
+            (Replay { ident, sweep: Sweep::new(), inputs, outputs: Vec::new(), named: Default::default(), key, at: None }, (label, owed, novel, edits))
+        }).unzip();
+        // Output values are named as they are met: here the output rows of every label at once.
+        let held: Vec<(usize, usize, At)> = loads.iter().enumerate()
+            .flat_map(|(index, load)| output.of(load.0).map(move |row| (index, row, (output.src[row].0 - retire.ins.len(), output.src[row].1)))).collect();
+        let hashes = if held.is_empty() { Vec::new() } else { corgi::hash(&gather_refs(pool, held.iter().map(|held| held.2))) };
+        let asks: Vec<(usize, u64, At)> = held.iter().zip(hashes).map(|(held, hash)| (held.0, hash, held.2)).collect();
+        let names = name_all(&mut live, pool, &asks);
+        let mut next = 0;
+        for (index, (replay, (_, owed, novel, edits))) in live.iter_mut().zip(loads).enumerate() {
+            let mut history = Vec::new();
+            while next < held.len() && held[next].0 == index {
+                history.push((names[next], output.times.get(held[next].1), output.diffs[held[next].1]));
+                next += 1;
+            }
+            history.sort_by(|a: &(u64, T, Diff), b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            replay.sweep.load(owed, novel.into_iter(), edits.into_iter(), history.into_iter());
+            replay.at = replay.sweep.next_crossing(upper, &mut pended);
+            pend.extend(pended.drain(..).map(|time| (time, replay.ident)));
+        }
+
+        let (mut accumulated, mut current) = (Vec::new(), Vec::new());
+        loop {
+            live.retain(|replay| replay.at.is_some());
+            if live.is_empty() { break; }
+            // Each label's input as of its time, and the lambda over all of them.
+            let (mut vals, mut diffs, mut blocks) = (Vec::new(), Vec::new(), Vec::new());
+            for (index, replay) in live.iter().enumerate() {
+                accumulated.clear();
+                replay.sweep.input_at(replay.at.as_ref().unwrap(), &mut accumulated);
+                let kept = self.limit.map_or(accumulated.len(), |limit| limit.min(accumulated.len()));
+                if kept > 0 || !accumulated.is_empty() {
+                    vals.extend(accumulated[..kept].iter().map(|&(name, _)| replay.inputs[name as usize]));
+                    diffs.extend(accumulated[..kept].iter().map(|&(_, diff)| diff));
+                    blocks.push((index, vals.len(), replay.key));
+                }
+            }
+            let (column, mut desired) = (pool.len(), (Vec::new(), Vec::new(), Vec::new()));
+            if !blocks.is_empty() {
+                let (vals, diffs, blocks) = self.apply(retire, vals.into_iter(), diffs, blocks);
+                desired = (corgi::hash(&vals), diffs, blocks);
+                pool.push(vals);
+            }
+            // Each label's corrections: what it wants, less what it has, by name.
+            let (hashes, diffs, blocks) = desired;
+            let mut asks = Vec::with_capacity(hashes.len());
+            let mut row = 0;
+            for &(index, end, _) in &blocks {
+                asks.extend((row..end).map(|row| (index, hashes[row], (column, row))));
+                row = end;
+            }
+            let names = name_all(&mut live, pool, &asks);
+            let (mut block, mut row) = (0, 0);
+            for (index, replay) in live.iter_mut().enumerate() {
+                let at = replay.at.take().unwrap();
+                current.clear();
+                replay.sweep.output_at(&at, &mut current);
+                for change in current.iter_mut() { change.1 = -change.1; }
+                if blocks.get(block).is_some_and(|b| b.0 == index) {
+                    let end = blocks[block].1;
+                    for row in row..end { current.push((names[row], diffs[row])); }
+                    (block, row) = (block + 1, end);
+                }
+                consolidate(&mut current);
+                for &(name, diff) in current.iter() {
+                    shipped.keys.push(replay.key);
+                    shipped.vals.push(replay.outputs[name as usize]);
+                    shipped.times.push(&at);
+                    shipped.diffs.push(diff);
+                }
+                replay.sweep.commit(&at, current.iter().copied());
+                replay.at = replay.sweep.next_crossing(upper, &mut pended);
+                pend.extend(pended.drain(..).map(|time| (time, replay.ident)));
+            }
+        }
     }
 }
 
-impl<T> ProxyReduceBackend<T, CBatch<T>, CBatch<T>> for CorgiReduceBackend<T>
-where
-    T: ColTime + Ord,
-{
-    type Key = i64;
-    type VIn = u64;
-    type VOut = u64;
-    type RIn = Diff;
-    type ROut = Diff;
-
-    fn begin(&mut self, _description: Description<T>) {
-        self.rows = (Vec::new(), Vec::new(), ColTimes::default(), Vec::new());
-    }
-
-    fn next_window(&mut self, instance: &ReduceInstance<'_, T, CBatch<T>, CBatch<T>>, changed: &[i64], from: &mut KeyPosition<i64>, window: &mut ReduceWindow<T, Diff, Diff, i64>) {
-        if *from == KeyPosition::End {
-            return;
+/// Net the rows `select` of `held`, which are of one-time keys, by value; `labels` holds each
+/// row's key and ascends.
+///
+/// The rows' values are in `columns`, column `c` of a row being `columns[c - base]`. Each key's
+/// rows are sorted by value, and each run of equal values is netted two ways. Its rows at or
+/// before the key's time sum to the value's count there, and `value` receives each count that is
+/// not zero, with the key and one row of the value: a key at a time, values ascending. Its other
+/// rows are netted by their joins with the key's time, and each join that does not net to zero
+/// goes to `carried`, as the key and then the join's coordinates.
+fn net<T: ColTime>(retire: &Retire<T>, held: &Held, select: &[usize], labels: &[u64], columns: &[CValue], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, Diff)) {
+    if select.is_empty() { return; }
+    let w = retire.width;
+    let (perm, groups) = sort_blocks(labels, &gather_refs(columns, select.iter().map(|&row| (held.at[row].0 - base, held.at[row].1))));
+    // The current value's rows that are not at or before the key's time.
+    let mut later: Vec<usize> = Vec::new();
+    let joined = |row: usize| &held.joins[held.later[row] as usize * w..][..w];
+    let mut q = 0;
+    while q < perm.len() {
+        let (first, group, k) = (held.at[select[perm[q]]], groups[q], labels[perm[q]] as usize);
+        let mut count = 0;
+        later.clear();
+        while q < perm.len() && groups[q] == group {
+            let row = select[perm[q]];
+            if held.later[row] == BEFORE { count += held.diffs[row]; } else { later.push(row); }
+            q += 1;
         }
-        let novel_chunks = chunks_of(instance.input_batches);
-        let mut in_chunks = chunks_of(instance.source_batches);
-        let prior = in_chunks.len();
-        in_chunks.extend(novel_chunks.iter().copied());
-        let out_chunks = chunks_of(instance.output_batches);
-
-        // The first window finds the retire's keys, where the input holds them, and the columns
-        // that the retire's ids will name rows of.
-        if *from == KeyPosition::Start {
-            let keys = retire_keys(&novel_chunks, changed);
-            let input = search(&in_chunks, &keys);
-            let mut held = vec![0; keys.len()];
-            for (index, rows) in input.iter().flatten() { held[*index] += rows.len(); }
-            self.retire = Retire { keys, held, input, window: 0..0, colliding: Vec::new() };
-            let value = &self.reads.value;
-            self.input.columns = in_chunks.iter().map(|chunk| value.project(chunk.vals().clone()).expect("a chunk's values have the reduce's value shape")).collect();
-            self.output = Pool { columns: out_chunks.iter().map(|chunk| chunk.vals().clone()).collect(), refs: Vec::new() };
-            self.output_keys.clear();
-            self.key_columns = in_chunks.iter().chain(&out_chunks).map(|chunk| chunk.keys().clone()).collect();
-        }
-
-        // Windows are bounded, as their presentations are all live at once.
-        let retire = &mut self.retire;
-        if !retire.advance(self.window_size) {
-            *from = KeyPosition::End;
-            return;
-        }
-        let matches = retire.input_matches();
-        let keys = &retire.keys[retire.window.clone()];
-        let out_matches = search(&out_chunks, keys);
-        // The identifiers that hold several real keys, across input and output alike.
-        let colliding = if in_chunks.iter().chain(&out_chunks).any(|chunk| key_is_hashed(chunk.keys())) {
-            let columns: Vec<_> = in_chunks.iter().chain(&out_chunks).map(|chunk| recover_key_ref(chunk.keys())).collect();
-            let runs = matches.iter().chain(&out_matches).enumerate().flat_map(|(column, found)| {
-                found.iter().map(move |(key, rows)| (*key, column, rows.start, rows.end))
-            });
-            colliding_keys(keys.len(), &columns, runs)
-        } else { vec![false; keys.len()] };
-        retire.colliding = keys.iter().zip(&colliding).filter(|(_, c)| **c).map(|(key, _)| *key).collect();
-        let colliding = if retire.colliding.is_empty() { &[][..] } else { &colliding[..] };
-
-        // The seeds are the novel batches' RAW (key, time) support, recorded here — before the
-        // merged presentation below, whose consolidation may net a novel record away entirely.
-        window.seeds.reserve(matches[prior..].iter().flatten().map(|(_, rows)| rows.len()).sum());
-        for (chunk, found) in in_chunks[prior..].iter().zip(&matches[prior..]) {
-            for (index, rows) in found {
-                window.seeds.extend(rows.clone().map(|row| (keys[*index], chunk.times().get(row))));
+        if count != 0 { value(k, first, count); }
+        if later.len() > 1 { later.sort_by(|a, b| joined(*a).cmp(joined(*b))); }
+        let mut i = 0;
+        while i < later.len() {
+            let (row, mut diff) = (later[i], 0);
+            while i < later.len() && joined(later[i]) == joined(row) {
+                diff += held.diffs[later[i]];
+                i += 1;
             }
-        }
-        window.seeds.sort_unstable();
-        window.seeds.dedup();
-
-        // ONE merged input presentation: novel and prior together, netted by the consolidation —
-        // equal values share an id, so an exactly cancelling pair vanishes here, and its time
-        // survives in `window.seeds` above. Input ids name rows for this window only.
-        self.input.refs.clear();
-        let projected = (self.project_values && self.reads.value != Demand::All).then_some(&self.input.columns[..]);
-        present(&in_chunks, keys, &matches, colliding, projected, &mut self.input.refs, &mut window.input);
-        // The output history, same keys. Output ids name rows for the whole retire, and the rows
-        // that hold their keys are at the same positions of the output chunks' key columns.
-        let fresh = self.output.refs.len();
-        present(&out_chunks, keys, &out_matches, colliding, None, &mut self.output.refs, &mut window.output);
-        self.output_keys.extend(self.output.refs[fresh..].iter().map(|&(chunk, row)| (in_chunks.len() + chunk, row)));
-
-        *from = retire.keys.get(retire.window.end).map_or(KeyPosition::End, |key| KeyPosition::At(*key));
-    }
-
-    fn reduce_corrections(&mut self, keys: &[i64], in_ends: &[usize], input: &[(u64, Diff)], out_ends: &[usize], output: &[(u64, Diff)]) -> (Vec<(u64, Diff)>, Vec<usize>) {
-        // Each key wants its rows of `desired`, each with its diff (once each, but for a lambda's), and
-        // has `(id, diff)`s of output. The
-        // correction nets the two by value: a wanted row equal to an output id's value counts
-        // toward that id, and one equal to none gets a new id. Keys usually have a handful of each;
-        // a key with many desired rows is sorted and consolidated instead (see below).
-        //
-        // A colliding identifier's bracket holds several real keys' values. It is split into one
-        // bracket per real key, each reduced on its own, and its rows are matched against output
-        // by key as well as value. Its input ids ascend by real key, so each key's are contiguous.
-        let split = keys.iter().any(|key| self.retire.colliding.binary_search(key).is_ok());
-        let (mut sub_ends, mut sub_input, mut bracket_ends) = (Vec::new(), Vec::new(), Vec::new());
-        if split {
-            let mut start = 0;
-            for (key, &end) in keys.iter().zip(in_ends) {
-                let lo = sub_input.len();
-                sub_input.extend_from_slice(&input[start..end]);
-                if self.retire.colliding.binary_search(key).is_ok() {
-                    sub_input[lo..].sort_by_key(|&(id, _)| id);
-                    for i in lo + 1..sub_input.len() {
-                        let ((c0, r0), (c1, r1)) = (self.input.refs[sub_input[i - 1].0 as usize], self.input.refs[sub_input[i].0 as usize]);
-                        if compare_at(&self.key_columns[c0], r0, &self.key_columns[c1], r1).is_ne() { sub_ends.push(i); }
-                    }
-                }
-                sub_ends.push(sub_input.len());
-                bracket_ends.push(sub_ends.len());
-                start = end;
+            if diff != 0 {
+                carried.push(k as u64);
+                carried.extend_from_slice(joined(row));
             }
-        }
-        let (in_ends, input) = if split { (&sub_ends[..], &sub_input[..]) } else { (in_ends, input) };
-        // The desired rows, and each one's diff where it is not one copy.
-        let (desired, desired_diffs, desired_ends) = self.reduce_lambda(in_ends, input);
-        let fresh = self.output.columns.len();
-        let prior_refs = self.output.refs.len();
-        if !desired.is_empty() { self.output.columns.push(desired); }
-        // The usual reducers (including single-result lambdas) reconcile one desired value with
-        // at most one old value per real key. Compare all those pairs at once, by coordinates into
-        // the existing columns. Keys with multiple outputs retain the general reconciliation path;
-        // batching their Cartesian candidate sets would add work that an early match avoids.
-        let mut singleton_matches = Vec::new();
-        if !output.is_empty() {
-            singleton_matches.resize(keys.len(), None);
-            let capacity = keys.len().min(output.len());
-            let mut pairs = Vec::with_capacity(capacity);
-            let (mut bs, mut os) = (0, 0);
-            for (b, (key, &oe)) in keys.iter().zip(out_ends).enumerate() {
-                let be = if split { bracket_ends[b] } else { b + 1 };
-                let ds = if bs == 0 { 0 } else { desired_ends[bs - 1] };
-                let de = desired_ends[be - 1];
-                if self.retire.colliding.binary_search(key).is_err() && de - ds <= 1 && oe - os <= 1 {
-                    singleton_matches[b] = Some(false);
-                    if de > ds && oe > os {
-                        let (column, row) = self.output.refs[output[os].0 as usize];
-                        pairs.push((column, ds, row, b));
-                    }
-                }
-                (bs, os) = (be, oe);
-            }
-            pairs.sort_unstable_by_key(|p| (p.0, p.1));
-            let (mut left, mut right) = (Vec::new(), Vec::new());
-            for group in pairs.chunk_by(|a, b| a.0 == b.0) {
-                left.clear(); right.clear();
-                left.extend(group.iter().map(|p| p.1));
-                right.extend(group.iter().map(|p| p.2));
-                let signs = equal_idx(&self.output.columns[fresh], &self.output.columns[group[0].0], &left, &right);
-                for (pair, sign) in group.iter().zip(signs) { singleton_matches[pair.3] = Some(sign == 0); }
-            }
-        }
-        let Pool { columns, refs } = &mut self.output;
-        let (output_keys, key_columns) = (&mut self.output_keys, &self.key_columns);
-        let (mut corr, mut corr_ends) = (Vec::new(), Vec::with_capacity(keys.len()));
-        // Scratch for keys with many rows, reused across keys.
-        let mut order: Vec<(usize, usize, bool, usize)> = Vec::new();
-        let (mut target, mut alloc): (Vec<Result<usize, usize>>, Vec<usize>) = (Vec::new(), Vec::new());
-        let (mut bs, mut os) = (0, 0);
-        for (b, (key, &oe)) in keys.iter().zip(out_ends).enumerate() {
-            let be = if split { bracket_ends[b] } else { b + 1 };
-            let checked = split && self.retire.colliding.binary_search(key).is_ok();
-            // Reconcile directly in this key's tail of the batched corrections. A separate Vec
-            // here used to allocate once for every key, even for an initial singleton result.
-            let net_start = corr.len();
-            corr.extend(output[os..oe].iter().map(|&(id, d)| (id, -d)));
-            // A key with many desired rows: diff and consolidate. The search below costs the
-            // key's rows for each desired row, quadratic in them; instead order the key's existing
-            // and desired rows together by value, and give each desired row the entry that search
-            // would find: the first existing row of its value, else the first desired row of its
-            // value, which allocates. A key that is not colliding has one bracket, `bs`.
-            let resolved = singleton_matches.get(b).copied().flatten().is_some();
-            let (lo, hi) = (if bs == 0 { 0 } else { desired_ends[bs - 1] }, desired_ends[be - 1]);
-            let rows = (oe - os) + (hi - lo);
-            if !checked && !resolved && hi - lo > 16 && hi - lo > 2 * (usize::BITS - rows.leading_zeros()) as usize {
-                let first = if bs == 0 { 0 } else { in_ends[bs - 1] };
-                let (kc, kr) = self.input.refs[input[first].0 as usize];
-                // (column, row, desired, position): of equal values, existing rows come first,
-                // each side in its own order, so a run's first item is the search's answer.
-                order.clear();
-                order.extend(output[os..oe].iter().enumerate().map(|(i, &(id, _))| { let (c, r) = refs[id as usize]; (c, r, false, i) }));
-                order.extend((lo..hi).map(|row| (fresh, row, true, row)));
-                order.sort_by(|x, y| compare_at(&columns[x.0], x.1, &columns[y.0], y.1).then((x.2, x.3).cmp(&(y.2, y.3))));
-                // Each desired row's entry: `Ok(i)` the key's `i`th existing row, `Err(r)` the
-                // entry desired row `r` allocates.
-                target.clear();
-                target.resize(hi - lo, Err(0));
-                let mut start = 0;
-                while start < order.len() {
-                    let (c, r, _, _) = order[start];
-                    let mut end = start + 1;
-                    while end < order.len() && compare_at(&columns[c], r, &columns[order[end].0], order[end].1).is_eq() { end += 1; }
-                    let to = if order[start].2 { Err(order[start].3) } else { Ok(order[start].3) };
-                    for &(_, _, wanted, row) in &order[start..end] {
-                        if wanted { target[row - lo] = to; }
-                    }
-                    start = end;
-                }
-                alloc.clear();
-                alloc.resize(hi - lo, 0);
-                for row in lo..hi {
-                    let diff = desired_diffs[row];
-                    match target[row - lo] {
-                        Ok(i) => corr[net_start + i].1 += diff,
-                        Err(r) if r == row => {
-                            alloc[row - lo] = corr.len();
-                            corr.push((refs.len() as u64, diff));
-                            refs.push((fresh, row));
-                            output_keys.push((kc, kr));
-                        }
-                        Err(r) => corr[alloc[r - lo]].1 += diff,
-                    }
-                }
-            } else {
-                for s in bs..be {
-                    let (ds, de) = (if s == 0 { 0 } else { desired_ends[s - 1] }, desired_ends[s]);
-                    if ds == de { continue; }
-                    // A desired row's key: that of the input it was reduced from, which is non-empty.
-                    let first = if s == 0 { 0 } else { in_ends[s - 1] };
-                    let (kc, kr) = self.input.refs[input[first].0 as usize];
-                    for row in ds..de {
-                        let diff = desired_diffs[row];
-                        let equal = |&(id, _): &(u64, Diff)| {
-                            let (column, r) = refs[id as usize];
-                            compare_at(&columns[fresh], row, &columns[column], r).is_eq() && (!checked || {
-                                let (oc, or) = output_keys[id as usize];
-                                compare_at(&key_columns[kc], kr, &key_columns[oc], or).is_eq()
-                            })
-                        };
-                        let found = match singleton_matches.get(b).copied().flatten() {
-                            Some(true) => Some(0),
-                            Some(false) => None,
-                            None => corr[net_start..].iter().position(equal),
-                        };
-                        match found {
-                            Some(at) => corr[net_start + at].1 += diff,
-                            None => {
-                                corr.push((refs.len() as u64, diff));
-                                refs.push((fresh, row));
-                                output_keys.push((kc, kr));
-                            }
-                        }
-                    }
-                }
-            }
-            let mut keep = net_start;
-            for read in net_start..corr.len() {
-                if corr[read].1 != 0 {
-                    corr[keep] = corr[read];
-                    keep += 1;
-                }
-            }
-            corr.truncate(keep);
-            corr_ends.push(corr.len());
-            (bs, os) = (be, oe);
-        }
-        // Desired rows equal to existing ids need no retained payload. Keep this column
-        // only if a newly allocated id names it; later waves can reuse the vacant slot.
-        if refs.len() == prior_refs { columns.truncate(fresh); }
-        (corr, corr_ends)
-    }
-
-    fn emit(&mut self, records: &[((i64, u64), T, Diff)]) {
-        // An output id names its key's row, as two keys may share an identifier.
-        let (key_rows, ids, times, diffs) = &mut self.rows;
-        for ((_, id), time, diff) in records {
-            key_rows.push(self.output_keys[*id as usize]);
-            ids.push(*id);
-            times.push(time);
-            diffs.push(*diff);
         }
     }
+}
 
-    fn finish(&mut self) -> Option<CBatch<T>> {
-        let (key_rows, ids, times, diffs) = std::mem::take(&mut self.rows);
-        if times.is_empty() { return None; }
-        let keys = gather_refs(&self.key_columns, key_rows.into_iter());
-        Some(Rc::new(columns_to_batch(keys, self.output.gather(&ids), times, diffs)))
+impl<T> Shipped<T> {
+    /// Ship a change: a row holding its key, its value in the pool, its time as coordinates, and its diff.
+    fn push(&mut self, key: At, val: At, time: &[u64], diff: Diff) {
+        self.keys.push(key);
+        self.vals.push(val);
+        self.times.push_coordinates(time);
+        self.diffs.push(diff);
+    }
+}
+
+/// The rows of the input and output chunks for the keys `window` that `skip` does not mark, by label, and each label's key
+/// as an index into the window. A label is one real key: an identifier that holds several is
+/// split, by one sort of its rows' real keys.
+fn window_rows<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &Matches, window: Range<usize>, skip: &[bool], colliding: &[bool]) -> (Rows<T>, Rows<T>, Vec<usize>) {
+    let chunks: Vec<&CorgiChunk<T, Diff>> = retire.ins.iter().chain(&retire.outs).copied().collect();
+    // (key, rank of the real key under it, chunk, rows)
+    let mut runs: Vec<(usize, u64, usize, Range<usize>)> = Vec::new();
+    for (chunk, found) in in_found.iter().chain(out_found).enumerate() {
+        runs.extend(part(found, &window).iter().filter(|(key, _)| !skip[*key - window.start]).map(|(key, rows)| (*key - window.start, 0, chunk, rows.clone())));
+    }
+    if !colliding.is_empty() {
+        let columns: Vec<&CValue> = chunks.iter().map(|chunk| recover_key_ref(chunk.keys())).collect();
+        let mut single: Vec<(usize, usize, usize)> = runs.iter().filter(|run| colliding[run.0])
+            .flat_map(|(key, _, chunk, rows)| rows.clone().map(move |row| (*key, *chunk, row))).collect();
+        single.sort_by_key(|row| row.0);
+        runs.retain(|run| !colliding[run.0]);
+        let labels: Vec<u64> = single.iter().map(|row| row.0 as u64).collect();
+        let sources: Vec<Option<&CValue>> = columns.iter().copied().map(Some).collect();
+        let (tags, offsets): (Vec<usize>, Vec<usize>) = single.iter().map(|row| (row.1, row.2)).unzip();
+        let (perm, ranks) = sort_blocks(&labels, &gather_lanes(&sources, &tags, &offsets));
+        runs.extend(perm.iter().zip(ranks).map(|(&at, rank)| (single[at].0, rank, single[at].1, single[at].2..single[at].2 + 1)));
+    }
+    runs.sort_by_key(|run| (run.0, run.1));
+    let (mut input, mut output, mut label_keys) = (Rows::new(), Rows::new(), Vec::new());
+    let mut last = None;
+    for (key, rank, chunk, rows) in runs {
+        if last != Some((key, rank)) {
+            last = Some((key, rank));
+            label_keys.push(key);
+            input.starts.push(input.src.len());
+            output.starts.push(output.src.len());
+        }
+        let side = if chunk < retire.ins.len() { &mut input } else { &mut output };
+        side.src.extend(rows.clone().map(|row| (chunk, row)));
+        side.times.push_range(chunks[chunk].times(), rows.start, rows.end);
+        side.diffs.extend_from_slice(&chunks[chunk].diffs()[rows]);
+    }
+    input.starts.push(input.src.len());
+    output.starts.push(output.src.len());
+    (input, output, label_keys)
+}
+
+impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTactic<T> {
+    fn retire(
+        &mut self,
+        source_batches: Vec<CBatch<T>>,
+        output_batches: Vec<CBatch<T>>,
+        input_batches: Vec<CBatch<T>>,
+        lower: &Antichain<T>,
+        upper: &Antichain<T>,
+        held: &Antichain<T>,
+    ) -> (Option<Span<T, CBatch<T>>>, Antichain<T>) {
+        // The recipe's frame: nothing held in the interval, nothing to do; otherwise take what is
+        // due, and afterwards carry what was pended and report the frontier of what is carried.
+        if held.elements().iter().all(|time| upper.less_equal(time)) { return (None, held.clone()); }
+        let due = self.pending.activate(upper.borrow());
+        if due.rows.is_empty() && input_batches.is_empty() { return (None, self.pending.frontier()); }
+        let owed: Vec<(i64, &T)> = due.rows.iter().map(|&(key, time)| (key, &due.times[time])).collect();
+        let mut pend = Vec::new();
+
+        let novel = chunks_of(&input_batches);
+        let mut ins = chunks_of(&source_batches);
+        let prior = ins.len();
+        ins.extend(novel.iter().copied());
+        let outs = chunks_of(&output_batches);
+        let whole: Vec<CValue> = ins.iter().map(|chunk| chunk.vals().clone()).collect();
+        let read: Vec<CValue> = ins.iter().map(|chunk| self.reads.value.project(chunk.vals().clone()).expect("a chunk's values have the reduce's value shape")).collect();
+        let (sort_cols, read_cols) = match (self.project_values, &self.reads.value) {
+            (_, Demand::All) => (whole, None),
+            (true, _) => (read, None),
+            (false, _) => (whole, Some(read)),
+        };
+        let key_cols = ins.iter().chain(&outs).map(|chunk| chunk.keys().clone()).collect();
+        // An import's history is read as of `since`; past it, stored times read as they are.
+        let since = Antichain::from_elem(self.since.clone());
+        let as_of = !lower.elements().iter().all(|time| self.since.less_equal(time));
+        let bounds: Vec<Vec<u64>> = upper.elements().iter().map(|time| time.coordinates().collect()).collect();
+        let floor: Vec<u64> = if as_of { self.since.coordinates().collect() } else { Vec::new() };
+        let width = ins.iter().chain(&outs).map(|chunk| chunk.times().width())
+            .chain(bounds.iter().map(Vec::len)).chain(owed.iter().map(|o| o.1.coordinates().count())).chain([floor.len(), 1]).max().unwrap_or(1);
+        let retire = Retire { ins, prior, outs, key_cols, sort_cols, read_cols, upper: bounds, floor, width };
+
+        let mut changed: Vec<i64> = owed.iter().map(|o| o.0).collect();
+        changed.dedup();
+        let keys = retire_keys(&novel, &changed);
+        let (in_found, out_found) = (search(&retire.ins, &keys), search(&retire.outs, &keys));
+        let mut rows_held = vec![0; keys.len()];
+        for (key, rows) in in_found.iter().flatten() { rows_held[*key] += rows.len(); }
+
+        // The pool of output values: the output chunks' own, then what each lambda call returns.
+        let mut pool: Vec<CValue> = retire.outs.iter().map(|chunk| chunk.vals().clone()).collect();
+        let mut shipped = Shipped { keys: Vec::new(), vals: Vec::new(), times: ColTimes::default(), diffs: Vec::new() };
+        let mut start = 0;
+        while start < keys.len() {
+            // The next keys, until they hold the budget of input rows. A key is never split.
+            let (mut end, mut held) = (start, 0);
+            while end < keys.len() && (held < self.budget || rows_held[end] == 0) {
+                held += rows_held[end];
+                end += 1;
+            }
+            let window = start..end;
+            let colliding = collisions(&retire, &in_found, &out_found, &window);
+            // The one-time keys are evaluated out of the chunks.
+            let one_time = self.one_time(&retire, &keys[window.clone()], &window, &in_found, &out_found, &owed, &colliding);
+            self.complete(&retire, &keys[window.clone()], &one_time, &mut pool, &mut shipped, &mut pend);
+            // The rest have their rows collected, and are replayed.
+            if one_time.is.contains(&false) {
+                let (mut input, output, label_keys) = window_rows(&retire, &in_found, &out_found, window, &one_time.is, &colliding);
+                if as_of { input.times.advance_by(since.borrow(), input.times.len()); }
+                let idents: Vec<i64> = label_keys.iter().map(|&key| keys[start + key]).collect();
+                self.replay(&retire, &idents, &input, &output, &owed, upper, &mut pool, &mut shipped, &mut pend);
+            }
+            start = end;
+        }
+
+        self.pending.insert(pend);
+        // A one-time key's output is shipped beside its retractions, so the rows may net to nothing.
+        let batch = (!shipped.diffs.is_empty()).then(|| {
+            let keys = gather_refs(&retire.key_cols, shipped.keys.into_iter());
+            columns_to_batch(keys, gather_refs(&pool, shipped.vals.into_iter()), shipped.times, shipped.diffs)
+        }).filter(|batch| !batch.chunks.is_empty()).map(Rc::new);
+        let description = Description::new(lower.clone(), upper.clone(), Antichain::from_elem(T::minimum()));
+        (Some(Span::new(description, batch)), self.pending.frontier())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{BTreeMap, BTreeSet};
-    use crate::runtime::chunk::present_key;
+    use std::collections::BTreeMap;
+    use timely::container::PushInto;
+    use timely::progress::Timestamp;
+    use differential_dataflow::consolidation::consolidate_updates;
+    use differential_dataflow::operators::int_proxy::reduce::ProxyReduceTactic;
+    use differential_dataflow::operators::int_proxy::vec_backend::VecReduceBackend;
+    use differential_dataflow::operators::int_proxy::BackendFrontier;
+    use differential_dataflow::trace::chunk::vec::VecChunk;
+    use differential_dataflow::trace::cursor::Cursor;
+    use differential_dataflow::trace::Navigable;
     use crate::ir::Time;
+    use crate::parse::Reducer as Sugar;
+    use crate::runtime::chunk::present_key;
+
+    /// A key, a value, a time and a diff. The key `k` is held as `(k, 7k)`.
+    type Row = (u64, (u64, u64), Time, Diff);
+    /// A batch of DD's vector chunks, keyed by a hash: the reference tactic's storage.
+    type VBatch<W> = Rc<ChunkBatch<VecChunk<u64, ((u64, u64), W), Time, Diff>>>;
+    /// Output updates, netted: each key, value and time, as integers, with its diff.
+    type Netted = BTreeMap<(Vec<u64>, Vec<u64>, Time), Diff>;
 
     /// Demand is insufficient: entry counts, limits, extrema on signed lists and zero-emitting
     /// sums must keep whole-value identity. A weighted sum that suppresses zero may consolidate.
@@ -727,137 +919,11 @@ mod tests {
             ("(vals map (((v, _), _) -> v) fold_max, 1) enlist", None, false),
         ] {
             let lambda = crate::ir::Lambda::new(format!("let (_, vals) = input in {body}"), &corgi::Scope::default());
-            let backend = CorgiReduceBackend::<Time>::new(Reducer::Expr(lambda), limit, shape.clone());
-            assert_eq!(backend.project_values, expected, "{body}, limit={limit:?}");
+            let tactic = CorgiReduceTactic::new(Reducer::Expr(lambda), limit, shape.clone(), Time::minimum());
+            assert_eq!(tactic.project_values, expected, "{body}, limit={limit:?}");
         }
-        let backend = CorgiReduceBackend::<Time>::new(Reducer::Expr(crate::parse::Reducer::Count.lambda()), None, shape);
-        assert!(backend.project_values);
-    }
-
-    /// The rows of a column of `Int` leaves, products of them, or units, as vectors.
-    fn rows_of(col: &CValue) -> Vec<Vec<u64>> {
-        let fields: Vec<Vec<i64>> = match col {
-            CValue::Unit(_) => Vec::new(),
-            CValue::Prod(fields) => fields.iter().map(|field| field.as_i64("rows_of").unwrap().into_owned()).collect(),
-            leaf => vec![leaf.as_i64("rows_of").unwrap().into_owned()],
-        };
-        (0..col.len()).map(|i| fields.iter().map(|field| field[i] as u64).collect()).collect()
-    }
-
-    /// An integer column of these values.
-    fn ints(xs: Vec<u64>) -> CValue { CValue::i64(xs.into_iter().map(|x| x as i64).collect()) }
-
-    /// Random `(key, value, time, diff)` rows over few keys and values, so that they collide.
-    fn random_rows(seed: u64, count: usize, keys: u64) -> Vec<(u64, (u64, u64), Time, Diff)> {
-        let stamp = |outer, coords: &[u64]| Time::new(std::iter::once(outer).chain(coords.iter().copied()).collect());
-        let times = [stamp(0, &[]), stamp(1, &[2, 3]), stamp(2, &[1, 4]), stamp(3, &[2])];
-        let mut state = seed;
-        let mut next = |n: u64| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (state >> 33) % n
-        };
-        (0..count).map(|_| (next(keys), (next(3), next(3)), times[next(4) as usize].clone(), [1, -1, 2][next(3) as usize])).collect()
-    }
-
-    const KEY_SHAPES: [fn(&[u64]) -> CValue; 2] = [
-        |k| ints(k.to_vec()),
-        |k| present_key(CValue::Prod(vec![ints(k.to_vec()), ints(k.iter().map(|k| k * 7).collect())])),
-    ];
-    const VAL_SHAPES: [fn(&[(u64, u64)]) -> CValue; 3] = [
-        |v| ints(v.iter().map(|v| v.0).collect()),
-        |v| CValue::Prod(vec![ints(v.iter().map(|v| v.0).collect()), ints(v.iter().map(|v| v.1).collect())]),
-        |v| CValue::Unit(v.len()),
-    ];
-
-    /// One chunk per run of `size` rows, in the given key and value shapes.
-    fn chunks(rows: &[(u64, (u64, u64), Time, Diff)], size: usize, key_shape: fn(&[u64]) -> CValue, val_shape: fn(&[(u64, u64)]) -> CValue) -> Vec<CorgiChunk<Time, Diff>> {
-        rows.chunks(size).map(|rows| CorgiChunk::from_columns(
-            key_shape(&rows.iter().map(|r| r.0).collect::<Vec<_>>()),
-            val_shape(&rows.iter().map(|r| r.1).collect::<Vec<_>>()),
-            rows.iter().map(|r| r.2.clone()).collect(),
-            rows.iter().map(|r| r.3).collect(),
-        )).filter(|chunk| !chunk.diffs().is_empty()).collect()
-    }
-
-    /// The netted records of `keys` in `chunks`, by key id and value.
-    fn netted(chunks: &[&CorgiChunk<Time, Diff>], keys: &BTreeSet<i64>) -> BTreeMap<(i64, Vec<u64>, Time), Diff> {
-        let mut netted = BTreeMap::new();
-        for chunk in chunks {
-            for (i, (key, value)) in key_ids(chunk.keys()).into_iter().zip(rows_of(chunk.vals())).enumerate() {
-                if keys.contains(&key) {
-                    *netted.entry((key, value, chunk.times().get(i))).or_insert(0) += chunk.diffs()[i];
-                }
-            }
-        }
-        netted.retain(|_, diff| *diff != 0);
-        netted
-    }
-
-    /// `present` gives what the chunks hold, sorted and consolidated, with one id per value under a
-    /// key, across key and value shapes, chunkings, and cancellations.
-    #[test]
-    fn present_groups_values_across_chunks() {
-        let rows = random_rows(0x9E37_79B9_7F4A_7C15, 300, 6);
-        for (key_shape, val_shape) in KEY_SHAPES.iter().flat_map(|k| VAL_SHAPES.iter().map(move |v| (*k, *v))) {
-            let mut keys = key_ids(&key_shape(&[0, 2, 3, 5, 9]));
-            keys.sort();
-            for size in [1, 7, rows.len()] {
-                let owned = chunks(&rows, size, key_shape, val_shape);
-                let chunks: Vec<_> = owned.iter().collect();
-                let (mut refs, mut bridge) = (Vec::new(), Vec::new());
-                present(&chunks, &keys, &search(&chunks, &keys), &[], None, &mut refs, &mut bridge);
-                assert!(bridge.windows(2).all(|w| (w[0].0, &w[0].1) < (w[1].0, &w[1].1)));
-                let pool = Pool { columns: chunks.iter().map(|chunk| chunk.vals().clone()).collect(), refs };
-                let values = rows_of(&pool.gather(&bridge.iter().map(|r| r.0.1).collect::<Vec<_>>()));
-                let (mut actual, mut named) = (BTreeMap::new(), BTreeMap::new());
-                for (((key, id), time, diff), value) in bridge.iter().zip(values) {
-                    assert_eq!(named.entry((*key, value.clone())).or_insert(*id), id, "one id per value");
-                    actual.insert((*key, value, time.clone()), *diff);
-                }
-                assert_eq!(actual, netted(&chunks, &keys.iter().copied().collect()));
-            }
-        }
-    }
-
-    /// Corrections net desired against current output by value, whichever ids hold it: two ids of
-    /// one value count together, and a new value gets a new id naming its row.
-    #[test]
-    fn corrections_net_by_value() {
-        let mut backend = CorgiReduceBackend::<Time>::new(Reducer::Expr(crate::parse::Reducer::Count.lambda()), None, (Shape::Int, Shape::Int));
-        backend.output = Pool { columns: vec![ints(vec![5, 5, 7])], refs: vec![(0, 0), (0, 1), (0, 2)] };
-        backend.output_keys = vec![(0, 0), (0, 0), (0, 1)];
-        backend.input.refs = vec![(0, 0), (0, 1)];
-        backend.input.columns = vec![ints(vec![0, 1])];
-        backend.key_columns = vec![ints(vec![10, 11, 12])];
-        // Key 0 counts 5 and has output 5 twice; key 1 counts 3 and has output 7; key 2 counts 0.
-        let input = [(0, 2), (1, 3), (0, 3), (0, 1), (1, -1)];
-        let output = [(0, 1), (1, 1), (2, 1)];
-        let (corr, ends) = backend.reduce_corrections(&[10, 11, 12], &[2, 3, 5], &input, &[2, 3, 3], &output);
-        assert_eq!((corr.clone(), ends), (vec![(1, -1), (2, -1), (3, 1)], vec![1, 3, 3]));
-        assert_eq!(rows_of(&backend.output.gather(&[3])), vec![vec![3]]);
-    }
-
-    /// Unchanged waves borrow old ids and must not accumulate unused desired columns.
-    /// A changed wave's column stays alive when a later unchanged wave reuses its id.
-    #[test]
-    fn corrections_retain_only_named_output_columns() {
-        let mut backend = CorgiReduceBackend::<Time>::new(Reducer::Expr(crate::parse::Reducer::Count.lambda()), None, (Shape::Int, Shape::Int));
-        backend.input.refs = vec![(0, 0)];
-        backend.input.columns = vec![ints(vec![0])];
-        backend.key_columns = vec![ints(vec![10])];
-        backend.output = Pool { columns: vec![ints(vec![5])], refs: vec![(0, 0)] };
-        backend.output_keys = vec![(0, 0)];
-        for _ in 0..64 {
-            assert_eq!(backend.reduce_corrections(&[10], &[1], &[(0, 5)], &[1], &[(0, 1)]), (vec![], vec![0]));
-            assert_eq!((backend.output.columns.len(), backend.output.refs.len()), (1, 1));
-        }
-        assert_eq!(backend.reduce_corrections(&[10], &[1], &[(0, 3)], &[1], &[(0, 1)]), (vec![(0, -1), (1, 1)], vec![2]));
-        assert_eq!((backend.output.columns.len(), backend.output.refs.len()), (2, 2));
-        for _ in 0..64 {
-            assert_eq!(backend.reduce_corrections(&[10], &[1], &[(0, 3)], &[1], &[(1, 1)]), (vec![], vec![0]));
-            assert_eq!((backend.output.columns.len(), backend.output.refs.len()), (2, 2));
-        }
-        assert_eq!(rows_of(&backend.output.gather(&[0, 1])), vec![vec![5], vec![3]]);
+        let tactic = CorgiReduceTactic::new(Reducer::Expr(Sugar::Count.lambda()), None, shape, Time::minimum());
+        assert!(tactic.project_values);
     }
 
     /// corgi orders `(Int, List(Int))` rows as Rust orders `(i64, Vec<i64>)`: signed integers, and
@@ -882,133 +948,155 @@ mod tests {
         assert_eq!(actual, rows);
     }
 
-    /// Windows partition a retire: at any budget each window stops once it holds the budget, and
-    /// together they present what one window would, which is what the chunks hold.
-    #[test]
-    fn windows_partition_a_retire() {
-        use timely::progress::{Antichain, Timestamp};
-        let prior = random_rows(0x2545_F491_4F6C_DD1D, 300, 40);
-        let mut novel = random_rows(0x1234_5678, 60, 40);
-        novel.extend(prior.iter().step_by(25).map(|(k, v, t, d)| (*k, *v, t.clone(), -d)));
-        let output = random_rows(0x8765_4321, 80, 40);
-        let lower = Antichain::from_elem(Time::minimum());
-        for (key_shape, val_shape) in KEY_SHAPES.iter().flat_map(|k| VAL_SHAPES[..2].iter().map(move |v| (*k, *v))) {
-            let batches = |rows, size| -> Vec<CBatch<Time>> {
-                chunks(rows, size, key_shape, val_shape).into_iter().map(|chunk| Rc::new(ChunkBatch::new(vec![chunk]))).collect()
-            };
-            let (source, input, out) = (batches(&prior, 70), batches(&novel, 30), batches(&output, 50));
-            let instance = ReduceInstance { source_batches: &source, input_batches: &input, output_batches: &out, lower: lower.borrow() };
-            let mut in_chunks = chunks_of(&source);
-            in_chunks.extend(chunks_of(&input));
-            // Changed keys, two of them held by no batch, and the input records each retire key holds.
-            let mut changed = key_ids(&key_shape(&[3, 17, 41, 45]));
-            changed.sort();
-            let retire: BTreeSet<i64> = chunks_of(&input).iter().flat_map(|chunk| key_ids(chunk.keys())).chain(changed.iter().copied()).collect();
-            let mut held = BTreeMap::new();
-            for id in in_chunks.iter().flat_map(|chunk| key_ids(chunk.keys())).filter(|id| retire.contains(id)) {
-                *held.entry(id).or_insert(0) += 1;
-            }
-            let run = |window_size| {
-                let shape = (corgi::shape_of_value(&recover_key(&key_shape(&[0]))), corgi::shape_of_value(&val_shape(&[(0, 0)])));
-                // Distinct reads its values whole, so the input pool holds what was presented.
-                let mut backend = CorgiReduceBackend::<Time>::with_window(Reducer::Expr(crate::parse::Reducer::Distinct.lambda()), None, shape, window_size);
-                backend.begin(Description::new(lower.clone(), Antichain::new(), lower.clone()));
-                let (mut inputs, mut seeds, mut outputs) = (BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
-                let (mut window, mut from) = (ReduceWindow::default(), KeyPosition::Start);
-                while from != KeyPosition::End {
-                    let before = from;
-                    window.clear();
-                    backend.next_window(&instance, &changed, &mut from, &mut window);
-                    assert!(from > before);
-                    let within = |key: i64| before <= KeyPosition::At(key) && KeyPosition::At(key) < from;
-                    let counts: Vec<usize> = held.iter().filter(|(key, _)| within(**key)).map(|(_, count)| *count).collect();
-                    assert!(counts.iter().rev().skip(1).sum::<usize>() < window_size, "a window stops once it holds the budget");
-                    assert!(from == KeyPosition::End || counts.iter().sum::<usize>() >= window_size, "a window holds the budget");
-                    for (bridge, pool, into) in [(&window.input, &backend.input, &mut inputs), (&window.output, &backend.output, &mut outputs)] {
-                        let values = rows_of(&pool.gather(&bridge.iter().map(|r| r.0.1).collect::<Vec<_>>()));
-                        for (((key, _), time, diff), value) in bridge.iter().zip(values) {
-                            assert!(within(*key));
-                            assert!(into.insert((*key, value, time.clone()), *diff).is_none());
-                        }
-                    }
-                    for (key, time) in window.seeds.iter() {
-                        assert!(within(*key) && seeds.insert((*key, time.clone())));
-                    }
-                }
-                (inputs, seeds, outputs)
-            };
-            let support: BTreeSet<_> = chunks_of(&input).iter()
-                .flat_map(|chunk| key_ids(chunk.keys()).into_iter().enumerate().map(|(i, key)| (key, chunk.times().get(i))))
-                .collect();
-            assert!(run(usize::MAX) == (netted(&in_chunks, &retire), support, netted(&chunks_of(&out), &retire)));
-            for window_size in [1, 3, 17] {
-                assert!(run(window_size) == run(usize::MAX), "window_size={window_size}");
-            }
-        }
+    fn ints(xs: impl Iterator<Item = u64>) -> CValue { CValue::i64(xs.map(|x| x as i64).collect()) }
+
+    /// The rows of a column of `Int` leaves, products of them, or units, as vectors.
+    fn rows_of(col: &CValue) -> Vec<Vec<u64>> {
+        let fields: Vec<Vec<i64>> = match col {
+            CValue::Unit(_) => Vec::new(),
+            CValue::Prod(fields) => fields.iter().map(|field| field.as_i64("rows_of").unwrap().into_owned()).collect(),
+            leaf => vec![leaf.as_i64("rows_of").unwrap().into_owned()],
+        };
+        (0..col.len()).map(|i| fields.iter().map(|field| field[i] as u64).collect()).collect()
     }
 
-    /// Real keys sharing an identifier are reduced apart. Over two retires — the second against the
-    /// first's input and output — a forged identifier lane holding three real keys gives what the
-    /// true hash lane gives, for each reducer, at every window size.
-    #[test]
-    fn colliding_keys_reduce_apart() {
-        use timely::progress::{Antichain, Timestamp};
-        use differential_dataflow::operators::int_proxy::reduce::ProxyReduceTactic;
-        use differential_dataflow::operators::reduce::ReduceTactic;
-        use crate::runtime::chunk::recover_key;
-        use crate::runtime::feed::print;
-        use corgi::Shape;
-
-        let pairs = |rows: &[(u64, (u64, u64), Time, Diff)], pair: fn(&(u64, (u64, u64), Time, Diff)) -> (u64, u64)| {
-            let (a, b): (Vec<u64>, Vec<u64>) = rows.iter().map(pair).unzip();
-            CValue::Prod(vec![ints(a), ints(b)])
+    /// Random rows over few keys and values, at times `(outer, a, b)` with `outer < 3` and `a, b < side`.
+    fn random_rows(seed: u64, count: usize, keys: u64, side: u64) -> Vec<Row> {
+        let mut state = seed;
+        let mut next = |n: u64| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) % n
         };
-        let shape = Shape::Prod(vec![Shape::Int, Shape::Int]);
-        // Two retires' inputs: the first at outer times 0 and 1, the second from 2 on.
-        let early = random_rows(0x51ED_270B_2A4F_3C11, 200, 6);
-        let late: Vec<_> = random_rows(0x0BAD_5EED, 120, 6).into_iter()
-            .map(|(k, v, t, d)| (k, v, Time::new(std::iter::once(t.first().copied().unwrap_or(0) + 2).chain(t.iter().skip(1).copied()).collect()), d)).collect();
-        let early: Vec<_> = early.into_iter().filter(|r| r.2.first().copied().unwrap_or(0) < 2).collect();
-        let stamp = |outer| crate::server::host_time(outer);
+        (0..count).map(|_| (next(keys), (next(3), next(3)), Time::new([next(3), next(side), next(side)].into_iter().collect()), [1, -1, 2][next(3) as usize])).collect()
+    }
 
-        // A lambda: the weighted sum of the values' first fields, once, and how many values, twice negated.
+    /// One batch of the rows, with keys `(k, 7k)` identified by their hash, or forged to `k % 2`.
+    fn batch(rows: &[&Row], forged: bool) -> Option<CBatch<Time>> {
+        if rows.is_empty() { return None; }
+        let pairs = |pair: fn(&Row) -> (u64, u64)| CValue::Prod(vec![ints(rows.iter().map(|r| pair(r).0)), ints(rows.iter().map(|r| pair(r).1))]);
+        let keys = pairs(|r| (r.0, r.0 * 7));
+        let keys = if forged { CValue::Prod(vec![ints(rows.iter().map(|r| r.0 % 2)), keys]) } else { present_key(keys) };
+        let chunk = CorgiChunk::from_columns(keys, pairs(|r| r.1), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
+        Some(Rc::new(ChunkBatch::new(vec![chunk])))
+    }
+
+    /// The same rows as one batch of the reference tactic's storage, under the same identifiers
+    /// when they are forged.
+    fn vec_batch(rows: &[&Row], forged: bool) -> Option<VBatch<(u64, u64)>> {
+        if rows.is_empty() { return None; }
+        let mut updates: Vec<_> = rows.iter().map(|r| ((if forged { r.0 % 2 } else { r.0 }, ((r.0, r.0 * 7), r.1)), r.2.clone(), r.3)).collect();
+        consolidate_updates(&mut updates);
+        let mut chunk = VecChunk::default();
+        for update in updates { chunk.push_into(update); }
+        Some(Rc::new(ChunkBatch::new(vec![chunk])))
+    }
+
+    /// The reducers under test: as the reduce is given them, with their limit, and as a function
+    /// of a key's values in order with their non-zero diffs, which is never empty.
+    fn reducers() -> Vec<(Reducer, Option<usize>, fn(&[((u64, u64), Diff)]) -> Vec<(Vec<u64>, Diff)>)> {
         let lambda = crate::ir::Lambda::new("let (_, vals) = input in \
             ((((0, vals) fold ((acc, ((a, _), d)) -> (acc, (a, d) mul) add)), 1) enlist, ((vals len), -2) enlist) append".into(), &corgi::Scope::default());
-        // Each sugar with its limit, `min`'s splitting a colliding identifier's real keys first.
-        use crate::parse::Reducer as Sugar;
-        let sugars = [Sugar::Count, Sugar::Distinct, Sugar::Min, Sugar::Collect].map(|sugar| (Reducer::Expr(sugar.lambda()), sugar.limit()));
-        for (reducer, limit) in sugars.into_iter().chain([(Reducer::Expr(lambda), None)]) {
-            // Keys `(a, 7a)`, identified by their hash or by `a % 2`.
-            let run = |forged: bool, window_size: usize| {
-                let batch = |rows: &[(u64, (u64, u64), Time, Diff)]| -> CBatch<Time> {
-                    let keys = pairs(rows, |r| (r.0, r.0 * 7));
-                    let keys = if forged { CValue::Prod(vec![ints(rows.iter().map(|r| r.0 % 2).collect()), keys]) } else { present_key(keys) };
-                    let vals = pairs(rows, |r| r.1);
-                    let chunk = CorgiChunk::from_columns(keys, vals, rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
-                    Rc::new(ChunkBatch::new(vec![chunk]))
-                };
-                let mut tactic = ProxyReduceTactic::new(CorgiReduceBackend::<Time>::with_window(reducer.clone(), limit, (shape.clone(), shape.clone()), window_size));
-                let held = Antichain::from_elem(Time::minimum());
-                let (first, _) = tactic.retire(Vec::new(), Vec::new(), vec![batch(&early)], &held, &Antichain::from_elem(stamp(2)), &held);
-                let first = first.and_then(|span| span.inner).into_iter().collect::<Vec<_>>();
-                let (second, _) = tactic.retire(vec![batch(&early)], first.clone(), vec![batch(&late)], &Antichain::from_elem(stamp(2)), &Antichain::new(), &held);
-                let mut netted = BTreeMap::new();
-                for batch in first.iter().chain(second.and_then(|span| span.inner).as_ref()) {
-                    for chunk in batch.chunks.iter() {
-                        let keys = recover_key(chunk.keys());
-                        for i in 0..chunk.diffs().len() {
-                            *netted.entry((print(&keys, i), print(chunk.vals(), i), chunk.times().get(i))).or_insert(0) += chunk.diffs()[i];
+        vec![
+            (Reducer::Expr(Sugar::Count.lambda()), Sugar::Count.limit(), |vals| {
+                let n: Diff = vals.iter().map(|(_, d)| d).sum();
+                if n == 0 { vec![] } else { vec![(vec![n as u64], 1)] }
+            }),
+            (Reducer::Expr(Sugar::Distinct.lambda()), Sugar::Distinct.limit(), |vals| vals.iter().map(|((a, b), _)| (vec![*a, *b], 1)).collect()),
+            (Reducer::Expr(Sugar::Min.lambda()), Sugar::Min.limit(), |vals| vec![(vec![vals[0].0.0, vals[0].0.1], 1)]),
+            (Reducer::Expr(lambda), None, |vals| {
+                let sum: Diff = vals.iter().map(|((a, _), d)| *a as Diff * d).sum();
+                vec![(vec![sum as u64], 1), (vec![vals.len() as u64], -2)]
+            }),
+        ]
+    }
+
+    /// The tactic produces what DD's reference does, retire by retire: the proxy tactic over its
+    /// vector backend, which holds the same rows in its own storage. Over three retires of rows
+    /// at many incomparable times, for keys with one time and with many, for each reducer, for
+    /// real keys that share an identifier, and for an input read as of a later time.
+    #[test]
+    fn agrees_with_the_reference_tactic() {
+        let shape = Shape::Prod(vec![Shape::Int, Shape::Int]);
+        let mut replayed = false;
+        for (reducer, limit, wanted) in reducers() {
+            for (count, keys, side) in [(300, 5, 3), (120, 40, 2), (200, 6, 1)] {
+                let rows = random_rows(0x51ED_270B_2A4F_3C11 ^ count as u64, count, keys, side);
+                // `late`: the input is read as of outer time 1, as an import is, and the first retire
+                // takes the rows of outer times 0 and 1 together.
+                for (forged, late) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let since = if late { crate::server::host_time(1) } else { Time::minimum() };
+                    // The retires: each one's novel rows, and its bounds.
+                    let retires: Vec<(Vec<&Row>, Antichain<Time>)> = ((late as u64)..3).map(|outer| {
+                        let novel = rows.iter().filter(|r| r.2.iter().next().copied().unwrap_or(0).max(late as u64) == outer).collect();
+                        (novel, if outer == 2 { Antichain::new() } else { Antichain::from_elem(crate::server::host_time(outer + 1)) })
+                    }).collect();
+                    // Drive a tactic through the retires, holding what it asks and what the next
+                    // input needs, and report what each ships and the frontier it returns.
+                    fn drive<B1: Clone, B2: Clone>(
+                        tactic: &mut dyn ReduceTactic<Time, B1, B2>,
+                        inputs: Vec<(Option<B1>, Antichain<Time>)>,
+                        read: impl Fn(&B2) -> Netted,
+                    ) -> Vec<(Netted, Antichain<Time>)> {
+                        let (mut source, mut output, mut results) = (Vec::new(), Vec::new(), Vec::new());
+                        let mut held = Antichain::from_elem(Time::minimum());
+                        let mut lower = held.clone();
+                        for (input, upper) in inputs {
+                            let input: Vec<B1> = input.into_iter().collect();
+                            let (span, frontier) = tactic.retire(source.clone(), output.clone(), input.clone(), &lower, &upper, &held);
+                            let mut shipped = Netted::new();
+                            if let Some(batch) = span.and_then(|span| span.inner) {
+                                for (row, diff) in read(&batch) { *shipped.entry(row).or_insert(0) += diff; }
+                                output.push(batch);
+                            }
+                            shipped.retain(|_, diff| *diff != 0);
+                            results.push((shipped, frontier.clone()));
+                            source.extend(input);
+                            held = frontier;
+                            for time in upper.elements() { held.insert(time.clone()); }
+                            lower = upper;
                         }
+                        results
                     }
+                    let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), since.clone());
+                    let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: &CBatch<Time>| {
+                        let mut rows = Netted::new();
+                        for chunk in batch.chunks.iter() {
+                            let (keys, vals) = (rows_of(&recover_key(chunk.keys())), rows_of(chunk.vals()));
+                            for i in 0..chunk.diffs().len() { *rows.entry((keys[i].clone(), vals[i].clone(), chunk.times().get(i))).or_insert(0) += chunk.diffs()[i]; }
+                        }
+                        rows
+                    });
+                    let logic = move |_key: &(u64, u64), input: &[((u64, u64), Diff)], current: &mut Vec<(Vec<u64>, Diff)>, updates: &mut Vec<(Vec<u64>, Diff)>| {
+                        if !input.is_empty() { updates.extend(wanted(input)); }
+                        updates.extend(current.iter().map(|(value, diff)| (value.clone(), -diff)));
+                    };
+                    let mut reference = ProxyReduceTactic::new(BackendFrontier::new(VecReduceBackend::new(logic), Antichain::from_elem(since.clone())));
+                    let reference = drive(&mut reference, retires.iter().map(|(novel, upper)| (vec_batch(novel, forged), upper.clone())).collect(), |batch: &VBatch<Vec<u64>>| {
+                        let mut rows = Netted::new();
+                        for chunk in batch.chunks.iter() {
+                            let mut cursor = chunk.cursor();
+                            while cursor.key_valid(chunk) {
+                                while cursor.val_valid(chunk) {
+                                    let ((k, k7), value) = cursor.val(chunk).clone();
+                                    cursor.map_times(chunk, |time, diff| *rows.entry((vec![k, k7], value.clone(), time.clone())).or_insert(0) += *diff);
+                                    cursor.step_val(chunk);
+                                }
+                                cursor.step_key(chunk);
+                            }
+                        }
+                        rows
+                    });
+                    assert!(!reference[0].0.is_empty());
+                    // Read late, no output is at a time before `since`.
+                    assert!(!late || reference.iter().all(|(shipped, _)| shipped.keys().all(|(_, _, time)| timely::PartialOrder::less_equal(&since, time))));
+                    assert_eq!(direct, reference, "{reducer:?}, rows={count}, forged={forged}, late={late}");
                 }
-                netted.retain(|_, diff| *diff != 0);
-                netted
-            };
-            let expected = run(false, usize::MAX);
-            assert!(!expected.is_empty());
-            for window_size in [1, 5, usize::MAX] {
-                assert_eq!(run(true, window_size), expected, "{reducer:?}, window_size={window_size}");
+                // Some keys here have several times in the first retire, and are replayed.
+                let mut times = BTreeMap::<u64, std::collections::BTreeSet<&Time>>::new();
+                for row in rows.iter().filter(|r| r.2.iter().next().copied().unwrap_or(0) == 0) { times.entry(row.0).or_default().insert(&row.2); }
+                replayed |= times.values().any(|times| times.len() > 1);
             }
         }
+        assert!(replayed);
     }
 }

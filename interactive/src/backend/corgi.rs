@@ -4,8 +4,8 @@
 //!
 //! All `Backend` methods are corgi-native: `linear` folds a `LinearOp` chain over each container
 //! ([`apply_ops`]); `arrange` ingests columns without
-//! a row round-trip; `join`/`reduce` run through the int-proxy tactics ([`CorgiJoinBackend`],
-//! [`CorgiReduceBackend`]) over the columnar chunks.
+//! a row round-trip; `join`, `reduce` and `half_join` are DD's tactics implemented over the
+//! columnar chunks ([`CorgiJoinTactic`], [`CorgiReduceTactic`], [`CorgiHalfJoinTactic`]).
 
 use crate::level::Level;
 use timely::dataflow::Scope;
@@ -31,12 +31,10 @@ use crate::runtime::chunk::{recover_key, CorgiChunk, CorgiChunker};
 use crate::runtime::col_times::ColTime;
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::exchange::CorgiPact;
-use crate::runtime::half_join::{CorgiHalfJoinBackend, HalfJoinBatcher};
-use crate::runtime::join::CorgiJoinBackend;
+use crate::runtime::half_join::{CorgiHalfJoinTactic, HalfJoinBatcher};
+use crate::runtime::join::CorgiJoinTactic;
 use differential_dogs3::operators::half_join::half_join_with_tactic;
-use crate::runtime::reduce::CorgiReduceBackend;
-use differential_dataflow::operators::int_proxy::{BackendFrontier, ProxyJoinTactic, ProxyReduceTactic};
-use differential_dogs3::operators::half_join::proxy::ProxyHalfJoinTactic;
+use crate::runtime::reduce::CorgiReduceTactic;
 use crate::lambda::{compile_flatmap, compile_join_function, compile_predicate, compile_projection};
 use corgi::{Graph, NumOp, Shape};
 use crate::ir::{Diff, Lambda, LinearOp, Reducer, Time};
@@ -209,11 +207,11 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
 /// An import is read as of `since`, the time its reader started: a published trace has compacted
 /// to that time, from which on its accumulations are correct, and before which its batches can
 /// hold counts no time had. Every reader advances the times it draws to `since`: a collection as
-/// it flattens the chunks, a join, reduce or half join through DD's `BackendFrontier`. An
+/// it flattens the chunks, a join, reduce or half join in its tactic. An
 /// arrangement the program built is read as it is, which `since` at the minimum says.
 ///
 /// A reader starts at one point at or beyond the imported trace's retained read floor.
-/// Its singleton frontier `{since}` satisfies DD's `BackendFrontier` requirement.
+/// Its frontier is the one time `since`, which is what the tactics take.
 #[derive(Clone)]
 pub(crate) struct Arr<'scope> {
     pub(crate) arranged: Arranged<'scope, TraceAgent<CTrace>>,
@@ -330,51 +328,46 @@ impl Backend for CorgiBackend {
     }
 
     fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
-        // The proxy-join seam drives the backend blockwise under the driver's fuel; the backend
-        // compiles the projection once, now, at both inputs' shapes, and emits corgi columns
-        // directly as `CorgiContainer`s — column-native, no row round-trip.
-        let backend = CorgiJoinBackend::new(&projection.on_join_columns(), [k, v0, v1]);
+        // The join tactic works a block of keys at a time under the driver's fuel. It compiles
+        // the projection once, now, at both inputs' shapes, and emits corgi columns directly as
+        // `CorgiContainer`s: column-native, no row round-trip.
+        //
         // An import is read as of its time. Reading one input as of a time `s` or both gives the
         // same output when the other's times are at or beyond `s` (`(t0 ∨ s) ∨ t1 = t0 ∨ t1`
         // then), as every program time is; two imports share one time. So the join reads both
         // inputs as of the join of the two times, a one-element frontier as `Arr` says.
-        // Arrangements the program built have `since` at the minimum, where the wrapper returns
-        // after one comparison per unit, so every join is wrapped and compiles to one operator.
+        // Arrangements the program built have `since` at the minimum, where reading as of it
+        // changes no time, so every join compiles to one operator.
         let since = differential_dataflow::lattice::Lattice::join(&l.since, &r.since);
-        let backend = BackendFrontier::new(backend, Antichain::from_elem(since));
-        join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", ProxyJoinTactic::new(backend)).as_collection()
+        let tactic = CorgiJoinTactic::new(&projection.on_join_columns(), [k, v0, v1], since);
+        join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", tactic).as_collection()
     }
 
     fn half_join<'s>(stream: Collection<'s, Time, CC>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
         // dogs3's driver owns progress and yielding; corgi supplies when an update is unblocked
-        // (`HalfJoinBatcher`) and the data of released updates and arranged rows
-        // (`CorgiHalfJoinBackend`); dogs3's proxy half-join tactic decides which pairs meet.
+        // (`HalfJoinBatcher`), and which released updates meet which arranged rows
+        // (`CorgiHalfJoinTactic`).
         // `CorgiPact` places each update on the worker holding its key, as `arrange` placed the rows.
         // The stream's value is `(val, time)`, as `lift` makes it; the projection reads the val.
         //
         // An imported arrangement is read as of `since`, as a join's or reduce's is: the import's
         // rows also reach the program as a stream read as of `since` (through `as_collection`),
         // and a delta join meets each pair exactly once only if both paths compare the same times.
-        // The wrapper advances every arranged time before `since`, in every unit, since the total
+        // The tactic reads every arranged time as of `since`, in every unit, since the total
         // order the half join compares in is not preserved by advancing even against later stream
-        // times; what is at or beyond `since` costs one comparison per row, and an arrangement the
-        // program built has `since` at the minimum, so every half join is wrapped and compiles to
-        // one operator.
+        // times. An arrangement the program built has `since` at the minimum, where that changes
+        // no time, so every half join compiles to one operator.
         let Shape::Prod(mut v0) = v0 else { panic!("half_join: a stream value of shape {v0}, not (val, time)") };
         let Arr { arranged, since } = arrangement;
-        let backend = CorgiHalfJoinBackend::new(projection, level.width(), [k, v0.swap_remove(0), v1]);
-        let backend = BackendFrontier::new(backend, Antichain::from_elem(since));
+        let tactic = CorgiHalfJoinTactic::new(projection, level.width(), [k, v0.swap_remove(0), v1], strict, &since);
         let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
-        half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), ProxyHalfJoinTactic::new(backend, strict)).as_collection()
+        half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection()
     }
     fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s> {
-        // Amortize columnar corrections while reusing sweep scratch across wide presentations.
-        let backend = CorgiReduceBackend::new(reducer.clone(), limit, shape);
         // An import is read as of its time; the output is the program's own, read as it is.
-        // As for the join, the wrapper at the minimum is one comparison per unit.
         let Arr { arranged, since } = a;
-        let backend = BackendFrontier::new(backend, Antichain::from_elem(since));
-        Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", ProxyReduceTactic::new(backend).with_key_batch_size(256)))
+        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, shape, since);
+        Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic))
     }
 
     fn inspect<'s>(c: Collection<'s, Time, CC>, label: String) -> Collection<'s, Time, CC> {

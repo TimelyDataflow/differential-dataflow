@@ -517,8 +517,8 @@ where
 }
 
 /// Build a `ChunkBatch<CorgiChunk>` from corgi key/val COLUMNS directly (no transcode): sort +
-/// consolidate into one chunk, then `settle`. The column-native egress the reduce backend seals its
-/// output with (it resolves proxy ids to real columns by `gather` and hands them here).
+/// consolidate into one chunk, then `settle`. The column-native egress the reduce seals its
+/// output with (it gathers the shipped rows' columns and hands them here).
 pub(crate) fn columns_to_batch<T, R>(keys: CValue, vals: CValue, times: ColTimes<T>, diffs: Vec<R>) -> ChunkBatch<CorgiChunk<T, R>>
 where
     T: ColTime,
