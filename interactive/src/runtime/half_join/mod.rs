@@ -16,6 +16,9 @@
 //! The batcher keeps arrivals in time order and releases them as runs in identifier order; the
 //! backend reads a unit's runs by identifier a block at a time. A [`Run`] is what passes between
 //! them.
+//!
+//! [`CorgiHalfJoinTactic`] is a second half join, which implements the tactic itself. For it the
+//! batcher releases runs as it holds them, not in identifier order, and the tactic sorts them.
 
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -36,13 +39,14 @@ mod direct;
 
 pub(crate) use backend::CorgiHalfJoinBackend;
 pub(crate) use batcher::HalfJoinBatcher;
-pub(crate) use direct::{CorgiHalfJoinTactic, Timed};
+pub(crate) use direct::CorgiHalfJoinTactic;
 
 type CC = CorgiContainer<Time, Diff>;
 type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time, Diff>>>;
 
 /// A run of released updates, as the batcher hands them to the tactic: in identifier order, as the
-/// arrangement's chunks are, with keys as [`present_key`] presents them. One extraction releases
+/// arrangement's chunks are, unless the batcher is [`HalfJoinBatcher::unsorted`], with keys as
+/// [`present_key`] presents them. One extraction releases
 /// several runs, each sorted within a window of what was released, and the tactic merges them as
 /// it works. Runs are not consolidated: what one extraction releases from different chains may
 /// repeat a row.

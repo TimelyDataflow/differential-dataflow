@@ -1,6 +1,7 @@
 //! A corgi reduce that implements DD's [`ReduceTactic`] itself, with no proxy tactic between.
 //!
-//! PROTOTYPE, beside [`CorgiReduceBackend`]. Select it with `DDIR_REDUCE=direct`.
+//! It stands beside [`CorgiReduceBackend`], which the proxy tactic drives and which is the default.
+//! `DDIR_REDUCE=direct` selects this one. The switch is temporary: one of the two is to be removed.
 //!
 //! # The algorithm, with times as columns of integers
 //!
@@ -112,6 +113,15 @@
 //! A key with more candidates is replayed through DD's [`Sweep`], a round at a time, each round
 //! being every such key's next time. This is the one place that builds time values: the sweep
 //! takes them.
+//!
+//! # Known limits
+//!
+//! * A replayed key is evaluated at each time its sweep stops at, and each evaluation reads the
+//!   key's accumulated rows. A key with `H` rows at `H` times that stay apart costs in proportion
+//!   to `H * H`, though few of those times change the output. The proxy tactic costs the same,
+//!   as both use [`Sweep`].
+//! * A round makes one lambda call for all replayed keys, so there are as many calls as the
+//!   longest replay has times.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -640,21 +650,29 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
 
         let mut pended = Vec::new();
         // Each label's replay, and what its sweep is loaded with once its output values are named.
-        let (mut live, loads): (Vec<Replay<T>>, Vec<_>) = plan.replay.iter().map(|&label| {
+        // Input values are named by rank, so that names ascend as values do: one sort, of every
+        // label's input rows.
+        let rows: Vec<(usize, usize)> = plan.replay.iter().enumerate().flat_map(|(index, &label)| input.of(label).map(move |row| (index, row))).collect();
+        let (perm, groups) = if rows.is_empty() { (Vec::new(), Vec::new()) } else {
+            let indexes: Vec<u64> = rows.iter().map(|row| row.0 as u64).collect();
+            sort_blocks(&indexes, &gather_refs(&retire.sort_cols, rows.iter().map(|row| input.src[row.1])))
+        };
+        let mut q = 0;
+        let (mut live, loads): (Vec<Replay<T>>, Vec<_>) = plan.replay.iter().enumerate().map(|(index, &label)| {
             let ident = idents[label];
             let lo = owed.partition_point(|o| o.0 < ident);
             let owed = owed[lo..].iter().take_while(move |o| o.0 == ident).map(|o| o.1.clone());
             let mut novel: Vec<T> = input.of(label).filter(|&row| input.src[row].0 >= retire.prior).map(|row| input.times.get(row)).collect();
             novel.sort();
             novel.dedup();
-            // Input values are named by rank, so that names ascend as values do.
-            let rows: Vec<usize> = input.of(label).collect();
-            let (perm, groups) = sort_blocks(&[], &gather_refs(&retire.sort_cols, rows.iter().map(|&row| input.src[row])));
-            let mut inputs = Vec::new();
-            let edits: Vec<(u64, T, Diff)> = perm.iter().enumerate().map(|(q, &at)| {
-                if q == 0 || groups[q] != groups[q - 1] { inputs.push(input.src[rows[at]]); }
-                (inputs.len() as u64 - 1, input.times.get(rows[at]), input.diffs[rows[at]])
-            }).collect();
+            // The label's rows are next in the sorted order, by value.
+            let (mut inputs, mut edits) = (Vec::new(), Vec::<(u64, T, Diff)>::new());
+            while q < perm.len() && rows[perm[q]].0 == index {
+                let row = rows[perm[q]].1;
+                if inputs.is_empty() || groups[q] != groups[q - 1] { inputs.push(input.src[row]); }
+                edits.push((inputs.len() as u64 - 1, input.times.get(row), input.diffs[row]));
+                q += 1;
+            }
             // Output values are named as they are met.
             let key = input.of(label).next().map(|row| input.src[row]).or_else(|| output.of(label).next().map(|row| output.src[row])).expect("a label has rows");
             (Replay { ident, sweep: Sweep::new(), inputs, outputs: Vec::new(), named: Default::default(), key, at: None }, (label, owed, novel, edits))
@@ -986,31 +1004,13 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
     }
 }
 
-/// MEASUREMENT ONLY: a tactic that reports the time its retires took, when it is dropped.
-pub(crate) struct Timed<R> { pub(crate) inner: R, pub(crate) name: &'static str, pub(crate) spent: std::time::Duration, pub(crate) retires: usize }
-
-impl<T, B1, B2, R: ReduceTactic<T, B1, B2>> ReduceTactic<T, B1, B2> for Timed<R> {
-    fn retire(&mut self, source: Vec<B1>, output: Vec<B2>, input: Vec<B1>, lower: &Antichain<T>, upper: &Antichain<T>, held: &Antichain<T>) -> (Option<Span<T, B2>>, Antichain<T>) {
-        let start = std::time::Instant::now();
-        let result = self.inner.retire(source, output, input, lower, upper, held);
-        self.spent += start.elapsed();
-        self.retires += 1;
-        result
-    }
-}
-
-impl<R> Drop for Timed<R> {
-    fn drop(&mut self) {
-        if std::env::var("DDIR_REDUCE_TIME").is_ok() { eprintln!("reduce {}: {} retires, {:.1} ms", self.name, self.retires, self.spent.as_secs_f64() * 1e3); }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use timely::progress::Timestamp;
     use differential_dataflow::operators::int_proxy::reduce::ProxyReduceTactic;
+    use differential_dataflow::operators::int_proxy::BackendFrontier;
     use crate::ir::Time;
     use crate::parse::Reducer as Sugar;
     use crate::runtime::chunk::present_key;
@@ -1053,19 +1053,23 @@ mod tests {
         for (reducer, limit) in sugars.into_iter().chain([(Reducer::Expr(lambda), None)]) {
             for (count, keys, side) in [(300, 5, 3), (120, 40, 2), (200, 6, 1)] {
                 let rows = random_rows(0x51ED_270B_2A4F_3C11 ^ count as u64, count, keys, side);
-                for forged in [false, true] {
+                // `late`: the input is read as of outer time 1, as an import is, and the first retire
+                // takes the rows of outer times 0 and 1 together.
+                for (forged, late) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let since = if late { crate::server::host_time(1) } else { Time::minimum() };
                     let run = |direct: bool| {
                         let mut tactic: Box<dyn ReduceTactic<Time, CBatch<Time>, CBatch<Time>>> = if direct {
-                            Box::new(CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), Time::minimum()))
+                            Box::new(CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), since.clone()))
                         } else {
-                            Box::new(ProxyReduceTactic::new(CorgiReduceBackend::<Time>::new(reducer.clone(), limit, (shape.clone(), shape.clone()))))
+                            let backend = CorgiReduceBackend::<Time>::new(reducer.clone(), limit, (shape.clone(), shape.clone()));
+                            Box::new(ProxyReduceTactic::new(BackendFrontier::new(backend, Antichain::from_elem(since.clone()))))
                         };
                         let (mut source, mut output, mut netted) = (Vec::new(), Vec::new(), Vec::new());
                         let mut held = Antichain::from_elem(Time::minimum());
                         let mut lower = held.clone();
-                        for outer in 0..3u64 {
+                        for outer in (late as u64)..3u64 {
                             let upper = if outer == 2 { Antichain::new() } else { Antichain::from_elem(crate::server::host_time(outer + 1)) };
-                            let novel: Vec<&Row> = rows.iter().filter(|r| r.2.iter().next().copied().unwrap_or(0) == outer).collect();
+                            let novel: Vec<&Row> = rows.iter().filter(|r| r.2.iter().next().copied().unwrap_or(0).max(late as u64) == outer).collect();
                             let input: Vec<CBatch<Time>> = batch(&novel, forged).into_iter().collect();
                             let (span, frontier) = tactic.retire(source.clone(), output.clone(), input.clone(), &lower, &upper, &held);
                             let mut shipped = BTreeMap::new();
@@ -1090,7 +1094,9 @@ mod tests {
                     };
                     let (direct, proxy) = (run(true), run(false));
                     assert!(!proxy[0].0.is_empty());
-                    assert_eq!(direct, proxy, "{reducer:?}, rows={count}, forged={forged}");
+                    // Read late, no output is at a time before `since`.
+                    assert!(!late || proxy.iter().all(|(shipped, _)| shipped.keys().all(|(_, _, time)| timely::PartialOrder::less_equal(&since, time))));
+                    assert_eq!(direct, proxy, "{reducer:?}, rows={count}, forged={forged}, late={late}");
                 }
                 // Some labels here have more times than are rescanned.
                 let mut times = BTreeMap::<u64, std::collections::BTreeSet<&Time>>::new();

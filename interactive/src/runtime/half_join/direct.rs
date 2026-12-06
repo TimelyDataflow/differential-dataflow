@@ -1,6 +1,8 @@
 //! A corgi half join that implements dogs3's [`HalfJoinTactic`] itself, with no proxy tactic between.
 //!
-//! PROTOTYPE, beside [`CorgiHalfJoinBackend`]. Select it with `DDIR_HALF_JOIN=direct`.
+//! It stands beside [`CorgiHalfJoinBackend`], which the proxy tactic drives and which is the default.
+//! `DDIR_HALF_JOIN=direct` selects this one. The switch is temporary: one of the two is to be removed.
+//! It takes released rows as the batcher holds them, not in identifier order, and sorts each pass itself.
 //!
 //! # The algorithm, with times as columns of integers
 //!
@@ -52,12 +54,13 @@
 //! * Nothing is netted. The half join is linear in both inputs, and rows that cancel produce
 //!   outputs that cancel.
 //!
+//! * An identifier that holds several real keys has its pairs kept only where the real keys agree.
+//!
 //! TBD: should we consolidate updates before shipping them? Arranged rows that cancel as read,
 //! such as the history an import is read past, give output rows that cancel, and a chain of
 //! half joins multiplies them at each step. They are netted eventually, downstream. Netting
 //! here would stop the growth at its source, and is best done knowing what the next operator
 //! reads of a row, which this operator is not told.
-//! * An identifier that holds several real keys has its pairs kept only where the real keys agree.
 //!
 //! # What it costs, and what bounds it
 //!
@@ -76,6 +79,13 @@
 //!   with no output.
 //! * A call returns only with output, as the proxy tactic's does: rows that meet nothing are
 //!   passed over without a return to the driver.
+//!
+//! # Known limits
+//!
+//! * Output is not netted: see the TBD above. The proxy path nets a block's arranged rows once
+//!   `since` moves any of them, which this does not.
+//! * A chunk carries no key bounds of its own: the test for skipping it reads the first and last
+//!   rows of its key column.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -115,29 +125,20 @@ pub(crate) struct CorgiHalfJoinTactic {
     since: Vec<u64>,
     /// Released rows per pass.
     pass: usize,
-    /// MEASUREMENT ONLY: passes, chunks opened, chunks skipped, released rows.
-    counts: Rc<std::cell::Cell<[u64; 4]>>,
 }
 
 impl CorgiHalfJoinTactic {
     /// A half join with the projection `backend` compiled.
     pub(crate) fn new(backend: CorgiHalfJoinBackend, strict: bool, since: &Time) -> Self {
-        // MEASUREMENT ONLY: the pass size can be set from outside.
+        // TEMPORARY, FOR TESTS: `DDIR_HALF_JOIN_PASS` sets the pass size, so that small inputs take many passes.
         let pass = std::env::var("DDIR_HALF_JOIN_PASS").ok().and_then(|pass| pass.parse().ok()).unwrap_or(PASS);
-        CorgiHalfJoinTactic { projection: Rc::new(backend.into_parts()), strict, since: since.coordinates().collect(), pass, counts: Default::default() }
-    }
-}
-
-impl Drop for CorgiHalfJoinTactic {
-    fn drop(&mut self) {
-        let [passes, opened, skipped, rows] = self.counts.get();
-        if std::env::var("DDIR_REDUCE_TIME").is_ok() { eprintln!("halfjoin visits: {passes} passes, {opened} chunks opened, {skipped} skipped, {rows} released rows"); }
+        CorgiHalfJoinTactic { projection: Rc::new(backend.into_parts()), strict, since: since.coordinates().collect(), pass }
     }
 }
 
 impl HalfJoinTactic<Time, NativeBatch, Run, CC> for CorgiHalfJoinTactic {
     fn prep(&mut self, runs: Vec<Run>, batches: Vec<NativeBatch>, _lower: Antichain<Time>) -> Box<dyn Iterator<Item = CC>> {
-        Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), bound: self.pass.max(1), counts: Rc::clone(&self.counts), runs, batches, next: (0, 0), pass: None })
+        Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), bound: self.pass.max(1), runs, batches, next: (0, 0), pass: None })
     }
 }
 
@@ -148,7 +149,6 @@ struct Unit {
     since: Vec<u64>,
     /// Released rows per pass.
     bound: usize,
-    counts: Rc<std::cell::Cell<[u64; 4]>>,
     runs: Vec<Run>,
     batches: Vec<NativeBatch>,
     /// The first released row not yet in a pass: a run, and a row of it.
@@ -207,10 +207,6 @@ impl Unit {
             }
             start = end;
         }
-        let mut counts = self.counts.get();
-        counts[0] += 1;
-        counts[3] += rows.len() as u64;
-        self.counts.set(counts);
         self.pass = Some(Pass { rows, at: (0, 0, 0), timed: None, found: None });
         true
     }
@@ -226,7 +222,6 @@ impl Unit {
         let own: Vec<&[Vec<u64>]> = runs.iter().map(|run| run.times().raw_lanes()).collect();
         // Under hashed identifiers, a pair must also be of one real key.
         let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
-        let mut counts = self.counts.get();
         // Pairs are formed until some are kept, or the pass has no more.
         loop {
             let (mut c, mut q, mut j) = pass.at;
@@ -238,14 +233,9 @@ impl Unit {
                 // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
                 let (least, greatest) = (lane[0], lane[lane.len() - 1]);
                 let within = pass.rows.partition_point(|row| row.0 < least)..pass.rows.partition_point(|row| row.0 <= greatest);
-                if within.is_empty() {
-                    counts[2] += 1;
-                    c += 1;
-                    continue;
-                }
+                if within.is_empty() { c += 1; continue; }
                 // FIND, once for the chunk: both lists ascend, and are searched together.
                 let (ids, found, first) = pass.found.get_or_insert_with(|| {
-                    counts[1] += 1;
                     let mut ids: Vec<i64> = pass.rows[within.clone()].iter().map(|row| row.0).collect();
                     ids.dedup();
                     let mut found = Vec::new();
@@ -311,7 +301,6 @@ impl Unit {
                 pass.timed = None;
             }
             pass.at = (c, q, j);
-            self.counts.set(counts);
             // Under hashed identifiers, the pairs of one real key are kept: [call: equal rows], once
             // for each run and chunk the pairs are of.
             if hashed {
@@ -394,49 +383,5 @@ impl Iterator for Unit {
             if let Some(container) = self.pairs(&chunks) { return Some(container); }
             if !self.advance() { return None; }
         }
-    }
-}
-
-/// MEASUREMENT ONLY: a half-join tactic and batcher that report the time they took, when dropped.
-pub(crate) struct Timed<X> { pub(crate) inner: X, pub(crate) name: &'static str, pub(crate) spent: Rc<std::cell::Cell<std::time::Duration>> }
-
-impl<T, B, C0, C1: 'static, X: HalfJoinTactic<T, B, C0, C1>> HalfJoinTactic<T, B, C0, C1> for Timed<X> {
-    fn prep(&mut self, chunks: Vec<C0>, batches: Vec<B>, lower: Antichain<T>) -> Box<dyn Iterator<Item = C1>> {
-        let start = std::time::Instant::now();
-        let mut inner = self.inner.prep(chunks, batches, lower);
-        let spent = Rc::clone(&self.spent);
-        spent.set(spent.get() + start.elapsed());
-        Box::new(std::iter::from_fn(move || {
-            let start = std::time::Instant::now();
-            let next = inner.next();
-            spent.set(spent.get() + start.elapsed());
-            next
-        }))
-    }
-}
-
-impl<C, X: differential_dataflow::batcher::Batcher<C>> differential_dataflow::batcher::Batcher<C> for Timed<X> {
-    fn insert(&mut self, container: &mut C) {
-        let start = std::time::Instant::now();
-        self.inner.insert(container);
-        self.spent.set(self.spent.get() + start.elapsed());
-    }
-}
-
-impl<X: differential_dataflow::batcher::Extract> differential_dataflow::batcher::Extract for Timed<X> {
-    type Time = X::Time;
-    type Output = X::Output;
-    fn extract<'a>(&'a mut self, upper: timely::progress::frontier::AntichainRef<'_, Self::Time>) -> (Option<Self::Output>, timely::progress::frontier::AntichainRef<'a, Self::Time>) {
-        let start = std::time::Instant::now();
-        let spent = Rc::clone(&self.spent);
-        let result = self.inner.extract(upper);
-        spent.set(spent.get() + start.elapsed());
-        result
-    }
-}
-
-impl<X> Drop for Timed<X> {
-    fn drop(&mut self) {
-        if std::env::var("DDIR_REDUCE_TIME").is_ok() { eprintln!("{}: {:.1} ms", self.name, self.spent.get().as_secs_f64() * 1e3); }
     }
 }

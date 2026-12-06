@@ -1,6 +1,7 @@
 //! A corgi join that implements DD's [`JoinTactic`] itself, with no proxy tactic between.
 //!
-//! PROTOTYPE, beside [`CorgiJoinBackend`]. Select it with `DDIR_JOIN=direct`.
+//! It stands beside [`CorgiJoinBackend`], which the proxy tactic drives and which is the default.
+//! `DDIR_JOIN=direct` selects this one. The switch is temporary: one of the two is to be removed.
 //!
 //! # The algorithm, with times as columns of integers
 //!
@@ -60,6 +61,12 @@
 //! * A key with [`LONG`] rows or more on both sides, some of which may cancel, is instead replayed
 //!   in time order with netting as it goes, by DD's [`bilinear_wave`], so that its work follows
 //!   its netted accumulations. That is the one place here that builds time values.
+//!
+//! # Known limits
+//!
+//! * A replayed key's pairs are all formed before any is yielded, so that key's output is held
+//!   at once, whatever the bound on pairs.
+//! * A replayed key costs one sort of its own, on each side.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -103,7 +110,7 @@ pub(crate) struct CorgiJoinTactic<T> {
 
 impl<T: ColTime> CorgiJoinTactic<T> {
     pub(crate) fn new(projection: &Lambda, shapes: [Shape; 3], since: T) -> Self {
-        // MEASUREMENT ONLY: the block size can be set from outside.
+        // TEMPORARY, FOR TESTS: `DDIR_JOIN_BLOCK` sets the block size, so that small inputs take many blocks.
         let block = std::env::var("DDIR_JOIN_BLOCK").ok().and_then(|block| block.parse().ok()).unwrap_or(BLOCK);
         CorgiJoinTactic { projection: Rc::new(CorgiJoinBackend::<T>::new(projection, shapes).into_parts()), since, block }
     }
@@ -525,29 +532,5 @@ impl<T: ColTime> Iterator for Unit<T> {
             if let Some(container) = self.pairs() { return Some(container); }
             if !self.advance() { return None; }
         }
-    }
-}
-
-/// MEASUREMENT ONLY: a join tactic that reports the time its work took, when it is dropped.
-pub(crate) struct Timed<J> { pub(crate) inner: J, pub(crate) name: &'static str, pub(crate) spent: Rc<std::cell::Cell<std::time::Duration>> }
-
-impl<T, B0, B1, C: 'static, J: JoinTactic<T, B0, B1, C>> JoinTactic<T, B0, B1, C> for Timed<J> {
-    fn prep(&mut self, input0: Vec<B0>, input1: Vec<B1>, fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = C>> {
-        let start = std::time::Instant::now();
-        let mut inner = self.inner.prep(input0, input1, fresh, meet);
-        let spent = Rc::clone(&self.spent);
-        spent.set(spent.get() + start.elapsed());
-        Box::new(std::iter::from_fn(move || {
-            let start = std::time::Instant::now();
-            let next = inner.next();
-            spent.set(spent.get() + start.elapsed());
-            next
-        }))
-    }
-}
-
-impl<J> Drop for Timed<J> {
-    fn drop(&mut self) {
-        if std::env::var("DDIR_REDUCE_TIME").is_ok() { eprintln!("join {}: {:.1} ms", self.name, self.spent.get().as_secs_f64() * 1e3); }
     }
 }
