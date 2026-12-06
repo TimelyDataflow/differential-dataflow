@@ -125,7 +125,7 @@ use differential_dataflow::operators::reduce::ReduceTactic;
 use differential_dataflow::trace::chunk::ChunkBatch;
 use differential_dataflow::trace::{Description, Span};
 
-use corgi::arrange::{compare_at, gather_lanes, sort_blocks};
+use corgi::arrange::{equal_idx, gather_lanes, sort_blocks};
 use corgi::{Bounds, Demand, Graph, NumOp, Shape, Value as CValue};
 
 use crate::ir::{Diff, Reducer};
@@ -586,20 +586,64 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             key: At,
             at: Option<T>,
         }
-        impl<T> Replay<T> {
-            /// The name of the output value at `at` of the pool, which hashes to `hash`.
-            fn name(&mut self, pool: &[CValue], hash: u64, at: At) -> u64 {
-                let names = self.named.entry(hash).or_default();
-                let found = names.iter().copied().find(|&name| { let held = self.outputs[name as usize]; compare_at(&pool[held.0], held.1, &pool[at.0], at.1).is_eq() });
-                found.unwrap_or_else(|| { names.push(self.outputs.len() as u64); self.outputs.push(at); self.outputs.len() as u64 - 1 })
+        /// The names of some output values, each asked as a replay, the value's hash, and where
+        /// the pool holds it. A value takes the name its replay has for an equal value, or a new one.
+        ///
+        /// Values are compared only where their hashes agree, and all at once: each round is one
+        /// [call: equal rows] for each pair of pool columns. A value new to its replay is named
+        /// without a comparison. A second round is needed only for values that met no name in the
+        /// first and share a hash: the first of them is named, and the rest are compared with it.
+        fn name_all<T>(live: &mut [Replay<T>], pool: &[CValue], asks: &[(usize, u64, At)]) -> Vec<u64> {
+            let mut names = vec![u64::MAX; asks.len()];
+            // How many of its replay's names of its hash each ask has been compared with.
+            let mut tried = vec![0; asks.len()];
+            let mut open: Vec<usize> = (0..asks.len()).collect();
+            // Each comparison: the two pool columns, the two rows, the ask, and the name it is for.
+            let mut pairs = Vec::new();
+            let (mut left, mut right) = (Vec::new(), Vec::new());
+            while !open.is_empty() {
+                pairs.clear();
+                for &ask in &open {
+                    let (replay, hash, at) = asks[ask];
+                    let Some(held) = live[replay].named.get(&hash) else { continue };
+                    for &name in &held[tried[ask]..] {
+                        let other = live[replay].outputs[name as usize];
+                        pairs.push((other.0, at.0, other.1, at.1, ask, name));
+                    }
+                    tried[ask] = held.len();
+                }
+                pairs.sort_unstable();
+                for group in pairs.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+                    left.clear();
+                    right.clear();
+                    left.extend(group.iter().map(|pair| pair.2));
+                    right.extend(group.iter().map(|pair| pair.3));
+                    let signs = equal_idx(&pool[group[0].0], &pool[group[0].1], &left, &right);
+                    for (pair, sign) in group.iter().zip(signs) { if sign == 0 { names[pair.4] = pair.5; } }
+                }
+                // Of the values that met no name, the first of each hash takes a new one. The
+                // rest have that name yet to meet.
+                open.retain(|&ask| {
+                    if names[ask] != u64::MAX { return false; }
+                    let (replay, hash, at) = asks[ask];
+                    let replay = &mut live[replay];
+                    let held = replay.named.entry(hash).or_default();
+                    if tried[ask] < held.len() { return true; }
+                    names[ask] = replay.outputs.len() as u64;
+                    held.push(names[ask]);
+                    replay.outputs.push(at);
+                    false
+                });
             }
+            names
         }
 
         let mut pended = Vec::new();
-        let mut live: Vec<Replay<T>> = plan.replay.iter().map(|&label| {
+        // Each label's replay, and what its sweep is loaded with once its output values are named.
+        let (mut live, loads): (Vec<Replay<T>>, Vec<_>) = plan.replay.iter().map(|&label| {
             let ident = idents[label];
             let lo = owed.partition_point(|o| o.0 < ident);
-            let owed = owed[lo..].iter().take_while(|o| o.0 == ident).map(|o| o.1.clone());
+            let owed = owed[lo..].iter().take_while(move |o| o.0 == ident).map(|o| o.1.clone());
             let mut novel: Vec<T> = input.of(label).filter(|&row| input.src[row].0 >= retire.prior).map(|row| input.times.get(row)).collect();
             novel.sort();
             novel.dedup();
@@ -613,16 +657,26 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             }).collect();
             // Output values are named as they are met.
             let key = input.of(label).next().map(|row| input.src[row]).or_else(|| output.of(label).next().map(|row| output.src[row])).expect("a label has rows");
-            let mut replay = Replay { ident, sweep: Sweep::new(), inputs, outputs: Vec::new(), named: Default::default(), key, at: None };
-            let held: Vec<At> = output.of(label).map(|row| (output.src[row].0 - retire.ins.len(), output.src[row].1)).collect();
-            let hashes = if held.is_empty() { Vec::new() } else { corgi::hash(&gather_refs(pool, held.iter().copied())) };
-            let mut history: Vec<(u64, T, Diff)> = output.of(label).zip(held).zip(hashes).map(|((row, at), hash)| (replay.name(pool, hash, at), output.times.get(row), output.diffs[row])).collect();
-            history.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            (Replay { ident, sweep: Sweep::new(), inputs, outputs: Vec::new(), named: Default::default(), key, at: None }, (label, owed, novel, edits))
+        }).unzip();
+        // Output values are named as they are met: here the output rows of every label at once.
+        let held: Vec<(usize, usize, At)> = loads.iter().enumerate()
+            .flat_map(|(index, load)| output.of(load.0).map(move |row| (index, row, (output.src[row].0 - retire.ins.len(), output.src[row].1)))).collect();
+        let hashes = if held.is_empty() { Vec::new() } else { corgi::hash(&gather_refs(pool, held.iter().map(|held| held.2))) };
+        let asks: Vec<(usize, u64, At)> = held.iter().zip(hashes).map(|(held, hash)| (held.0, hash, held.2)).collect();
+        let names = name_all(&mut live, pool, &asks);
+        let mut next = 0;
+        for (index, (replay, (_, owed, novel, edits))) in live.iter_mut().zip(loads).enumerate() {
+            let mut history = Vec::new();
+            while next < held.len() && held[next].0 == index {
+                history.push((names[next], output.times.get(held[next].1), output.diffs[held[next].1]));
+                next += 1;
+            }
+            history.sort_by(|a: &(u64, T, Diff), b| (a.0, &a.1).cmp(&(b.0, &b.1)));
             replay.sweep.load(owed, novel.into_iter(), edits.into_iter(), history.into_iter());
             replay.at = replay.sweep.next_crossing(upper, &mut pended);
-            pend.extend(pended.drain(..).map(|time| (time, ident)));
-            replay
-        }).collect();
+            pend.extend(pended.drain(..).map(|time| (time, replay.ident)));
+        }
 
         let (mut accumulated, mut current) = (Vec::new(), Vec::new());
         loop {
@@ -648,6 +702,13 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             }
             // Each label's corrections: what it wants, less what it has, by name.
             let (hashes, diffs, blocks) = desired;
+            let mut asks = Vec::with_capacity(hashes.len());
+            let mut row = 0;
+            for &(index, end, _) in &blocks {
+                asks.extend((row..end).map(|row| (index, hashes[row], (column, row))));
+                row = end;
+            }
+            let names = name_all(&mut live, pool, &asks);
             let (mut block, mut row) = (0, 0);
             for (index, replay) in live.iter_mut().enumerate() {
                 let at = replay.at.take().unwrap();
@@ -656,7 +717,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                 for change in current.iter_mut() { change.1 = -change.1; }
                 if blocks.get(block).is_some_and(|b| b.0 == index) {
                     let end = blocks[block].1;
-                    for row in row..end { current.push((replay.name(pool, hashes[row], (column, row)), diffs[row])); }
+                    for row in row..end { current.push((names[row], diffs[row])); }
                     (block, row) = (block + 1, end);
                 }
                 consolidate(&mut current);

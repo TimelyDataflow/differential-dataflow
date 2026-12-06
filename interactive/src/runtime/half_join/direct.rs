@@ -31,13 +31,15 @@
 //!            -- decided from the chunk's two bounds, and a search of the pass's sorted keys
 //!          FIND: search the chunk for the pass's distinct keys in that range, all together,
 //!            both lists being in order
-//!          PAIRS: each row of the pass with each of the chunk's rows of its key whose time,
-//!            read as (stored ∨ since), is before the row's time
+//!          PAIRS: each row of the pass with each of the chunk's rows of its identifier whose
+//!            time, read as (stored ∨ since), is before the row's time
 //!            -- a key with few rows on either side: every pair is compared
 //!            -- a key with many rows on both sides: both are put in time order, and the chunk's
 //!               rows before each of the pass's rows are then a prefix that only grows
 //!          stop at a bound on pairs, and resume there on the next call
-//!     3. [call: gather] each pair's key, value and arranged value
+//!     3. if identifiers are hashes: [call: equal rows] the two real keys of each pair,
+//!          and keep the pairs where they are equal
+//!        [call: gather] each pair's key, value and arranged value
 //!        data time = s ∨ (t2 as read), per coordinate the projection reads
 //!        [call: projection] over all pairs
 //!        yield the rows, each at its update's own time, with the product of the diffs
@@ -69,8 +71,9 @@
 //!   its rows: with fewer than [`LONG`] rows on either side every pair is compared, at most
 //!   [`LONG`] comparisons for each row of the other side; otherwise the key's rows in the pass
 //!   and in the chunk are each sorted by time, once for the pass and once for each chunk opened.
-//! * The exception is an identifier that holds several real keys in one chunk: each pair before
-//!   the time is then also compared by real key, and those that differ produce nothing.
+//! * Under hashed identifiers each pair's real keys are compared, all of a container's at once.
+//!   An identifier that holds several real keys forms pairs that this drops, which is work
+//!   with no output.
 //! * A call returns only with output, as the proxy tactic's does: rows that meet nothing are
 //!   passed over without a return to the driver.
 
@@ -80,7 +83,7 @@ use std::rc::Rc;
 use differential_dogs3::operators::half_join::HalfJoinTactic;
 use timely::progress::Antichain;
 
-use corgi::arrange::{compare_at, gather_lanes};
+use corgi::arrange::{equal_idx, gather_lanes};
 use corgi::{shape_of_value, Demand, Graph, NumOp, Value as CValue};
 
 use crate::ir::{Diff, Time};
@@ -224,96 +227,117 @@ impl Unit {
         // Under hashed identifiers, a pair must also be of one real key.
         let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
         let mut counts = self.counts.get();
-        let (mut c, mut q, mut j) = pass.at;
-        // The pass's rows of the key at hand, found when the chunk holds many rows of it.
-        let mut group = 0..0;
-        'chunks: while c < chunks.len() {
-            let chunk = chunks[c];
-            let (lane, stored) = (ident(chunk.keys()), chunk.times().raw_lanes());
-            // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
-            let (least, greatest) = (lane[0], lane[lane.len() - 1]);
-            let within = pass.rows.partition_point(|row| row.0 < least)..pass.rows.partition_point(|row| row.0 <= greatest);
-            if within.is_empty() {
-                counts[2] += 1;
-                c += 1;
-                continue;
-            }
-            // FIND, once for the chunk: both lists ascend, and are searched together.
-            let (ids, found, first) = pass.found.get_or_insert_with(|| {
-                counts[1] += 1;
-                let mut ids: Vec<i64> = pass.rows[within.clone()].iter().map(|row| row.0).collect();
-                ids.dedup();
-                let mut found = Vec::new();
-                matching_ranges(&ids, lane, &mut Vec::new(), &mut found);
-                (ids, found, 0)
-            });
-            q = q.max(within.start);
-            while q < within.end {
-                let (id, run, u) = (pass.rows[q].0, pass.rows[q].1 as usize, pass.rows[q].2 as usize);
-                while *first < found.len() && ids[found[*first].0] < id { *first += 1; }
-                if let Some(held) = found.get(*first).filter(|held| ids[held.0] == id).map(|held| held.1.clone()) {
-                    // Whether the chunk's row `j`, read as of `since`, is before the released row.
-                    let before = |j: usize| {
-                        for lane in 0..stored.len().max(own[run].len()).max(self.since.len()) {
-                            let theirs = stored.get(lane).map_or(0, |lane| lane[j]).max(self.since.get(lane).copied().unwrap_or(0));
-                            let ours = own[run].get(lane).map_or(0, |lane| lane[u]);
-                            if theirs != ours { return theirs < ours; }
+        // Pairs are formed until some are kept, or the pass has no more.
+        loop {
+            let (mut c, mut q, mut j) = pass.at;
+            // The pass's rows of the key at hand, found when the chunk holds many rows of it.
+            let mut group = 0..0;
+            'chunks: while c < chunks.len() {
+                let chunk = chunks[c];
+                let (lane, stored) = (ident(chunk.keys()), chunk.times().raw_lanes());
+                // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
+                let (least, greatest) = (lane[0], lane[lane.len() - 1]);
+                let within = pass.rows.partition_point(|row| row.0 < least)..pass.rows.partition_point(|row| row.0 <= greatest);
+                if within.is_empty() {
+                    counts[2] += 1;
+                    c += 1;
+                    continue;
+                }
+                // FIND, once for the chunk: both lists ascend, and are searched together.
+                let (ids, found, first) = pass.found.get_or_insert_with(|| {
+                    counts[1] += 1;
+                    let mut ids: Vec<i64> = pass.rows[within.clone()].iter().map(|row| row.0).collect();
+                    ids.dedup();
+                    let mut found = Vec::new();
+                    matching_ranges(&ids, lane, &mut Vec::new(), &mut found);
+                    (ids, found, 0)
+                });
+                q = q.max(within.start);
+                while q < within.end {
+                    let (id, run, u) = (pass.rows[q].0, pass.rows[q].1 as usize, pass.rows[q].2 as usize);
+                    while *first < found.len() && ids[found[*first].0] < id { *first += 1; }
+                    if let Some(held) = found.get(*first).filter(|held| ids[held.0] == id).map(|held| held.1.clone()) {
+                        // Whether the chunk's row `j`, read as of `since`, is before the released row.
+                        let before = |j: usize| {
+                            for lane in 0..stored.len().max(own[run].len()).max(self.since.len()) {
+                                let theirs = stored.get(lane).map_or(0, |lane| lane[j]).max(self.since.get(lane).copied().unwrap_or(0));
+                                let ours = own[run].get(lane).map_or(0, |lane| lane[u]);
+                                if theirs != ours { return theirs < ours; }
+                            }
+                            !self.strict
+                        };
+                        if held.len() >= LONG && !group.contains(&q) {
+                            group = pass.rows.partition_point(|row| row.0 < id)..pass.rows.partition_point(|row| row.0 <= id);
                         }
-                        !self.strict
-                    };
-                    // A chunk orders an identifier's rows by real key, so if its first and last
-                    // rows have the released row's key, all of them do. Otherwise each is compared.
-                    let same = |j: usize| compare_at(recover_key_ref(runs[run].keys()), u, recover_key_ref(chunk.keys()), j).is_eq();
-                    let all = !hashed || (same(held.start) && same(held.end - 1));
-                    if held.len() >= LONG && !group.contains(&q) {
-                        group = pass.rows.partition_point(|row| row.0 < id)..pass.rows.partition_point(|row| row.0 <= id);
-                    }
-                    if held.len() >= LONG && group.len() >= LONG {
-                        // Many rows on both sides. The pass has the key's rows in time order; with
-                        // the chunk's in time order too, those before each row of the pass are a
-                        // prefix, which only grows from one row of the pass to the next.
-                        if pass.timed.as_ref().map(|timed| timed.0) != Some(group.start) {
-                            let read = |j: usize, lane: usize| stored.get(lane).map_or(0, |lane| lane[j]).max(self.since.get(lane).copied().unwrap_or(0));
-                            let lanes = stored.len().max(self.since.len());
-                            let mut order: Vec<usize> = held.clone().collect();
-                            order.sort_unstable_by(|&a, &b| (0..lanes).map(|lane| read(a, lane).cmp(&read(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
-                            pass.timed = Some((group.start, order, 0));
-                        }
-                        let (_, order, prefix) = pass.timed.as_mut().expect("set above");
-                        while *prefix < order.len() && before(order[*prefix]) { *prefix += 1; }
-                        while j < *prefix {
-                            if us.len() >= PAIRS { break 'chunks; }
-                            if all || same(order[j]) {
+                        if held.len() >= LONG && group.len() >= LONG {
+                            // Many rows on both sides. The pass has the key's rows in time order; with
+                            // the chunk's in time order too, those before each row of the pass are a
+                            // prefix, which only grows from one row of the pass to the next.
+                            if pass.timed.as_ref().map(|timed| timed.0) != Some(group.start) {
+                                let read = |j: usize, lane: usize| stored.get(lane).map_or(0, |lane| lane[j]).max(self.since.get(lane).copied().unwrap_or(0));
+                                let lanes = stored.len().max(self.since.len());
+                                let mut order: Vec<usize> = held.clone().collect();
+                                order.sort_unstable_by(|&a, &b| (0..lanes).map(|lane| read(a, lane).cmp(&read(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
+                                pass.timed = Some((group.start, order, 0));
+                            }
+                            let (_, order, prefix) = pass.timed.as_mut().expect("set above");
+                            while *prefix < order.len() && before(order[*prefix]) { *prefix += 1; }
+                            while j < *prefix {
+                                if us.len() >= PAIRS { break 'chunks; }
                                 rs.push(run);
                                 us.push(u);
                                 cs.push(c);
                                 js.push(order[j]);
+                                j += 1;
                             }
-                            j += 1;
-                        }
-                    } else {
-                        j = j.max(held.start);
-                        while j < held.end {
-                            if us.len() >= PAIRS { break 'chunks; }
-                            if before(j) && (all || same(j)) {
-                                rs.push(run);
-                                us.push(u);
-                                cs.push(c);
-                                js.push(j);
+                        } else {
+                            j = j.max(held.start);
+                            while j < held.end {
+                                if us.len() >= PAIRS { break 'chunks; }
+                                if before(j) {
+                                    rs.push(run);
+                                    us.push(u);
+                                    cs.push(c);
+                                    js.push(j);
+                                }
+                                j += 1;
                             }
-                            j += 1;
                         }
                     }
+                    (q, j) = (q + 1, 0);
                 }
-                (q, j) = (q + 1, 0);
+                (c, q) = (c + 1, 0);
+                pass.found = None;
+                pass.timed = None;
             }
-            (c, q) = (c + 1, 0);
-            pass.found = None;
-            pass.timed = None;
+            pass.at = (c, q, j);
+            self.counts.set(counts);
+            // Under hashed identifiers, the pairs of one real key are kept: [call: equal rows], once
+            // for each run and chunk the pairs are of.
+            if hashed {
+                let mut order: Vec<usize> = (0..us.len()).collect();
+                order.sort_unstable_by_key(|&pair| (rs[pair], cs[pair]));
+                let mut keep = vec![true; us.len()];
+                let (mut left, mut right) = (Vec::new(), Vec::new());
+                for group in order.chunk_by(|&a, &b| (rs[a], cs[a]) == (rs[b], cs[b])) {
+                    left.clear();
+                    right.clear();
+                    left.extend(group.iter().map(|&pair| us[pair]));
+                    right.extend(group.iter().map(|&pair| js[pair]));
+                    let signs = equal_idx(recover_key_ref(runs[rs[group[0]]].keys()), recover_key_ref(chunks[cs[group[0]]].keys()), &left, &right);
+                    for (&pair, sign) in group.iter().zip(signs) { keep[pair] = sign == 0; }
+                }
+                if keep.contains(&false) {
+                    for column in [&mut rs, &mut us, &mut cs, &mut js] {
+                        let mut pair = 0;
+                        column.retain(|_| { pair += 1; keep[pair - 1] });
+                    }
+                }
+            }
+            // Pairs that were all of other keys leave nothing to ship, with more perhaps to come.
+            if !us.is_empty() { break; }
+            if pass.at.0 >= chunks.len() { return None; }
         }
-        pass.at = (c, q, j);
-        self.counts.set(counts);
-        if us.is_empty() { return None; }
 
         // The projection, over each pair's key, value, arranged value and joined data time, each
         // projected to what is read of it.

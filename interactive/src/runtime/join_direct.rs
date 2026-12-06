@@ -32,6 +32,8 @@
 //!
 //!   3. PAIRS: per key, each row of side 0 with each row of side 1
 //!      time = time 0 ∨ time 1, diff = diff 0 * diff 1
+//!      under an identifier that holds several real keys: [call: equal rows] the two real keys
+//!        of each pair, and keep the pairs where they are equal
 //!      stop at a bound on pairs, and resume there on the next call
 //!
 //!   4. [call: gather] the key and the two values of each pair
@@ -67,7 +69,7 @@ use differential_dataflow::operators::join::{Fresh, JoinTactic};
 use differential_dataflow::operators::ValueHistory;
 use differential_dataflow::trace::chunk::ChunkBatch;
 
-use corgi::arrange::{compare_at, gather_lanes, sort_blocks};
+use corgi::arrange::{equal_idx, gather_lanes, sort_blocks};
 use corgi::{shape_of_value, Demand, Graph, NumOp, Shape, Value as CValue};
 
 use crate::ir::{Diff, Lambda};
@@ -409,51 +411,73 @@ impl<T: ColTime> Unit<T> {
         } else {
         // Each pair: where its two rows are, and its diff.
         let (mut tags0, mut offsets0, mut tags1, mut offsets1, mut diffs) = (Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<Diff>::new());
-        let (mut k, [mut a, mut b], [mut i, mut j]) = *at;
-        let keys = left.starts.len() - 1;
-        'keys: while k < keys {
-            // Under an identifier that holds several real keys, a pair must be of one real key.
-            let colliding = colliding.get(k).copied().unwrap_or(false);
-            a = a.max(left.starts[k]);
-            while a < left.starts[k + 1] {
-                let (chunk0, start0, end0, diff0) = left.pieces[a];
-                i = i.max(start0);
-                while i < end0 {
-                    let diff0 = if diff0 != 0 { diff0 } else { chunks[0][chunk0].diffs()[i] };
-                    b = b.max(right.starts[k]);
-                    while b < right.starts[k + 1] {
-                        let (chunk1, start1, end1, diff1) = right.pieces[b];
-                        j = j.max(start1);
-                        let rows = j..end1.min(j + (PAIRS - diffs.len()));
-                        if rows.is_empty() { break 'keys; }
-                        let before = diffs.len();
-                        if colliding {
-                            let (keys0, keys1) = (recover_key_ref(chunks[0][chunk0].keys()), recover_key_ref(chunks[1][chunk1].keys()));
-                            for row in rows.clone().filter(|row| compare_at(keys0, i, keys1, *row).is_eq()) {
-                                offsets1.push(row);
-                                diffs.push(diff0 * if diff1 != 0 { diff1 } else { chunks[1][chunk1].diffs()[row] });
-                            }
-                        } else {
+        // The pairs under identifiers that hold several real keys.
+        let mut suspect: Vec<usize> = Vec::new();
+        // Pairs are formed until some are kept, or the window has no more.
+        loop {
+            let (mut k, [mut a, mut b], [mut i, mut j]) = *at;
+            let keys = left.starts.len() - 1;
+            'keys: while k < keys {
+                // Under an identifier that holds several real keys, a pair must be of one real key.
+                let colliding = colliding.get(k).copied().unwrap_or(false);
+                a = a.max(left.starts[k]);
+                while a < left.starts[k + 1] {
+                    let (chunk0, start0, end0, diff0) = left.pieces[a];
+                    i = i.max(start0);
+                    while i < end0 {
+                        let diff0 = if diff0 != 0 { diff0 } else { chunks[0][chunk0].diffs()[i] };
+                        b = b.max(right.starts[k]);
+                        while b < right.starts[k + 1] {
+                            let (chunk1, start1, end1, diff1) = right.pieces[b];
+                            j = j.max(start1);
+                            let rows = j..end1.min(j + (PAIRS - diffs.len()));
+                            if rows.is_empty() { break 'keys; }
+                            let before = diffs.len();
                             offsets1.extend(rows.clone());
                             if diff1 != 0 { diffs.extend(std::iter::repeat_n(diff0 * diff1, rows.len())); }
                             else { diffs.extend(chunks[1][chunk1].diffs()[rows.clone()].iter().map(|diff| diff0 * diff)); }
+                            if colliding { suspect.extend(before..diffs.len()); }
+                            let pairs = diffs.len() - before;
+                            tags0.extend(std::iter::repeat_n(chunk0, pairs));
+                            offsets0.extend(std::iter::repeat_n(i, pairs));
+                            tags1.extend(std::iter::repeat_n(chunk1, pairs));
+                            j = rows.end;
+                            if j < end1 { break 'keys; }
+                            (b, j) = (b + 1, 0);
                         }
-                        let pairs = diffs.len() - before;
-                        tags0.extend(std::iter::repeat_n(chunk0, pairs));
-                        offsets0.extend(std::iter::repeat_n(i, pairs));
-                        tags1.extend(std::iter::repeat_n(chunk1, pairs));
-                        j = rows.end;
-                        if j < end1 { break 'keys; }
-                        (b, j) = (b + 1, 0);
+                        (b, i) = (0, i + 1);
                     }
-                    (b, i) = (0, i + 1);
+                    (a, i) = (a + 1, 0);
                 }
-                (a, i) = (a + 1, 0);
+                (k, a) = (k + 1, 0);
             }
-            (k, a) = (k + 1, 0);
+            *at = (k, [a, b], [i, j]);
+            // The suspect pairs of one real key are kept: [call: equal rows], once for each pair of
+            // chunks they are of.
+            if !suspect.is_empty() {
+                suspect.sort_unstable_by_key(|&pair| (tags0[pair], tags1[pair]));
+                let mut keep = vec![true; diffs.len()];
+                let (mut left, mut right) = (Vec::new(), Vec::new());
+                for group in suspect.chunk_by(|&a, &b| (tags0[a], tags1[a]) == (tags0[b], tags1[b])) {
+                    left.clear();
+                    right.clear();
+                    left.extend(group.iter().map(|&pair| offsets0[pair]));
+                    right.extend(group.iter().map(|&pair| offsets1[pair]));
+                    let signs = equal_idx(recover_key_ref(chunks[0][tags0[group[0]]].keys()), recover_key_ref(chunks[1][tags1[group[0]]].keys()), &left, &right);
+                    for (&pair, sign) in group.iter().zip(signs) { keep[pair] = sign == 0; }
+                }
+                for column in [&mut tags0, &mut offsets0, &mut tags1, &mut offsets1] {
+                    let mut pair = 0;
+                    column.retain(|_| { pair += 1; keep[pair - 1] });
+                }
+                let mut pair = 0;
+                diffs.retain(|_| { pair += 1; keep[pair - 1] });
+                suspect.clear();
+            }
+            // Pairs that were all of other keys leave nothing to ship, with more perhaps to come.
+            if !diffs.is_empty() { break; }
+            if at.0 >= left.starts.len() - 1 { return None; }
         }
-        *at = (k, [a, b], [i, j]);
-        if diffs.is_empty() { return None; }
 
         // Each pair's time: the join of its rows' times as read.
         let stored = |side: usize| -> Vec<Vec<&[u64]>> {
