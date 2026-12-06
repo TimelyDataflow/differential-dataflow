@@ -49,6 +49,12 @@
 //!   query: the order between `t2` and `t` decides which of the query's paths reports a pair.
 //! * Nothing is netted. The half join is linear in both inputs, and rows that cancel produce
 //!   outputs that cancel.
+//!
+//! TBD: should we consolidate updates before shipping them? Arranged rows that cancel as read,
+//! such as the history an import is read past, give output rows that cancel, and a chain of
+//! half joins multiplies them at each step. They are netted eventually, downstream. Netting
+//! here would stop the growth at its source, and is best done knowing what the next operator
+//! reads of a row, which this operator is not told.
 //! * An identifier that holds several real keys has its pairs kept only where the real keys agree.
 //!
 //! # What it costs, and what bounds it

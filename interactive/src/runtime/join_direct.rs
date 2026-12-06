@@ -16,9 +16,12 @@
 //!
 //!   1. FRAME
 //!      floor = meet ∨ since                      -- every row's time reads as (stored ∨ floor)
-//!      keys  = the keys of the input with fewer rows   -- only a key both inputs hold has pairs
-//!      find each key's rows in each batch of both inputs   -- as row ranges; nothing is copied
-//!      go by windows of keys, bounded by the rows they hold
+//!      the input with fewer rows gives the keys  -- only a key both inputs hold has pairs
+//!      the keys are taken a BLOCK at a time, in order: the next keys of that input, up to a
+//!        bound on the rows of each of its chunks, cut where no chunk holds a lesser key unread
+//!      find each of the block's keys in each chunk of both inputs, among the rows no earlier
+//!        block reached                           -- as row ranges; nothing is copied
+//!      go by windows of the block's keys, bounded by the rows they hold
 //!
 //!   2. SIDES: per input, the window's rows by key, as runs of rows in their chunks
 //!      a key whose rows cannot merge keeps them: one row, or rows of one sign whose values the
@@ -45,6 +48,10 @@
 //!
 //! # What it costs
 //!
+//! * A block holds its keys, and one row range for each key in each chunk that has it. Its keys
+//!   are at most [`BLOCK`] rows of each chunk of the input that gives them, and one key's rows
+//!   more. Nothing is held for the keys beyond the block.
+//! * Each chunk's rows are passed once, in order, over all the blocks.
 //! * A key with `n0` and `n1` rows after step 2 yields `n0 * n1` pairs.
 //!   Reading times as of `floor` collapses the history of the input that is not fresh, but the
 //!   fresh input's own times stay apart.
@@ -67,11 +74,14 @@ use crate::ir::{Diff, Lambda};
 use crate::runtime::chunk::{colliding_keys, ident, key_is_hashed, recover_key_ref, CorgiChunk};
 use crate::runtime::col_times::{ColTime, ColTimes};
 use crate::runtime::container::CorgiContainer;
-use crate::runtime::join::{demanded, CorgiJoinBackend, Reads};
-use crate::runtime::reduce::{retire_keys, search, Matches};
+use crate::runtime::join::{block_horizon, demanded, CorgiJoinBackend, Reads};
+use crate::runtime::reduce::Matches;
+use crate::runtime::search::matching_ranges;
 
 type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
 
+/// Rows of each chunk of the input that gives the keys, per block of keys.
+const BLOCK: usize = 1 << 16;
 /// Rows of both inputs per window of keys.
 const WINDOW: usize = 1 << 16;
 /// Pairs per output container.
@@ -85,18 +95,22 @@ pub(crate) struct CorgiJoinTactic<T> {
     projection: Rc<(Graph<NumOp>, Reads<3>)>,
     /// Both inputs are read as of this time.
     since: T,
+    /// Rows of each chunk per block of keys.
+    block: usize,
 }
 
 impl<T: ColTime> CorgiJoinTactic<T> {
     pub(crate) fn new(projection: &Lambda, shapes: [Shape; 3], since: T) -> Self {
-        CorgiJoinTactic { projection: Rc::new(CorgiJoinBackend::<T>::new(projection, shapes).into_parts()), since }
+        // MEASUREMENT ONLY: the block size can be set from outside.
+        let block = std::env::var("DDIR_JOIN_BLOCK").ok().and_then(|block| block.parse().ok()).unwrap_or(BLOCK);
+        CorgiJoinTactic { projection: Rc::new(CorgiJoinBackend::<T>::new(projection, shapes).into_parts()), since, block }
     }
 }
 
 impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T, Diff>> for CorgiJoinTactic<T> {
     fn prep(&mut self, input0: Vec<CBatch<T>>, input1: Vec<CBatch<T>>, _fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = CorgiContainer<T, Diff>>> {
         let floor: Vec<u64> = meet.join(&self.since).coordinates().collect();
-        Box::new(Unit { projection: Rc::clone(&self.projection), batches: [input0, input1], floor, found: None, next: 0, window: None })
+        Box::new(Unit { projection: Rc::clone(&self.projection), batches: [input0, input1], floor, block: self.block.max(1), cursor: None, found: None, next: 0, window: None })
     }
 }
 
@@ -106,10 +120,15 @@ struct Unit<T: ColTime> {
     batches: [Vec<CBatch<T>>; 2],
     /// Every time is read as its join with this.
     floor: Vec<u64>,
-    /// The keys, where each input's chunks hold them, and how many rows of both inputs each
-    /// key has; found by the first call.
+    /// Rows of each chunk per block of keys.
+    block: usize,
+    /// The input that gives the keys, and for each input and each chunk of it, the first row
+    /// that no block has reached; set by the first call.
+    cursor: Option<(usize, [Vec<usize>; 2])>,
+    /// The block at hand: its keys, where each input's chunks hold them, and how many rows of
+    /// both inputs each key has.
     found: Option<(Vec<i64>, [Matches; 2], Vec<usize>)>,
-    /// The first key of the next window.
+    /// The first key of the block that is in no window yet.
     next: usize,
     window: Option<Window>,
 }
@@ -290,22 +309,47 @@ impl<T: ColTime> Unit<T> {
     fn advance(&mut self) -> bool {
         let chunks = [chunks_of(&self.batches[0]), chunks_of(&self.batches[1])];
         if chunks[0].is_empty() || chunks[1].is_empty() { return false; }
-        let (keys, found, held) = self.found.get_or_insert_with(|| {
-            // The input with fewer rows gives the keys: a key the other input alone holds has no
-            // pairs, and need not be looked at. One chunk holds its keys in order; several are
-            // sorted together.
+        // The input with fewer rows gives the keys: a key the other input alone holds has no
+        // pairs, and need not be looked at.
+        let (driver, starts) = self.cursor.get_or_insert_with(|| {
             let rows = |side: usize| chunks[side].iter().map(|chunk| chunk.diffs().len()).sum::<usize>();
-            let driver = if rows(0) <= rows(1) { 0 } else { 1 };
-            let keys = match &chunks[driver][..] {
-                [chunk] => { let mut keys = ident(chunk.keys()).to_vec(); keys.dedup(); keys }
-                several => retire_keys(several, &[]),
-            };
-            let found = [search(&chunks[0], &keys), search(&chunks[1], &keys)];
+            (if rows(0) <= rows(1) { 0 } else { 1 }, [vec![0; chunks[0].len()], vec![0; chunks[1].len()]])
+        });
+        if self.found.as_ref().is_none_or(|(keys, ..)| self.next >= keys.len()) {
+            // The next block: the keys below a bound that some chunk of the driving input sets,
+            // a block's rows in. Each chunk of both inputs is read from where the last block
+            // stopped, up to that bound.
+            let horizon = block_horizon(&chunks[*driver], &starts[*driver], self.block);
+            let ends = [0, 1].map(|side| chunks[side].iter().zip(&starts[side]).map(|(chunk, &start)| {
+                let lane = ident(chunk.keys());
+                horizon.map_or(lane.len(), |horizon| start + lane[start..].partition_point(|id| *id < horizon))
+            }).collect::<Vec<_>>());
+            // One chunk holds its keys in order; several are sorted together.
+            let mut parts = chunks[*driver].iter().zip(starts[*driver].iter().zip(&ends[*driver])).map(|(chunk, (&start, &end))| &ident(chunk.keys())[start..end]).filter(|part| !part.is_empty());
+            let mut keys: Vec<i64> = parts.next().map_or(Vec::new(), |part| part.to_vec());
+            let mut several = false;
+            for part in parts {
+                keys.extend_from_slice(part);
+                several = true;
+            }
+            if several { keys.sort_unstable(); }
+            keys.dedup();
+            if keys.is_empty() { return false; }
+            let mut scratch = Vec::new();
+            let found = [0, 1].map(|side| chunks[side].iter().enumerate().map(|(chunk, held)| {
+                let (start, end) = (starts[side][chunk], ends[side][chunk]);
+                let mut found = Vec::new();
+                matching_ranges(&keys, &ident(held.keys())[start..end], &mut scratch, &mut found);
+                for (_, rows) in &mut found { *rows = rows.start + start..rows.end + start; }
+                found
+            }).collect::<Matches>());
+            *starts = ends;
             let mut held = vec![0; keys.len()];
             for (key, rows) in found.iter().flatten().flatten() { held[*key] += rows.len(); }
-            (keys, found, held)
-        });
-        if self.next >= keys.len() { return false; }
+            self.found = Some((keys, found, held));
+            self.next = 0;
+        }
+        let (keys, found, held) = self.found.as_ref().expect("set above");
         // The next keys, until they hold the window's rows. A key is never split.
         let (mut end, mut rows) = (self.next, 0);
         while end < keys.len() && rows < WINDOW {

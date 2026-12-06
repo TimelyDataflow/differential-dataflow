@@ -125,6 +125,62 @@ fn delta_joins_of_hot_keys_are_joins() {
     }
 }
 
+const HOT_PRODUCER: &str = r#"
+    output "a" = input 0 : (int, int);
+    output "b" = input 1 : (int, int);
+"#;
+
+/// The delta join and the join of two imports, each half join reading an imported arrangement.
+const HOT_CONSUMER: &str = r#"
+    let a = input "a" : (int, int);
+    let b = input "b" : (int, int);
+    let ab = a | lift | half_join(b, 0);
+    let ba = b | lift | half_join(a, 1, (k, ((y, x), t)) -> (k, ((x, y), t)));
+    output "delta" = (ab + ba) | delay((_, (_, t)) -> t) | map((k, (xy, _)) -> (k, xy));
+    output "join" = a | join(b);
+"#;
+
+/// A consumer installed late reads its imports as of its install: the history before it, with
+/// rows that were added and retracted, reads as one time, where those rows cancel.
+#[test]
+fn delta_joins_of_late_imports_are_joins() {
+    use interactive::scope_ir::Source;
+    for (late, trim) in [(0, true), (9, true), (9, false), (12, true)] {
+        timely::execute_directly(move |worker| {
+            let program = |src: &str| {
+                let mut program = lower::lower_tree(parse::pipe::parse(src));
+                let bindings: Vec<(String, String)> = program.root.imports.iter()
+                    .filter(|i| matches!(i.from, Source::Input(interactive::server::InputId::Name(_))))
+                    .map(|i| (i.name.clone(), format!("producer::{}", i.name))).collect();
+                program.bind(bindings.iter().map(|(l, t)| (l.as_str(), t.as_str()))).unwrap();
+                interactive::passes::optimize(&mut program);
+                program
+            };
+            let mut server = Server::new();
+            server.set_arranged_imports(true);
+            server.install(worker, "producer", &program(HOT_PRODUCER)).unwrap();
+            for tick in 0..16 {
+                if tick == late { server.install(worker, "consumer", &program(HOT_CONSUMER)).unwrap(); }
+                for (input, k, v, d) in hot_feeds(tick) {
+                    server.feed("producer", &input.into(), &format!("{k} val={v} diff={d}"), tick).unwrap();
+                }
+                for input in [0, 1] {
+                    server.seal("producer", &input.into(), &Antichain::from_elem(host_time(tick + 1))).unwrap();
+                }
+                server.spin(worker);
+                if trim {
+                    for export in ["producer::a", "producer::b"] { server.trim(worker, export, Some(&host_time(tick))).unwrap(); }
+                }
+                if tick >= late {
+                    let [delta, join] = ["delta", "join"].map(|name| server.snapshot(worker, &format!("consumer::{name}")).unwrap().rows());
+                    assert!(join.len() > 256, "tick {tick}: the join has many rows");
+                    assert_eq!(delta, join, "tick {tick}, installed at {late}, trim {trim}: the delta join");
+                }
+            }
+        });
+    }
+}
+
 #[test]
 fn projection_sees_joined_data_time_at_the_stream_timestamp() {
     use interactive::server::HostTime;

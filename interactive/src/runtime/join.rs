@@ -641,7 +641,7 @@ fn ident<'a, T: ColTime>(chunk: &'a CorgiChunk<T, Diff>) -> &'a [i64] {
 /// read a fixed number of rows, then discover how far the block can reach — leaves whatever
 /// was read past the bound to be discarded and read again next block, and the further apart
 /// the chunks' key densities are, the more that is.
-fn block_horizon<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], starts: &[usize], budget: usize) -> Option<i64> {
+pub(super) fn block_horizon<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], starts: &[usize], budget: usize) -> Option<i64> {
     let mut horizon: Option<i64> = None;
     for (c, &s) in chunks.iter().zip(starts) {
         let lane = ident(c);
