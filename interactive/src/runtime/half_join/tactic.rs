@@ -1,7 +1,5 @@
-//! A corgi half join that implements dogs3's [`HalfJoinTactic`] itself, with no proxy tactic between.
+//! The corgi half join: dogs3's [`HalfJoinTactic`], over corgi chunks.
 //!
-//! It stands beside [`CorgiHalfJoinBackend`], which the proxy tactic drives and which is the default.
-//! `DDIR_HALF_JOIN=direct` selects this one. The switch is temporary: one of the two is to be removed.
 //! It takes released rows as the batcher holds them, not in identifier order, and sorts each pass itself.
 //!
 //! # The algorithm, with times as columns of integers
@@ -90,7 +88,7 @@
 //! * Under hashed identifiers each pair's real keys are compared, all of a container's at once.
 //!   An identifier that holds several real keys forms pairs that this drops, which is work
 //!   with no output.
-//! * A call returns only with output, as the proxy tactic's does: rows that meet nothing are
+//! * A call returns only with output: rows that meet nothing are
 //!   passed over without a return to the driver.
 //! * A pass also holds 12 bytes for each early row until they are netted, and 24 for each left.
 //!
@@ -111,26 +109,28 @@ use differential_dogs3::operators::half_join::HalfJoinTactic;
 use timely::progress::Antichain;
 
 use corgi::arrange::{equal_idx, gather_lanes, sort_blocks};
-use corgi::{shape_of_value, Demand, Graph, NumOp, Value as CValue};
+use corgi::{shape_of_value, Demand, Graph, NumOp, Shape, Value as CValue};
 
-use crate::ir::{Diff, Time};
+use crate::ir::{Diff, Lambda, Time};
+use crate::lambda::compile_projection;
 use crate::runtime::chunk::{ident, key_is_hashed, recover_key_ref, CorgiChunk};
 use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::join::{demanded, Reads};
 use crate::runtime::search::matching_ranges;
+use crate::shapes::time_shape;
 
-use super::backend::{run_fields, CorgiHalfJoinBackend};
 use super::{NativeBatch, Run, CC};
 
-/// Released rows per pass. One call opens a chunk at most once for each pass.
-const PASS: usize = 1 << 20;
+/// Released rows per pass. One call opens a chunk at most once for each pass. Small under test,
+/// so that small inputs take many passes; likewise the bound on pairs.
+const PASS: usize = if cfg!(test) { 5 } else { 1 << 20 };
 
 /// A key with at least this many rows in the pass, and in a chunk, is paired in time order.
 const LONG: usize = 16;
 
 /// Pairs per output container.
-const PAIRS: usize = 1 << 18;
+const PAIRS: usize = if cfg!(test) { 7 } else { 1 << 18 };
 
 /// A half join over corgi chunks.
 pub(crate) struct CorgiHalfJoinTactic {
@@ -140,22 +140,27 @@ pub(crate) struct CorgiHalfJoinTactic {
     strict: bool,
     /// The arrangement is read as of this time.
     since: Vec<u64>,
-    /// Released rows per pass.
-    pass: usize,
 }
 
 impl CorgiHalfJoinTactic {
-    /// A half join with the projection `backend` compiled.
-    pub(crate) fn new(backend: CorgiHalfJoinBackend, strict: bool, since: &Time) -> Self {
-        // TEMPORARY, FOR TESTS: `DDIR_HALF_JOIN_PASS` sets the pass size, so that small inputs take many passes.
-        let pass = std::env::var("DDIR_HALF_JOIN_PASS").ok().and_then(|pass| pass.parse().ok()).unwrap_or(PASS);
-        CorgiHalfJoinTactic { projection: Rc::new(backend.into_parts()), strict, since: since.coordinates().collect(), pass }
+    /// A half join by a projection over a key, an update's value, and an arranged value of these
+    /// shapes, with times of `width` lanes, the arrangement read as of `since`. A type error is
+    /// a panic with corgi's message: install type-checked the program, so it is not reached.
+    pub(crate) fn new(projection: &Lambda, width: usize, [k, v0, v1]: [Shape; 3], strict: bool, since: &Time) -> Self {
+        let shapes = [k, v0, v1, time_shape(width)];
+        let compiled = compile_projection(&projection.on_half_join_columns(), &shapes)
+            .unwrap_or_else(|e| panic!("half_join: type error at {shapes:?}: {e}"));
+        let input = Shape::Prod(shapes.into());
+        let narrowed = corgi::narrow(compiled, &Demand::All)
+            .unwrap_or_else(|e| panic!("half_join: narrowing a compiled projection at {input}: {e}"));
+        let projection = Rc::new((narrowed.graph, Reads::new(narrowed.input, &input), width));
+        CorgiHalfJoinTactic { projection, strict, since: since.coordinates().collect() }
     }
 }
 
 impl HalfJoinTactic<Time, NativeBatch, Run, CC> for CorgiHalfJoinTactic {
     fn prep(&mut self, runs: Vec<Run>, batches: Vec<NativeBatch>, _lower: Antichain<Time>) -> Box<dyn Iterator<Item = CC>> {
-        Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), bound: self.pass.max(1), runs, batches, next: (0, 0), pass: None })
+        Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), runs, batches, next: (0, 0), pass: None })
     }
 }
 
@@ -164,8 +169,6 @@ struct Unit {
     projection: Rc<(Graph<NumOp>, Reads<4>, usize)>,
     strict: bool,
     since: Vec<u64>,
-    /// Released rows per pass.
-    bound: usize,
     runs: Vec<Run>,
     batches: Vec<NativeBatch>,
     /// The first released row not yet in a pass: a run, and a row of it.
@@ -234,6 +237,14 @@ fn net(labels: &[u64], fields: Vec<CValue>, diff: impl Fn(usize) -> Diff, mut ke
     }
 }
 
+/// A run's values as its fields `[val, time as data]`.
+fn run_fields(run: &Run) -> &[CValue] {
+    match run.vals() {
+        CValue::Prod(fields) => &fields[..],
+        _ => panic!("half_join: a stream value that is not (val, time)"),
+    }
+}
+
 /// The chunks of some batches that hold rows, in order.
 fn chunks_of(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time, Diff>> {
     batches.iter().flat_map(|batch| batch.chunks.iter()).filter(|chunk| !chunk.diffs().is_empty()).collect()
@@ -252,6 +263,7 @@ impl Unit {
         let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize].get(lane).map_or(0, |lane| lane[row.2 as usize]);
         let by_time = |a: &(i64, u32, u32), b: &(i64, u32, u32)| (0..lanes).map(|lane| time(a, lane).cmp(&time(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
         let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
+        assert!(lanes <= width, "half_join: a time wider than its scope");
         // Each run's time as data, by lane, if the projection reads any of it.
         let data: Vec<Vec<std::borrow::Cow<[i64]>>> = if *dt == Demand::None { Vec::new() } else {
             runs.iter().map(|run| {
@@ -263,9 +275,9 @@ impl Unit {
         loop {
             let mut rows = Vec::new();
             let (mut run, mut row) = self.next;
-            while run < runs.len() && rows.len() < self.bound {
+            while run < runs.len() && rows.len() < PASS {
                 let ids = ident(runs[run].keys());
-                let end = ids.len().min(row + (self.bound - rows.len()));
+                let end = ids.len().min(row + (PASS - rows.len()));
                 rows.extend((row..end).map(|row| (ids[row], run as u32, row as u32)));
                 (run, row) = if end == ids.len() { (run + 1, 0) } else { (run, end) };
             }
@@ -369,6 +381,7 @@ impl Unit {
             'chunks: while c < chunks.len() {
                 let chunk = chunks[c];
                 let (lane, stored) = (ident(chunk.keys()), chunk.times().raw_lanes());
+                assert!(stored.len() <= width, "half_join: a time wider than its scope");
                 // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
                 let (least, greatest) = (lane[0], lane[lane.len() - 1]);
                 let within = pass.rows.partition_point(|row| row.0 < least)..pass.rows.partition_point(|row| row.0 <= greatest);
@@ -576,6 +589,309 @@ impl Iterator for Unit {
         loop {
             if let Some(container) = self.pairs(&chunks) { return Some(container); }
             if !self.advance() { return None; }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::test_util::*;
+    use timely::progress::Timestamp;
+    use crate::runtime::chunk::{columns_to_batch, present_key};
+
+    /// Keep the complete timed match row.
+    fn pairing() -> Lambda { Lambda::new("let row = input in row".into(), &corgi::Scope::default()) }
+
+    /// A half join that keeps the whole row, at these shapes.
+    fn tactic(strict: bool, shapes: [Shape; 3]) -> CorgiHalfJoinTactic {
+        CorgiHalfJoinTactic::new(&pairing(), 2, shapes, strict, &Time::minimum())
+    }
+
+    #[test]
+    #[should_panic(expected = "half_join: a time wider than its scope")]
+    fn rejects_an_extra_coordinate_even_when_time_is_unread() {
+        let batch = Rc::new(columns_to_batch(
+            present_key(ints(&[1])), ints(&[2]),
+            [Time::from_coordinates([0, 0, 1].into_iter())].into_iter().collect(), vec![1],
+        ));
+        let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
+        let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
+        let projection = Lambda::new("let (k, _) = input in (k, ())".into(), &corgi::Scope::default());
+        let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], true, &Time::minimum());
+        tactic.prep(vec![run], vec![batch], Antichain::from_elem(t(1, 0))).for_each(drop);
+    }
+
+    /// Rows the projection cannot tell apart cancel: here two arranged rows that differ only in
+    /// what is not read, of opposite signs, leave nothing for the released rows to meet.
+    #[test]
+    fn unread_churn_cancels() {
+        for change_data in [false, true] {
+            let arranged = Rc::new(columns_to_batch(
+                present_key(ints(&[1, 1])), CValue::Prod(vec![ints(&[8, 8]), ints(&[20, 21])]),
+                [t(0, 0), t(0, 0)].into_iter().collect(), vec![1, -1],
+            ));
+            let run = Run::new(ints(&[1; 4]), CValue::Prod(vec![
+                CValue::Prod(vec![ints(&[7; 4]), ints(&[10, 11, 12, 13])]),
+                lifted(&[(3, 0), (3, 0), (4, 0), if change_data { (5, 0) } else { (4, 0) }]),
+            ]), [t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }].into_iter().collect(), vec![1, -1, 1, -1]);
+            let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
+            let lambda = Lambda::new("let (k, (((a, _), (b, _)), _)) = input in (k, (a, b))".into(), &corgi::Scope::default());
+            let mut tactic = CorgiHalfJoinTactic::new(&lambda, 2, [Shape::Int, pair.clone(), pair], false, &Time::minimum());
+            let lower: Antichain<Time> = [t(2, 0)].into_iter().collect();
+            assert_eq!(tactic.prep(vec![run], vec![arranged], lower).count(), 0);
+        }
+    }
+
+    /// An update meets the arranged rows before it in the total order on times, strictly or not:
+    /// never a later one, even one beyond it in a later coordinate alone. Its data time joins the
+    /// arranged row's, coordinate by coordinate, and every output row is covered by `lower`.
+    #[test]
+    fn meets_what_precedes_in_the_total_order() {
+        let arranged = Rc::new(columns_to_batch(
+            present_key(ints(&[1, 1, 1, 1, 1])),
+            ints(&[50, 100, 200, 300, 400]),
+            [t(0, 1), t(0, 5), t(1, 0), t(2, 0), t(1, 2)].into_iter().collect(),
+            vec![1, 1, 1, 1, 1],
+        ));
+        // Updates of key 1 at (1, [0]) and at (0, [3]), each with its own time as data.
+        let updates = container(&[1, 1], &[7, 8], &[(1, 0), (0, 3)], &[t(1, 0), t(0, 3)], &[2, 1]);
+        let updates = Run::new(updates.keys, updates.vals, updates.times, updates.diffs);
+        let lower: Antichain<Time> = [t(0, 3), t(1, 0)].into_iter().collect();
+        let rows = |strict: bool| -> Vec<((String, String), Time, Diff)> {
+            let mut tactic = tactic(strict, [Shape::Int, Shape::Int, Shape::Int]);
+            let mut rows: Vec<_> = tactic.prep(vec![updates.clone()], vec![Rc::clone(&arranged)], lower.clone())
+                .flat_map(|c| c.into_updates())
+                .collect();
+            assert!(rows.iter().all(|row| lower.less_equal(&row.1)), "every output row is covered by lower");
+            rows.sort();
+            rows
+        };
+        let row = |x: i64, y: i64, data: (i64, i64), time: Time, diff: Diff| {
+            ((int(1), tup(vec![tup(vec![int(x), int(y)]), tup(vec![int(data.0), int(data.1)])])), time, diff)
+        };
+        let mut strict = vec![
+            row(7, 50, (1, 1), t(1, 0), 2),
+            row(7, 100, (1, 5), t(1, 0), 2),
+            row(8, 50, (0, 3), t(0, 3), 1),
+        ];
+        strict.sort();
+        assert_eq!(rows(true), strict);
+        // Not strict, the update at (1, [0]) also meets the arranged row at (1, [0]).
+        let mut loose = strict.clone();
+        loose.push(row(7, 200, (1, 0), t(1, 0), 2));
+        loose.sort();
+        assert_eq!(rows(false), loose);
+    }
+
+    /// A shared hash does not make distinct real keys equal: time filtering precedes the key
+    /// checks, and strictness, signed diffs and candidate order survive them.
+    #[test]
+    fn colliding_keys_are_checked_after_time_filtering() {
+        let keys = |ks: &[i64]| CValue::Prod(vec![
+            ints(&vec![42; ks.len()]),
+            CValue::Prod(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]),
+        ]);
+        let arranged_keys: Vec<i64> = (0..4).flat_map(|k| [k; 3]).collect();
+        let arranged_vals: Vec<i64> = (0..12).collect();
+        let arranged = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![CorgiChunk::from_columns(
+            keys(&arranged_keys), ints(&arranged_vals),
+            (0..4).flat_map(|_| [t(0, 0), t(1, 0), t(2, 0)]).collect(),
+            (0..4).flat_map(|_| [1, -1, 2]).collect(),
+        )]));
+        let update_keys: Vec<i64> = (0..6).collect();
+        let updates = Run {
+            keys: keys(&update_keys),
+            vals: CValue::Prod(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
+            times: (0..6).map(|_| t(1, 0)).collect(),
+            diffs: vec![2, -1, 2, -1, 2, -1],
+        };
+        for strict in [false, true] {
+            let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
+            let mut tactic = tactic(strict, [pair, Shape::Int, Shape::Int]);
+            let got: Vec<_> = tactic.prep(vec![updates.clone()], vec![Rc::clone(&arranged)], Antichain::from_elem(t(1, 0)))
+                .flat_map(|c| c.into_updates()).collect();
+            let mut expected = Vec::new();
+            for k in 0..4 {
+                for epoch in 0..if strict { 1 } else { 2 } {
+                    expected.push((
+                        (tup(vec![int(k), int(k * 7)]),
+                         tup(vec![tup(vec![int(k), int(k * 3 + epoch)]), tup(vec![int(1), int(0)])])),
+                        t(1, 0), if k % 2 == 0 { 2 } else { -1 } * if epoch == 0 { 1 } else { -1 },
+                    ));
+                }
+            }
+            assert_eq!(consolidated(got), consolidated(expected), "strict {strict}");
+        }
+    }
+
+    /// The output is the definition's whether an identifier holds one real key or several, over
+    /// two arranged batches.
+    #[test]
+    fn identifiers_that_collide_and_that_do_not() {
+        // Real keys 0 and 1 share identifier 0; every other key is its own identifier.
+        let hash = |k: i64| if k < 2 { 0 } else { k };
+        let keys = |ks: &[i64]| CValue::Prod(vec![
+            ints(&ks.iter().map(|&k| hash(k)).collect::<Vec<_>>()),
+            CValue::Prod(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]),
+        ]);
+        let arranged_keys: Vec<i64> = (0..4).flat_map(|k| [k; 2]).collect();
+        let arranged_vals: Vec<i64> = (0..8).collect();
+        let arranged: Vec<NativeBatch> = (0..2).map(|half| Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![CorgiChunk::from_columns(
+            keys(&arranged_keys), ints(&arranged_vals.iter().map(|v| v + 100 * half).collect::<Vec<_>>()),
+            (0..8).map(|_| t(0, 0)).collect(), vec![1; 8],
+        )]))).collect();
+        let update_keys: Vec<i64> = (0..5).collect();
+        let updates = Run {
+            keys: keys(&update_keys),
+            vals: CValue::Prod(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
+            times: (0..5).map(|_| t(1, 0)).collect(),
+            diffs: vec![1; 5],
+        };
+        let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
+        let mut tactic = tactic(true, [pair, Shape::Int, Shape::Int]);
+        let got: Vec<_> = tactic.prep(vec![updates], arranged, Antichain::from_elem(t(1, 0)))
+            .flat_map(|c| c.into_updates()).collect();
+        let mut expected = Vec::new();
+        for k in 0..4i64 {
+            for v in [2 * k, 2 * k + 1] {
+                for half in 0..2 {
+                    expected.push(((tup(vec![int(k), int(k * 7)]), tup(vec![tup(vec![int(k), int(v + 100 * half)]), tup(vec![int(1), int(0)])])), t(1, 0), 1));
+                }
+            }
+        }
+        assert_eq!(consolidated(got), consolidated(expected));
+    }
+
+    /// Against the definition, over several arranged chunks and released updates in several runs
+    /// spanning many passes, with keys that are integers and keys that are hashed: each update
+    /// meets exactly the arranged rows of its key that precede it, and is covered by `lower`.
+    #[test]
+    fn meets_what_the_definition_meets() {
+        for hashed in [false, true] {
+            for strict in [false, true] {
+                for seed in 0..40 {
+                    let mut rng = Rng(seed);
+                    let key_col = |ks: &[i64]| if hashed { CValue::Prod(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) } else { ints(ks) };
+                    let key_val = |k: i64| if hashed { tup(vec![int(k), int(k * 7)]) } else { int(k) };
+                    let mut arranged_rows = Vec::new();
+                    let batches: Vec<NativeBatch> = (0..3).map(|_| {
+                        let n = 1 + rng.below(20) as usize;
+                        let ks: Vec<i64> = (0..n).map(|_| rng.below(6) as i64).collect();
+                        let vs: Vec<i64> = (0..n).map(|_| rng.below(100) as i64).collect();
+                        let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
+                        let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
+                        for i in 0..n { arranged_rows.push((ks[i], vs[i], ts[i].clone(), ds[i])); }
+                        Rc::new(columns_to_batch(present_key(key_col(&ks)), ints(&vs), ts.into_iter().collect(), ds))
+                    }).collect();
+                    let n = 1 + rng.below(40) as usize;
+                    let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
+                    let vs: Vec<i64> = (0..n).map(|_| rng.below(10) as i64).collect();
+                    let ss: Vec<(i64, i64)> = (0..n).map(|_| (rng.below(4) as i64, rng.below(3) as i64)).collect();
+                    let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
+                    // A time as data is at or beyond the update's own time.
+                    let ss: Vec<(i64, i64)> = ss.iter().zip(&ts).map(|(s, t)| (s.0.max(t.first().copied().unwrap_or(0) as i64), s.1.max(t.get(1).copied().unwrap_or(0) as i64))).collect();
+                    let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
+                    // The updates as several runs, of random lengths, as one extraction releases them.
+                    let mut runs = Vec::new();
+                    let mut lo = 0;
+                    while lo < n {
+                        let hi = (lo + 1 + rng.below(6) as usize).min(n);
+                        runs.push(Run::new(key_col(&ks[lo..hi]), CValue::Prod(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ts[lo..hi].iter().cloned().collect(), ds[lo..hi].to_vec()));
+                        lo = hi;
+                    }
+                    let lower: Antichain<Time> = ts.iter().cloned().collect();
+
+                    let mut expect = Vec::new();
+                    for i in 0..n {
+                        for (k2, v1, t2, d2) in arranged_rows.iter() {
+                            if *k2 != ks[i] || !(*t2 < ts[i] || (!strict && *t2 == ts[i])) { continue; }
+                            // The data time: the update's, joined with the arranged row's time.
+                            let joined = [ss[i].0, ss[i].1].into_iter().enumerate().map(|(lane, s)| s.max(t2.get(lane).copied().unwrap_or(0) as i64));
+                            let s = tup(joined.map(int).collect());
+                            expect.push(((key_val(ks[i]), tup(vec![tup(vec![int(vs[i]), int(*v1)]), s])), ts[i].clone(), ds[i] * d2));
+                        }
+                    }
+                    let key = if hashed { Shape::Prod(vec![Shape::Int, Shape::Int]) } else { Shape::Int };
+                    let mut tactic = tactic(strict, [key, Shape::Int, Shape::Int]);
+                    let mut got = Vec::new();
+                    for c in tactic.prep(runs, batches, lower.clone()) {
+                        for row in c.into_updates() {
+                            assert!(lower.less_equal(&row.1), "every output row is covered by lower");
+                            got.push(row);
+                        }
+                    }
+                    assert_eq!(consolidated(got), consolidated(expect), "seed {seed}, strict {strict}, hashed {hashed}");
+                }
+            }
+        }
+    }
+
+    /// No pair is formed for arranged rows that cancel: here each value is added in one batch and
+    /// removed in a later one, both before the released rows, and the projection does not read
+    /// the time.
+    #[test]
+    fn nets_arranged_rows_that_cancel() {
+        let vs: Vec<i64> = (0..50).collect();
+        let batches: Vec<NativeBatch> = [(t(0, 0), 1), (t(1, 0), -1)].into_iter().map(|(time, diff)| {
+            Rc::new(columns_to_batch(present_key(ints(&[1; 50])), ints(&vs), std::iter::repeat_n(time, 50).collect(), vec![diff; 50]))
+        }).collect();
+        // One value more is added and stays.
+        let stays = Rc::new(columns_to_batch(present_key(ints(&[1])), ints(&[99]), [t(1, 0)].into_iter().collect(), vec![1]));
+        let run = Run::new(ints(&[1; 3]), CValue::Prod(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3]);
+        let projection = Lambda::new("let (k, ((v0, v1), _)) = input in (k, (v0, v1))".into(), &corgi::Scope::default());
+        let lower = Antichain::from_elem(t(2, 0));
+        let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], false, &Time::minimum());
+        assert_eq!(tactic.prep(vec![run.clone()], batches.clone(), lower.clone()).count(), 0, "all rows cancel");
+        let batches: Vec<NativeBatch> = batches.into_iter().chain([stays]).collect();
+        let got: Vec<_> = tactic.prep(vec![run], batches, lower).flat_map(|c| c.into_updates()).collect();
+        // One row for each released row, and no more: nothing was left to cancel downstream.
+        assert_eq!(got.len(), 3);
+        let expected = [7, 8, 9].into_iter().map(|v| ((int(1), tup(vec![int(v), int(99)])), t(2, 0), 1)).collect();
+        assert_eq!(consolidated(got), consolidated(expected));
+    }
+
+    /// Narrowed to what its projection reads, a half join gives the unnarrowed half join's rows:
+    /// over wide update and arranged values, keys read or not, integer and hashed keys, and a
+    /// projection that reads nothing.
+    #[test]
+    fn narrowed_projection_matches_the_unnarrowed_half_join() {
+        for hashed in [false, true] {
+            let key_col = |ks: &[i64]| if hashed { CValue::Prod(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) } else { ints(ks) };
+            let wide = |xs: &[i64]| CValue::Prod((0..4).map(|f| ints(&xs.iter().map(|x| 10 * f + x).collect::<Vec<_>>())).collect());
+            let mut rng = Rng(7);
+            let batches: Vec<NativeBatch> = (0..2).map(|_| {
+                let n = 1 + rng.below(20) as usize;
+                let ks: Vec<i64> = (0..n).map(|_| rng.below(6) as i64).collect();
+                let vs: Vec<i64> = (0..n).map(|_| rng.below(100) as i64).collect();
+                let ts: Vec<Time> = (0..n).map(|_| t(rng.below(3), rng.below(3))).collect();
+                let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
+                Rc::new(columns_to_batch(present_key(key_col(&ks)), wide(&vs), ts.into_iter().collect(), ds))
+            }).collect();
+            let n = 30;
+            let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
+            let vs: Vec<i64> = (0..n).map(|_| rng.below(10) as i64).collect();
+            let ss: Vec<(i64, i64)> = (0..n).map(|_| (2 + rng.below(2) as i64, 2 + rng.below(2) as i64)).collect();
+            let ts: Vec<Time> = (0..n).map(|_| t(2, rng.below(3))).collect();
+            let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
+            let run = Run::new(key_col(&ks), CValue::Prod(vec![wide(&vs), lifted(&ss)]), ts.iter().cloned().collect(), ds);
+            let lower: Antichain<Time> = ts.iter().cloned().collect();
+            let key = if hashed { Shape::Prod(vec![Shape::Int, Shape::Int]) } else { Shape::Int };
+            let shapes = [key, Shape::Prod(vec![Shape::Int; 4]), Shape::Prod(vec![Shape::Int; 4])];
+            let bodies = ["(k, (a, e))", "((), (d, h))", "(k, ())", "((), ())", "(k, (v0, v1))", "(t.1, (a, t.0))", "(t, ())", if hashed { "let (x, _) = k in (x, g)" } else { "(k, (b, f))" }];
+            for body in bodies {
+                let lambda = Lambda::new(format!("let (k, ((v0, v1), t)) = input in let (a, b, c, d) = v0 in let (e, f, g, h) = v1 in {body}"), &corgi::Scope::default());
+                let narrowed = CorgiHalfJoinTactic::new(&lambda, 2, shapes.clone(), true, &Time::minimum());
+                let columns = [shapes[0].clone(), shapes[1].clone(), shapes[2].clone(), time_shape(2)];
+                let graph = compile_projection(&lambda.on_half_join_columns(), &columns).unwrap().graph().clone();
+                let original = CorgiHalfJoinTactic { projection: Rc::new((graph, Reads::new(Demand::All, &Shape::Prod(columns.into())), 2)), strict: true, since: Vec::new() };
+                let rows = |mut tactic: CorgiHalfJoinTactic| {
+                    consolidated(tactic.prep(vec![run.clone()], batches.clone(), lower.clone()).flat_map(|c| c.into_updates()).collect())
+                };
+                let got = rows(narrowed);
+                assert!(!got.is_empty(), "the case meets something");
+                assert_eq!(got, rows(original), "hashed {hashed}, body {body}");
+            }
         }
     }
 }

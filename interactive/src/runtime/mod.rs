@@ -15,6 +15,4 @@ pub mod frame;
 pub(crate) mod half_join;
 pub(crate) mod join;
 pub(crate) mod reduce;
-pub(crate) mod reduce_direct;
-pub(crate) mod join_direct;
 mod search;

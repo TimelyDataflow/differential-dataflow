@@ -1,10 +1,9 @@
 //! The corgi half join: a [`Batcher`](differential_dataflow::batcher::Batcher) that releases a
 //! lifted stream's updates once the arrangement can no longer gain rows that precede them, and a
-//! [`ProxyHalfJoinBackend`](differential_dogs3::operators::half_join::proxy::ProxyHalfJoinBackend)
-//! that presents released updates and the arrangement's chunks to dogs3's proxy half-join tactic,
-//! column at a time, and projects the pairs the tactic matches. Both plug into dogs3's
-//! `half_join_with_tactic`, which owns progress, capabilities, and yielding; the tactic owns which
-//! pairs meet and at what times.
+//! [`HalfJoinTactic`](differential_dogs3::operators::half_join::HalfJoinTactic) that meets the
+//! released updates with the arrangement's chunks, column at a time, and projects the pairs.
+//! Both plug into dogs3's `half_join_with_tactic`, which owns progress, capabilities, and
+//! yielding; the tactic owns which pairs meet and at what times.
 //!
 //! An update is `(key, (val, s))` at time `t`: `s` is a time as data, a `Prod` of `Int` lanes as
 //! `lift` writes it, and `t` the update's own time. It meets each arranged row `(key, v1)` at time
@@ -13,12 +12,9 @@
 //! projection over `(key, val, v1)`. The total order is the lexicographic order of the time lanes,
 //! which is DD's `Ord` on these times.
 //!
-//! The batcher keeps arrivals in time order and releases them as runs in identifier order; the
-//! backend reads a unit's runs by identifier a block at a time. A [`Run`] is what passes between
-//! them.
-//!
-//! [`CorgiHalfJoinTactic`] is a second half join, which implements the tactic itself. For it the
-//! batcher releases runs as it holds them, not in identifier order, and the tactic sorts them.
+//! The batcher keeps arrivals in time order and releases them as runs, in the order it holds
+//! them; the tactic takes a unit's runs a pass at a time and sorts each pass by identifier. A
+//! [`Run`] is what passes between them.
 
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -28,28 +24,24 @@ use differential_dataflow::trace::chunk::ChunkBatch;
 use corgi::arrange::gather;
 use corgi::Value as CValue;
 
-use crate::runtime::chunk::{ident, present_key, CorgiChunk};
+use crate::runtime::chunk::{present_key, CorgiChunk};
 use crate::runtime::col_times::ColTimes;
 use crate::runtime::container::CorgiContainer;
 use crate::ir::{Diff, Time};
 
-mod backend;
 mod batcher;
-mod direct;
+mod tactic;
 
-pub(crate) use backend::CorgiHalfJoinBackend;
 pub(crate) use batcher::HalfJoinBatcher;
-pub(crate) use direct::CorgiHalfJoinTactic;
+pub(crate) use tactic::CorgiHalfJoinTactic;
 
 type CC = CorgiContainer<Time, Diff>;
 type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time, Diff>>>;
 
-/// A run of released updates, as the batcher hands them to the tactic: in identifier order, as the
-/// arrangement's chunks are, unless the batcher is [`HalfJoinBatcher::unsorted`], with keys as
-/// [`present_key`] presents them. One extraction releases
-/// several runs, each sorted within a window of what was released, and the tactic merges them as
-/// it works. Runs are not consolidated: what one extraction releases from different chains may
-/// repeat a row.
+/// A run of released updates, as the batcher hands them to the tactic: in the order the batcher
+/// held them, with keys as [`present_key`] presents them. One extraction releases several runs.
+/// Runs are not consolidated: what one extraction releases from different chains may repeat a
+/// row.
 #[derive(Clone)]
 pub(crate) struct Run {
     keys: CValue,
@@ -59,45 +51,35 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    /// Updates put in identifier order, as one run.
+    /// These updates as one run.
     #[cfg(test)]
     pub(crate) fn new(keys: CValue, vals: CValue, times: ColTimes<Time>, diffs: Vec<Diff>) -> Self {
-        let n = diffs.len();
-        let width = times.width();
-        let part = Part { keys, vals: &vals, times: PartTimes::Col(&times), diffs: &diffs, rows: 0..n };
-        let mut runs = Vec::new();
-        part.runs(n.max(1), width, true, &mut runs);
-        runs.pop().unwrap_or_else(|| Run { keys: present_key(part.keys.clone()), vals: vals.clone(), times: times.clone(), diffs: Vec::new() })
+        Run { keys: present_key(keys), vals, times, diffs }
     }
-    pub(crate) fn len(&self) -> usize { self.diffs.len() }
     pub(crate) fn keys(&self) -> &CValue { &self.keys }
     pub(crate) fn vals(&self) -> &CValue { &self.vals }
     pub(crate) fn times(&self) -> &ColTimes<Time> { &self.times }
     pub(crate) fn diffs(&self) -> &[Diff] { &self.diffs }
 }
 
-/// Rows `rows` of released columns, from a time chunk or from arrivals released on arrival.
+/// Rows `rows` of released columns, from a time chunk.
 struct Part<'a> {
     keys: CValue,
     vals: &'a CValue,
-    times: PartTimes<'a>,
+    /// The times, a lane at a time.
+    times: Vec<Cow<'a, [i64]>>,
     diffs: &'a [Diff],
     rows: std::ops::Range<usize>,
 }
 
 impl Part<'_> {
     /// The part's rows as runs of at most `size` rows, their times written as `width` lanes. Each
-    /// run is gathered from one window of the part, so its reads stay within it, and is put in
-    /// identifier order if `sorted`.
-    fn runs(&self, size: usize, width: usize, sorted: bool, out: &mut Vec<Run>) {
+    /// run is gathered from one window of the part, so its reads stay within it.
+    fn runs(&self, size: usize, width: usize, out: &mut Vec<Run>) {
         let keys = present_key(self.keys.clone());
-        let ids = ident(&keys);
         for lo in self.rows.clone().step_by(size) {
-            let hi = (lo + size).min(self.rows.end);
-            let mut order: Vec<(i64, usize)> = (lo..hi).map(|i| (ids[i], i)).collect();
-            if sorted { order.sort_unstable_by_key(|&(id, _)| id); }
-            let rows: Vec<usize> = order.into_iter().map(|(_, i)| i).collect();
-            let lanes = (0..width).map(|k| rows.iter().map(|&i| self.times.at(k, i)).collect()).collect();
+            let rows: Vec<usize> = (lo..(lo + size).min(self.rows.end)).collect();
+            let lanes = (0..width).map(|k| rows.iter().map(|&i| self.times.get(k).map_or(0, |lane| lane[i] as u64)).collect()).collect();
             out.push(Run {
                 keys: gather(&keys, &rows),
                 vals: gather(self.vals, &rows),
@@ -108,21 +90,6 @@ impl Part<'_> {
     }
 }
 
-/// A part's times: a time chunk's lanes, or an arrival's column.
-enum PartTimes<'a> {
-    Lanes(Vec<Cow<'a, [i64]>>),
-    Col(&'a ColTimes<Time>),
-}
-
-impl PartTimes<'_> {
-    /// Coordinate `k` of row `i`, zero beyond the times' width.
-    fn at(&self, k: usize, i: usize) -> u64 {
-        match self {
-            PartTimes::Lanes(lanes) => lanes.get(k).map_or(0, |lane| lane[i] as u64),
-            PartTimes::Col(times) => times.raw_lanes().get(k).map_or(0, |lane| lane[i]),
-        }
-    }
-}
 /// The rows of `c` at `rows`, in that order.
 fn gather_rows(c: &CC, rows: &[usize]) -> CC {
     CorgiContainer {
