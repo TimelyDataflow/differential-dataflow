@@ -108,6 +108,8 @@ mod test_util {
     /// The time `[outer, inner]`, at scope depth one.
     pub(super) fn t(outer: u64, inner: u64) -> Time { Time::new(smallvec::smallvec![outer, inner]) }
     pub(super) fn ints(xs: &[i64]) -> CValue { CValue::i64(xs.to_vec()) }
+    /// Times at scope depth one, as a column of the scope's width, as every batch of it is.
+    pub(super) fn times(ts: &[Time]) -> ColTimes<Time> { ColTimes::from_times(ts, 2) }
     pub(super) fn lifted(s: &[(i64, i64)]) -> CValue { CValue::Prod(vec![ints(&s.iter().map(|p| p.0).collect::<Vec<_>>()), ints(&s.iter().map(|p| p.1).collect::<Vec<_>>())]) }
     pub(super) fn container(keys: &[i64], vals: &[i64], s: &[(i64, i64)], times: &[Time], diffs: &[Diff]) -> CC {
         CorgiContainer { keys: ints(keys), vals: CValue::Prod(vec![ints(vals), lifted(s)]), times: ColTimes::from_times(times, 2), diffs: diffs.to_vec() }

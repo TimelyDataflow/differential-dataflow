@@ -189,7 +189,7 @@ impl<T> ColTimes<T> {
     /// The column at `width`: the column's own lanes, shared, then a new lane of zeros for each it
     /// lacks. A reader in a nested scope that hands an enclosing arrangement's rows on builds them so.
     pub(crate) fn padded(&self, width: usize) -> Self {
-        debug_assert!(self.lanes.len() <= width || self.len == 0, "times of {} lanes padded to {width}", self.lanes.len());
+        assert!(self.lanes.len() <= width || self.len == 0, "times of {} lanes read at {width}, a time wider than its scope", self.lanes.len());
         let mut lanes = self.lanes.clone();
         lanes.resize_with(width, || CValue::i64(vec![0; self.len]));
         ColTimes { lanes, len: self.len, _t: PhantomData }
@@ -406,6 +406,17 @@ pub(crate) fn before_bound(times: &[&[i64]], rows: std::ops::Range<usize>, bound
     }
 }
 
+/// For each row, whether its time in `times` is before its time in `bounds` in the total order,
+/// or equal to it when `or_equal`, into `out`; as [`before_bound`], with a bound for each row.
+pub(crate) fn before_rows(times: &[&[i64]], bounds: &[&[i64]], or_equal: bool, out: &mut Vec<bool>) {
+    debug_assert_eq!(times.len(), bounds.len(), "times compared with bounds of another width");
+    out.clear();
+    out.resize(times.first().map_or(0, |lane| lane.len()), or_equal);
+    for (lane, bound) in times.iter().zip(bounds).rev() {
+        for ((o, &x), &b) in out.iter_mut().zip(lane.iter()).zip(bound.iter()) { *o = x < b || (x == b && *o); }
+    }
+}
+
 /// Whether one time, as its coordinates, is before another in the total order, or equal to it
 /// when `or_equal`: for a search or a merge that compares one pair at a time.
 #[inline]
@@ -527,8 +538,8 @@ mod tests {
         for ((&i, &j), sign) in ia.iter().zip(&ib).zip(signs) {
             assert_eq!(times[i].cmp(&times[j]), sign.cmp(&0), "{:?} vs {:?}", times[i], times[j]);
         }
-        // The column comparison against a bound, and the one comparison of a pair, agree with the
-        // owned order, with equal times counted or not.
+        // The column comparisons, against a bound and against a bound for each row, and the one
+        // comparison of a pair, agree with the owned order, with equal times counted or not.
         let lanes = store.lanes();
         let narrow_lanes = narrow.lanes();
         let mut out = Vec::new();
@@ -543,6 +554,10 @@ mod tests {
                     assert_eq!(at, before(&times[i], &times[j]), "{:?} against {:?}", times[i], times[j]);
                 }
             }
+            let reversed: Vec<T> = times.iter().rev().cloned().collect();
+            let bounds = ColTimes::<T>::from_times(&reversed, store.width());
+            before_rows(&lanes, &bounds.lanes(), or_equal, &mut out);
+            assert_eq!(out, times.iter().zip(&reversed).map(|(a, b)| before(a, b)).collect::<Vec<_>>());
         }
     }
 

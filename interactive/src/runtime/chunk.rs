@@ -553,7 +553,7 @@ fn sort_consolidate<T: ColTime, R: CorgiDiff>(keys: CValue, vals: CValue, times:
 /// little, so they are usually one word: one more level for the sort to refine the rows still
 /// tied, not one per lane. Measured on 2^16 rows, sorting by the lanes instead was
 /// 1.5 times slower on rows of integers and 1.2 times on rows holding strings.
-fn time_words<T>(times: &ColTimes<T>) -> Vec<CValue> {
+pub(crate) fn time_words<T>(times: &ColTimes<T>) -> Vec<CValue> {
     let lanes = times.lanes();
     let spans: Vec<(u64, u32)> = lanes.iter().map(|lane| {
         let (least, most) = lane.iter().fold((u64::MAX, 0), |(l, m), &x| (l.min(x as u64), m.max(x as u64)));
