@@ -198,11 +198,13 @@ impl<T> ColTimes<T> {
         Ordering::Equal
     }
 
-    /// Advance rows `0..end` by `frontier`, in place. Advancing by a frontier is the meet over its
-    /// elements of the joins with each; in a product of chains that is the join with the elements'
-    /// meet, so each lane takes a max with one constant. An empty frontier leaves rows unchanged.
-    pub(crate) fn advance_by(&mut self, frontier: AntichainRef<T>, end: usize) where T: Lanes {
-        if frontier.is_empty() || end == 0 { return; }
+    /// Advance rows `0..end` by `frontier`, in place, and say whether any time changed. Advancing
+    /// by a frontier is the meet over its elements of the joins with each; in a product of chains
+    /// that is the join with the elements' meet, so each lane takes a max with one constant. An
+    /// empty frontier leaves rows unchanged. A lane that the max would not change is not
+    /// rewritten, so it is not copied when shared.
+    pub(crate) fn advance_by(&mut self, frontier: AntichainRef<T>, end: usize) -> bool where T: Lanes {
+        if frontier.is_empty() || end == 0 { return false; }
         let mut meet: Option<Vec<u64>> = None;
         for f in frontier.iter() {
             match &mut meet {
@@ -216,12 +218,16 @@ impl<T> ColTimes<T> {
             }
         }
         let meet = meet.unwrap();
-        self.widen(meet.len());
+        let mut changed = false;
         for (j, &m) in meet.iter().enumerate() {
             if m == 0 { continue; }
             let m = held(m);
+            if self.lane_slice(j).is_some_and(|lane| lane[..end].iter().all(|&x| x >= m)) { continue; }
+            self.widen(j + 1);
             self.rewrite(j, |lane| for x in &mut lane[..end] { *x = (*x).max(m); });
+            changed = true;
         }
+        changed
     }
 
     /// For each row, whether some element of `frontier` is less than or equal to it.

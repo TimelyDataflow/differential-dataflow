@@ -4,8 +4,9 @@
 //! it exposes no `Ord` key, no cursor, no sorted-trie layout — the merge/advance/settle transducers
 //! drive everything through corgi, over the rows `(key, val, time)` as one corgi value, which
 //! corgi orders as the chunk is ordered. Merge surveys the two chunks' rows and gathers the
-//! result in one call; ingest sorts and gathers; advance is one corgi program that withholds the
-//! carry, joins times with the frontier, sorts and sums. No step reads a time a row at a time.
+//! result in one call; ingest sorts and gathers; advance joins times with the frontier in one
+//! lane pass and, if that changed any time, sorts times within their groups. No step reads a time
+//! a row at a time.
 //! Consumption is the tactics' job (they read the columns in bulk), which
 //! is exactly why cursor-less `Chunk` suffices here.
 //!
@@ -22,8 +23,7 @@
 //! refill), so `gather_lanes` source indices stay valid for the whole call. The `Chunk` contract
 //! permits this — "consume at least one input; the harness may re-invoke."
 
-use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use timely::progress::Antichain;
@@ -32,8 +32,8 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::difference::Semigroup;
 use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 
-use corgi::arrange::{compare_at, equal_idx, gather, gather_lanes, sort_blocks, survey_groups, GroupRun};
-use corgi::{Bounds, Program, Value as CValue};
+use corgi::arrange::{compare_at, equal_idx, gather, gather_lanes, group_bounds, sort_blocks, survey_groups, GroupRun};
+use corgi::Value as CValue;
 
 use crate::runtime::col_times::{ColTime, ColTimes};
 
@@ -98,40 +98,6 @@ impl<T, R: CorgiDiff> Default for CorgiChunk<T, R> {
     }
 }
 
-// ---- The corgi programs -------------------------------------------------------------------------
-//
-// A program runs over the chunk's rows, `(key, val, time)` as one value ([`rows_of`]), and its
-// diffs: one hand-off to corgi and one back. It takes and returns whole columns as lists of one
-// row (`Bounds::Stride(n, 1)`), so that list operations (sort, cut, filter) see every row of the
-// column at once. Advance is the one step written this way, one program for each width of times; see `merge` and `sort_consolidate`
-// for why the others are not.
-
-thread_local! {
-    /// The advance programs, compiled, by the times' width and whether the carry is withheld.
-    static ADVANCE: RefCell<HashMap<(usize, bool), Rc<Program>>> = RefCell::new(HashMap::new());
-}
-
-/// The advance program for times of `width` lanes, compiled on first use.
-fn advance_program(width: usize, done: bool) -> Rc<Program> {
-    ADVANCE.with(|cache| {
-        Rc::clone(cache.borrow_mut().entry((width, done)).or_insert_with(|| {
-            let src = advance(done);
-            Rc::new(Program::compile_ml(&src).unwrap_or_else(|e| panic!("advance program: {e}\n{src}")))
-        }))
-    })
-}
-
-/// A column as a list of one row that holds every row of the column.
-fn listed(column: CValue) -> CValue {
-    let n = column.len();
-    CValue::List(Bounds::Stride(n, 1), Box::new(column))
-}
-
-/// The column a list of one row holds: the inverse of [`listed`].
-fn unlisted(list: CValue) -> CValue {
-    list.into_list("chunk program output").unwrap().1
-}
-
 /// The sum of `diffs`, or `None` when it is zero: the consolidation of one set of equal rows.
 fn net<'a, R: Semigroup + Clone + 'a>(mut diffs: impl Iterator<Item = &'a R>) -> Option<R> {
     let mut sum = diffs.next()?.clone();
@@ -191,6 +157,17 @@ where
         for s in (0..n).step_by(TARGET) {
             let idx: Vec<usize> = (s..(s + TARGET).min(n)).collect();
             out.push_back(Self::from_rows(gather(&rows, &idx), gather(&diffs, &idx)));
+        }
+    }
+
+    /// `TARGET`-sized chunks of the rows `keep` selects, with their `diffs`.
+    fn emit_rows(rows: &CValue, keep: &[usize], diffs: Vec<R>, out: &mut VecDeque<Self>) {
+        if keep.len() <= TARGET {
+            if !keep.is_empty() { out.push_back(Self::from_rows(gather(rows, keep), R::column(diffs))); }
+            return;
+        }
+        for (k, d) in keep.chunks(TARGET).zip(diffs.chunks(TARGET)) {
+            out.push_back(Self::from_rows(gather(rows, k), R::column(d.to_vec())));
         }
     }
 
@@ -347,7 +324,7 @@ where
         // Concatenate the pushed-back carry with the newly-arrived chunks, then advance/consolidate
         // each *complete* `(key, val)` group; withhold the last group as the carry unless `done`.
         if input.is_empty() { return; }
-        let (keys, vals, times, diffs) = if input.len() == 1 {
+        let (keys, vals, mut times, diffs) = if input.len() == 1 {
             // Merge output normally arrives as one chunk: its columns are shared, not copied.
             input.pop_front().unwrap().parts()
         } else {
@@ -357,34 +334,59 @@ where
         let n = times.len();
         if n == 0 { return; }
 
-        // Giant-key case: a single group spanning the whole buffer → no group provably complete.
-        // One comparison of its first and last rows says so, and the buffer goes back as it is.
+        // The carry is the trailing `(key, val)` group, unless `done`. Rows are sorted by
+        // `(key, val)`, so its start is found by binary search, in `log n` comparisons.
         let kv = CValue::Prod(vec![keys.clone(), vals.clone()]);
-        if !done && compare_at(&kv, 0, &kv, n - 1) == Ordering::Equal {
+        let end = if done { n } else {
+            let (mut lo, mut hi) = (0, n - 1);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if compare_at(&kv, mid, &kv, n - 1) == Ordering::Equal { hi = mid; } else { lo = mid + 1; }
+            }
+            lo
+        };
+        // Giant-key case: a single group spanning the whole buffer → no group provably complete.
+        if end == 0 {
             input.push_front(Self::from_parts(keys, vals, times, diffs));
             return;
         }
-        drop(kv);
 
-        // Times advance in one lane-wise pass: advancing by a frontier is the join with the meet of
-        // its elements, a max with one constant per lane. The carry's times advance too, which
-        // loses nothing, as a later frontier is at or beyond this one; the next call sorts them.
-        // The frontier is not in the program, which would then be compiled once for each.
-        // Measured on LDBC SF0.1 with one query installed at a time, a program per frontier made
-        // IS5, IS6 and IS7 take 9.4, 10.1 and 12.4 ms against 7.7, 9.0 and 9.6 ms this way.
-        let mut times = times;
-        times.advance_by(frontier, n);
-        // One program: it withholds the trailing `(key, val)` group as the carry unless `done`,
-        // sorts the rest by time within their groups, and sums the diffs of equal rows.
+        // Times of the complete rows advance in one lane-wise pass: advancing by a frontier is the
+        // join with the meet of its elements, a max with one constant per lane. The carry keeps its
+        // times, so it stays sorted.
+        let changed = times.advance_by(frontier, end);
         let width = times.width();
-        let args = CValue::Prod(vec![listed(rows_of(&keys, &vals, &times, width)), listed(diffs)]);
-        drop((keys, vals, times));
-        let mut result = advance_program(width, done).run(args).into_prod("advance output").unwrap();
-        let (carry, advanced) = (result.pop().unwrap(), result.pop().unwrap());
-        let [rows, diffs] = pair(carry);
-        if diffs.len() > 0 { input.push_front(Self::from_rows(rows, diffs)); }
-        let [rows, diffs] = pair(advanced);
-        Self::emit(rows, diffs, out);
+        let rows = rows_of(&keys, &vals, &times, width);
+        drop((keys, vals));
+        if end < n {
+            let idx: Vec<usize> = (end..n).collect();
+            input.push_front(Self::from_rows(gather(&rows, &idx), gather(&diffs, &idx)));
+        }
+
+        // The input is merge output, sorted and consolidated. When no time changed, the complete
+        // rows are already the output. Otherwise advancing can reorder a group's times and make
+        // them equal, so the rows are sorted by time within their groups, in one corgi sort whose
+        // labels are the groups, and equal times sum. The carry is a block of its own, sorted last
+        // and not read. Surviving rows are gathered, keys, values and times together.
+        if !changed {
+            if end == n { Self::emit(rows, diffs, out); }
+            else {
+                let idx: Vec<usize> = (0..end).collect();
+                Self::emit(gather(&rows, &idx), gather(&diffs, &idx), out);
+            }
+            return;
+        }
+        let bounds = group_bounds(&kv);
+        drop(kv);
+        let mut labels = Vec::with_capacity(n);
+        for (group, &g_end) in bounds.iter().enumerate() { labels.resize(g_end, group as u64); }
+        let words = time_words(&times);
+        let order = if words.is_empty() { CValue::Unit(n) } else { CValue::Prod(words) };
+        let (perm, runs) = sort_blocks(&labels, &order);
+        drop((labels, order));
+        let (keep, sums) = consolidate_runs(&perm[..end], &runs[..end], R::slice(&diffs));
+        drop((perm, runs, diffs));
+        Self::emit_rows(&rows, &keep, sums, out);
     }
 
     /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns (`gather_lanes`),
@@ -410,46 +412,6 @@ where
             |chunk| chunk,
         );
     }
-}
-
-/// A program's pair of one-row lists, `(rows, diffs)`, as the two columns.
-fn pair(value: CValue) -> [CValue; 2] {
-    let mut fields = value.into_prod("chunk program pair").unwrap();
-    let diffs = unlisted(fields.pop().unwrap());
-    let rows = unlisted(fields.pop().unwrap());
-    [rows, diffs]
-}
-
-/// The advance program, over `(rows, diffs)` with times already advanced.
-///
-/// Unless `done`, the rows of the last `(key, val)` group are withheld as the carry: its start is
-/// the last place `adjacent` marks. The other rows are already in `(key, val)` order, so they are
-/// sorted by their group's number and their time, integers only, and the diffs of equal pairs are
-/// summed. The output is the consolidated rows and the carry, each with its diffs.
-fn advance(done: bool) -> String {
-    let end = if done { "let e = n in" } else {
-        "let starts = (marks, n iota) zip filter in
-    let e = ((starts len, 1) sub, starts) get in"
-    };
-    format!("
-    let (k, d) = input in
-    let n = k len in
-    let marks = k map (r -> let (a, b, _) = r in (a, b)) adjacent in
-    {end}
-    let head = (0, e) range in
-    let tail = (e, n) range in
-    let group = (head, marks scan_add) gather in
-    let time = (head, k) gather map (r -> let (_, _, t) = r in t) in
-    let s = ((group, time) zip, (head, (head, d) gather) zip) zip sort_by transpose in
-    let starts = s.2 adjacent in
-    let firsts = (starts, (s.0, s.1) zip) zip filter in
-    let sums = (starts, s.1 map (x -> x.1)) zip cut map (ds -> ds fold_add) in
-    let keep = sums map (x -> (x, 0) ne) in
-    let kept = (keep, firsts) zip filter in
-    let rows = kept map (x -> let (_, (r, _)) = x in r) in
-    let times = kept map (x -> let ((_, t), _) = x in t) in
-    let kv = (rows, k) gather map (r -> let (a, b, _) = r in (a, b)) in
-    (((kv, times) zip map (p -> let ((a, b), t) = p in (a, b, t)), (keep, sums) zip filter), ((tail, k) gather, (tail, d) gather))")
 }
 
 /// Consolidate rows that a sort has ordered: `perm` lists rows in order, and `labels[q]` numbers
