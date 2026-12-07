@@ -12,8 +12,8 @@ use timely::Accountable;
 use timely::progress::Timestamp;
 
 use differential_dataflow::collection::containers::{Enter, Leave, Negate, ResultsIn};
-use differential_dataflow::difference::Abelian;
 
+use crate::runtime::chunk::{consolidate_runs, CorgiDiff};
 use crate::runtime::col_times::{ColTimes, LaneSummary, Lanes};
 use crate::runtime::feed::print;
 
@@ -123,16 +123,9 @@ impl Updates {
         let rows: Vec<corgi::Value> = parts.iter().map(|p| corgi::Value::Prod(vec![p.keys.clone(), p.vals.clone()])).collect();
         let rows = corgi::arrange::gather_lanes(&rows.iter().map(Some).collect::<Vec<_>>(), &tags, &offs);
         let diffs: Vec<crate::ir::Diff> = parts.iter().flat_map(|p| p.diffs.iter().copied()).collect();
-        // The sort labels runs of equal rows as it orders them; one sum per run.
+        // The sort labels runs of equal rows as it orders them; one sum per run, wrapping.
         let (order, runs) = corgi::arrange::sort_blocks(&[], &rows);
-        let (mut keep, mut sums) = (Vec::new(), Vec::new());
-        let mut start = 0;
-        for run in runs.chunk_by(|a, b| a == b) {
-            let members = &order[start..start + run.len()];
-            start += run.len();
-            let sum: crate::ir::Diff = members.iter().map(|&row| diffs[row]).sum();
-            if sum != 0 { keep.push(members[0]); sums.push(sum); }
-        }
+        let (keep, sums) = consolidate_runs(&order, &runs, &diffs);
         let mut fields = corgi::arrange::gather(&rows, &keep).into_prod("consolidated rows").unwrap();
         let vals = fields.pop().unwrap();
         let keys = fields.pop().unwrap();
@@ -171,10 +164,11 @@ impl<'de> serde::Deserialize<'de> for Updates {
 // The lanes change where the scope does: the renderer adds the child's lane after `Enter`, and pops
 // it before `Leave`, each by a `ResultsIn` summary.
 
-impl<T: Timestamp, R: Abelian + 'static> Negate for CorgiContainer<T, R> {
+impl<T: Timestamp, R: CorgiDiff> Negate for CorgiContainer<T, R> {
+    /// Negates every diff, wrapping: the least diff is its own negation.
     fn negate(mut self) -> Self {
         for d in self.diffs.iter_mut() {
-            d.negate();
+            d.negate_wrapping();
         }
         self
     }

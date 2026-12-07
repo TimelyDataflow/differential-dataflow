@@ -103,7 +103,6 @@ use std::rc::Rc;
 
 use timely::progress::Antichain;
 
-use differential_dataflow::consolidation::consolidate;
 use differential_dataflow::operators::int_proxy::pending::Pending;
 use differential_dataflow::operators::int_proxy::reduce::Sweep;
 use differential_dataflow::operators::reduce::ReduceTactic;
@@ -487,7 +486,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             for row in output.starts[k]..output.starts[k + 1] {
                 let at = output.at[row];
                 if output.later[row] == BEFORE {
-                    shipped.push(at, (at.0 - retire.ins.len(), at.1), time(k), -output.diffs[row]);
+                    shipped.push(at, (at.0 - retire.ins.len(), at.1), time(k), output.diffs[row].wrapping_neg());
                 } else {
                     rows.push(row);
                     labels.push(k as u64);
@@ -683,13 +682,13 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                 let at = replay.at.take().unwrap();
                 current.clear();
                 replay.sweep.output_at(&at, &mut current);
-                for change in current.iter_mut() { change.1 = -change.1; }
+                for change in current.iter_mut() { change.1 = change.1.wrapping_neg(); }
                 if blocks.get(block).is_some_and(|b| b.0 == index) {
                     let end = blocks[block].1;
                     for row in row..end { current.push((names[row], diffs[row])); }
                     (block, row) = (block + 1, end);
                 }
-                consolidate(&mut current);
+                consolidate_wrapping(&mut current);
                 for &(name, diff) in current.iter() {
                     shipped.keys.push(replay.key);
                     shipped.vals.push(replay.outputs[name as usize]);
@@ -727,16 +726,16 @@ fn net<T: ColTime>(retire: &Retire<T>, held: &Held, select: &[usize], labels: &[
         later.clear();
         while q < perm.len() && groups[q] == group {
             let row = select[perm[q]];
-            if held.later[row] == BEFORE { count += held.diffs[row]; } else { later.push(row); }
+            if held.later[row] == BEFORE { count = held.diffs[row].wrapping_add(count); } else { later.push(row); }
             q += 1;
         }
         if count != 0 { value(k, first, count); }
         if later.len() > 1 { later.sort_by(|a, b| joined(*a).cmp(joined(*b))); }
         let mut i = 0;
         while i < later.len() {
-            let (row, mut diff) = (later[i], 0);
+            let (row, mut diff) = (later[i], 0 as Diff);
             while i < later.len() && joined(later[i]) == joined(row) {
-                diff += held.diffs[later[i]];
+                diff = diff.wrapping_add(held.diffs[later[i]]);
                 i += 1;
             }
             if diff != 0 {
@@ -745,6 +744,23 @@ fn net<T: ColTime>(retire: &Retire<T>, held: &Held, select: &[usize], labels: &[
             }
         }
     }
+}
+
+/// Sum the diffs of equal names, wrapping, and drop those that sum to zero; the names ascend.
+fn consolidate_wrapping(changes: &mut Vec<(u64, Diff)>) {
+    changes.sort_unstable_by_key(|change| change.0);
+    let mut kept = 0;
+    for i in 0..changes.len() {
+        if kept > 0 && changes[kept - 1].0 == changes[i].0 {
+            changes[kept - 1].1 = changes[kept - 1].1.wrapping_add(changes[i].1);
+        } else {
+            if kept > 0 && changes[kept - 1].1 == 0 { kept -= 1; }
+            changes[kept] = changes[i];
+            kept += 1;
+        }
+    }
+    if kept > 0 && changes[kept - 1].1 == 0 { kept -= 1; }
+    changes.truncate(kept);
 }
 
 impl<T> Shipped<T> {

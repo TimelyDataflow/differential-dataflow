@@ -118,9 +118,10 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 let diffs = keep.iter().map(|&i| c.diffs[i]).collect();
                 CorgiContainer { keys, vals, times, diffs }
             }
+            // Diffs wrap: the least diff is its own negation.
             LinearOp::Negate => {
                 for d in c.diffs.iter_mut() {
-                    *d = -*d;
+                    *d = d.wrapping_neg();
                 }
                 c
             }

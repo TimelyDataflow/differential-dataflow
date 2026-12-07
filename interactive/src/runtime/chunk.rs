@@ -60,6 +60,11 @@ pub trait CorgiDiff: Semigroup + Clone + 'static {
     fn column(diffs: Vec<Self>) -> CValue;
     /// A column [`CorgiDiff::column`] made, or a corgi program returned, borrowed.
     fn slice(column: &CValue) -> &[Self];
+    /// Add `other`, wrapping on overflow: diffs wrap, as corgi's integers do, and a sum must
+    /// not panic on data.
+    fn add_wrapping(&mut self, other: &Self);
+    /// Negate, wrapping: the least diff is its own negation.
+    fn negate_wrapping(&mut self);
 }
 
 impl CorgiDiff for i64 {
@@ -67,6 +72,8 @@ impl CorgiDiff for i64 {
     fn slice(column: &CValue) -> &[Self] {
         corgi::arrange::borrowed_i64(column).expect("a diff column is held as i64s")
     }
+    fn add_wrapping(&mut self, other: &Self) { *self = self.wrapping_add(*other); }
+    fn negate_wrapping(&mut self) { *self = self.wrapping_neg(); }
 }
 
 /// Shared, immutable chunk contents. `Clone` of a `CorgiChunk` is an `Rc` bump.
@@ -110,9 +117,10 @@ fn partition(range: std::ops::Range<usize>, pred: impl Fn(usize) -> bool) -> usi
 }
 
 /// The sum of `diffs`, or `None` when it is zero: the consolidation of one set of equal rows.
-fn net<'a, R: Semigroup + Clone + 'a>(mut diffs: impl Iterator<Item = &'a R>) -> Option<R> {
+/// The sum wraps.
+pub(crate) fn net<'a, R: CorgiDiff + 'a>(mut diffs: impl Iterator<Item = &'a R>) -> Option<R> {
     let mut sum = diffs.next()?.clone();
-    for d in diffs { sum.plus_equals(d); }
+    for d in diffs { sum.add_wrapping(d); }
     (!sum.is_zero()).then_some(sum)
 }
 
@@ -500,8 +508,9 @@ where
 
 /// Consolidate rows that a sort has ordered: `perm` lists rows in order, and `labels[q]` numbers
 /// the run of equal rows position `q` is in, as `sort_blocks` returns them. Each run's diffs are
-/// summed, and a run whose sum is not zero gives its first row and the sum, in sorted order.
-pub(crate) fn consolidate_runs<R: Semigroup + Clone>(perm: &[usize], labels: &[u64], diffs: &[R]) -> (Vec<usize>, Vec<R>) {
+/// summed, wrapping, and a run whose sum is not zero gives its first row and the sum, in sorted
+/// order.
+pub(crate) fn consolidate_runs<R: CorgiDiff>(perm: &[usize], labels: &[u64], diffs: &[R]) -> (Vec<usize>, Vec<R>) {
     // The labels number the runs densely, so the last one bounds the survivors.
     let runs = labels.last().map_or(0, |&l| l as usize + 1);
     let (mut rows, mut sums) = (Vec::with_capacity(runs), Vec::with_capacity(runs));

@@ -12,7 +12,7 @@ use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 use corgi::arrange::{gather, gather_lanes, sort_blocks, survey_groups, GroupRun};
 use corgi::Value as CValue;
 
-use crate::runtime::chunk::{concat_blocks, consolidate_runs};
+use crate::runtime::chunk::{concat_blocks, consolidate_runs, net};
 use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes};
 use crate::ir::{Diff, Time};
 
@@ -160,8 +160,7 @@ impl Merger for TimeMerger {
                     diffs.extend_from_slice(&bd[lo..hi]);
                 }
                 GroupRun::Both(alo, ahi, blo, bhi) => {
-                    let d: Diff = ad[alo..ahi].iter().chain(&bd[blo..bhi]).sum();
-                    if d != 0 {
+                    if let Some(d) = net(ad[alo..ahi].iter().chain(&bd[blo..bhi])) {
                         tags.push(0);
                         offs.push(alo);
                         diffs.push(d);
