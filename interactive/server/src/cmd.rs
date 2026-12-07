@@ -1197,7 +1197,7 @@ mod tests {
         rows.push("tuple(1,2)", None, 1).unwrap();
         rows.push("tuple(3,-4)", None, 2).unwrap();
         let columns = rows.finish();
-        let bytes = interactive::runtime::frame::encode(&columns, &[vec![5, 9]]);
+        let bytes = interactive::runtime::frame::encode(&columns, &[&[5, 9]]);
         assert!(p.feed(&format!("r1 feed world 0 frame {}", bytes.len())).is_none());
         match p.frame(&bytes) {
             Some((reqid, Ok(Cmd::FeedTimed { prog, input, columns: got, times }))) => {

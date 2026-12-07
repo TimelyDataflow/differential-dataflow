@@ -303,12 +303,6 @@ impl<T> ColTimes<T> {
         minimal
     }
 
-    /// Coordinate `k` of every row, `k` below the width; nothing for a column without rows.
-    pub fn lane(&self, k: usize) -> Vec<u64> {
-        if self.len == 0 { return Vec::new(); }
-        slice(&self.lanes[k]).iter().map(|&x| coordinate(x)).collect()
-    }
-
     /// Raise coordinate `k` of each row to at least `values[i]`: the join with a time that is
     /// `values[i]` at coordinate `k` and zero elsewhere. A negative value is below every
     /// coordinate, and changes nothing. `k` is below the width.
@@ -635,11 +629,11 @@ mod tests {
         raised.join_lane(2, &delays);
         let expected: Vec<T> = times.iter().zip(&delays).map(|(x, &d)| x.join(&t(0, &[0, d.max(0) as u64]))).collect();
         assert_eq!(raised.to_vec(), expected);
-        assert_eq!(col.lane(1), vec![0, 2, 1, 0, 4, 5]);
+        assert_eq!(col.lanes()[1], [0, 2, 1, 0, 4, 5]);
         let mut cut = col.clone();
         cut.truncate(2);
         assert_eq!(cut.to_vec(), vec![t(0, &[]), t(0, &[2]), t(1, &[1]), t(2, &[0]), t(3, &[4]), t(1, &[5])]);
-        let raw: Vec<Vec<u64>> = (0..col.width()).map(|j| col.lane(j)).collect();
+        let raw: Vec<Vec<u64>> = col.lanes().iter().map(|lane| lane.iter().map(|&x| x as u64).collect()).collect();
         let rebuilt = ColTimes::<T>::from_raw_lanes(raw, col.len());
         assert_eq!(rebuilt.to_vec(), times);
     }

@@ -624,17 +624,18 @@ fn start_tail(
                         let (keys, vals, times, diffs) = std::mem::take(data).into_parts();
                         let updates = Updates { keys, vals, diffs };
                         // Each change carries the scalar time at which it took effect.
-                        // The frame says the first coordinate.
-                        let epochs = &[times.lane(0)][..];
+                        // The frame says the first coordinate, its lane borrowed as the column
+                        // holds it.
+                        let lanes = times.lanes();
+                        let epochs: &[i64] = lanes.first().copied().unwrap_or(&[]);
                         match format {
-                            ReadFormat::Corgi => out("data", frame::encode(&updates, epochs)),
+                            ReadFormat::Corgi => out("data", frame::encode(&updates, &[epochs])),
                             ReadFormat::Columns => {
-                                let epochs: Vec<OuterTime> = (0..times.len()).map(|i| times.get(i).first().copied().unwrap_or(0)).collect();
                                 send(response, &tag, "data", format!("times={:?} diffs={:?} keys={:?} vals={:?}", epochs, updates.diffs, updates.keys, updates.vals));
                             }
                             ReadFormat::Rows => {
-                                for row in 0..updates.len() {
-                                    send(response, &tag, "data", render_row(&updates, row, Some(times.get(row).first().copied().unwrap_or(0))));
+                                for (row, &epoch) in epochs.iter().enumerate() {
+                                    send(response, &tag, "data", render_row(&updates, row, Some(epoch as OuterTime)));
                                 }
                             }
                         }

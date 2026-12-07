@@ -743,7 +743,8 @@ fn timed_frame(shape: &interactive::server::RowShape, rows: &[(&str, Option<&str
     for (key, val, diff, _) in rows {
         decoder.push(key, *val, *diff).unwrap();
     }
-    interactive::runtime::frame::encode(&decoder.finish(), &[rows.iter().map(|row| row.3).collect()])
+    let lane: Vec<i64> = rows.iter().map(|row| row.3 as i64).collect();
+    interactive::runtime::frame::encode(&decoder.finish(), &[&lane])
 }
 
 /// The rows of the `data` frames among `frames`, sorted, and the upper of the last `progress`
@@ -1084,14 +1085,14 @@ fn mixed_time_frame_under_an_antichain() {
     rows.push("7", Some("10"), 2).unwrap();
     rows.push("8", Some("20"), -1).unwrap();
     let rows = rows.finish();
-    for (ys, valid) in [(vec![0, 1], false), (vec![0, 2], true)] {
-        let bytes = interactive::runtime::frame::encode(&rows, &[vec![2, 0], ys]);
+    for (ys, valid) in [([0, 1], false), ([0, 2], true)] {
+        let bytes = interactive::runtime::frame::encode(&rows, &[&[2, 0], &ys]);
         let cmd = format!("f feed p 0 frame {}\n", bytes.len());
         assert_eq!(framed(&mut writer, &mut reader, "f", &cmd, &bytes).is_ok(), valid);
     }
     // The dominated second row exceeds the input width only on worker 1.
     // Every worker must reject the first row too, even though the batch minimum fits.
-    let wide = interactive::runtime::frame::encode(&rows, &[vec![2, 2], vec![0, 0], vec![0, 1]]);
+    let wide = interactive::runtime::frame::encode(&rows, &[&[2, 2], &[0, 0], &[0, 1]]);
     let cmd = format!("f feed p 0 frame {}\n", wide.len());
     assert!(framed(&mut writer, &mut reader, "f", &cmd, &wide).unwrap_err().contains("width"));
     // An untimed header permits each text row to name its own point.

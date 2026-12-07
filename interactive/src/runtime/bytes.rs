@@ -53,12 +53,14 @@ fn write_times<T, W: std::io::Write>(times: &ColTimes<T>, writer: &mut W) {
     }
 }
 
+/// The lanes [`write_times`] wrote, each read from its bytes into its column of `i64`s.
 fn read_times<T>(bytes: &[u8]) -> ColTimes<T> {
     let (width, rows) = (header_word(bytes, 0), header_word(bytes, 1));
     assert_eq!(bytes.len(), 16 + 8 * width * rows, "time section: {} bytes for {width} lanes of {rows} rows", bytes.len());
-    let words: Vec<u64> = bytes[16..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
-    let lanes = if rows == 0 { vec![Vec::new(); width] } else { words.chunks_exact(rows).map(<[u64]>::to_vec).collect() };
-    ColTimes::from_raw_lanes(lanes, rows)
+    let lanes = (0..width).map(|j| {
+        bytes[16 + 8 * rows * j..][..8 * rows].chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect()
+    }).collect();
+    ColTimes::from_lanes(lanes, rows)
 }
 
 /// Read a `u64` length word out of the framing header.

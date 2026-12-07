@@ -1032,9 +1032,9 @@ fn finite(v: &str) -> bool { !v.contains("NaN") && !v.contains("inf") }
 
 /// A snapshot survives a binary frame, and its rows written as feed text read back at its shapes.
 fn round_trips(updates: &interactive::runtime::container::Updates) -> Result<(), String> {
-    let lanes = vec![vec![7u64; updates.len()]];
-    let (back, times) = interactive::runtime::frame::decode(&interactive::runtime::frame::encode(updates, &lanes))?;
-    if back != *updates || times != lanes { return Err(format!("frame: {updates:?} came back as {back:?}")); }
+    let lane = vec![7i64; updates.len()];
+    let (back, times) = interactive::runtime::frame::decode(&interactive::runtime::frame::encode(updates, &[&lane]))?;
+    if back != *updates || times != [vec![7u64; updates.len()]] { return Err(format!("frame: {updates:?} came back as {back:?}")); }
     let rows = updates.clone().rows();
     // Feed text writes no NaN or infinity.
     if !rows.iter().all(|(k, v, _)| finite(k) && finite(v)) { return Ok(()); }
