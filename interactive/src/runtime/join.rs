@@ -24,17 +24,21 @@
 //!   2. SIDES: per input, the window's rows by key, as runs of rows in their chunks
 //!      a key whose rows cannot merge keeps them: one row, or rows of one sign whose values the
 //!        projection reads whole
-//!      any other key: [call: sort by (key, value read, time)], sum the diffs of equal rows,
-//!        drop zeros                              -- "value read" is what the projection reads
+//!      any other key: [call: gather] the times, join them with floor a lane at a time,
+//!        [call: sort by (key, value read, time)], sum the diffs of equal rows, drop zeros
+//!                                                -- "value read" is what the projection reads
 //!      a key with no row left on either side produces nothing
 //!
-//!   3. PAIRS: per key, each row of side 0 with each row of side 1
-//!      time = time 0 ∨ time 1, diff = diff 0 * diff 1
+//!   3. PAIRS: per key, each row of side 0 with each row of side 1, as where the two rows are
+//!      and the diff of each
 //!      under an identifier that holds several real keys: [call: equal rows] the two real keys
 //!        of each pair, and keep the pairs where they are equal
 //!      stop at a bound on pairs, and resume there on the next call
 //!
-//!   4. [call: gather] the key and the two values of each pair
+//!   4. diff = diff 0 * diff 1, in one pass
+//!      time = time 0 ∨ time 1 ∨ floor: [call: gather] each side's times, then the max, a lane
+//!        at a time
+//!      [call: gather] the key and the two values of each pair
 //!      [call: projection] over all pairs
 //!      yield the rows with their times and diffs
 //! ```
@@ -79,8 +83,8 @@ use corgi::{shape_of_value, Demand, Graph, NumOp, Shape, Value as CValue};
 
 use crate::ir::{Diff, Lambda};
 use crate::lambda::compile_projection;
-use crate::runtime::chunk::{colliding_keys, ident, key_is_hashed, recover_key_ref, CorgiChunk};
-use crate::runtime::col_times::{ColTime, ColTimes};
+use crate::runtime::chunk::{colliding_keys, consolidate_runs, ident, key_is_hashed, recover_key_ref, CorgiChunk};
+use crate::runtime::col_times::{held_coordinates, ColTime, ColTimes, TimesBuilder};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::reduce::Matches;
 use crate::runtime::search::matching_ranges;
@@ -101,10 +105,9 @@ const LONG: usize = 16;
 pub(crate) struct CorgiJoinTactic<T> {
     /// The projection, narrowed to what it reads, and what that is.
     projection: Rc<(Graph<NumOp>, Reads<3>)>,
-    /// Both inputs are read as of this time.
-    since: T,
-    /// Times are read and written at this many lanes, the scope's.
-    width: usize,
+    /// Both inputs are read as of this time, one coordinate for each lane.
+    since: Vec<i64>,
+    _t: std::marker::PhantomData<T>,
 }
 
 /// What a projection reads from the columns gathered for each match.
@@ -175,13 +178,14 @@ impl<T: ColTime> CorgiJoinTactic<T> {
         let input = Shape::Prod(vec![k, v0, v1]);
         let narrowed = corgi::narrow(compiled, &Demand::All)
             .unwrap_or_else(|e| panic!("join projection: narrowing a compiled graph at {input}: {e}"));
-        CorgiJoinTactic { projection: Rc::new((narrowed.graph, Reads::new(narrowed.input, &input))), since, width }
+        CorgiJoinTactic { projection: Rc::new((narrowed.graph, Reads::new(narrowed.input, &input))), since: held_coordinates(&since, width), _t: std::marker::PhantomData }
     }
 }
 
 impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T, Diff>> for CorgiJoinTactic<T> {
     fn prep(&mut self, input0: Vec<CBatch<T>>, input1: Vec<CBatch<T>>, _fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = CorgiContainer<T, Diff>>> {
-        let floor = meet.join(&self.since).coordinates_at(self.width);
+        // The join of `meet` and `since`, lane by lane.
+        let floor = held_coordinates(&meet, self.since.len()).into_iter().zip(&self.since).map(|(m, &s)| m.max(s)).collect();
         Box::new(Unit { projection: Rc::clone(&self.projection), batches: [input0, input1], floor, cursor: None, found: None, next: 0, window: None })
     }
 }
@@ -191,7 +195,7 @@ struct Unit<T: ColTime> {
     projection: Rc<(Graph<NumOp>, Reads<3>)>,
     batches: [Vec<CBatch<T>>; 2],
     /// Every time is read as its join with this, which has one coordinate for each lane.
-    floor: Vec<u64>,
+    floor: Vec<i64>,
     /// The input that gives the keys, and for each input and each chunk of it, the first row
     /// that no block has reached; set by the first call.
     cursor: Option<(usize, [Vec<usize>; 2])>,
@@ -200,29 +204,39 @@ struct Unit<T: ColTime> {
     found: Option<(Vec<i64>, [Matches; 2], Vec<usize>)>,
     /// The first key of the block that is in no window yet.
     next: usize,
-    window: Option<Window>,
+    window: Option<Window<T>>,
 }
 
 /// A window's rows, and how far its pairs have been yielded.
-struct Window {
+struct Window<T> {
     sides: [Side; 2],
     /// The keys of the window that hold several real keys; empty when none do.
     colliding: Vec<bool>,
     /// The next pair: a key, and for each side a piece and a row of it.
     at: (usize, [usize; 2], [usize; 2]),
     /// The pairs of the keys that were replayed, yielded before the rest.
-    replayed: Pairs,
+    replayed: Pairs<ColTimes<T>>,
 }
 
-/// Pairs with their times and diffs written out: where each pair's two rows are, its diff, and
-/// its time as `width` coordinates.
-#[derive(Default)]
-struct Pairs {
-    rows: Vec<[(usize, usize); 2]>,
+/// Pairs with their times and diffs written out: for each side, where each pair's row is; each
+/// pair's diff; and the pairs' times, as they are built and once built.
+struct Pairs<Times> {
+    tags: [Vec<usize>; 2],
+    offsets: [Vec<usize>; 2],
     diffs: Vec<Diff>,
-    times: Vec<u64>,
+    times: Times,
     /// How many have been yielded.
     next: usize,
+}
+
+impl<T> Pairs<TimesBuilder<T>> {
+    fn new(width: usize) -> Self {
+        Pairs { tags: Default::default(), offsets: Default::default(), diffs: Vec::new(), times: TimesBuilder::new(width), next: 0 }
+    }
+    fn finish(self) -> Pairs<ColTimes<T>> {
+        let Pairs { tags, offsets, diffs, times, next } = self;
+        Pairs { tags, offsets, diffs, times: times.finish(), next }
+    }
 }
 
 /// Replay key `k`, long on both sides, in time order, netting as it goes, and take its rows
@@ -233,7 +247,7 @@ struct Pairs {
 /// time, and nets each side's rows that the other side's remaining times cannot tell apart, so
 /// the work follows the netted accumulations. It works on time values and on names for values:
 /// here a value's name is its rank among the key's values as read, by one sort.
-fn replay<T: ColTime>(chunks: &[Vec<&CorgiChunk<T, Diff>>; 2], sides: &mut [Side; 2], k: usize, floor: &[u64], reads: &[Demand], pairs: &mut Pairs) {
+fn replay<T: ColTime>(chunks: &[Vec<&CorgiChunk<T, Diff>>; 2], sides: &mut [Side; 2], k: usize, floor: &[i64], reads: &[Demand], pairs: &mut Pairs<TimesBuilder<T>>) {
     let width = floor.len();
     // Per side: the history, and a row holding each named value.
     let mut histories = [ValueHistory::<u64, T, Diff>::new(), ValueHistory::new()];
@@ -250,13 +264,14 @@ fn replay<T: ColTime>(chunks: &[Vec<&CorgiChunk<T, Diff>>; 2], sides: &mut [Side
             let values = demanded(&reads[side + 1], chunks[side].iter().map(|chunk| chunk.vals()));
             sort_blocks(&[], &gather_lanes(&values.iter().map(|column| Some(&**column)).collect::<Vec<_>>(), &tags, &offsets))
         };
+        // The rows' times as read: [call: gather] from the chunks, then joined with the floor, a
+        // lane at a time. DD's history holds owned times, which are built from this column.
+        let mut times = ColTimes::gather_from(&chunks[side].iter().map(|chunk| chunk.times()).collect::<Vec<_>>(), &tags, &offsets).padded(width);
+        times.join_constant(floor);
         let names = &mut named[side];
-        let stored: Vec<Vec<&[i64]>> = chunks[side].iter().map(|chunk| chunk.times().lanes_at(width)).collect();
         let edits = order.iter().enumerate().map(|(q, &row)| {
             if q == 0 || groups[q] != groups[q - 1] { names.push((tags[row], offsets[row])); }
-            let lanes = &stored[tags[row]];
-            let time = T::from_coordinates(lanes.iter().zip(floor).map(|(lane, &floor)| (lane[offsets[row]] as u64).max(floor)));
-            (names.len() as u64 - 1, time, diffs[row])
+            (names.len() as u64 - 1, times.get(row), diffs[row])
         });
         histories[side].load_iter(edits, None);
         // The key's rows are spoken for.
@@ -265,9 +280,13 @@ fn replay<T: ColTime>(chunks: &[Vec<&CorgiChunk<T, Diff>>; 2], sides: &mut [Side
     }
     let [left, right] = &mut histories;
     bilinear_wave(left, right, |name0, name1, time: T, diff: Diff| {
-        pairs.rows.push([named[0][name0 as usize], named[1][name1 as usize]]);
+        for (side, name) in [name0, name1].into_iter().enumerate() {
+            let (tag, offset) = named[side][name as usize];
+            pairs.tags[side].push(tag);
+            pairs.offsets[side].push(offset);
+        }
         pairs.diffs.push(diff);
-        pairs.times.extend(time.coordinates_at(width));
+        pairs.times.push(&time);
     });
 }
 
@@ -298,7 +317,7 @@ impl Side {
     /// whose rows can merge is netted by the value the projection reads, `demand`, and its time
     /// as read, at or after `floor`, one coordinate for each lane. The keys `colliding` marks are
     /// left as they are.
-    fn new<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], found: &Matches, window: &Range<usize>, common: &[bool], floor: &[u64], demand: &Demand, colliding: &[bool]) -> Self {
+    fn new<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], found: &Matches, window: &Range<usize>, common: &[bool], floor: &[i64], demand: &Demand, colliding: &[bool]) -> Self {
         let keys = window.len();
         let mut starts = vec![0; keys + 1];
         for (key, _) in found.iter().flat_map(|found| part(found, window)) {
@@ -337,30 +356,30 @@ impl Side {
             }
         }
         // Sort by the value read, then the time as read. The times only need to group.
-        let mut columns = Vec::with_capacity(floor.len() + 1);
+        let mut columns = Vec::with_capacity(2);
         if *demand != Demand::None {
             let values = demanded(demand, chunks.iter().map(|chunk| chunk.vals()));
             columns.push(gather_lanes(&values.iter().map(|column| Some(&**column)).collect::<Vec<_>>(), &tags, &offsets));
         }
-        let stored: Vec<Vec<&[i64]>> = chunks.iter().map(|chunk| chunk.times().lanes_at(floor.len())).collect();
-        for (j, &floor) in floor.iter().enumerate() {
-            let floor = floor as i64;
-            columns.push(CValue::i64(tags.iter().zip(&offsets).map(|(&chunk, &row)| stored[chunk][j][row].max(floor)).collect()));
-        }
+        // The times as read: [call: gather] from the chunks, then joined with the floor, a lane at
+        // a time. A lane the chunks lack would be the floor's alone in every row, and groups nothing.
+        let mut times = ColTimes::gather_from(&chunks.iter().map(|chunk| chunk.times()).collect::<Vec<_>>(), &tags, &offsets);
+        times.join_constant(floor);
+        columns.push(times.value());
         let (perm, groups) = sort_blocks(&labels, &CValue::Prod(columns));
-        // Rebuild the side, key by key: a netted key's surviving rows, or the key's pieces.
+        // Sum the diffs of equal rows, and drop zeros, in one pass over the groups.
+        let diffs: Vec<Diff> = tags.iter().zip(&offsets).map(|(&chunk, &row)| chunks[chunk].diffs()[row]).collect();
+        let (kept, sums) = consolidate_runs(&perm, &groups, &diffs);
+        // Rebuild the side, key by key: a netted key's surviving rows, or the key's pieces. The
+        // surviving rows are in sorted order, and so by key.
         let mut netted = Side { starts: vec![0], pieces: Vec::new() };
-        let mut q = 0;
+        let mut s = 0;
         for k in 0..keys {
             if several[k] {
-                while q < perm.len() && labels[perm[q]] == k as u64 {
-                    let (first, group) = (perm[q], groups[q]);
-                    let mut diff = 0;
-                    while q < perm.len() && groups[q] == group {
-                        diff += chunks[tags[perm[q]]].diffs()[offsets[perm[q]]];
-                        q += 1;
-                    }
-                    if diff != 0 { netted.pieces.push((tags[first], offsets[first], offsets[first] + 1, diff)); }
+                while s < kept.len() && labels[kept[s]] == k as u64 {
+                    let row = kept[s];
+                    netted.pieces.push((tags[row], offsets[row], offsets[row] + 1, sums[s]));
+                    s += 1;
                 }
             } else {
                 netted.pieces.extend_from_slice(&side.pieces[side.starts[k]..side.starts[k + 1]]);
@@ -444,7 +463,7 @@ impl<T: ColTime> Unit<T> {
         let reads = &self.projection.1.columns;
         let mut sides = [0, 1].map(|side| Side::new(&chunks[side], &found[side], &window, &common, &self.floor, &reads[side + 1], &colliding));
         // A key long on both sides, with rows that may cancel, is replayed.
-        let mut replayed = Pairs::default();
+        let mut replayed = Pairs::new(self.floor.len());
         for k in 0..window.len() {
             if !common[k] || colliding.get(k).copied().unwrap_or(false) { continue; }
             let long = [0, 1].map(|side| sides[side].pieces[sides[side].starts[k]..sides[side].starts[k + 1]].iter().map(|piece| piece.2 - piece.1).sum::<usize>() >= LONG);
@@ -456,7 +475,7 @@ impl<T: ColTime> Unit<T> {
             };
             if mixed(0) || mixed(1) { replay(&chunks, &mut sides, k, &self.floor, &reads[..], &mut replayed); }
         }
-        self.window = Some(Window { sides, colliding, at: (0, [0; 2], [0; 2]), replayed });
+        self.window = Some(Window { sides, colliding, at: (0, [0; 2], [0; 2]), replayed: replayed.finish() });
         true
     }
 
@@ -466,15 +485,17 @@ impl<T: ColTime> Unit<T> {
         let width = self.floor.len();
         let Window { sides: [left, right], colliding, at, replayed } = self.window.as_mut()?;
         // The replayed keys' pairs first: their times and diffs are written out.
-        let (tags0, offsets0, tags1, offsets1, diffs, lanes): (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>, Vec<Diff>, Vec<Vec<u64>>) = if replayed.next < replayed.diffs.len() {
+        let (tags0, offsets0, tags1, offsets1, diffs, times) = if replayed.next < replayed.diffs.len() {
             let take = replayed.next..replayed.diffs.len().min(replayed.next + PAIRS);
             replayed.next = take.end;
-            let rows = &replayed.rows[take.clone()];
-            let lanes = (0..width).map(|j| take.clone().map(|pair| replayed.times[pair * width + j]).collect()).collect();
-            (rows.iter().map(|row| row[0].0).collect(), rows.iter().map(|row| row[0].1).collect(), rows.iter().map(|row| row[1].0).collect(), rows.iter().map(|row| row[1].1).collect(), replayed.diffs[take].to_vec(), lanes)
+            let times = if take == (0..replayed.diffs.len()) { replayed.times.clone() } else { replayed.times.gather(&take.clone().collect::<Vec<_>>()) };
+            let [tags0, tags1] = [0, 1].map(|side| replayed.tags[side][take.clone()].to_vec());
+            let [offsets0, offsets1] = [0, 1].map(|side| replayed.offsets[side][take.clone()].to_vec());
+            (tags0, offsets0, tags1, offsets1, replayed.diffs[take].to_vec(), times)
         } else {
-        // Each pair: where its two rows are, and its diff.
-        let (mut tags0, mut offsets0, mut tags1, mut offsets1, mut diffs) = (Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<Diff>::new());
+        // Each pair: where its two rows are, and the diff of each as its side holds it.
+        let (mut tags0, mut offsets0, mut tags1, mut offsets1) = (Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new());
+        let (mut diffs0, mut diffs1) = (Vec::<Diff>::new(), Vec::<Diff>::new());
         // The pairs under identifiers that hold several real keys.
         let mut suspect: Vec<usize> = Vec::new();
         // Pairs are formed until some are kept, or the window has no more.
@@ -494,17 +515,18 @@ impl<T: ColTime> Unit<T> {
                         while b < right.starts[k + 1] {
                             let (chunk1, start1, end1, diff1) = right.pieces[b];
                             j = j.max(start1);
-                            let rows = j..end1.min(j + (PAIRS - diffs.len()));
+                            let rows = j..end1.min(j + (PAIRS - offsets1.len()));
                             if rows.is_empty() { break 'keys; }
-                            let before = diffs.len();
+                            let before = offsets1.len();
                             offsets1.extend(rows.clone());
-                            if diff1 != 0 { diffs.extend(std::iter::repeat_n(diff0 * diff1, rows.len())); }
-                            else { diffs.extend(chunks[1][chunk1].diffs()[rows.clone()].iter().map(|diff| diff0 * diff)); }
-                            if colliding { suspect.extend(before..diffs.len()); }
-                            let pairs = diffs.len() - before;
+                            if diff1 != 0 { diffs1.extend(std::iter::repeat_n(diff1, rows.len())); }
+                            else { diffs1.extend_from_slice(&chunks[1][chunk1].diffs()[rows.clone()]); }
+                            if colliding { suspect.extend(before..offsets1.len()); }
+                            let pairs = rows.len();
                             tags0.extend(std::iter::repeat_n(chunk0, pairs));
                             offsets0.extend(std::iter::repeat_n(i, pairs));
                             tags1.extend(std::iter::repeat_n(chunk1, pairs));
+                            diffs0.extend(std::iter::repeat_n(diff0, pairs));
                             j = rows.end;
                             if j < end1 { break 'keys; }
                             (b, j) = (b + 1, 0);
@@ -520,7 +542,7 @@ impl<T: ColTime> Unit<T> {
             // chunks they are of.
             if !suspect.is_empty() {
                 suspect.sort_unstable_by_key(|&pair| (tags0[pair], tags1[pair]));
-                let mut keep = vec![true; diffs.len()];
+                let mut keep = vec![true; offsets1.len()];
                 let (mut left, mut right) = (Vec::new(), Vec::new());
                 for group in suspect.chunk_by(|&a, &b| (tags0[a], tags1[a]) == (tags0[b], tags1[b])) {
                     left.clear();
@@ -530,32 +552,27 @@ impl<T: ColTime> Unit<T> {
                     let signs = equal_idx(recover_key_ref(chunks[0][tags0[group[0]]].keys()), recover_key_ref(chunks[1][tags1[group[0]]].keys()), &left, &right);
                     for (&pair, sign) in group.iter().zip(signs) { keep[pair] = sign == 0; }
                 }
-                for column in [&mut tags0, &mut offsets0, &mut tags1, &mut offsets1] {
-                    let mut pair = 0;
-                    column.retain(|_| { pair += 1; keep[pair - 1] });
-                }
-                let mut pair = 0;
-                diffs.retain(|_| { pair += 1; keep[pair - 1] });
+                for column in [&mut tags0, &mut offsets0, &mut tags1, &mut offsets1] { retain_kept(column, &keep); }
+                for column in [&mut diffs0, &mut diffs1] { retain_kept(column, &keep); }
                 suspect.clear();
             }
             // Pairs that were all of other keys leave nothing to ship, with more perhaps to come.
-            if !diffs.is_empty() { break; }
+            if !offsets1.is_empty() { break; }
             if at.0 >= left.starts.len() - 1 { return None; }
         }
 
-        // Each pair's time: the join of its rows' times as read.
-        let stored = |side: usize| -> Vec<Vec<&[i64]>> {
-            chunks[side].iter().map(|chunk| chunk.times().lanes_at(width)).collect()
+        // Each pair's diff: the product of its rows' diffs, in one pass. Products wrap.
+        let diffs: Vec<Diff> = diffs0.iter().zip(&diffs1).map(|(d0, d1)| d0.wrapping_mul(*d1)).collect();
+        // Each pair's time: the join of its rows' times as read. [call: gather] each side's times,
+        // then join them lane by lane, and with the floor.
+        let side_times = |side: usize, tags: &[usize], offsets: &[usize]| {
+            ColTimes::gather_from(&chunks[side].iter().map(|chunk| chunk.times()).collect::<Vec<_>>(), tags, offsets)
         };
-        let (stored0, stored1) = (stored(0), stored(1));
-        let lanes: Vec<Vec<u64>> = self.floor.iter().enumerate().map(|(j, &floor)| {
-            (0..diffs.len()).map(|pair| {
-                let time0 = stored0[tags0[pair]][j][offsets0[pair]] as u64;
-                let time1 = stored1[tags1[pair]][j][offsets1[pair]] as u64;
-                time0.max(time1).max(floor)
-            }).collect()
-        }).collect();
-        (tags0, offsets0, tags1, offsets1, diffs, lanes)
+        let mut times = side_times(0, &tags0, &offsets0);
+        times.join(&side_times(1, &tags1, &offsets1));
+        let mut times = times.padded(width);
+        times.join_constant(&self.floor);
+        (tags0, offsets0, tags1, offsets1, diffs, times)
         };
 
         // The projection, over each pair's key and values, each projected to what is read of it.
@@ -575,9 +592,14 @@ impl<T: ColTime> Unit<T> {
         let mut columns = corgi::eval_graph(graph, argument).into_prod("corgi join projection").unwrap();
         let vals = columns.pop().unwrap();
         let keys = columns.pop().unwrap();
-        let times = ColTimes::from_raw_lanes(lanes, diffs.len());
         Some(CorgiContainer { keys, vals, times, diffs })
     }
+}
+
+/// Keep the elements of `column` that `keep` marks, in order.
+fn retain_kept<X>(column: &mut Vec<X>, keep: &[bool]) {
+    let mut at = 0;
+    column.retain(|_| { at += 1; keep[at - 1] });
 }
 
 impl<T: ColTime> Iterator for Unit<T> {

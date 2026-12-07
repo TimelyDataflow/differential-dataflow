@@ -501,7 +501,7 @@ where
 /// Consolidate rows that a sort has ordered: `perm` lists rows in order, and `labels[q]` numbers
 /// the run of equal rows position `q` is in, as `sort_blocks` returns them. Each run's diffs are
 /// summed, and a run whose sum is not zero gives its first row and the sum, in sorted order.
-fn consolidate_runs<R: Semigroup + Clone>(perm: &[usize], labels: &[u64], diffs: &[R]) -> (Vec<usize>, Vec<R>) {
+pub(crate) fn consolidate_runs<R: Semigroup + Clone>(perm: &[usize], labels: &[u64], diffs: &[R]) -> (Vec<usize>, Vec<R>) {
     // The labels number the runs densely, so the last one bounds the survivors.
     let runs = labels.last().map_or(0, |&l| l as usize + 1);
     let (mut rows, mut sums) = (Vec::with_capacity(runs), Vec::with_capacity(runs));

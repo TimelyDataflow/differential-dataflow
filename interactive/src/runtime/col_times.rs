@@ -213,6 +213,50 @@ impl<T> ColTimes<T> {
         ColTimes { lanes, len: rows.len(), _t: PhantomData }
     }
 
+    /// A new column of row `offsets[i]` of `columns[tags[i]]` for each `i`: one corgi gather for
+    /// all lanes. The columns are of one scope's batches, and so of one width, which the result has.
+    pub(crate) fn gather_from(columns: &[&ColTimes<T>], tags: &[usize], offsets: &[usize]) -> Self {
+        if tags.is_empty() { return ColTimes::default(); }
+        let mut widths = columns.iter().filter(|c| c.len > 0).map(|c| c.width());
+        let width = widths.next().expect("rows gathered from columns without rows");
+        assert!(widths.all(|w| w == width), "times of two widths gathered together");
+        let values: Vec<Option<CValue>> = columns.iter().map(|c| (c.len > 0).then(|| c.value())).collect();
+        let sources: Vec<Option<&CValue>> = values.iter().map(Option::as_ref).collect();
+        Self::from_value(corgi::arrange::gather_lanes(&sources, tags, offsets), tags.len())
+    }
+
+    /// Join every row with the same row of `other`, lane by lane: the lane-wise max. A lane only
+    /// `other` has is taken from it, shared, as a missing lane is zero.
+    pub(crate) fn join(&mut self, other: &ColTimes<T>) {
+        assert_eq!(self.len, other.len, "times of two lengths joined");
+        for j in 0..self.width().min(other.width()) {
+            let theirs = slice(&other.lanes[j]);
+            self.rewrite(j, |lane| for (x, &y) in lane.iter_mut().zip(theirs) { *x = (*x).max(y); });
+        }
+        for lane in other.lanes.iter().skip(self.width()) { self.lanes.push(lane.clone()); }
+    }
+
+    /// Join every row with the time `coords`, which has a coordinate for each lane, and say whether
+    /// any time changed. A lane the max would not change is not rewritten, so it is not copied
+    /// when shared.
+    pub(crate) fn join_constant(&mut self, coords: &[i64]) -> bool {
+        debug_assert!(coords.len() >= self.width() || self.len == 0, "a constant of {} lanes joined with times of {}", coords.len(), self.width());
+        self.join_prefix(coords, self.len)
+    }
+
+    /// Join rows `0..end` with the time `coords`, lane by lane; coordinates past the width are not
+    /// applied.
+    fn join_prefix(&mut self, coords: &[i64], end: usize) -> bool {
+        let mut changed = false;
+        for (j, &m) in coords.iter().enumerate().take(self.lanes.len()) {
+            if m == 0 { continue; }
+            if slice(&self.lanes[j])[..end].iter().all(|&x| x >= m) { continue; }
+            self.rewrite(j, |lane| for x in &mut lane[..end] { *x = (*x).max(m); });
+            changed = true;
+        }
+        changed
+    }
+
     /// The owned time at row `i`. Reserve for boundaries where DD wants a timestamp.
     pub fn get(&self, i: usize) -> T where T: Lanes {
         T::from_coordinates(self.lanes.iter().map(|lane| coordinate(slice(lane)[i])))
@@ -260,16 +304,8 @@ impl<T> ColTimes<T> {
                 None => meet = Some(f.coordinates().collect()),
             }
         }
-        let meet = meet.unwrap();
-        let mut changed = false;
-        for (j, &m) in meet.iter().enumerate().take(self.lanes.len()) {
-            if m == 0 { continue; }
-            let m = held(m);
-            if slice(&self.lanes[j])[..end].iter().all(|&x| x >= m) { continue; }
-            self.rewrite(j, |lane| for x in &mut lane[..end] { *x = (*x).max(m); });
-            changed = true;
-        }
-        changed
+        let meet: Vec<i64> = meet.unwrap().into_iter().map(held).collect();
+        self.join_prefix(&meet, end)
     }
 
     /// For each row, whether some element of `frontier` is less than or equal to it. A frontier
@@ -360,6 +396,11 @@ impl<T> ColTimes<T> {
             keep
         })
     }
+}
+
+/// A time's coordinates as `width` lanes hold them.
+pub(crate) fn held_coordinates<T: Lanes>(t: &T, width: usize) -> Vec<i64> {
+    t.coordinates_at(width).into_iter().map(held).collect()
 }
 
 /// Builds a [`ColTimes`] of a fixed width a row or a range at a time, in buffers it owns.
@@ -476,6 +517,34 @@ mod tests {
                 assert_eq!(times[j].cmp(&times[i]), narrow.cmp_cross(j, &store, i));
             }
         }
+    }
+
+    /// The column joins agree with joins of owned times: of two columns of one width, of columns
+    /// of two widths, with a constant, and of rows gathered from several columns.
+    #[test]
+    fn joins_and_gathers_match_owned_times() {
+        let times: Vec<T> = vec![t(0, &[]), t(0, &[2]), t(1, &[1, 1]), t(2, &[0, 3]), t(3, &[4]), t(1, &[5, 0, 2])];
+        let others: Vec<T> = vec![t(1, &[1]), t(0, &[]), t(0, &[2, 0]), t(5, &[1]), t(0, &[0, 0, 7]), t(1, &[5, 0, 2])];
+        let col = ColTimes::<T>::from_times(&times, 4);
+        for width in [2, 4, 5] {
+            let other = ColTimes::<T>::from_times(&others.iter().map(|x| T::from_coordinates(x.coordinates().take(width))).collect::<Vec<_>>(), width);
+            let mut joined = col.clone();
+            joined.join(&other);
+            assert_eq!(joined.width(), width.max(4));
+            let expected: Vec<T> = times.iter().zip(other.to_vec()).map(|(a, b)| a.join(&b)).collect();
+            assert_eq!(joined.to_vec(), expected, "width {width}");
+            assert_eq!(col.to_vec(), times, "the shared original is unchanged");
+        }
+        let floor = t(1, &[2]);
+        let mut raised = col.clone();
+        assert!(raised.join_constant(&held_coordinates(&floor, 4)));
+        assert_eq!(raised.to_vec(), times.iter().map(|x| x.join(&floor)).collect::<Vec<_>>());
+        assert!(!raised.join_constant(&held_coordinates(&floor, 4)), "a second join changes nothing");
+        let second = ColTimes::<T>::from_times(&others, 4);
+        let (tags, offsets) = (vec![1, 0, 0, 1, 1], vec![5, 0, 3, 2, 2]);
+        let gathered = ColTimes::gather_from(&[&col, &second, &ColTimes::default()], &tags, &offsets);
+        let sources = [&times, &others];
+        assert_eq!(gathered.to_vec(), tags.iter().zip(&offsets).map(|(&c, &i)| sources[c][i].clone()).collect::<Vec<_>>());
     }
 
     /// The edge operations on lanes must agree with the same operations on owned timestamps: a path
