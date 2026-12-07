@@ -578,7 +578,7 @@ impl Unit {
         // the two rows' diffs as netted, in one pass. Products wrap.
         let out_times = times.gather(&qs);
         let out_diffs = qs.iter().zip(&ds).map(|(&q, d)| diffs[q].wrapping_mul(*d)).collect();
-        Some(CorgiContainer { keys, vals, times: out_times, diffs: out_diffs })
+        Some(CorgiContainer::new(keys, vals, out_times, out_diffs))
     }
 }
 
@@ -680,7 +680,8 @@ mod tests {
             [Time::from_coordinates([0, 0, 1].into_iter())].into_iter().collect(), vec![1],
         ));
         let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
-        let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
+        let (keys, vals, times, diffs) = rows.into_parts();
+        let run = Run::new(keys, vals, times, diffs);
         let projection = Lambda::new("let (k, _) = input in (k, ())".into(), &corgi::Scope::default());
         let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], true, &Time::minimum());
         tactic.prep(vec![run], vec![batch], Antichain::from_elem(t(1, 0))).for_each(drop);
@@ -720,7 +721,8 @@ mod tests {
         ));
         // Updates of key 1 at (1, [0]) and at (0, [3]), each with its own time as data.
         let updates = container(&[1, 1], &[7, 8], &[(1, 0), (0, 3)], &[t(1, 0), t(0, 3)], &[2, 1]);
-        let updates = Run::new(updates.keys, updates.vals, updates.times, updates.diffs);
+        let (keys, vals, times, diffs) = updates.into_parts();
+        let updates = Run::new(keys, vals, times, diffs);
         let lower: Antichain<Time> = [t(0, 3), t(1, 0)].into_iter().collect();
         let rows = |strict: bool| -> Vec<((String, String), Time, Diff)> {
             let mut tactic = tactic(strict, [Shape::Int, Shape::Int, Shape::Int]);

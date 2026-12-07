@@ -14,6 +14,7 @@ use timely::dataflow::operators::generic::Operator;
 use timely::progress::{Antichain, Timestamp};
 
 use differential_dataflow::AsCollection;
+use differential_dataflow::collection::containers::Negate;
 use differential_dataflow::Collection;
 use differential_dataflow::operators::join::join_with_tactic;
 use differential_dataflow::operators::reduce::reduce_with_tactic;
@@ -23,7 +24,6 @@ use differential_dataflow::operators::arrange::arrangement::arrange_core;
 use differential_dataflow::operators::arrange::{Arranged, TraceAgent};
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
-use corgi::arrange::gather;
 use corgi::Value as CValue;
 
 use crate::backend::Backend;
@@ -87,6 +87,12 @@ impl Plan {
 /// The data<->time ops are columnar and total: Lift reads every lane of `times` into `vals`; JoinFunction
 /// explodes its list column as FlatMap does and joins each element's time lanes into `times`.
 /// `level` locates the iteration coordinate and fixes the number of lanes as data.
+/// The container's keys and values as one `Prod`, moved out: a program over them may then reuse
+/// their buffers. The container is left with empty payload until it is given new keys and values.
+fn take_payload(c: &mut CC) -> CValue {
+    CValue::Prod(vec![std::mem::replace(&mut c.keys, CValue::Unit(0)), std::mem::replace(&mut c.vals, CValue::Unit(0))])
+}
+
 fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // A container with no rows may have no SHAPE either, and each op below checks its batch's
     // shapes: an empty batch passes through untouched (every `LinearOp` maps zero rows to zero
@@ -95,42 +101,33 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // belongs at the top of the LOOP, not before it: a filter can empty a batch mid-chain, and
     // the next op in the same `ops` slice must not check the erased container.
     for (op, plan) in ops.iter().zip(plans) {
-        if c.times.is_empty() {
+        if c.is_empty() {
             return c;
         }
         let (kshape, vshape) = (corgi::shape_of_value(&c.keys), corgi::shape_of_value(&c.vals));
         c = match op {
             LinearOp::Project(_) => {
                 let g = plan.graph(&kshape, &vshape);
-                let mut cols = corgi::eval_graph(g, CValue::Prod(vec![c.keys, c.vals])).into_prod("linear project").unwrap();
+                let mut cols = corgi::eval_graph(g, take_payload(&mut c)).into_prod("linear project").unwrap();
                 let vals = cols.pop().unwrap();
                 let keys = cols.pop().unwrap();
-                CorgiContainer { keys, vals, times: c.times, diffs: c.diffs }
+                c.with_payload(keys, vals)
             }
             LinearOp::Filter(_) => {
                 let g = plan.graph(&kshape, &vshape);
                 let mask = corgi::eval_graph(g, CValue::Prod(vec![c.keys.clone(), c.vals.clone()]));
                 let mask = mask.as_i64("filter mask").unwrap();
                 let keep: Vec<usize> = (0..mask.len()).filter(|&i| mask[i] != 0).collect();
-                let keys = gather(&c.keys, &keep);
-                let vals = gather(&c.vals, &keep);
-                let times = c.times.gather(&keep);
-                let diffs = keep.iter().map(|&i| c.diffs[i]).collect();
-                CorgiContainer { keys, vals, times, diffs }
+                c.select(&keep)
             }
-            // Diffs wrap: the least diff is its own negation.
-            LinearOp::Negate => {
-                for d in c.diffs.iter_mut() {
-                    *d = d.wrapping_neg();
-                }
-                c
-            }
+            LinearOp::Negate => c.negate(),
             // A time as data is the root coordinates and one per scope: `level.width()` lanes, the
             // column's own, shared. Keys, times and diffs are untouched.
             LinearOp::Lift => {
-                debug_assert_eq!(c.times.width(), level.width(), "lift: times of another width than the scope's");
-                let vals = CValue::Prod(vec![c.vals, c.times.value()]);
-                CorgiContainer { keys: c.keys, vals, times: c.times, diffs: c.diffs }
+                debug_assert_eq!(c.times().width(), level.width(), "lift: times of another width than the scope's");
+                let CValue::Prod(mut payload) = take_payload(&mut c) else { unreachable!() };
+                let vals = CValue::Prod(vec![payload.pop().unwrap(), c.times().value()]);
+                c.with_payload(payload.pop().unwrap(), vals)
             }
             LinearOp::JoinFunction(_) => {
                 let g = plan.graph(&kshape, &vshape);
@@ -140,7 +137,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 // a negative coordinate being below the minimum, zero, which the max leaves alone.
                 // The diffs multiply in one pass, and wrap as corgi's do.
                 let (bounds, elems) =
-                    corgi::eval_graph(g, CValue::Prod(vec![c.keys, c.vals])).into_list("join_function list").unwrap();
+                    corgi::eval_graph(g, take_payload(&mut c)).into_list("join_function list").unwrap();
                 let mut elem = elems.into_prod("join_function element").unwrap();
                 let d2 = elem.pop().unwrap().into_i64("join_function diff").unwrap();
                 // A time of one coordinate may be written bare, an integer rather than a tuple.
@@ -157,24 +154,24 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                     reps.extend(std::iter::repeat_n(r, end - start));
                     start = end;
                 }
-                let mut times = c.times.gather(&reps);
+                let mut times = c.times().gather(&reps);
                 for (j, lane) in lanes.iter().enumerate() {
                     times.join_lane(j, &lane.as_i64("join_function time lane").unwrap());
                 }
-                let diffs = reps.iter().zip(d2).map(|(&r, d)| c.diffs[r].wrapping_mul(d)).collect();
-                CorgiContainer { keys, vals, times, diffs }
+                let diffs = reps.iter().zip(d2).map(|(&r, d)| c.diffs()[r].wrapping_mul(d)).collect();
+                CorgiContainer::new(keys, vals, times, diffs)
             }
             LinearOp::FlatMap(_) => {
                 let g = plan.graph(&kshape, &vshape);
                 // The flat element storage is already the output rows. Repeat only time/diff.
                 let (bounds, elems) =
-                    corgi::eval_graph(g, CValue::Prod(vec![c.keys, c.vals])).into_list("flatmap list").unwrap();
+                    corgi::eval_graph(g, take_payload(&mut c)).into_list("flatmap list").unwrap();
                 let mut row = elems.into_prod("flatmap row").unwrap();
                 let vals = row.pop().unwrap();
                 let keys = row.pop().unwrap();
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
                 if bounds.strided() == Some(1) {
-                    c = CorgiContainer { keys, vals, times: c.times, diffs: c.diffs };
+                    c = c.with_payload(keys, vals);
                     continue;
                 }
                 let ends = bounds.to_vec();
@@ -194,8 +191,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                     }
                     start = end;
                 }
-                CorgiContainer { keys, vals, times: c.times.gather(&reps),
-                    diffs: reps.iter().map(|&r| c.diffs[r]).collect() }
+                c.regather(keys, vals, &reps)
             }
         };
     }
@@ -267,14 +263,9 @@ fn chunk_containers<'s, T: ColTime>(
                             if let Some(since) = &since {
                                 times.advance_by(since.borrow(), times.len());
                             }
-                            let mut c = CorgiContainer {
-                                // Drop the arrangement's leading identifier lane: edges carry
-                                // the key the program wrote, so `$0` indexes what it always did.
-                                keys: recover_key(ch.keys()),
-                                vals: ch.vals().clone(),
-                                times,
-                                diffs: ch.diffs().to_vec(),
-                            };
+                            // Drop the arrangement's leading identifier lane: edges carry
+                            // the key the program wrote, so `$0` indexes what it always did.
+                            let mut c = CorgiContainer::new(recover_key(ch.keys()), ch.vals().clone(), times, ch.diffs().to_vec());
                             session.give_container(&mut c);
                         }
                     }
@@ -390,12 +381,12 @@ impl Backend for CorgiBackend {
                 move |input, output| {
                     input.for_each(|cap, data| {
                         let mut cont = std::mem::take(data);
-                        if !cont.times.is_empty() {
+                        if !cont.is_empty() {
                             // The batch's columns, as corgi shows them. Formatted before taking
                             // stderr's lock: nested Debug output otherwise writes many small
                             // fragments while holding it.
                             line.clear();
-                            writeln!(&mut line, "  [{label}] keys={:?} vals={:?} times={:?} diffs={:?}", cont.keys, cont.vals, cont.times.to_vec(), cont.diffs).unwrap();
+                            writeln!(&mut line, "  [{label}] keys={:?} vals={:?} times={:?} diffs={:?}", cont.keys, cont.vals, cont.times().to_vec(), cont.diffs()).unwrap();
                             eprint!("{line}");
                         }
                         output.session(&cap).give_container(&mut cont);
@@ -468,12 +459,9 @@ pub(crate) type ExportTap = std::rc::Rc<std::cell::RefCell<Vec<<ExportTrace as d
 /// The updates in `batches`, one container per non-empty chunk. A chunk's key and value columns
 /// are shared with the container, not copied.
 pub(crate) fn batch_containers(batches: Vec<<ExportTrace as differential_dataflow::trace::TraceReader>::Batch>) -> Vec<CC> {
-    batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0)).map(|ch| CorgiContainer {
-        keys: recover_key(ch.keys()),
-        vals: ch.vals().clone(),
-        times: ch.times().clone(),
-        diffs: ch.diffs().to_vec(),
-    }).collect()
+    batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0))
+        .map(|ch| CorgiContainer::new(recover_key(ch.keys()), ch.vals().clone(), ch.times().clone(), ch.diffs().to_vec()))
+        .collect()
 }
 
 /// Record each batch the arrangement emits into `tap`, passing the stream through.

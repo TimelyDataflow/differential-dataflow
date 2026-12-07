@@ -47,7 +47,7 @@ fn latest_write_stores_only_the_payload_and_suppresses_unchanged_payloads() {
                 assert_eq!(after.rows(), vec![("1".into(), format!("tuple(tuple(),{})", if tick < 2 { 7 } else { 8 }), 1)]);
             }
             let changes = server.take_changes("after::after");
-            let records: usize = changes.iter().map(|c| c.diffs.len()).sum();
+            let records: usize = changes.iter().map(|c| c.len()).sum();
             if tick == 1 { assert_eq!(records, 0, "no output update, even before consolidation"); }
             else { assert!(records > 0); }
         }

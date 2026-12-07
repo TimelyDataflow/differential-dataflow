@@ -91,16 +91,6 @@ impl Part<'_> {
     }
 }
 
-/// The rows of `c` at `rows`, in that order.
-fn gather_rows(c: &CC, rows: &[usize]) -> CC {
-    CorgiContainer {
-        keys: gather(&c.keys, rows),
-        vals: gather(&c.vals, rows),
-        times: c.times.gather(rows),
-        diffs: rows.iter().map(|&i| c.diffs[i]).collect(),
-    }
-}
-
 #[cfg(test)]
 mod test_util {
     use super::*;
@@ -112,7 +102,7 @@ mod test_util {
     pub(super) fn times(ts: &[Time]) -> ColTimes<Time> { ColTimes::from_times(ts, 2) }
     pub(super) fn lifted(s: &[(i64, i64)]) -> CValue { CValue::Prod(vec![ints(&s.iter().map(|p| p.0).collect::<Vec<_>>()), ints(&s.iter().map(|p| p.1).collect::<Vec<_>>())]) }
     pub(super) fn container(keys: &[i64], vals: &[i64], s: &[(i64, i64)], times: &[Time], diffs: &[Diff]) -> CC {
-        CorgiContainer { keys: ints(keys), vals: CValue::Prod(vec![ints(vals), lifted(s)]), times: ColTimes::from_times(times, 2), diffs: diffs.to_vec() }
+        CorgiContainer::new(ints(keys), CValue::Prod(vec![ints(vals), lifted(s)]), ColTimes::from_times(times, 2), diffs.to_vec())
     }
     /// A row's key or value as a feed writes it: an integer, or a tuple of them.
     pub(super) fn int(n: i64) -> String { n.to_string() }

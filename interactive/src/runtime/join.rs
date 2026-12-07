@@ -588,7 +588,7 @@ impl<T: ColTime> Unit<T> {
         let mut columns = corgi::eval_graph(graph, argument).into_prod("corgi join projection").unwrap();
         let vals = columns.pop().unwrap();
         let keys = columns.pop().unwrap();
-        Some(CorgiContainer { keys, vals, times, diffs })
+        Some(CorgiContainer::new(keys, vals, times, diffs))
     }
 }
 

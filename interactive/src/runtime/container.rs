@@ -22,15 +22,59 @@ use crate::runtime::feed::print;
 /// Same payload as the chunk contents in [`chunk`](crate::runtime::chunk), and the two should
 /// eventually be ONE type — see the note on the chunk's `Inner`. They now share their time
 /// storage, and differ in invariants (sorted+consolidated+shared there, raw+owned here).
+///
+/// The times and diffs are private: callers read them as columns ([`CorgiContainer::times`],
+/// [`CorgiContainer::diffs`]) and change them by the methods here, which move all four columns
+/// together and keep their row counts equal.
 pub struct CorgiContainer<T, R> {
     /// Key column (corgi columnar `Value`).
     pub keys: corgi::Value,
     /// Val column (corgi columnar `Value`).
     pub vals: corgi::Value,
     /// Per-update times as lanes (corgi never reads these; the Rust side keeps the lattice algebra).
-    pub times: ColTimes<T>,
+    times: ColTimes<T>,
     /// Per-update diffs.
-    pub diffs: Vec<R>,
+    diffs: Vec<R>,
+}
+
+impl<T, R> CorgiContainer<T, R> {
+    /// The updates `(keys[i], vals[i], times[i], diffs[i])`. The four columns have one length.
+    pub fn new(keys: corgi::Value, vals: corgi::Value, times: ColTimes<T>, diffs: Vec<R>) -> Self {
+        let rows = diffs.len();
+        assert!(times.len() == rows && keys.len() == rows && vals.len() == rows,
+            "corgi container: {} keys, {} vals, {} times and {rows} diffs", keys.len(), vals.len(), times.len());
+        CorgiContainer { keys, vals, times, diffs }
+    }
+
+    /// The number of updates.
+    pub fn len(&self) -> usize { self.diffs.len() }
+
+    pub fn is_empty(&self) -> bool { self.diffs.is_empty() }
+
+    /// The times, as lanes.
+    pub fn times(&self) -> &ColTimes<T> { &self.times }
+
+    /// The diffs.
+    pub fn diffs(&self) -> &[R] { &self.diffs }
+
+    /// The four columns: keys, vals, times and diffs.
+    pub fn into_parts(self) -> (corgi::Value, corgi::Value, ColTimes<T>, Vec<R>) { (self.keys, self.vals, self.times, self.diffs) }
+
+    /// The same updates with these keys and values, one for each.
+    pub(crate) fn with_payload(self, keys: corgi::Value, vals: corgi::Value) -> Self {
+        CorgiContainer::new(keys, vals, self.times, self.diffs)
+    }
+
+    /// The updates `rows`, in that order, with these keys and values, one for each: a row's time
+    /// and diff are gathered, and repeat where a row does.
+    pub(crate) fn regather(&self, keys: corgi::Value, vals: corgi::Value, rows: &[usize]) -> Self where R: Clone {
+        CorgiContainer::new(keys, vals, self.times.gather(rows), rows.iter().map(|&i| self.diffs[i].clone()).collect())
+    }
+
+    /// The updates `rows`, in that order.
+    pub(crate) fn select(&self, rows: &[usize]) -> Self where R: Clone {
+        self.regather(corgi::arrange::gather(&self.keys, rows), corgi::arrange::gather(&self.vals, rows), rows)
+    }
 }
 
 impl<T, R> Default for CorgiContainer<T, R> {
@@ -50,7 +94,7 @@ impl<T, R: Clone> Clone for CorgiContainer<T, R> {
 impl<T: 'static, R: 'static> Accountable for CorgiContainer<T, R> {
     #[inline]
     fn record_count(&self) -> i64 {
-        self.times.len() as i64
+        self.diffs.len() as i64
     }
 }
 
@@ -67,7 +111,7 @@ impl<T: Lanes + 'static, R: Clone + 'static> CorgiContainer<T, R> {
             diffs.push(diff);
         }
         let Updates { keys, vals, .. } = decoder.finish();
-        CorgiContainer { keys, vals, times: times.into_iter().collect(), diffs }
+        CorgiContainer::new(keys, vals, times.into_iter().collect(), diffs)
     }
 
     /// Test convenience: the container's updates, their keys and values printed as a feed writes
@@ -76,6 +120,13 @@ impl<T: Lanes + 'static, R: Clone + 'static> CorgiContainer<T, R> {
     pub(crate) fn into_updates(self) -> Vec<((String, String), T, R)> {
         let rows = (0..self.diffs.len()).map(|i| (print(&self.keys, i), print(&self.vals, i)));
         rows.zip(self.times.to_vec()).zip(self.diffs).map(|((row, time), diff)| (row, time, diff)).collect()
+    }
+}
+
+impl<T> CorgiContainer<T, crate::ir::Diff> {
+    /// The updates without their times.
+    pub fn without_times(self) -> Updates {
+        Updates { keys: self.keys, vals: self.vals, diffs: self.diffs }
     }
 }
 
@@ -199,6 +250,6 @@ where
         let keys = corgi::arrange::gather(&self.keys, &keep);
         let vals = corgi::arrange::gather(&self.vals, &keep);
         let diffs = keep.iter().map(|&i| self.diffs[i].clone()).collect();
-        CorgiContainer { keys, vals, times: self.times, diffs }
+        CorgiContainer::new(keys, vals, self.times, diffs)
     }
 }

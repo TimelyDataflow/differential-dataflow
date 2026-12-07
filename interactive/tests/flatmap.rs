@@ -60,7 +60,7 @@ fn lanes_diffs_retractions_and_times() {
                     let want = if count == 0 || worker.index() != 0 { vec![] } else { vec![(k.into(), v.into(), count)] };
                     assert_eq!(got, want, "{name}, epoch {epoch}");
                     let changes = server.take_changes(&format!("p::{name}"));
-                    assert!(changes.iter().all(|c| c.times.to_vec().iter().all(|t|
+                    assert!(changes.iter().all(|c| c.times().to_vec().iter().all(|t|
                         *t == interactive::server::host_time(epoch as u64))));
                 }
                 assert!(server.snapshot(worker, "p::empty").unwrap().rows().is_empty());

@@ -857,19 +857,19 @@ where
     R: CorgiDiff,
 {
     fn push_into(&mut self, c: &mut crate::runtime::container::CorgiContainer<T, R>) {
-        if c.times.is_empty() {
+        if c.is_empty() {
             return;
         }
-        self.k_blocks.push(std::mem::replace(&mut c.keys, CValue::Unit(0)));
-        self.v_blocks.push(std::mem::replace(&mut c.vals, CValue::Unit(0)));
-        self.rows += c.times.len();
-        self.t_blocks.push(std::mem::take(&mut c.times));
+        let (keys, vals, times, mut diffs) = std::mem::take(c).into_parts();
+        self.k_blocks.push(keys);
+        self.v_blocks.push(vals);
+        self.rows += times.len();
+        self.t_blocks.push(times);
         if self.diffs.is_empty() {
-            // The first block can donate its owned diffs. Return our empty
-            // buffer to the sender; later blocks append to the donated one.
-            std::mem::swap(&mut self.diffs, &mut c.diffs);
+            // The first block can donate its owned diffs; later blocks append to the donated one.
+            self.diffs = diffs;
         } else {
-            self.diffs.append(&mut c.diffs);
+            self.diffs.append(&mut diffs);
         }
         if self.rows >= INGEST {
             self.flush();
@@ -997,7 +997,7 @@ mod test {
             // Empty containers do not consume the first-block opportunity.
             builder.push_into(&mut source);
             for block in 0..blocks {
-                let (mut keys, mut times) = (Vec::new(), Vec::new());
+                let (mut keys, mut times, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
                 for row in 0..64 {
                     let key = xorshift(&mut seed) % 8;
                     let time = crate::ir::Time::new((0..(block + row) % 4)
@@ -1005,16 +1005,14 @@ mod test {
                     let diff = (xorshift(&mut seed) % 5) as i64 - 2;
                     keys.push(key);
                     times.push(time.clone());
-                    source.diffs.push(diff);
+                    diffs.push(diff);
                     *expected.entry((key, time)).or_insert(0i64) += diff;
                 }
-                source.keys = ints(keys);
-                source.times = times.into_iter().collect();
-                source.vals = CValue::Unit(64);
-                let donated = source.diffs.as_ptr();
+                let donated = diffs.as_ptr();
+                source = CorgiContainer::new(ints(keys), CValue::Unit(64), times.into_iter().collect(), diffs);
                 builder.push_into(&mut source);
                 if block == 0 { assert_eq!(builder.diffs.as_ptr(), donated); }
-                assert!(source.times.is_empty() && source.diffs.is_empty());
+                assert!(source.times().is_empty() && source.diffs().is_empty());
             }
             expected.retain(|_, diff| *diff != 0);
             let result = builder.finish().unwrap();

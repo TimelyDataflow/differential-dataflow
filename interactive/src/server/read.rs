@@ -1,7 +1,14 @@
 //! Reading published traces: snapshots, keyed peeks, and export taps' change streams.
 
 use super::*;
-use timely::PartialOrder;
+
+/// The updates of `container` at times less than or equal to `point`.
+fn at_or_before(container: HostContainer, point: &HostTime) -> Updates {
+    let keep = container.times().less_equal_to(point);
+    let part = container.without_times();
+    if !keep.contains(&false) { return part; }
+    part.select(&keep.iter().enumerate().filter_map(|(i, &k)| k.then_some(i)).collect::<Vec<_>>())
+}
 
 impl Server {
     /// This worker's share of a width-one trace, consolidated at its latest readable point, read
@@ -18,11 +25,7 @@ impl Server {
         let batches = trace.batches_through(upper.borrow()).ok_or_else(|| format!("trace {name:?} has no readable cut"))?;
         let parts = crate::backend::corgi::batch_containers(batches)
             .into_iter()
-            .map(|HostContainer { keys, vals, times, diffs }| {
-                let part = Updates { keys, vals, diffs };
-                let before: Vec<usize> = (0..times.len()).filter(|&i| times.get(i).less_equal(&point)).collect();
-                if before.len() == part.len() { part } else { part.select(&before) }
-            })
+            .map(|container| at_or_before(container, &point))
             .collect();
         Ok(Updates::consolidate(parts, &self.shapes[name]))
     }
@@ -82,10 +85,7 @@ impl Server {
                 .unary::<timely::container::CapacityContainerBuilder<HostContainer>, _, _, _>(crate::runtime::exchange::GatherPact, "Snapshot", move |_, _| {
                     move |input, _output| {
                         input.for_each(|_cap, data| {
-                            let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
-                            let part = Updates { keys, vals, diffs };
-                            let before: Vec<usize> = (0..times.len()).filter(|&i| times.get(i).less_equal(&point)).collect();
-                            parts_in.borrow_mut().push(if before.len() == part.len() { part } else { part.select(&before) });
+                            parts_in.borrow_mut().push(at_or_before(std::mem::take(data), &point));
                         });
                     }
                 })
@@ -162,7 +162,7 @@ impl Published {
         use timely::dataflow::operators::generic::operator::source;
 
         let Updates { keys, vals, diffs } = request;
-        let row = HostContainer { keys, vals, times: ColTimes::from_times([point], width), diffs };
+        let row = HostContainer::new(keys, vals, ColTimes::from_times([point], width), diffs);
         let stream = source::<_, CapacityContainerBuilder<HostContainer>, _, _>(scope, "PeekKey", |cap, _| {
             let mut request = (scope.worker().index() == 0).then_some((cap, row));
             move |output| {

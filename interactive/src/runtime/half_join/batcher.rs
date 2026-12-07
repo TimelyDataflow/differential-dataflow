@@ -16,7 +16,7 @@ use crate::runtime::chunk::{concat_blocks, consolidate_runs, net};
 use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes};
 use crate::ir::{Diff, Time};
 
-use super::{gather_rows, Part, Run, CC};
+use super::{Part, Run, CC};
 
 /// The most rows in one [`Run`]. Small under test, so that units hold many runs.
 const RUN: usize = if cfg!(test) { 4 } else { 1 << 16 };
@@ -103,11 +103,11 @@ impl TimeChunk {
 /// Staged updates as rows `(t, key, val)`, their times `width` lanes, and their diffs.
 fn stage_rows(stage: Vec<CC>, width: usize) -> Option<(CValue, Vec<Diff>)> {
     if stage.is_empty() { return None; }
-    debug_assert!(stage.iter().all(|c| c.times.width() == width), "half_join: times of another width than the scope's");
+    debug_assert!(stage.iter().all(|c| c.times().width() == width), "half_join: times of another width than the scope's");
     let keys = concat_blocks(&stage.iter().map(|c| c.keys.clone()).collect::<Vec<_>>());
     let vals = concat_blocks(&stage.iter().map(|c| c.vals.clone()).collect::<Vec<_>>());
-    let lanes = concat_blocks(&stage.iter().map(|c| c.times.value()).collect::<Vec<_>>());
-    let diffs: Vec<Diff> = stage.iter().flat_map(|c| c.diffs.iter().copied()).collect();
+    let lanes = concat_blocks(&stage.iter().map(|c| c.times().value()).collect::<Vec<_>>());
+    let diffs: Vec<Diff> = stage.iter().flat_map(|c| c.diffs().iter().copied()).collect();
     Some((CValue::Prod(vec![lanes, keys, vals]), diffs))
 }
 
@@ -207,7 +207,7 @@ impl HalfJoinBatcher {
 
 impl Batcher<CC> for HalfJoinBatcher {
     fn insert(&mut self, container: &mut CC) {
-        if !container.times.is_empty() {
+        if !container.is_empty() {
             self.stage.push(std::mem::take(container));
         }
     }
@@ -227,14 +227,14 @@ impl Extract for HalfJoinBatcher {
         let mut unblocked = Vec::new();
         for c in std::mem::take(&mut self.stage) {
             let Some(b) = &bound else { staged.push(c); continue };
-            before_bound(&c.times.lanes(), 0..c.times.len(), b, strict, &mut unblocked);
+            before_bound(&c.times().lanes(), 0..c.len(), b, strict, &mut unblocked);
             // Most arrivals are released whole; look before listing rows.
             if !unblocked.contains(&false) { staged.push(c); continue; }
-            let (now, later): (Vec<usize>, Vec<usize>) = (0..c.times.len()).partition(|&i| unblocked[i]);
+            let (now, later): (Vec<usize>, Vec<usize>) = (0..c.len()).partition(|&i| unblocked[i]);
             if now.is_empty() { blocked.push(c); }
             else {
-                staged.push(gather_rows(&c, &now));
-                blocked.push(gather_rows(&c, &later));
+                staged.push(c.select(&now));
+                blocked.push(c.select(&later));
             }
         }
         if let Some(chunk) = stage_rows(blocked, width).and_then(|(rows, diffs)| TimeChunk::form(rows, diffs)) {
@@ -268,7 +268,8 @@ fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>) -> Vec<Run> {
         Part { keys: fields[1].clone(), vals: &fields[2], times: chunk.lanes(), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, &mut runs);
     }
     for c in staged {
-        runs.push(Run { keys: crate::runtime::chunk::present_key(c.keys), vals: c.vals, times: c.times, diffs: c.diffs });
+        let (keys, vals, times, diffs) = c.into_parts();
+        runs.push(Run { keys: crate::runtime::chunk::present_key(keys), vals, times, diffs });
     }
     runs
 }
@@ -332,7 +333,7 @@ mod tests {
                     let lower = lower.to_owned();
                     let mut got = Vec::new();
                     for chunk in out.unwrap_or_default() {
-                        let c = CorgiContainer { keys: recover_key(chunk.keys()), vals: chunk.vals().clone(), times: chunk.times().clone(), diffs: chunk.diffs().to_vec() };
+                        let c = CorgiContainer::new(recover_key(chunk.keys()), chunk.vals().clone(), chunk.times().clone(), chunk.diffs().to_vec());
                         got.extend(c.into_updates());
                     }
                     let released: Vec<_> = pending.keys().filter(|(time, _, _)| unblocked(time)).cloned().collect();

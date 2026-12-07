@@ -55,13 +55,13 @@ impl ServerInput {
         let Updates { keys, vals, diffs } = columns;
         let n = diffs.len();
         let times = crate::runtime::col_times::ColTimes::from_raw_lanes((0..self.width).map(|j| vec![time.get(j).copied().unwrap_or(0); n]).collect(), n);
-        self.give(InputContainer { keys, vals, times, diffs });
+        self.give(InputContainer::new(keys, vals, times, diffs));
         Ok(())
     }
 
     /// Send a container, which must have the input's shape.
     pub(super) fn give(&mut self, mut container: InputContainer) {
-        if !container.times.is_empty() {
+        if !container.is_empty() {
             assert!(!self.capabilities.0.is_empty(), "a finished input cannot send rows");
             let shape = (corgi::shape_of_value(&container.keys), corgi::shape_of_value(&container.vals));
             assert!(shape == self.shape, "a container of shape {} reached an input of shape {}", fmt_shape(&shape), fmt_shape(&self.shape));
@@ -139,7 +139,7 @@ mod tests {
                 let received = Rc::clone(&received);
                 stream.inspect_core(move |event| {
                     if let Ok((stamp, rows)) = event {
-                        received.borrow_mut().push((stamp.clone(), rows.times.to_vec()));
+                        received.borrow_mut().push((stamp.clone(), rows.times().to_vec()));
                     }
                 }).probe_with(&probe);
                 ServerInput::new(handle, shape.clone(), 2)
@@ -153,7 +153,7 @@ mod tests {
             rows.push("2", None, -1).unwrap();
             let Updates { keys, vals, diffs } = rows.finish();
             let points = vec![x, y];
-            handle.give(InputContainer { keys, vals, diffs, times: crate::runtime::col_times::ColTimes::from_times(&points, 2) });
+            handle.give(InputContainer::new(keys, vals, crate::runtime::col_times::ColTimes::from_times(&points, 2), diffs));
             handle.advance_to_frontier(&Antichain::new());
             while !probe.done() { worker.step(); }
             assert_eq!(*received.borrow(), [(Stamp::from(frontier), points)]);

@@ -88,7 +88,7 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
 
         let times: ColTimes<T> = read_times(&bytes.extract_to(tl));
         let diffs: ColStash<R> = Stash::try_from_bytes(bytes.extract_to(dl)).expect("diff column decode");
-        let container = CorgiContainer { keys, vals, times, diffs: to_owned_vec(&diffs) };
+        let diffs = to_owned_vec(&diffs);
 
         // The four columns are one table, so they must agree on how many rows it has. Checking
         // that here is not ceremony — it is the only layer that knows the answer.
@@ -103,27 +103,24 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
         // legitimately multiplies and the row count no longer bounds the element count. That is
         // the sender's honesty, which is the boundary a cluster-internal exchange accepts anyway;
         // a caller that wants a hard ceiling has `corgi::bytes::declared_rows`.
-        let rows = container.times.len();
-        assert_eq!(container.diffs.len(), rows, "corgi container: {} diffs for {rows} times", container.diffs.len());
-        assert_eq!(container.keys.len(), rows, "corgi container: {} keys for {rows} times", container.keys.len());
-        assert_eq!(container.vals.len(), rows, "corgi container: {} vals for {rows} times", container.vals.len());
-        container
+        // `CorgiContainer::new` asserts that they agree.
+        CorgiContainer::new(keys, vals, times, diffs)
     }
 
     fn length_in_bytes(&self) -> usize {
-        let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
+        let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs().iter()));
         32 + corgi::bytes::length_in_bytes(&self.keys)
            + corgi::bytes::length_in_bytes(&self.vals)
-           + times_len(&self.times)
+           + times_len(self.times())
            + diffs.length_in_bytes()
     }
 
     fn into_bytes<W: std::io::Write>(&self, writer: &mut W) {
-        let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
+        let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs().iter()));
         let lens = [
             corgi::bytes::length_in_bytes(&self.keys) as u64,
             corgi::bytes::length_in_bytes(&self.vals) as u64,
-            times_len(&self.times) as u64,
+            times_len(self.times()) as u64,
             diffs.length_in_bytes() as u64,
         ];
         for l in lens {
@@ -131,7 +128,7 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
         }
         corgi::bytes::write_to(&self.keys, writer).unwrap();
         corgi::bytes::write_to(&self.vals, writer).unwrap();
-        write_times(&self.times, writer);
+        write_times(self.times(), writer);
         diffs.write_bytes(writer).unwrap();
     }
 }

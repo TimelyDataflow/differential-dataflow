@@ -13,7 +13,7 @@ use interactive::runtime::container::Updates;
 use interactive::runtime::exchange::GatherPact;
 use interactive::runtime::feed::render_row;
 use interactive::runtime::frame;
-use interactive::server::{Command as ServerCommand, FeedTimes, HostContainer, HostTime, OuterTime, Server};
+use interactive::server::{Command as ServerCommand, FeedTimes, HostTime, OuterTime, Server};
 use timely::dataflow::channels::pact::Pipeline;
 use timely::dataflow::operators::generic::operator::Operator;
 use timely::dataflow::operators::probe::Handle as ProbeHandle;
@@ -406,8 +406,7 @@ fn execute(
             ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::PerRow { lanes, least, width } } => server.has_input(&prog, &input).and_then(|()| {
                 server.validate_batch(&prog, &input, &least, width)?;
                 let times = interactive::runtime::col_times::ColTimes::from_raw_lanes(lanes, columns.len());
-                let interactive::runtime::container::Updates { keys, vals, diffs } = columns;
-                server.feed_container(&prog, &input, HostContainer { keys, vals, times, diffs })?;
+                server.feed_container(&prog, &input, columns, times)?;
                 Ok(format!("fed {} rows to {prog:?} input {input} at their times",
                     logical_count.expect("a timed batch retains its logical row count")))
             }),
@@ -622,7 +621,7 @@ fn start_tail(
                         send_frame(response, &tag, kind, bytes, Some(Arc::clone(&pending)));
                     };
                     input.for_each(|_time, data| {
-                        let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
+                        let (keys, vals, times, diffs) = std::mem::take(data).into_parts();
                         let updates = Updates { keys, vals, diffs };
                         // Each change carries the scalar time at which it took effect.
                         // The frame says the first coordinate.

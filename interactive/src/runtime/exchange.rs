@@ -39,7 +39,6 @@ use timely::logging::TimelyLogger;
 use timely::progress::{Stamp, Timestamp};
 use timely::worker::Worker;
 
-use corgi::arrange::gather;
 
 use crate::runtime::container::CorgiContainer;
 
@@ -103,7 +102,7 @@ impl<T: Clone + 'static, R: Clone + 'static> Distributor<CorgiContainer<T, R>> f
         stamp: &Stamp<Ts>,
         pushers: &mut [P],
     ) {
-        let rows = container.times.len();
+        let rows = container.len();
         if rows == 0 {
             return;
         }
@@ -125,12 +124,7 @@ impl<T: Clone + 'static, R: Clone + 'static> Distributor<CorgiContainer<T, R>> f
             if idx.is_empty() {
                 continue;
             }
-            let mut part = CorgiContainer {
-                keys: gather(&container.keys, idx),
-                vals: gather(&container.vals, idx),
-                times: container.times.gather(idx),
-                diffs: idx.iter().map(|&i| container.diffs[i].clone()).collect(),
-            };
+            let mut part = container.select(idx);
             Message::push_at(&mut part, stamp.clone(), pusher);
         }
         // Every row of the input landed in exactly one output, so the record count timely tracks
@@ -192,7 +186,7 @@ impl<T: Clone + 'static, R: Clone + 'static> Distributor<CorgiContainer<T, R>> f
         stamp: &Stamp<Ts>,
         pushers: &mut [P],
     ) {
-        if !container.times.is_empty() {
+        if !container.is_empty() {
             Message::push_at(container, stamp.clone(), &mut pushers[0]);
         }
     }
@@ -367,8 +361,8 @@ mod test {
         let mut pushers: Vec<Collect<Time, Diff>> = (0..4).map(|_| Collect::default()).collect();
         let mut distributor = CorgiDistributor::<Time, Diff>::default();
         distributor.partition(&mut container, &timely::progress::Stamp::from_elem(0u64), &mut pushers);
-        assert_eq!(container.times.len(), 0, "partition left rows in the input container");
-        let shipped: usize = pushers.iter().map(|p| p.0.iter().map(|c| c.times.len()).sum::<usize>()).sum();
+        assert_eq!(container.len(), 0, "partition left rows in the input container");
+        let shipped: usize = pushers.iter().map(|p| p.0.iter().map(|c| c.len()).sum::<usize>()).sum();
         assert_eq!(shipped, 50, "record count was not preserved");
     }
 

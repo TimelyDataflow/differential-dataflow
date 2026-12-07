@@ -316,6 +316,19 @@ impl<T> ColTimes<T> {
         beyond
     }
 
+    /// For each row, whether its time is less than or equal to `point`, lane by lane. A coordinate
+    /// of `point` past the width bounds nothing, as the row's is zero there, and one at or past
+    /// `2^63` bounds every row's.
+    pub(crate) fn less_equal_to(&self, point: &T) -> Vec<bool> where T: Lanes {
+        let mut out = vec![true; self.len];
+        // A coordinate `point` lacks is zero.
+        for (lane, bound) in self.lanes().into_iter().zip(point.coordinates().chain(std::iter::repeat(0))) {
+            let bound = i64::try_from(bound).unwrap_or(i64::MAX);
+            for (o, &x) in out.iter_mut().zip(lane) { *o &= x <= bound; }
+        }
+        out
+    }
+
     /// The minimal elements among the selected rows, as row indices, one per distinct minimal time.
     /// Quadratic in the number of minimal elements; callers first discard rows a known frontier covers.
     pub(crate) fn minimal(&self, rows: &[usize]) -> Vec<usize> {
@@ -654,6 +667,13 @@ mod tests {
             let mut expected = times.clone();
             for x in expected[..5].iter_mut() { x.advance_by(frontier.borrow()); }
             assert_eq!(store.to_vec(), expected, "advance by {frontier:?}");
+        }
+        // `less_equal_to` agrees with the owned order, for a point wider than the column and for a
+        // point with a coordinate past what a lane holds.
+        let store: ColTimes<T> = times.iter().cloned().collect();
+        for point in [t(1, &[2]), t(2, &[5, 0, 2]), t(5, &[4, 3, 2, 1]), t(3, &[u64::MAX]), t(u64::MAX, &[])] {
+            let expected: Vec<bool> = times.iter().map(|x| timely::PartialOrder::less_equal(x, &point)).collect();
+            assert_eq!(store.less_equal_to(&point), expected, "at or before {point:?}");
         }
         let store: ColTimes<T> = times.iter().cloned().chain(times.iter().cloned()).collect();
         let rows: Vec<usize> = (0..store.len()).rev().collect();
