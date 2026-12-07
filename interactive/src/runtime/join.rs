@@ -30,13 +30,12 @@
 //!      a key with no row left on either side produces nothing
 //!
 //!   3. PAIRS: per key, each row of side 0 with each row of side 1, as where the two rows are
-//!      and the diff of each
+//!      diff = diff 0 * diff 1, one pass over each run of side 1's diffs as it is copied
 //!      under an identifier that holds several real keys: [call: equal rows] the two real keys
 //!        of each pair, and keep the pairs where they are equal
 //!      stop at a bound on pairs, and resume there on the next call
 //!
-//!   4. diff = diff 0 * diff 1, in one pass
-//!      time = time 0 ∨ time 1 ∨ floor: [call: gather] each side's times, then the max, a lane
+//!   4. time = time 0 ∨ time 1 ∨ floor: [call: gather] each side's times, then the max, a lane
 //!        at a time
 //!      [call: gather] the key and the two values of each pair
 //!      [call: projection] over all pairs
@@ -493,9 +492,8 @@ impl<T: ColTime> Unit<T> {
             let [offsets0, offsets1] = [0, 1].map(|side| replayed.offsets[side][take.clone()].to_vec());
             (tags0, offsets0, tags1, offsets1, replayed.diffs[take].to_vec(), times)
         } else {
-        // Each pair: where its two rows are, and the diff of each as its side holds it.
-        let (mut tags0, mut offsets0, mut tags1, mut offsets1) = (Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new());
-        let (mut diffs0, mut diffs1) = (Vec::<Diff>::new(), Vec::<Diff>::new());
+        // Each pair: where its two rows are, and its diff.
+        let (mut tags0, mut offsets0, mut tags1, mut offsets1, mut diffs) = (Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<Diff>::new());
         // The pairs under identifiers that hold several real keys.
         let mut suspect: Vec<usize> = Vec::new();
         // Pairs are formed until some are kept, or the window has no more.
@@ -515,18 +513,18 @@ impl<T: ColTime> Unit<T> {
                         while b < right.starts[k + 1] {
                             let (chunk1, start1, end1, diff1) = right.pieces[b];
                             j = j.max(start1);
-                            let rows = j..end1.min(j + (PAIRS - offsets1.len()));
+                            let rows = j..end1.min(j + (PAIRS - diffs.len()));
                             if rows.is_empty() { break 'keys; }
-                            let before = offsets1.len();
+                            let before = diffs.len();
                             offsets1.extend(rows.clone());
-                            if diff1 != 0 { diffs1.extend(std::iter::repeat_n(diff1, rows.len())); }
-                            else { diffs1.extend_from_slice(&chunks[1][chunk1].diffs()[rows.clone()]); }
-                            if colliding { suspect.extend(before..offsets1.len()); }
-                            let pairs = rows.len();
+                            // The run's diffs times the row of side 0's, in one pass. Products wrap.
+                            if diff1 != 0 { diffs.extend(std::iter::repeat_n(diff0.wrapping_mul(diff1), rows.len())); }
+                            else { diffs.extend(chunks[1][chunk1].diffs()[rows.clone()].iter().map(|diff| diff0.wrapping_mul(*diff))); }
+                            if colliding { suspect.extend(before..diffs.len()); }
+                            let pairs = diffs.len() - before;
                             tags0.extend(std::iter::repeat_n(chunk0, pairs));
                             offsets0.extend(std::iter::repeat_n(i, pairs));
                             tags1.extend(std::iter::repeat_n(chunk1, pairs));
-                            diffs0.extend(std::iter::repeat_n(diff0, pairs));
                             j = rows.end;
                             if j < end1 { break 'keys; }
                             (b, j) = (b + 1, 0);
@@ -542,7 +540,7 @@ impl<T: ColTime> Unit<T> {
             // chunks they are of.
             if !suspect.is_empty() {
                 suspect.sort_unstable_by_key(|&pair| (tags0[pair], tags1[pair]));
-                let mut keep = vec![true; offsets1.len()];
+                let mut keep = vec![true; diffs.len()];
                 let (mut left, mut right) = (Vec::new(), Vec::new());
                 for group in suspect.chunk_by(|&a, &b| (tags0[a], tags1[a]) == (tags0[b], tags1[b])) {
                     left.clear();
@@ -553,16 +551,14 @@ impl<T: ColTime> Unit<T> {
                     for (&pair, sign) in group.iter().zip(signs) { keep[pair] = sign == 0; }
                 }
                 for column in [&mut tags0, &mut offsets0, &mut tags1, &mut offsets1] { retain_kept(column, &keep); }
-                for column in [&mut diffs0, &mut diffs1] { retain_kept(column, &keep); }
+                retain_kept(&mut diffs, &keep);
                 suspect.clear();
             }
             // Pairs that were all of other keys leave nothing to ship, with more perhaps to come.
-            if !offsets1.is_empty() { break; }
+            if !diffs.is_empty() { break; }
             if at.0 >= left.starts.len() - 1 { return None; }
         }
 
-        // Each pair's diff: the product of its rows' diffs, in one pass. Products wrap.
-        let diffs: Vec<Diff> = diffs0.iter().zip(&diffs1).map(|(d0, d1)| d0.wrapping_mul(*d1)).collect();
         // Each pair's time: the join of its rows' times as read. [call: gather] each side's times,
         // then join them lane by lane, and with the floor.
         let side_times = |side: usize, tags: &[usize], offsets: &[usize]| {
