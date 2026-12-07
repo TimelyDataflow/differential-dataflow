@@ -7,7 +7,7 @@
 //! a lane of zeros. Columns that meet, in a merge, a concatenation or a comparison, have one width.
 //!
 //! Widths change only where scopes do. Entering a scope adds a lane of zeros (a path summary one
-//! lane wider than the column, in [`ColTimes::results_in`]), and leaving one truncates. An
+//! lane wider than the column, in the container's `results_in`), and leaving one truncates. An
 //! arrangement entered into a nested scope keeps its batches as they are, narrower than the
 //! scope, and its readers read them at the scope's width ([`ColTimes::padded`]).
 //!
@@ -318,36 +318,6 @@ impl<T> ColTimes<T> {
             self.lanes.truncate(width);
         }
     }
-
-    /// Apply a path summary to every row, in place. Returns the surviving row indices when some
-    /// row's result overflowed and was dropped, and `None` when every row survived.
-    pub(crate) fn results_in<S: LaneSummary>(&mut self, step: &S) -> Option<Vec<usize>> {
-        let (retain, adds) = step.lane_steps();
-        if let Some(retain) = retain { self.truncate(retain); }
-        // Entering a scope: a lane of zeros for each coordinate the summary has and the column lacks.
-        while self.lanes.len() < adds.len() { self.lanes.push(CValue::i64(vec![0; self.len])); }
-        let len = self.len;
-        let mut alive: Option<Vec<bool>> = None;
-        for (j, &add) in adds.iter().enumerate() {
-            if add == 0 { continue; }
-            // An addend past `i64::MAX` overflows every row; corgi's own add would wrap.
-            let add = i64::try_from(add).ok();
-            let alive = &mut alive;
-            self.rewrite(j, |lane| {
-                for (i, x) in lane.iter_mut().enumerate() {
-                    match add.and_then(|add| x.checked_add(add)) {
-                        Some(y) => *x = y,
-                        None => alive.get_or_insert_with(|| vec![true; len])[i] = false,
-                    }
-                }
-            });
-        }
-        alive.map(|alive| {
-            let keep: Vec<usize> = (0..self.len).filter(|&i| alive[i]).collect();
-            *self = self.gather(&keep);
-            keep
-        })
-    }
 }
 
 /// The meet of a frontier's elements, as lanes hold coordinates, or `None` for an empty frontier.
@@ -625,37 +595,13 @@ mod tests {
         assert_eq!(gathered.to_vec(), tags.iter().zip(&offsets).map(|(&c, &i)| sources[c][i].clone()).collect::<Vec<_>>());
     }
 
-    /// The edge operations on lanes must agree with the same operations on owned timestamps: a path
-    /// summary on every row, raising one coordinate, reading one coordinate, and truncation.
+    /// The edge operations on lanes must agree with the same operations on owned timestamps:
+    /// raising one coordinate, reading one coordinate, and truncation. A path summary on every
+    /// row is the container's (`CorgiContainer::results_in`), tested there.
     #[test]
     fn edge_operations_match_owned_times() {
-        use differential_dataflow::dynamic::pointstamp::PointStampSummary;
-        use timely::progress::PathSummary;
         let times: Vec<T> = vec![t(0, &[]), t(0, &[2]), t(1, &[1, 1]), t(2, &[0, 3]), t(3, &[4]), t(1, &[5, 0, 2])];
         let col: ColTimes<T> = times.iter().cloned().collect();
-        let steps = [
-            PointStampSummary { retain: None, actions: vec![0, 0, 1] },
-            PointStampSummary { retain: Some(2), actions: vec![1] },
-            PointStampSummary { retain: Some(1), actions: vec![0, 7] },
-            PointStampSummary { retain: None, actions: vec![0, 0, 0, 0, 1] },
-            PointStampSummary { retain: Some(0), actions: vec![] },
-        ];
-        for step in &steps {
-            let mut out = col.clone();
-            let keep = out.results_in(step);
-            let expected: Vec<(usize, T)> = times.iter().enumerate().filter_map(|(i, x)| step.results_in(x).map(|y| (i, y))).collect();
-            assert_eq!(out.to_vec(), expected.iter().map(|(_, y)| y.clone()).collect::<Vec<_>>(), "{step:?}");
-            let kept: Vec<usize> = expected.iter().map(|(i, _)| *i).collect();
-            assert_eq!(keep.unwrap_or_else(|| (0..times.len()).collect()), kept, "{step:?}");
-            // The summary rewrote a copy: the original's shared lanes are unchanged.
-            assert_eq!(col.to_vec(), times);
-        }
-        // Coordinates are held below `2^63`: a result past that is dropped, as an owned summary
-        // drops one past `u64::MAX`.
-        let far = PointStampSummary { retain: None, actions: vec![0, (1 << 63) - 3] };
-        let mut out = col.clone();
-        assert_eq!(out.results_in(&far), Some(vec![0, 1, 2, 3]));
-        assert_eq!(out.to_vec(), [0, 1, 2, 3].map(|i| far.results_in(&times[i]).unwrap()));
         let delays = vec![3i64, 0, 1, 5, -2, 0];
         let mut raised = col.clone();
         raised.join_lane(2, &delays);

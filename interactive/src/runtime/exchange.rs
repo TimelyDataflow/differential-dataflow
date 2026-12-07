@@ -40,6 +40,7 @@ use timely::progress::{Stamp, Timestamp};
 use timely::worker::Worker;
 
 
+use crate::runtime::chunk::CorgiDiff;
 use crate::runtime::container::CorgiContainer;
 
 /// Partitions a [`CorgiContainer`] across workers by the structural hash of each row's key.
@@ -95,7 +96,7 @@ impl<T: Clone + 'static, R: Clone + 'static> CorgiDistributor<T, R> {
     }
 }
 
-impl<T: Clone + 'static, R: Clone + 'static> Distributor<CorgiContainer<T, R>> for CorgiDistributor<T, R> {
+impl<T: Clone + 'static, R: CorgiDiff> Distributor<CorgiContainer<T, R>> for CorgiDistributor<T, R> {
     fn partition<Ts: Clone, P: Push<Message<Ts, CorgiContainer<T, R>>>>(
         &mut self,
         container: &mut CorgiContainer<T, R>,
@@ -157,7 +158,7 @@ impl<Time, T, R> ParallelizationContract<Time, CorgiContainer<T, R>> for CorgiPa
 where
     Time: Timestamp,
     T: Clone + Send + 'static,
-    R: Clone + Send + 'static,
+    R: CorgiDiff + Send,
     CorgiContainer<T, R>: timely::dataflow::channels::ContainerBytes,
 {
     type Pusher = Exchange<

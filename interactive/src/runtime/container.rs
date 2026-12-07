@@ -13,9 +13,14 @@ use timely::progress::Timestamp;
 
 use differential_dataflow::collection::containers::{Enter, Leave, Negate, ResultsIn};
 
-use crate::runtime::chunk::{consolidate_runs, CorgiDiff};
+use corgi::flat::col::{Affine, Kind};
+use corgi::flat::heap::{Ends, Heap, V};
+use corgi::flat::kernels::wise::{Bin, Num, Pred};
+
+use crate::runtime::chunk::CorgiDiff;
 use crate::runtime::col_times::{ColTimes, LaneSummary, Lanes};
 use crate::runtime::feed::print;
+use crate::runtime::heap;
 
 /// A batch of `(key, val, time, diff)` updates: payload columnar (corgi), times as lanes, diffs native Rust.
 ///
@@ -66,14 +71,47 @@ impl<T, R> CorgiContainer<T, R> {
     }
 
     /// The updates `rows`, in that order, with these keys and values, one for each: a row's time
-    /// and diff are gathered, and repeat where a row does.
-    pub(crate) fn regather(&self, keys: corgi::Value, vals: corgi::Value, rows: &[usize]) -> Self where R: Clone {
-        CorgiContainer::new(keys, vals, self.times.gather(rows), rows.iter().map(|&i| self.diffs[i].clone()).collect())
+    /// and diff are gathered, and repeat where a row does. One heap gathers both.
+    pub(crate) fn regather(&self, keys: corgi::Value, vals: corgi::Value, rows: &[usize]) -> Self where R: CorgiDiff {
+        if rows.is_empty() { return CorgiContainer::new(keys, vals, ColTimes::default(), Vec::new()); }
+        let mut h = Heap::new();
+        let times = self.times.view(&mut h);
+        let diffs = h.leaf(R::lane(&self.diffs));
+        let times = h.gather_rows(&times, rows);
+        let diffs = h.gather_rows(&diffs, rows);
+        let diffs = R::read(&h, &diffs);
+        let times = ColTimes::from_value(heap::read(&mut h, times), rows.len());
+        CorgiContainer::new(keys, vals, times, diffs)
     }
 
-    /// The updates `rows`, in that order.
-    pub(crate) fn select(&self, rows: &[usize]) -> Self where R: Clone {
-        self.regather(corgi::arrange::gather(&self.keys, rows), corgi::arrange::gather(&self.vals, rows), rows)
+    /// The updates `rows`, in that order: one heap gathers the four columns.
+    pub(crate) fn select(&self, rows: &[usize]) -> Self where R: CorgiDiff {
+        if rows.is_empty() { return CorgiContainer::default(); }
+        let mut h = Heap::new();
+        let (updates, diffs) = self.view(&mut h);
+        let updates = h.gather_rows(&updates, rows);
+        let diffs = h.gather_rows(&diffs, rows);
+        Self::read(&mut h, updates, diffs)
+    }
+
+    /// The keys, values and times as one product, and the diffs, viewed in `h`: borrowed, not
+    /// copied.
+    fn view<'a>(&'a self, h: &mut Heap<'a>) -> (V, V) where R: CorgiDiff {
+        let keys = heap::view(h, &self.keys);
+        let vals = heap::view(h, &self.vals);
+        let times = self.times.view(h);
+        let updates = h.prod([keys, vals, times]);
+        (updates, h.leaf(R::lane(&self.diffs)))
+    }
+
+    /// Updates that `h` holds, as [`CorgiContainer::view`] lays them out, read out.
+    fn read(h: &mut Heap, updates: V, diffs: V) -> Self where R: CorgiDiff {
+        let diffs = R::read(h, &diffs);
+        let mut fields = heap::read(h, updates).into_prod("container updates").unwrap();
+        let times = ColTimes::from_value(fields.pop().unwrap(), diffs.len());
+        let vals = fields.pop().unwrap();
+        let keys = fields.pop().unwrap();
+        CorgiContainer::new(keys, vals, times, diffs)
     }
 }
 
@@ -153,13 +191,29 @@ impl Updates {
         self.diffs.is_empty()
     }
 
-    /// The updates at `rows`, in that order.
+    /// The updates at `rows`, in that order: one heap gathers the three columns.
     pub fn select(&self, rows: &[usize]) -> Self {
-        Updates {
-            keys: corgi::arrange::gather(&self.keys, rows),
-            vals: corgi::arrange::gather(&self.vals, rows),
-            diffs: rows.iter().map(|&r| self.diffs[r]).collect(),
-        }
+        let mut h = Heap::new();
+        let (updates, diffs) = self.view(&mut h);
+        let updates = h.gather_rows(&updates, rows);
+        let diffs = h.gather_rows(&diffs, rows);
+        Updates::read(&mut h, updates, diffs)
+    }
+
+    /// The keys and values as one product, and the diffs, viewed in `h`: borrowed, not copied.
+    fn view<'a>(&'a self, h: &mut Heap<'a>) -> (V, V) {
+        let keys = heap::view(h, &self.keys);
+        let vals = heap::view(h, &self.vals);
+        (h.prod([keys, vals]), h.leaf(<crate::ir::Diff as CorgiDiff>::lane(&self.diffs)))
+    }
+
+    /// Updates that `h` holds, as [`Updates::view`] lays them out, read out.
+    fn read(h: &mut Heap, updates: V, diffs: V) -> Self {
+        let diffs = <crate::ir::Diff as CorgiDiff>::read(h, &diffs);
+        let mut fields = heap::read(h, updates).into_prod("updates").unwrap();
+        let vals = fields.pop().unwrap();
+        let keys = fields.pop().unwrap();
+        Updates { keys, vals, diffs }
     }
 
     /// `parts`, all of the shapes `shape`, as one: the updates of equal key and value summed, those
@@ -169,18 +223,17 @@ impl Updates {
         if parts.is_empty() {
             return Updates::empty(shape);
         }
-        // The parts end to end, as one key-and-value column, then sorted.
-        let (tags, offs): (Vec<usize>, Vec<usize>) = parts.iter().enumerate().flat_map(|(p, part)| (0..part.len()).map(move |i| (p, i))).unzip();
-        let rows: Vec<corgi::Value> = parts.iter().map(|p| corgi::Value::Prod(vec![p.keys.clone(), p.vals.clone()])).collect();
-        let rows = corgi::arrange::gather_lanes(&rows.iter().map(Some).collect::<Vec<_>>(), &tags, &offs);
-        let diffs: Vec<crate::ir::Diff> = parts.iter().flat_map(|p| p.diffs.iter().copied()).collect();
-        // The sort labels runs of equal rows as it orders them; one sum per run, wrapping.
-        let (order, runs) = corgi::arrange::sort_blocks(&[], &rows);
-        let (keep, sums) = consolidate_runs(&order, &runs, &diffs);
-        let mut fields = corgi::arrange::gather(&rows, &keep).into_prod("consolidated rows").unwrap();
-        let vals = fields.pop().unwrap();
-        let keys = fields.pop().unwrap();
-        Updates { keys, vals, diffs: sums }
+        // The parts end to end, as one key-and-value column, then sorted, on one heap.
+        let mut h = Heap::new();
+        let views: Vec<(V, V)> = parts.iter().map(|p| p.view(&mut h)).collect();
+        let rows = heap::concat(&mut h, &views.iter().map(|v| &v.0).collect::<Vec<_>>());
+        let diffs = heap::concat(&mut h, &views.iter().map(|v| &v.1).collect::<Vec<_>>());
+        // The sort marks runs of equal rows as it orders them; one sum per run, wrapping.
+        let n = h.rows(&rows);
+        let (order, starts) = h.sort_rows(&rows, Ends::Affine(Affine::stride(n, 1)));
+        let (at, sums) = heap::consolidate(&mut h, &diffs, &order, &starts);
+        let rows = h.route_to(&rows, &at);
+        Updates::read(&mut h, rows, sums)
     }
 
     /// The updates as text: each key and value as a feed writes it ([`print`]), and its diff.
@@ -239,17 +292,107 @@ impl<T: Timestamp, R: 'static> Leave<T, T> for CorgiContainer<T, R> {
     }
 }
 
-impl<T: Timestamp, R: Clone + 'static> ResultsIn<T::Summary> for CorgiContainer<T, R>
+impl<T: Timestamp, R: CorgiDiff> ResultsIn<T::Summary> for CorgiContainer<T, R>
 where
     T::Summary: LaneSummary,
 {
-    fn results_in(mut self, step: &T::Summary) -> Self {
-        // The summary applies lane by lane; a row whose result overflows is dropped, as the
-        // owned summary's `None` drops it.
-        let Some(keep) = self.times.results_in(step) else { return self };
-        let keys = corgi::arrange::gather(&self.keys, &keep);
-        let vals = corgi::arrange::gather(&self.vals, &keep);
-        let diffs = keep.iter().map(|&i| self.diffs[i].clone()).collect();
-        CorgiContainer::new(keys, vals, self.times, diffs)
+    /// The summary applies lane by lane, on one heap: keep the first `retain` lanes (all if
+    /// `None`), and at least one; then add `adds[j]` to lane `j`. A summary with more `adds` than
+    /// the column has lanes adds lanes of zeros first: entering a scope is such a summary, of zeros
+    /// one lane wider. A row whose result overflows is dropped, as the owned summary's `None`
+    /// drops it. When no row is dropped, the keys, values and diffs are kept as they are.
+    fn results_in(self, step: &T::Summary) -> Self {
+        if self.is_empty() { return self; }
+        let (retain, adds) = step.lane_steps();
+        let n = self.len();
+        let width = self.times.width();
+        let kept = retain.map_or(width, |r| r.min(width));
+        let mut h = Heap::new();
+        let (updates, diffs) = self.view(&mut h);
+        let times = h.field_of(&updates, 2);
+        let (mut lanes, mut over) = (Vec::new(), None);
+        for j in 0..kept.max(adds.len()).max(1) {
+            // A lane past those kept is zeros: a lane a summary adds, or the one lane of a summary
+            // that keeps none.
+            let lane = if j < kept { h.field_of(&times, j) } else { h.affine_leaf(Affine::constant(0, n), Kind::I64) };
+            let add = adds.get(j).copied().unwrap_or(0);
+            if add == 0 { lanes.push(lane); continue; }
+            // Coordinates are below `2^63`. A row past `i64::MAX - add` overflows, and an addend
+            // past `i64::MAX` overflows every row; corgi's own add would wrap.
+            let limit = i64::try_from(add).map_or(-1, |add| i64::MAX - add);
+            let shared = h.share(&lane);
+            let past = h.cmp_k(shared, Pred::Gt, Num::I(limit));
+            over = Some(match over { Some(over) => h.bin(over, past, Bin::Or), None => past });
+            let addend = h.affine_leaf(Affine::constant(add as i64, n), Kind::I64);
+            lanes.push(h.bin(lane, addend, Bin::Add));
+        }
+        h.release(times);
+        let times = h.prod(lanes);
+        match over {
+            Some(over) if heap::count(&h, &over) > 0 => {
+                let (keys, vals) = (h.field_of(&updates, 0), h.field_of(&updates, 1));
+                let updates = h.prod([keys, vals, times]);
+                let alive = heap::not(&mut h, over);
+                let shared = h.share(&alive);
+                let updates = heap::select(&mut h, alive, updates);
+                let diffs = heap::select(&mut h, shared, diffs);
+                Self::read(&mut h, updates, diffs)
+            }
+            _ => {
+                let times = ColTimes::from_value(heap::read(&mut h, times), n);
+                drop(h);
+                CorgiContainer::new(self.keys, self.vals, times, self.diffs)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use differential_dataflow::dynamic::pointstamp::PointStampSummary;
+    use timely::progress::PathSummary;
+
+    type T = crate::ir::Time;
+
+    fn t(outer: u64, coords: &[u64]) -> T {
+        T::new(std::iter::once(outer).chain(coords.iter().copied()).collect())
+    }
+
+    /// A path summary on every row agrees with the summary on owned times: lanes kept, added and
+    /// raised, and a row whose result overflows dropped with its key, value and diff.
+    #[test]
+    fn results_in_matches_owned_times() {
+        let times: Vec<T> = vec![t(0, &[]), t(0, &[2]), t(1, &[1, 1]), t(2, &[0, 3]), t(3, &[4]), t(1, &[5, 0, 2])];
+        let n = times.len();
+        let keys = corgi::Value::i64((0..n as i64).collect());
+        let vals = corgi::Value::Prod(vec![corgi::Value::i64((0..n as i64).map(|i| 10 * i).collect())]);
+        let diffs: Vec<i64> = (1..=n as i64).collect();
+        let container = CorgiContainer::new(keys, vals, times.iter().cloned().collect(), diffs.clone());
+        // Coordinates are held below `2^63`: a result past that is dropped, as an owned summary
+        // drops one past `u64::MAX`. An addend past `i64::MAX` drops every row.
+        let steps = [
+            PointStampSummary { retain: None, actions: vec![0, 0, 1] },
+            PointStampSummary { retain: Some(2), actions: vec![1] },
+            PointStampSummary { retain: Some(1), actions: vec![0, 7] },
+            PointStampSummary { retain: None, actions: vec![0, 0, 0, 0, 1] },
+            PointStampSummary { retain: Some(0), actions: vec![] },
+            PointStampSummary { retain: None, actions: vec![0, (1 << 63) - 3] },
+            PointStampSummary { retain: None, actions: vec![0, 1 << 63] },
+        ];
+        for step in &steps {
+            let out = container.clone().results_in(step);
+            let expected: Vec<(usize, T)> = times.iter().enumerate()
+                .filter_map(|(i, x)| step.results_in(x).filter(|y| y.iter().all(|&c| c < 1 << 63)).map(|y| (i, y)))
+                .collect();
+            assert_eq!(out.times().to_vec(), expected.iter().map(|(_, y)| y.clone()).collect::<Vec<_>>(), "{step:?}");
+            assert_eq!(out.diffs(), &expected.iter().map(|(i, _)| diffs[*i]).collect::<Vec<_>>()[..], "{step:?}");
+            let kept: Vec<i64> = expected.iter().map(|(i, _)| *i as i64).collect();
+            assert_eq!(&*out.keys.as_i64("keys").unwrap(), &kept[..], "{step:?}");
+            // The summary made new lanes: the original's are unchanged.
+            assert_eq!(container.times().to_vec(), times);
+        }
+        assert_eq!(&*container.clone().results_in(&steps[5]).keys.as_i64("keys").unwrap(), &[0, 1, 2, 3]);
+        assert!(container.clone().results_in(&steps[6]).is_empty());
     }
 }
