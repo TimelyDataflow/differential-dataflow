@@ -2,7 +2,6 @@
 //! the frontier unblocks leaves the fronts of the chains as runs, in the order they are held.
 
 use std::borrow::Cow;
-use std::cmp::Ordering;
 
 use timely::progress::Antichain;
 use timely::progress::frontier::AntichainRef;
@@ -13,8 +12,8 @@ use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 use corgi::arrange::{gather, gather_lanes, sort_blocks, survey_groups, GroupRun};
 use corgi::Value as CValue;
 
-use crate::runtime::chunk::concat_blocks;
-use crate::runtime::col_times::{ColTimes, Lanes};
+use crate::runtime::chunk::{concat_blocks, consolidate_runs};
+use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes};
 use crate::ir::{Diff, Time};
 
 use super::{gather_rows, Part, Run, CC};
@@ -53,18 +52,7 @@ impl TimeChunk {
     /// Sorts and consolidates rows `(t, key, val)`.
     fn form(rows: CValue, diffs: Vec<Diff>) -> Option<Self> {
         let (perm, labels) = sort_blocks(&[], &rows);
-        let (mut keep, mut kept) = (Vec::new(), Vec::new());
-        let mut i = 0;
-        while i < perm.len() {
-            let mut j = i + 1;
-            while j < perm.len() && labels[j] == labels[i] { j += 1; }
-            let d: Diff = perm[i..j].iter().map(|&p| diffs[p]).sum();
-            if d != 0 {
-                keep.push(perm[i]);
-                kept.push(d);
-            }
-            i = j;
-        }
+        let (keep, kept) = consolidate_runs(&perm, &labels, &diffs);
         if kept.is_empty() { return None; }
         Some(TimeChunk::new(gather(&rows, &keep), kept))
     }
@@ -75,17 +63,18 @@ impl TimeChunk {
     /// The time lanes, as integers.
     fn lanes(&self) -> Vec<Cow<'_, [i64]>> { time_lanes(&self.rows) }
 
-    /// Recompute `lower` from the rows not yet released. Equal times are adjacent, so each distinct
-    /// time is offered once.
+    /// The times, as a column; its lanes are shared, not copied.
+    fn times(&self) -> ColTimes<Time> {
+        let CValue::Prod(fields) = &self.rows else { panic!("half_join: rows that are not (t, key, val)") };
+        ColTimes::from_value(fields[0].clone(), self.diffs.len())
+    }
+
+    /// Recompute `lower` from the rows not yet released: the minimal times among them, found on
+    /// the column, with an owned time built for each minimal one alone.
     fn set_lower(&mut self) {
-        let lanes = self.lanes();
-        let mut lower = Antichain::new();
-        for i in self.start..self.diffs.len() {
-            if i > self.start && lanes.iter().all(|lane| lane[i - 1] == lane[i]) { continue; }
-            lower.insert(Time::from_coordinates(lanes.iter().map(|lane| lane[i] as u64)));
-        }
-        drop(lanes);
-        self.lower = lower;
+        let times = self.times();
+        let rows: Vec<usize> = (self.start..self.diffs.len()).collect();
+        self.lower = times.minimal(&rows).into_iter().map(|i| times.get(i)).collect();
     }
 
     /// The end of the rows `bound` unblocks: those before the bound in the total order, and those
@@ -96,7 +85,7 @@ impl TimeChunk {
         let (mut lo, mut hi) = (self.start, self.diffs.len());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if unblocked_at(&lanes, mid, bound, strict) { lo = mid + 1 } else { hi = mid }
+            if before_at(lanes.iter().map(|lane| lane[mid]), bound.iter().copied(), strict) { lo = mid + 1 } else { hi = mid }
         }
         lo
     }
@@ -127,16 +116,6 @@ fn time_lanes(rows: &CValue) -> Vec<Cow<'_, [i64]>> {
     let CValue::Prod(fields) = rows else { panic!("half_join: rows that are not (t, key, val)") };
     let CValue::Prod(lanes) = &fields[0] else { panic!("half_join: a time that is not a tuple") };
     lanes.iter().map(|lane| lane.as_i64("half_join time lane").unwrap()).collect()
-}
-
-/// Whether row `i`'s time, as `lanes`, is unblocked by `bound`: before it in the total order, or
-/// equal to it when `strict`.
-fn unblocked_at(lanes: &[Cow<'_, [i64]>], i: usize, bound: &[i64], strict: bool) -> bool {
-    match lanes.iter().zip(bound).map(|(lane, b)| lane[i].cmp(b)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal) {
-        Ordering::Less => true,
-        Ordering::Equal => strict,
-        Ordering::Greater => false,
-    }
 }
 
 /// Rows `start..` of each part `(rows, start, diffs)`, in order, as one column and their diffs.
@@ -241,24 +220,19 @@ impl Extract for HalfJoinBatcher {
     fn extract<'a>(&'a mut self, frontier: AntichainRef<'_, Time>) -> (Option<Vec<Run>>, AntichainRef<'a, Time>) {
         let width = self.width;
         let least = frontier.iter().min();
-        let bound: Option<Vec<i64>> = least.map(|b| b.coordinates_at(width).into_iter().map(|x| x as i64).collect());
-        let bound_col: Option<ColTimes<Time>> = least.map(|b| ColTimes::from_times([b], width));
+        let bound: Option<Vec<i64>> = least.map(|b| held_coordinates(b, width));
         let strict = self.strict;
 
         // Arrivals the bound already unblocks are released without entering the ladder.
         let (mut staged, mut blocked) = (Vec::new(), Vec::new());
+        let mut unblocked = Vec::new();
         for c in std::mem::take(&mut self.stage) {
-            let Some(b) = &bound_col else { staged.push(c); continue };
-            let unblocked = |i: usize| match c.times.cmp_cross(i, b, 0) {
-                Ordering::Less => true,
-                Ordering::Equal => strict,
-                Ordering::Greater => false,
-            };
+            let Some(b) = &bound else { staged.push(c); continue };
+            before_bound(&c.times.lanes(), 0..c.times.len(), b, strict, &mut unblocked);
             // Most arrivals are released whole; look before listing rows.
-            if (0..c.times.len()).all(unblocked) { staged.push(c); continue; }
-            let (now, later): (Vec<usize>, Vec<usize>) = (0..c.times.len()).partition(|&i| unblocked(i));
-            if later.is_empty() { staged.push(c); }
-            else if now.is_empty() { blocked.push(c); }
+            if !unblocked.contains(&false) { staged.push(c); continue; }
+            let (now, later): (Vec<usize>, Vec<usize>) = (0..c.times.len()).partition(|&i| unblocked[i]);
+            if now.is_empty() { blocked.push(c); }
             else {
                 staged.push(gather_rows(&c, &now));
                 blocked.push(gather_rows(&c, &later));

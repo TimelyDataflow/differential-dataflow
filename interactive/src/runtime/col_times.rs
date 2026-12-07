@@ -268,19 +268,6 @@ impl<T> ColTimes<T> {
         (0..self.len).map(|i| T::from_coordinates(lanes.iter().map(|lane| coordinate(lane[i])))).collect()
     }
 
-    /// Order this column's row `i` against `other`'s row `j`, both of one width.
-    #[inline]
-    pub(crate) fn cmp_cross(&self, i: usize, other: &ColTimes<T>, j: usize) -> Ordering {
-        debug_assert_eq!(self.lanes.len(), other.lanes.len(), "times of two widths compared");
-        for (a, b) in self.lanes.iter().zip(&other.lanes) {
-            match slice(a)[i].cmp(&slice(b)[j]) {
-                Ordering::Equal => continue,
-                o => return o,
-            }
-        }
-        Ordering::Equal
-    }
-
     /// Advance rows `0..end` by `frontier`, in place, and say whether any time changed. Advancing
     /// by a frontier is the meet over its elements of the joins with each; in a product of chains
     /// that is the join with the elements' meet, so each lane takes a max with one constant. An
@@ -404,6 +391,32 @@ pub(crate) fn held_coordinates<T: Lanes>(t: &T, width: usize) -> Vec<i64> {
     t.coordinates_at(width).into_iter().map(held).collect()
 }
 
+/// For each of the rows `rows` of `times`, whether it is before `bound` in the total order, or
+/// equal to it when `or_equal`, into `out`. `times` and `bound` have one width.
+///
+/// The total order is lexicographic, so a column of verdicts is built from the last lane to the
+/// first: a lane decides the rows that differ from the bound there, and leaves the others with
+/// the verdict of the lanes after it.
+pub(crate) fn before_bound(times: &[&[i64]], rows: std::ops::Range<usize>, bound: &[i64], or_equal: bool, out: &mut Vec<bool>) {
+    debug_assert_eq!(times.len(), bound.len(), "times compared with a bound of another width");
+    out.clear();
+    out.resize(rows.len(), or_equal);
+    for (lane, &b) in times.iter().zip(bound).rev() {
+        for (o, &x) in out.iter_mut().zip(&lane[rows.clone()]) { *o = x < b || (x == b && *o); }
+    }
+}
+
+/// Whether one time, as its coordinates, is before another in the total order, or equal to it
+/// when `or_equal`: for a search or a merge that compares one pair at a time.
+#[inline]
+pub(crate) fn before_at(time: impl Iterator<Item = i64>, bound: impl Iterator<Item = i64>, or_equal: bool) -> bool {
+    match time.cmp(bound) {
+        Ordering::Less => true,
+        Ordering::Equal => or_equal,
+        Ordering::Greater => false,
+    }
+}
+
 /// Builds a [`ColTimes`] of a fixed width a row or a range at a time, in buffers it owns.
 pub(crate) struct TimesBuilder<T> {
     lanes: Vec<Vec<i64>>,
@@ -513,9 +526,22 @@ mod tests {
         let signs = corgi::arrange::compare_idx(&column, &column, &ia, &ib);
         for ((&i, &j), sign) in ia.iter().zip(&ib).zip(signs) {
             assert_eq!(times[i].cmp(&times[j]), sign.cmp(&0), "{:?} vs {:?}", times[i], times[j]);
-            if j < 5 {
-                assert_eq!(times[i].cmp(&times[j]), store.cmp_cross(i, &narrow, j));
-                assert_eq!(times[j].cmp(&times[i]), narrow.cmp_cross(j, &store, i));
+        }
+        // The column comparison against a bound, and the one comparison of a pair, agree with the
+        // owned order, with equal times counted or not.
+        let lanes = store.lanes();
+        let narrow_lanes = narrow.lanes();
+        let mut out = Vec::new();
+        for or_equal in [false, true] {
+            let before = |a: &T, b: &T| a < b || (or_equal && a == b);
+            for j in 0..narrow.len() {
+                let bound: Vec<i64> = narrow_lanes.iter().map(|lane| lane[j]).collect();
+                before_bound(&lanes, 0..n, &bound, or_equal, &mut out);
+                assert_eq!(out, times.iter().map(|x| before(x, &times[j])).collect::<Vec<_>>(), "against {:?}", times[j]);
+                for i in 0..n {
+                    let at = before_at(lanes.iter().map(|lane| lane[i]), bound.iter().copied(), or_equal);
+                    assert_eq!(at, before(&times[i], &times[j]), "{:?} against {:?}", times[i], times[j]);
+                }
             }
         }
     }
