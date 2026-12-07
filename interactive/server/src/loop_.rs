@@ -585,7 +585,8 @@ fn start_tail(
     let mut trace = server
         .published(name)
         .ok_or_else(|| format!("no trace {:?}", name))?;
-    if server.trace_width(name).is_some_and(|w| w > 1) {
+    let width = server.trace_width(name).ok_or_else(|| format!("no trace {:?}", name))?;
+    if width > 1 {
         return Err("tail requires scalar time; use peek as-of with a point for this trace".into());
     }
     let as_of = server.trace_since(name).ok_or("trace history released")?.clone();
@@ -597,7 +598,7 @@ fn start_tail(
     let tag = reqid.to_string();
     let mut probe = ProbeHandle::new();
     let shutdown = interactive::server::host_dataflow(worker, |scope| {
-        let (containers, shutdown) = trace.import_containers(scope, "TailImport", as_of);
+        let (containers, shutdown) = trace.import_containers(scope, "TailImport", as_of, width);
         let pending = Arc::new(AtomicUsize::new(0));
         let (mut last_frontier, mut dropped) = (None, false);
         containers
@@ -624,7 +625,7 @@ fn start_tail(
                         let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
                         let updates = Updates { keys, vals, diffs };
                         // Each change carries the scalar time at which it took effect.
-                        // The frame says the first coordinate, zero where the column has no lane.
+                        // The frame says the first coordinate.
                         let epochs = &[times.lane(0)][..];
                         match format {
                             ReadFormat::Corgi => out("data", frame::encode(&updates, epochs)),

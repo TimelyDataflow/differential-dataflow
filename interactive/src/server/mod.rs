@@ -106,19 +106,20 @@ pub struct Published(pub crate::backend::corgi::ExportTrace);
 impl Published {
     /// Import into `scope` as containers, one per chunk of each batch, read as of `as_of`
     /// (see [`Server::install_read_floor`]), with the import's shutdown button. Each worker reads its own
-    /// share.
+    /// share. `width` is the trace's root width ([`Server::trace_width`]).
     pub fn import_containers<'s>(
         &mut self,
         scope: timely::dataflow::Scope<'s, HostTime>,
         name: &str,
         as_of: HostTime,
+        width: usize,
     ) -> (
         differential_dataflow::Collection<'s, HostTime, HostContainer>,
         ShutdownButton<CapabilitySet<HostTime>>,
     ) {
         debug_assert!(self.0.get_logical_compaction().less_equal(&as_of), "an import as of {as_of:?}, before its trace's compaction frontier");
         let (arranged, shutdown) = self.0.import_core(scope, name);
-        (crate::backend::corgi::export_containers(arranged, as_of), shutdown)
+        (crate::backend::corgi::export_containers(arranged, as_of, width), shutdown)
     }
 }
 

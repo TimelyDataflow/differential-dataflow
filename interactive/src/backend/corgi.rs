@@ -124,11 +124,11 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 }
                 c
             }
-            // A time as data is the root coordinates and one per scope: `level.width()` lanes, zero
-            // where the column is narrower. Keys, times and diffs are untouched.
+            // A time as data is the root coordinates and one per scope: `level.width()` lanes, the
+            // column's own, shared. Keys, times and diffs are untouched.
             LinearOp::Lift => {
-                let lanes = (0..level.width()).map(|j| c.times.lane_value(j)).collect();
-                let vals = CValue::Prod(vec![c.vals, CValue::Prod(lanes)]);
+                debug_assert_eq!(c.times.width(), level.width(), "lift: times of another width than the scope's");
+                let vals = CValue::Prod(vec![c.vals, c.times.value()]);
                 CorgiContainer { keys: c.keys, vals, times: c.times, diffs: c.diffs }
             }
             LinearOp::JoinFunction(_) => {
@@ -212,16 +212,22 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
 ///
 /// A reader starts at one point at or beyond the imported trace's retained read floor.
 /// Its frontier is the one time `since`, which is what the tactics take.
+///
+/// Readers read times at `width` lanes, the width of the scope the arrangement is read in. The
+/// trace's batches may be narrower: an arrangement entered into a nested scope keeps the batches
+/// of the scope that built it, and an import may be of a trace of fewer root coordinates than the
+/// program's. Readers read such batches as `width` lanes, the missing ones zeros, as they load them.
 #[derive(Clone)]
 pub(crate) struct Arr<'scope> {
     pub(crate) arranged: Arranged<'scope, TraceAgent<CTrace>>,
     pub(crate) since: Time,
+    pub(crate) width: usize,
 }
 
 impl<'scope> Arr<'scope> {
-    /// An arrangement the program built, read as it is.
-    fn built(arranged: Arranged<'scope, TraceAgent<CTrace>>) -> Self {
-        Arr { arranged, since: Time::minimum() }
+    /// An arrangement the program built at `width`, read as it is.
+    fn built(arranged: Arranged<'scope, TraceAgent<CTrace>>, width: usize) -> Self {
+        Arr { arranged, since: Time::minimum(), width }
     }
 }
 
@@ -232,18 +238,20 @@ fn step_back(t: &Time, out: &mut Antichain<Time>) {
     out.insert(Time::new(t.iter().map(|x| x.saturating_sub(1)).collect()));
 }
 
-/// The updates of a stream of columnar batches, as corgi containers, read as of `since`.
+/// The updates of a stream of columnar batches, as corgi containers, read as of `since`, their
+/// times at `width` lanes.
 ///
 /// Each chunk already IS a columnar container: its key/val columns clone by Arc bump,
 /// so a chunk becomes a `CorgiContainer` for the price of copying its time lanes and
 /// its diffs. One container per chunk — no concatenation, no gather, no
 /// columns→rows→columns round-trip. The copied time lanes are advanced to `since` in
 /// place, one lane-wise max; a container's rows may then coincide, which the arrange
-/// that reads them consolidates.
+/// that reads them consolidates. A chunk narrower than `width` gains lanes of zeros.
 fn chunk_containers<'s, T: ColTime>(
     stream: timely::dataflow::Stream<'s, T, Vec<Span<T, std::rc::Rc<ChunkBatch<CorgiChunk<T, Diff>>>>>>,
     name: &str,
     since: T,
+    width: usize,
 ) -> Collection<'s, T, CorgiContainer<T, Diff>> {
     let since = (since != T::minimum()).then(|| Antichain::from_elem(since));
     stream
@@ -254,7 +262,7 @@ fn chunk_containers<'s, T: ColTime>(
                     for batch in data.iter() {
                         let Some(payload) = batch.inner.clone() else { continue };
                         for ch in payload.chunks.iter().filter(|c| c.len() > 0) {
-                            let mut times = ch.times().clone();
+                            let mut times = ch.times().padded(width);
                             if let Some(since) = &since {
                                 times.advance_by(since.borrow(), times.len());
                             }
@@ -303,7 +311,7 @@ impl Backend for CorgiBackend {
             .as_collection()
     }
 
-    fn arrange<'s>(c: Collection<'s, Time, CC>) -> Self::Arr<'s> {
+    fn arrange<'s>(c: Collection<'s, Time, CC>, level: Level) -> Self::Arr<'s> {
         // This is the backend's ONE inter-worker data movement. `CorgiPact` partitions each
         // container by the structural hash of its key column and gathers each destination's rows
         // into fresh contiguous columns, so every update for a key reaches one worker and both
@@ -320,11 +328,11 @@ impl Backend for CorgiBackend {
             CorgiPact,
             "CorgiArrange",
             ChunkBatcher::<CorgiChunker<Time, Diff>, _>::new,
-        ))
+        ), level.width())
     }
 
     fn as_collection<'s>(a: Self::Arr<'s>) -> Collection<'s, Time, CC> {
-        chunk_containers(a.arranged.stream, "CorgiAsCollection", a.since)
+        chunk_containers(a.arranged.stream, "CorgiAsCollection", a.since, a.width)
     }
 
     fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
@@ -339,7 +347,9 @@ impl Backend for CorgiBackend {
         // Arrangements the program built have `since` at the minimum, where reading as of it
         // changes no time, so every join compiles to one operator.
         let since = differential_dataflow::lattice::Lattice::join(&l.since, &r.since);
-        let tactic = CorgiJoinTactic::new(&projection.on_join_columns(), [k, v0, v1], since);
+        // Both inputs are of one scope, and read at its width.
+        debug_assert_eq!(l.width, r.width, "join: inputs read at two widths");
+        let tactic = CorgiJoinTactic::new(&projection.on_join_columns(), [k, v0, v1], since, l.width);
         join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", tactic).as_collection()
     }
 
@@ -358,16 +368,17 @@ impl Backend for CorgiBackend {
         // times. An arrangement the program built has `since` at the minimum, where that changes
         // no time, so every half join compiles to one operator.
         let Shape::Prod(mut v0) = v0 else { panic!("half_join: a stream value of shape {v0}, not (val, time)") };
-        let Arr { arranged, since } = arrangement;
+        let Arr { arranged, since, width } = arrangement;
+        debug_assert_eq!(width, level.width(), "half_join: an arrangement read at another width than the scope's");
         let tactic = CorgiHalfJoinTactic::new(projection, level.width(), [k, v0.swap_remove(0), v1], strict, &since);
         let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
         half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection()
     }
     fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s> {
         // An import is read as of its time; the output is the program's own, read as it is.
-        let Arr { arranged, since } = a;
-        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, shape, since);
-        Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic))
+        let Arr { arranged, since, width } = a;
+        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, shape, since, width);
+        Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic), width)
     }
 
     fn inspect<'s>(c: Collection<'s, Time, CC>, label: String) -> Collection<'s, Time, CC> {
@@ -394,7 +405,7 @@ impl Backend for CorgiBackend {
     }
 
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r> {
-        Arr { arranged: a.arranged.enter_region(region), since: a.since }
+        Arr { arranged: a.arranged.enter_region(region), since: a.since, width: a.width + 1 }
     }
 }
 
@@ -431,7 +442,7 @@ pub(crate) fn render_program<'s>(
         let first = scope.worker().peek_identifier();
         // A re-exported import is the producer's arrangement; its own readers import it as of
         // the times they start.
-        let arranged = r.arrange().arranged;
+        let arranged = r.arrange(Level::root(root)).arranged;
         if let Some(logger) = &logger {
             let end = scope.worker().peek_identifier();
             logger.log(crate::backend::LabelEvent { first, end, label: format!("output {}", export.name) });
@@ -445,9 +456,9 @@ pub(crate) fn render_program<'s>(
 /// A published export: a trace of corgi chunks at the program time, as the program built it.
 pub(crate) type ExportTrace = TraceAgent<CTrace>;
 
-/// Arrange a collection as a published trace.
-pub(crate) fn arrange_export<'s>(c: Collection<'s, Time, CC>) -> Arranged<'s, ExportTrace> {
-    CorgiBackend::arrange(c).arranged
+/// Arrange a collection of times of `width` lanes as a published trace.
+pub(crate) fn arrange_export<'s>(c: Collection<'s, Time, CC>, width: usize) -> Arranged<'s, ExportTrace> {
+    CorgiBackend::arrange(c, Level::root(width)).arranged
 }
 
 /// The batches an export's arrangement has produced on this worker, not yet taken.
@@ -477,7 +488,7 @@ pub(crate) fn tap_export<'s>(a: &Arranged<'s, ExportTrace>, tap: ExportTap) -> t
 }
 
 /// The updates of an imported columnar export, as corgi containers, read as of `since` (see
-/// [`Arr`]).
-pub(crate) fn export_containers<'s>(a: Arranged<'s, ExportTrace>, since: Time) -> Collection<'s, Time, CC> {
-    chunk_containers(a.stream, "ExportContainers", since)
+/// [`Arr`]), their times at `width` lanes.
+pub(crate) fn export_containers<'s>(a: Arranged<'s, ExportTrace>, since: Time, width: usize) -> Collection<'s, Time, CC> {
+    chunk_containers(a.stream, "ExportContainers", since, width)
 }

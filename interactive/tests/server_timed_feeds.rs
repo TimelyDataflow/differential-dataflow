@@ -68,6 +68,7 @@ fn stepping_and_spinning_an_ordinary_program() {
 #[test]
 fn one_container_can_use_incomparable_capabilities() {
     use interactive::server::HostContainer;
+    use interactive::runtime::col_times::ColTimes;
 
     let point = |x, y| HostTime::new(smallvec::smallvec![x, y]);
     let guards = timely::execute(timely::Config::process(3), move |worker| {
@@ -83,9 +84,9 @@ fn one_container_can_use_incomparable_capabilities() {
 
         if worker.index() == 0 {
             let (Updates { keys, vals, diffs }, _) = batch(&[(7, 10, 0, 2), (8, 20, 0, -1)]);
-            let mut container = HostContainer { keys, vals, diffs, times: [point(2, 0), point(1, 1)].into_iter().collect() };
+            let mut container = HostContainer { keys, vals, diffs, times: ColTimes::from_times(&[point(2, 0), point(1, 1)], 2) };
             assert!(server.feed_container("p", &0.into(), container.clone()).is_err());
-            container.times = [point(2, 0), point(0, 2)].into_iter().collect();
+            container.times = ColTimes::from_times(&[point(2, 0), point(0, 2)], 2);
             server.feed_container("p", &0.into(), container).unwrap();
         }
         server.spin(worker);

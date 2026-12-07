@@ -108,7 +108,7 @@ impl Server {
             use timely::dataflow::operators::Probe;
             use differential_dataflow::AsCollection;
             let (handle, stream) = scope.new_unordered_input::<timely::container::CapacityContainerBuilder<InputContainer>>();
-            let arranged = crate::backend::corgi::arrange_export(stream.as_collection());
+            let arranged = crate::backend::corgi::arrange_export(stream.as_collection(), 1);
             arranged.stream.probe_with(&probe);
             (handle, arranged.trace)
         });
@@ -153,7 +153,7 @@ mod tests {
             rows.push("2", None, -1).unwrap();
             let Updates { keys, vals, diffs } = rows.finish();
             let points = vec![x, y];
-            handle.give(InputContainer { keys, vals, diffs, times: points.iter().collect() });
+            handle.give(InputContainer { keys, vals, diffs, times: crate::runtime::col_times::ColTimes::from_times(&points, 2) });
             handle.advance_to_frontier(&Antichain::new());
             while !probe.done() { worker.step(); }
             assert_eq!(*received.borrow(), [(Stamp::from(frontier), points)]);

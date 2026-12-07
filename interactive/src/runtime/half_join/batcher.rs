@@ -111,15 +111,15 @@ impl TimeChunk {
     }
 }
 
-/// Staged updates as rows `(t, key, val)`, their times written as `width` lanes, and their diffs.
+/// Staged updates as rows `(t, key, val)`, their times `width` lanes, and their diffs.
 fn stage_rows(stage: Vec<CC>, width: usize) -> Option<(CValue, Vec<Diff>)> {
     if stage.is_empty() { return None; }
-    assert!(stage.iter().all(|c| c.times.width() <= width), "half_join: a time wider than its scope");
+    debug_assert!(stage.iter().all(|c| c.times.width() == width), "half_join: times of another width than the scope's");
     let keys = concat_blocks(&stage.iter().map(|c| c.keys.clone()).collect::<Vec<_>>());
     let vals = concat_blocks(&stage.iter().map(|c| c.vals.clone()).collect::<Vec<_>>());
-    let lanes = (0..width).map(|k| CValue::i64(stage.iter().flat_map(|c| c.times.lane(k)).map(|x| x as i64).collect())).collect();
+    let lanes = concat_blocks(&stage.iter().map(|c| c.times.value()).collect::<Vec<_>>());
     let diffs: Vec<Diff> = stage.iter().flat_map(|c| c.diffs.iter().copied()).collect();
-    Some((CValue::Prod(vec![CValue::Prod(lanes), keys, vals]), diffs))
+    Some((CValue::Prod(vec![lanes, keys, vals]), diffs))
 }
 
 /// The time lanes of rows `(t, key, val)`, as integers.
@@ -241,13 +241,8 @@ impl Extract for HalfJoinBatcher {
     fn extract<'a>(&'a mut self, frontier: AntichainRef<'_, Time>) -> (Option<Vec<Run>>, AntichainRef<'a, Time>) {
         let width = self.width;
         let least = frontier.iter().min();
-        let bound: Option<Vec<i64>> = least.map(|b| {
-            let mut lanes: Vec<i64> = b.coordinates().map(|x| x as i64).collect();
-            assert!(lanes.len() <= width, "half_join: a frontier wider than its scope");
-            lanes.resize(width, 0);
-            lanes
-        });
-        let bound_col: Option<ColTimes<Time>> = least.map(|b| std::iter::once(b.clone()).collect());
+        let bound: Option<Vec<i64>> = least.map(|b| b.coordinates_at(width).into_iter().map(|x| x as i64).collect());
+        let bound_col: Option<ColTimes<Time>> = least.map(|b| ColTimes::from_times([b], width));
         let strict = self.strict;
 
         // Arrivals the bound already unblocks are released without entering the ladder.
@@ -286,18 +281,18 @@ impl Extract for HalfJoinBatcher {
         for chunk in self.ladder.chains().flatten() {
             for t in chunk.lower.elements() { self.lower.insert(t.clone()); }
         }
-        let released = (!released.is_empty() || !staged.is_empty()).then(|| into_runs(released, staged, width));
+        let released = (!released.is_empty() || !staged.is_empty()).then(|| into_runs(released, staged));
         (released, self.lower.borrow())
     }
 }
 
 /// Released rows, from chunks and from arrivals released on arrival, as runs, in the order they
 /// are held: an arrival is one run, uncopied. Each source is dropped once its runs are formed.
-fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize) -> Vec<Run> {
+fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>) -> Vec<Run> {
     let mut runs = Vec::new();
     for chunk in released {
         let CValue::Prod(fields) = &chunk.rows else { panic!("half_join: a time chunk that is not (t, key, val)") };
-        Part { keys: fields[1].clone(), vals: &fields[2], times: chunk.lanes(), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, width, &mut runs);
+        Part { keys: fields[1].clone(), vals: &fields[2], times: chunk.lanes(), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, &mut runs);
     }
     for c in staged {
         runs.push(Run { keys: crate::runtime::chunk::present_key(c.keys), vals: c.vals, times: c.times, diffs: c.diffs });

@@ -138,7 +138,7 @@ pub(crate) struct CorgiHalfJoinTactic {
     projection: Rc<(Graph<NumOp>, Reads<4>, usize)>,
     /// Equal times do not meet.
     strict: bool,
-    /// The arrangement is read as of this time.
+    /// The arrangement is read as of this time, one coordinate for each lane.
     since: Vec<u64>,
 }
 
@@ -154,7 +154,7 @@ impl CorgiHalfJoinTactic {
         let narrowed = corgi::narrow(compiled, &Demand::All)
             .unwrap_or_else(|e| panic!("half_join: narrowing a compiled projection at {input}: {e}"));
         let projection = Rc::new((narrowed.graph, Reads::new(narrowed.input, &input), width));
-        CorgiHalfJoinTactic { projection, strict, since: since.coordinates().collect() }
+        CorgiHalfJoinTactic { projection, strict, since: since.coordinates_at(width) }
     }
 }
 
@@ -245,6 +245,12 @@ fn run_fields(run: &Run) -> &[CValue] {
     }
 }
 
+/// Each run's time lanes, `width` of them: the runs are of the scope the half join is in.
+fn own_lanes(runs: &[Run], width: usize) -> Vec<Vec<&[i64]>> {
+    debug_assert!(runs.iter().all(|run| run.times().is_empty() || run.times().width() == width), "half_join: a run of times of another width than the scope's");
+    runs.iter().map(|run| run.times().lanes()).collect()
+}
+
 /// The chunks of some batches that hold rows, in order.
 fn chunks_of(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time, Diff>> {
     batches.iter().flat_map(|batch| batch.chunks.iter()).filter(|chunk| !chunk.diffs().is_empty()).collect()
@@ -258,12 +264,10 @@ impl Unit {
         let width = *width;
         let [_, d0, _, dt] = &reads.columns;
         let runs = &self.runs;
-        let own: Vec<&ColTimes<Time>> = runs.iter().map(|run| run.times()).collect();
-        let lanes = own.iter().map(|own| own.width()).max().unwrap_or(0);
-        let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize].lane_slice(lane).map_or(0, |lane| lane[row.2 as usize] as u64);
-        let by_time = |a: &(i64, u32, u32), b: &(i64, u32, u32)| (0..lanes).map(|lane| time(a, lane).cmp(&time(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
+        let own = own_lanes(runs, width);
+        let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize][lane][row.2 as usize] as u64;
+        let by_time = |a: &(i64, u32, u32), b: &(i64, u32, u32)| (0..width).map(|lane| time(a, lane).cmp(&time(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
         let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
-        assert!(lanes <= width, "half_join: a time wider than its scope");
         // Each run's time as data, by lane, if the projection reads any of it.
         let data: Vec<Vec<std::borrow::Cow<[i64]>>> = if *dt == Demand::None { Vec::new() } else {
             runs.iter().map(|run| {
@@ -305,7 +309,7 @@ impl Unit {
                 if hashed { fields.push(gathered(&Demand::All, runs.iter().map(|run| recover_key_ref(run.keys())).collect(), &tags, &offsets)); }
                 if *d0 != Demand::None { fields.push(gathered(d0, runs.iter().map(|run| &run_fields(run)[0]).collect(), &tags, &offsets)); }
                 if *dt != Demand::None { fields.push(gathered(dt, runs.iter().map(|run| &run_fields(run)[1]).collect(), &tags, &offsets)); }
-                for lane in 0..lanes { fields.push(CValue::i64(multi.iter().map(|&q| time(&rows[q], lane) as i64).collect())); }
+                for lane in 0..width { fields.push(CValue::i64(multi.iter().map(|&q| time(&rows[q], lane) as i64).collect())); }
                 let mut keep = vec![true; rows.len()];
                 for &q in &multi { keep[q] = false; }
                 let mut sums = Vec::new();
@@ -361,16 +365,19 @@ impl Unit {
         // Each pair: a run and a row of it, a chunk and a row of it, and the product of their
         // diffs as netted.
         let (mut rs, mut us, mut cs, mut js, mut ds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<Diff>::new());
-        let own: Vec<&ColTimes<Time>> = runs.iter().map(|run| run.times()).collect();
+        let own = own_lanes(runs, width);
+        // Each chunk's times as read: the arrangement's, which may be from an enclosing scope and
+        // narrower, at the scope's width.
+        let stored: Vec<Vec<&[i64]>> = chunks.iter().map(|chunk| chunk.times().lanes_at(width)).collect();
         // Under hashed identifiers, a pair must also be of one real key.
         let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
         // A chunk row's time as read, by lane.
-        let read = |stored: &ColTimes<Time>, j: usize, lane: usize| stored.lane_slice(lane).map_or(0, |lane| lane[j] as u64).max(since.get(lane).copied().unwrap_or(0));
-        // Whether a chunk's row `j`, as read, is before a released row.
-        let before = |stored: &ColTimes<Time>, j: usize, row: &(i64, u32, u32)| {
+        let read = |c: usize, j: usize, lane: usize| (stored[c][lane][j] as u64).max(since[lane]);
+        // Whether chunk `c`'s row `j`, as read, is before a released row.
+        let before = |c: usize, j: usize, row: &(i64, u32, u32)| {
             let (run, u) = (row.1 as usize, row.2 as usize);
-            for lane in 0..stored.width().max(own[run].width()).max(since.len()) {
-                let (theirs, ours) = (read(stored, j, lane), own[run].lane_slice(lane).map_or(0, |lane| lane[u] as u64));
+            for lane in 0..width {
+                let (theirs, ours) = (read(c, j, lane), own[run][lane][u] as u64);
                 if theirs != ours { return theirs < ours; }
             }
             !strict
@@ -380,8 +387,7 @@ impl Unit {
             let (mut c, mut q, mut j) = pass.at;
             'chunks: while c < chunks.len() {
                 let chunk = chunks[c];
-                let (lane, stored) = (ident(chunk.keys()), chunk.times());
-                assert!(stored.width() <= width, "half_join: a time wider than its scope");
+                let lane = ident(chunk.keys());
                 // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
                 let (least, greatest) = (lane[0], lane[lane.len() - 1]);
                 let within = pass.rows.partition_point(|row| row.0 < least)..pass.rows.partition_point(|row| row.0 <= greatest);
@@ -407,22 +413,21 @@ impl Unit {
                             let (least, list) = (&pass.rows[pass.least[key as usize]], &mut pass.late.1);
                             list.clear();
                             for j in held {
-                                if before(stored, j, least) { pass.early.push((key, c as u32, j as u32)); } else { list.push(j); }
+                                if before(c, j, least) { pass.early.push((key, c as u32, j as u32)); } else { list.push(j); }
                             }
                             // Many rows on both sides. The pass has the key's rows in time order; with
                             // the chunk's in time order too, those before each row of the pass are a
                             // prefix, which only grows from one row of the pass to the next.
                             let timed = list.len() >= LONG && pass.starts[key as usize + 1] - pass.starts[key as usize] >= LONG;
                             if timed {
-                                let lanes = stored.width().max(since.len());
-                                list.sort_unstable_by(|&a, &b| (0..lanes).map(|lane| read(stored, a, lane).cmp(&read(stored, b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
+                                list.sort_unstable_by(|&a, &b| (0..width).map(|lane| read(c, a, lane).cmp(&read(c, b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
                             }
                             (pass.late.0, pass.late.2) = (key, timed.then_some(0));
                         }
                         let (row, list) = (&pass.rows[q], &pass.late.1);
                         let diff = pass.diffs[q];
                         if let Some(prefix) = &mut pass.late.2 {
-                            while *prefix < list.len() && before(stored, list[*prefix], row) { *prefix += 1; }
+                            while *prefix < list.len() && before(c, list[*prefix], row) { *prefix += 1; }
                             while j < *prefix {
                                 if us.len() >= PAIRS { break 'chunks; }
                                 rs.push(row.1 as usize);
@@ -435,7 +440,7 @@ impl Unit {
                         } else {
                             while j < list.len() {
                                 if us.len() >= PAIRS { break 'chunks; }
-                                if before(stored, list[j], row) {
+                                if before(c, list[j], row) {
                                     rs.push(row.1 as usize);
                                     us.push(row.2 as usize);
                                     cs.push(c);
@@ -483,7 +488,7 @@ impl Unit {
                         if *dt != Demand::None {
                             for lane in (0..width).filter(|&lane| !matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None)) {
                                 fields.push(CValue::i64(multi.iter().map(|&(key, chunk, row)| {
-                                    read(chunks[chunk as usize].times(), row as usize, lane).max(pass.meets[key as usize * width + lane]) as i64
+                                    read(chunk as usize, row as usize, lane).max(pass.meets[key as usize * width + lane]) as i64
                                 }).collect()));
                             }
                         }
@@ -557,11 +562,7 @@ impl Unit {
             let lanes = (0..width).map(|lane| {
                 if matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None) { return CValue::Unit(rows); }
                 let data: Vec<std::borrow::Cow<[i64]>> = data.iter().map(|data| data[lane].as_i64("half_join time lane").unwrap()).collect();
-                let since = self.since.get(lane).copied().unwrap_or(0);
-                CValue::i64((0..rows).map(|pair| {
-                    let theirs = chunks[cs[pair]].times().lane_slice(lane).map_or(0, |lane| lane[js[pair]] as u64).max(since);
-                    data[rs[pair]][us[pair]].max(theirs as i64)
-                }).collect())
+                CValue::i64((0..rows).map(|pair| data[rs[pair]][us[pair]].max(read(cs[pair], js[pair], lane) as i64)).collect())
             }).collect();
             dt.project(CValue::Prod(lanes)).expect("the joined data time's demand")
         };
@@ -572,8 +573,7 @@ impl Unit {
         let vals = columns.pop().unwrap();
         let keys = columns.pop().unwrap();
         // Each output row is at its released row's own time.
-        let lanes = (0..own.iter().map(|own| own.width()).max().unwrap_or(0))
-            .map(|lane| (0..rows).map(|pair| own[rs[pair]].lane_slice(lane).map_or(0, |lane| lane[us[pair]])).collect()).collect();
+        let lanes = (0..width).map(|lane| (0..rows).map(|pair| own[rs[pair]][lane][us[pair]]).collect()).collect();
         Some(CorgiContainer { keys, vals, times: ColTimes::from_lanes(lanes, rows), diffs: ds })
     }
 }
@@ -609,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "half_join: a time wider than its scope")]
+    #[should_panic(expected = "a time wider than its scope")]
     fn rejects_an_extra_coordinate_even_when_time_is_unread() {
         let batch = Rc::new(columns_to_batch(
             present_key(ints(&[1])), ints(&[2]),
@@ -634,7 +634,7 @@ mod tests {
             let run = Run::new(ints(&[1; 4]), CValue::Prod(vec![
                 CValue::Prod(vec![ints(&[7; 4]), ints(&[10, 11, 12, 13])]),
                 lifted(&[(3, 0), (3, 0), (4, 0), if change_data { (5, 0) } else { (4, 0) }]),
-            ]), [t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }].into_iter().collect(), vec![1, -1, 1, -1]);
+            ]), ColTimes::from_times(&[t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }], 2), vec![1, -1, 1, -1]);
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
             let lambda = Lambda::new("let (k, (((a, _), (b, _)), _)) = input in (k, (a, b))".into(), &corgi::Scope::default());
             let mut tactic = CorgiHalfJoinTactic::new(&lambda, 2, [Shape::Int, pair.clone(), pair], false, &Time::minimum());
@@ -703,7 +703,7 @@ mod tests {
         let updates = Run {
             keys: keys(&update_keys),
             vals: CValue::Prod(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
-            times: (0..6).map(|_| t(1, 0)).collect(),
+            times: ColTimes::from_times(&vec![t(1, 0); 6], 2),
             diffs: vec![2, -1, 2, -1, 2, -1],
         };
         for strict in [false, true] {
@@ -745,7 +745,7 @@ mod tests {
         let updates = Run {
             keys: keys(&update_keys),
             vals: CValue::Prod(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
-            times: (0..5).map(|_| t(1, 0)).collect(),
+            times: ColTimes::from_times(&vec![t(1, 0); 5], 2),
             diffs: vec![1; 5],
         };
         let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
@@ -797,7 +797,7 @@ mod tests {
                     let mut lo = 0;
                     while lo < n {
                         let hi = (lo + 1 + rng.below(6) as usize).min(n);
-                        runs.push(Run::new(key_col(&ks[lo..hi]), CValue::Prod(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ts[lo..hi].iter().cloned().collect(), ds[lo..hi].to_vec()));
+                        runs.push(Run::new(key_col(&ks[lo..hi]), CValue::Prod(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ColTimes::from_times(&ts[lo..hi], 2), ds[lo..hi].to_vec()));
                         lo = hi;
                     }
                     let lower: Antichain<Time> = ts.iter().cloned().collect();
@@ -838,7 +838,7 @@ mod tests {
         }).collect();
         // One value more is added and stays.
         let stays = Rc::new(columns_to_batch(present_key(ints(&[1])), ints(&[99]), [t(1, 0)].into_iter().collect(), vec![1]));
-        let run = Run::new(ints(&[1; 3]), CValue::Prod(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3]);
+        let run = Run::new(ints(&[1; 3]), CValue::Prod(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), ColTimes::from_times(&[t(2, 0), t(2, 0), t(2, 0)], 2), vec![1; 3]);
         let projection = Lambda::new("let (k, ((v0, v1), _)) = input in (k, (v0, v1))".into(), &corgi::Scope::default());
         let lower = Antichain::from_elem(t(2, 0));
         let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], false, &Time::minimum());
@@ -874,7 +874,7 @@ mod tests {
             let ss: Vec<(i64, i64)> = (0..n).map(|_| (2 + rng.below(2) as i64, 2 + rng.below(2) as i64)).collect();
             let ts: Vec<Time> = (0..n).map(|_| t(2, rng.below(3))).collect();
             let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
-            let run = Run::new(key_col(&ks), CValue::Prod(vec![wide(&vs), lifted(&ss)]), ts.iter().cloned().collect(), ds);
+            let run = Run::new(key_col(&ks), CValue::Prod(vec![wide(&vs), lifted(&ss)]), ColTimes::from_times(&ts, 2), ds);
             let lower: Antichain<Time> = ts.iter().cloned().collect();
             let key = if hashed { Shape::Prod(vec![Shape::Int, Shape::Int]) } else { Shape::Int };
             let shapes = [key, Shape::Prod(vec![Shape::Int; 4]), Shape::Prod(vec![Shape::Int; 4])];
@@ -884,7 +884,7 @@ mod tests {
                 let narrowed = CorgiHalfJoinTactic::new(&lambda, 2, shapes.clone(), true, &Time::minimum());
                 let columns = [shapes[0].clone(), shapes[1].clone(), shapes[2].clone(), time_shape(2)];
                 let graph = compile_projection(&lambda.on_half_join_columns(), &columns).unwrap().graph().clone();
-                let original = CorgiHalfJoinTactic { projection: Rc::new((graph, Reads::new(Demand::All, &Shape::Prod(columns.into())), 2)), strict: true, since: Vec::new() };
+                let original = CorgiHalfJoinTactic { projection: Rc::new((graph, Reads::new(Demand::All, &Shape::Prod(columns.into())), 2)), strict: true, since: vec![0; 2] };
                 let rows = |mut tactic: CorgiHalfJoinTactic| {
                     consolidated(tactic.prep(vec![run.clone()], batches.clone(), lower.clone()).flat_map(|c| c.into_updates()).collect())
                 };

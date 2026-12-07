@@ -64,6 +64,7 @@ impl Server {
         let Some(point) = point else { return Ok(Updates::consolidate(Vec::new(), &shape)); };
         let mut published = self.published(name).expect("validated snapshot trace");
         let as_of = self.trace_since(name).expect("point is readable").clone();
+        let width = self.outputs[name].width;
         let parts: Rc<RefCell<Vec<Updates>>> = Rc::new(RefCell::new(Vec::new()));
         let parts_in = parts.clone();
         let mut probe = ProbeHandle::new();
@@ -72,9 +73,9 @@ impl Server {
             let point = point.clone();
             // The dataflow is dropped once drained, which releases the import.
             let containers = if let Some(request) = request {
-                published.lookup(scope, request, &point, &shape)
+                published.lookup(scope, request, &point, &shape, width)
             } else {
-                published.import_containers(scope, "SnapshotImport", as_of).0
+                published.import_containers(scope, "SnapshotImport", as_of, width).0
             };
             containers
                 .inner
@@ -143,22 +144,25 @@ impl Server {
 }
 
 impl Published {
-    /// Join one request at `point` against this arrangement. A match at time `t` emerges
-    /// at the join of `t` and `point`, so the snapshot includes it exactly when `t <= point`.
+    /// Join one request at `point` against this arrangement, whose times have `width` lanes. A
+    /// match at time `t` emerges at the join of `t` and `point`, so the snapshot includes it
+    /// exactly when `t <= point`.
     fn lookup<'s>(
         &mut self,
         scope: timely::dataflow::Scope<'s, HostTime>,
         request: Updates,
         point: &HostTime,
         shape: &RowShape,
+        width: usize,
     ) -> differential_dataflow::Collection<'s, HostTime, HostContainer> {
         use crate::backend::{Backend, corgi::{Arr, CorgiBackend}};
+        use crate::runtime::col_times::ColTimes;
         use differential_dataflow::AsCollection;
         use timely::container::CapacityContainerBuilder;
         use timely::dataflow::operators::generic::operator::source;
 
         let Updates { keys, vals, diffs } = request;
-        let row = HostContainer { keys, vals, times: std::iter::once(point).collect(), diffs };
+        let row = HostContainer { keys, vals, times: ColTimes::from_times([point], width), diffs };
         let stream = source::<_, CapacityContainerBuilder<HostContainer>, _, _>(scope, "PeekKey", |cap, _| {
             let mut request = (scope.worker().index() == 0).then_some((cap, row));
             move |output| {
@@ -167,8 +171,8 @@ impl Published {
                 }
             }
         });
-        let keys = CorgiBackend::arrange(stream.as_collection());
-        let target = Arr { arranged: self.0.import_named(scope, "PeekImport"), since: point.clone() };
+        let keys = CorgiBackend::arrange(stream.as_collection(), crate::level::Level::root(width));
+        let target = Arr { arranged: self.0.import_named(scope, "PeekImport"), since: point.clone(), width };
         let project = crate::ir::Lambda::new("let (k, (_, v)) = input in (k, v)".into(), &corgi::Scope::default());
         CorgiBackend::join(keys, target, &project, ((shape.0.clone(), corgi::Shape::Unit), shape.clone()))
     }

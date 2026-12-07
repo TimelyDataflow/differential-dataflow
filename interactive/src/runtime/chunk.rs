@@ -117,10 +117,18 @@ fn net<'a, R: Semigroup + Clone + 'a>(mut diffs: impl Iterator<Item = &'a R>) ->
 }
 
 /// The rows of `(key, val, time)` as one corgi value, `Prod([keys, vals, times])`, the times a
-/// `Prod` of `width` lanes. Its structural order is the chunk's order, so one corgi call sorts,
-/// surveys or gathers all three.
-fn rows_of<T>(keys: &CValue, vals: &CValue, times: &ColTimes<T>, width: usize) -> CValue {
-    CValue::Prod(vec![keys.clone(), vals.clone(), times.value(width)])
+/// `Prod` of lanes. Its structural order is the chunk's order, so one corgi call sorts, surveys or
+/// gathers all three.
+fn rows_of<T>(keys: &CValue, vals: &CValue, times: &ColTimes<T>) -> CValue {
+    CValue::Prod(vec![keys.clone(), vals.clone(), times.value()])
+}
+
+/// Whether the chunks' times have one width, as every chunk of one trace does: its scope's.
+/// Chunks without rows have no width to agree on.
+fn one_width<'a, T: 'a, R: 'a>(chunks: impl IntoIterator<Item = &'a CorgiChunk<T, R>>) -> bool {
+    let mut widths = chunks.into_iter().filter(|ch| ch.0.times.len() > 0).map(|ch| ch.0.times.width());
+    let first = widths.next();
+    widths.all(|w| Some(w) == first)
 }
 
 impl<T, R: CorgiDiff> CorgiChunk<T, R> {
@@ -129,9 +137,8 @@ impl<T, R: CorgiDiff> CorgiChunk<T, R> {
     }
     /// The `(key, val)` sort payload as one corgi `Prod` column (cheap `Arc` bumps).
     fn kv(&self) -> CValue { CValue::Prod(vec![self.0.keys.clone(), self.0.vals.clone()]) }
-    /// The rows as one corgi value with times of `width` lanes ([`rows_of`]; cheap `Arc` bumps,
-    /// and a lane of zeros for each lane the chunk lacks).
-    fn rows(&self, width: usize) -> CValue { rows_of(&self.0.keys, &self.0.vals, &self.0.times, width) }
+    /// The rows as one corgi value ([`rows_of`]; cheap `Arc` bumps).
+    fn rows(&self) -> CValue { rows_of(&self.0.keys, &self.0.vals, &self.0.times) }
     /// A chunk of rows as [`rows_of`] makes them, with their diffs as a corgi column.
     fn from_rows(rows: CValue, diffs: CValue) -> Self {
         let mut cols = rows.into_prod("corgi chunk rows").unwrap();
@@ -184,12 +191,12 @@ where
     /// Concatenate a run of (globally-sorted) chunks into one combined `(rows, diffs)`, the
     /// columns a range at a time ([`concat_blocks`]).
     fn concat(chunks: &[Self]) -> (CValue, CValue) {
-        let width = chunks.iter().map(|ch| ch.times().width()).max().unwrap_or(0);
+        debug_assert!(one_width(chunks), "concatenated chunks with times of two widths");
         let total: usize = chunks.iter().map(Self::len_).sum();
         if total == 0 {
-            return (rows_of(&CValue::Unit(0), &CValue::Unit(0), &ColTimes::<T>::default(), 0), R::column(Vec::new()));
+            return (rows_of(&CValue::Unit(0), &CValue::Unit(0), &ColTimes::<T>::default()), R::column(Vec::new()));
         }
-        let rows: Vec<CValue> = chunks.iter().map(|ch| ch.rows(width)).collect();
+        let rows: Vec<CValue> = chunks.iter().map(|ch| ch.rows()).collect();
         let diffs: Vec<CValue> = chunks.iter().map(|ch| ch.0.diffs.clone()).collect();
         (concat_blocks(&rows), concat_blocks(&diffs))
     }
@@ -231,9 +238,8 @@ where
         // Where the survivor's pushed-back suffix starts. The lesser of the two chunks' last rows is
         // the horizon: that chunk is spent, and the other's rows beyond the horizon are its suffix.
         // Rows are sorted, so the suffix is found by binary search, in `log n` comparisons.
-        // Two widths meet: the narrower chunk's times are padded with lanes of zeros.
-        let width = t1.width().max(t2.width());
-        let (p1, p2) = (c1.rows(width), c2.rows(width));
+        debug_assert_eq!(t1.width(), t2.width(), "merged chunks with times of two widths");
+        let (p1, p2) = (c1.rows(), c2.rows());
         let (mut s1, mut s2) = (n1, n2);
         if compare_at(&p1, n1 - 1, &p2, n2 - 1) == Ordering::Less {
             s2 = partition(0..n2, |j| compare_at(&p2, j, &p1, n1 - 1) != Ordering::Greater);
@@ -245,7 +251,7 @@ where
         // (on LDBC SF0.1, 13.0 M of 13.03 M classes): an update and its retraction, say. One
         // corgi comparison of their times, pair by pair, orders each such pair. The other
         // classes' rows are sorted by class and time in one corgi sort, and summed in one pass.
-        let (v1, v2) = (t1.value(width), t2.value(width));
+        let (v1, v2) = (t1.value(), t2.value());
         let (mut pa, mut pb) = (Vec::new(), Vec::new());
         let (mut tags, mut offs, mut labels) = (Vec::new(), Vec::new(), Vec::new());
         for (class, run) in runs.iter().filter(|run| matches!(run, GroupRun::Both(..))).enumerate() {
@@ -368,7 +374,7 @@ where
             keep.push_back(chunk);
             return;
         }
-        let rows = chunk.rows(times.width());
+        let rows = chunk.rows();
         let (mut ki, mut si) = (Vec::new(), Vec::new());
         for (i, is_beyond) in beyond.into_iter().enumerate() {
             if is_beyond { ki.push(i); } else { si.push(i); }
@@ -404,6 +410,14 @@ where
         };
         let n = times.len();
         if n == 0 { return; }
+        // When no time moves, the rows below are emitted as they are. That is correct only for
+        // merge output, sorted and consolidated, which is what DD's `ChunkBatchMerger` feeds here.
+        debug_assert!(n < 2 || {
+            let (lo, hi): (Vec<usize>, Vec<usize>) = (0..n - 1).map(|i| (i, i + 1)).unzip();
+            let rows = rows_of(&keys, &vals, &times);
+            compare_idx(&rows, &rows, &lo, &hi).iter().all(|&sign| sign < 0)
+        }, "advance: input rows not sorted, or equal rows not consolidated");
+        debug_assert!(R::slice(&diffs).iter().all(|d| !d.is_zero()), "advance: input with a zero diff");
 
         // The carry is the trailing `(key, val)` group, unless `done`. Rows are sorted by
         // `(key, val)`, so its start is found by binary search, in `log n` comparisons.
@@ -426,8 +440,7 @@ where
         // join with the meet of its elements, a max with one constant per lane. The carry keeps its
         // times, so it stays sorted.
         let changed = times.advance_by(frontier, end);
-        let width = times.width();
-        let rows = rows_of(&keys, &vals, &times, width);
+        let rows = rows_of(&keys, &vals, &times);
         drop((keys, vals));
         if end < n {
             let idx: Vec<usize> = (end..n).collect();
@@ -472,7 +485,7 @@ where
                 Self::from_rows(rows, diffs)
             },
             |chunk, m| {
-                let rows = chunk.rows(chunk.times().width());
+                let rows = chunk.rows();
                 let n = chunk.len_();
                 let left: Vec<usize> = (0..m).collect();
                 let right: Vec<usize> = (m..n).collect();
@@ -525,7 +538,7 @@ fn sort_consolidate<T: ColTime, R: CorgiDiff>(keys: CValue, vals: CValue, times:
     drop(sortable);
     let (keep, sums) = consolidate_runs(&perm, &labels, &diffs);
     drop((perm, labels, diffs));
-    let rows = rows_of(&keys, &vals, &times, times.width());
+    let rows = rows_of(&keys, &vals, &times);
     drop((keys, vals, times));
     CorgiChunk::from_rows(gather(&rows, &keep), R::column(sums))
 }
@@ -814,8 +827,9 @@ where
         }
         let keys = present_key(concat_blocks(&self.k_blocks));
         let vals = concat_blocks(&self.v_blocks);
-        let width = self.t_blocks.iter().map(ColTimes::width).max().unwrap_or(0);
-        let times = ColTimes::from_value(concat_blocks(&self.t_blocks.iter().map(|t| t.value(width)).collect::<Vec<_>>()), self.rows);
+        // Every block is from one scope, and has its width.
+        debug_assert!(self.t_blocks.windows(2).all(|pair| pair[0].width() == pair[1].width()), "blocks with times of two widths");
+        let times = ColTimes::from_value(concat_blocks(&self.t_blocks.iter().map(ColTimes::value).collect::<Vec<_>>()), self.rows);
         self.k_blocks.clear();
         self.v_blocks.clear();
         self.t_blocks.clear();
@@ -1088,7 +1102,7 @@ mod test {
                     let chunks: Vec<_> = rows.chunks(size).map(|rows| CorgiChunk::from_columns(
                         ints(rows.iter().map(|r| r.0.0).collect()),
                         ints(rows.iter().map(|r| r.0.1).collect()),
-                        rows.iter().map(|r| r.1.clone()).collect(), rows.iter().map(|r| r.2).collect(),
+                        ColTimes::from_times(rows.iter().map(|r| &r.1), 3), rows.iter().map(|r| r.2).collect(),
                     )).collect();
                     let retained = if shared { chunks.clone() } else { Vec::new() };
                     let (mut input, mut output) = (VecDeque::new(), VecDeque::new());
@@ -1304,7 +1318,7 @@ mod test {
             assert!(is_graded(chunks), "ungraded: {:?}", chunks.iter().map(Chunk::len).collect::<Vec<_>>());
             let want = reference(&u1, &u2, f);
             // The output is in `(key, val, time)` order, each triple once.
-            let rows: Vec<CValue> = chunks.iter().map(|c| c.rows(1)).collect();
+            let rows: Vec<CValue> = chunks.iter().map(|c| c.rows()).collect();
             let at: Vec<(usize, usize)> = (0..chunks.len()).flat_map(|c| (0..chunks[c].len()).map(move |i| (c, i))).collect();
             for w in at.windows(2) {
                 let ((c, i), (d, j)) = (w[0], w[1]);

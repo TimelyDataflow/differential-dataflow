@@ -65,7 +65,7 @@ impl Server {
 
     /// Admit one container with arbitrary row times under the input’s full capability set.
     /// Validate all columns and times before handing anything to Timely.
-    pub fn feed_container(&mut self, prog: &str, input: &InputId, container: HostContainer) -> Result<(), String> {
+    pub fn feed_container(&mut self, prog: &str, input: &InputId, mut container: HostContainer) -> Result<(), String> {
         let handle = self.writable_input(prog, input)?;
         let n = container.diffs.len();
         if container.times.len() != n || container.keys.len() != n || container.vals.len() != n {
@@ -86,6 +86,10 @@ impl Server {
         if let Some(i) = container.times.beyond(frontier.borrow()).iter().position(|valid| !valid) {
             return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&container.times.get(i)), progress::frontier_text(frontier.iter())));
         }
+        // The input's times have its width, whatever lanes the feed wrote: those beyond it, all
+        // zeros as checked above, are dropped, and those it lacks are zeros.
+        container.times.truncate(handle.width);
+        container.times = container.times.padded(handle.width);
         self.programs.get_mut(prog).unwrap().inputs.get_mut(input).unwrap().give(container);
         Ok(())
     }

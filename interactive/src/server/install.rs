@@ -182,9 +182,9 @@ impl Server {
                             debug_assert!(trace.get_logical_compaction().less_equal(&as_of), "an import as of {as_of:?}, before its trace's compaction frontier");
                             let arranged = trace.import(scope);
                             if arranged_imports {
-                                CorgiImport::Export(Arr { arranged, since: as_of.clone() })
+                                CorgiImport::Export(Arr { arranged, since: as_of.clone(), width: root_width })
                             } else {
-                                CorgiImport::Columns(export_containers(arranged, as_of.clone()))
+                                CorgiImport::Columns(export_containers(arranged, as_of.clone(), root_width))
                             }
                         }
                         st::Source::Parent(_) => unreachable!("root import from a parent scope"),

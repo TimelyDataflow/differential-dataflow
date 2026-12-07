@@ -15,8 +15,6 @@ use differential_dataflow::collection::containers::{Enter, Leave, Negate, Result
 use differential_dataflow::difference::Abelian;
 
 use crate::runtime::col_times::{ColTimes, LaneSummary, Lanes};
-#[cfg(test)]
-use crate::runtime::col_times::TimesBuilder;
 use crate::runtime::feed::print;
 
 /// A batch of `(key, val, time, diff)` updates: payload columnar (corgi), times as lanes, diffs native Rust.
@@ -62,14 +60,14 @@ impl<T: Lanes + 'static, R: Clone + 'static> CorgiContainer<T, R> {
     #[cfg(test)]
     pub(crate) fn from_updates(updates: Vec<((String, String), T, R)>, kshape: &corgi::Shape, vshape: &corgi::Shape) -> Self {
         let mut decoder = crate::runtime::feed::FeedDecoder::new(kshape, vshape);
-        let (mut times, mut diffs) = (TimesBuilder::default(), Vec::with_capacity(updates.len()));
+        let (mut times, mut diffs) = (Vec::with_capacity(updates.len()), Vec::with_capacity(updates.len()));
         for ((key, val), time, diff) in updates {
             decoder.push(&key, Some(&val), 1).unwrap();
-            times.push(&time);
+            times.push(time);
             diffs.push(diff);
         }
         let Updates { keys, vals, .. } = decoder.finish();
-        CorgiContainer { keys, vals, times: times.finish(), diffs }
+        CorgiContainer { keys, vals, times: times.into_iter().collect(), diffs }
     }
 
     /// Test convenience: the container's updates, their keys and values printed as a feed writes
@@ -170,6 +168,8 @@ impl<'de> serde::Deserialize<'de> for Updates {
 // Diffs live in Rust and times in lanes, so these are plain passes; the corgi key/val columns only
 // move (`gather`) when `ResultsIn` drops rows. `Enter`/`Leave` are identity for DDIR's same-Time
 // dynamic timestamp model (region entry doesn't change the time type; `leave_dynamic` pops the coord).
+// The lanes change where the scope does: the renderer adds the child's lane after `Enter`, and pops
+// it before `Leave`, each by a `ResultsIn` summary.
 
 impl<T: Timestamp, R: Abelian + 'static> Negate for CorgiContainer<T, R> {
     fn negate(mut self) -> Self {

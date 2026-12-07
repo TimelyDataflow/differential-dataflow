@@ -216,6 +216,8 @@ pub(crate) struct CorgiReduceTactic<T: ColTime> {
     limit: Option<usize>,
     /// The input is read as of this time.
     since: T,
+    /// Times are read and written at this many lanes, the scope's.
+    width: usize,
     /// The times carried between retires, by key identifier.
     pending: Pending<T, i64>,
     /// Input rows per window.
@@ -256,8 +258,10 @@ struct Retire<'a, T: ColTime> {
     upper: Vec<Vec<u64>>,
     /// The time an input row is read as of, as coordinates; empty when rows read as stored.
     floor: Vec<u64>,
-    /// The most coordinates any time here has.
+    /// The coordinates of every time here, the scope's width.
     width: usize,
+    /// Each chunk's time lanes as read, `width` of them: the input then output chunks.
+    stored: Vec<Vec<&'a [i64]>>,
 }
 
 impl<T: ColTime> Retire<'_, T> {
@@ -265,13 +269,12 @@ impl<T: ColTime> Retire<'_, T> {
     fn chunk(&self, column: usize) -> &CorgiChunk<T, Diff> {
         if column < self.ins.len() { self.ins[column] } else { self.outs[column - self.ins.len()] }
     }
-    /// A chunk's time columns as they are read: `width` of them, each the stored column, which is
-    /// empty where the chunk holds none, and the least value a row reads as.
+    /// A chunk's time columns as they are read: `width` of them, each the stored column, and the
+    /// least value a row reads as.
     fn lanes(&self, column: usize) -> Vec<(&[i64], u64)> {
-        let stored = self.chunk(column).times();
-        (0..self.width).map(|j| {
+        self.stored[column].iter().enumerate().map(|(j, &lane)| {
             let floor = if column < self.ins.len() { self.floor.get(j).copied().unwrap_or(0) } else { 0 };
-            (stored.lane_slice(j).unwrap_or(&[]), floor)
+            (lane, floor)
         }).collect()
     }
     /// Whether the time with coordinates `time(j)` is at or beyond the upper bound.
@@ -342,7 +345,7 @@ impl Held {
                     at[to] = (base + chunk, row);
                     diffs[to] = changes[row];
                     if chunk >= novel || !is[k] { continue; }
-                    let coordinate = |j: usize| lanes[j].0.get(row).map_or(0, |&x| x as u64).max(lanes[j].1);
+                    let coordinate = |j: usize| (lanes[j].0[row] as u64).max(lanes[j].1);
                     if (0..w).all(|j| coordinate(j) <= time[j]) { continue; }
                     later[to] = (joins.len() / w) as u32;
                     joins.extend((0..w).map(|j| coordinate(j).max(time[j])));
@@ -366,10 +369,10 @@ fn collisions<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &Ma
 }
 
 impl<T: ColTime + Ord> CorgiReduceTactic<T> {
-    /// A reduce of input of these key and value shapes, read as of `since`. The reducer compiles
-    /// here; a type error is a panic with corgi's message, which install's type check keeps from
-    /// being reached.
-    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), since: T) -> Self {
+    /// A reduce of input of these key and value shapes, read as of `since`, with times of `width`
+    /// lanes. The reducer compiles here; a type error is a panic with corgi's message, which
+    /// install's type check keeps from being reached.
+    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), since: T, width: usize) -> Self {
         let Reducer::Expr(lambda) = reducer;
         let compiled = compile_reduce(&lambda, &kshape, &vshape)
             .unwrap_or_else(|e| panic!("reduce: type error at shapes ({kshape}, {vshape}): {e}"));
@@ -380,7 +383,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let project_values = limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
         let narrowed = corgi::narrow(compiled, &Demand::All)
             .unwrap_or_else(|e| panic!("reduce: narrowing a compiled graph at {input}: {e}"));
-        CorgiReduceTactic { graph: narrowed.graph, reads: Reads::new(narrowed.input, &input), project_values, limit, since, pending: Pending::default(), budget: 1 << 20 }
+        CorgiReduceTactic { graph: narrowed.graph, reads: Reads::new(narrowed.input, &input), project_values, limit, since, width, pending: Pending::default(), budget: 1 << 20 }
     }
 
     /// The window's one-time keys, with their rows.
@@ -423,7 +426,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         for chunk in retire.prior..retire.ins.len() {
             let lanes = retire.lanes(chunk);
             for (key, rows) in part(&in_found[chunk], window) {
-                for row in rows.clone() { seed(key - window.start, &|j| lanes[j].0.get(row).map_or(0, |&x| x as u64).max(lanes[j].1)); }
+                for row in rows.clone() { seed(key - window.start, &|j| (lanes[j].0[row] as u64).max(lanes[j].1)); }
             }
         }
         let mut is: Vec<bool> = (0..idents.len()).map(|k| {
@@ -778,7 +781,7 @@ fn window_rows<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &M
     }
     runs.sort_by_key(|run| (run.0, run.1));
     let (mut input, mut output, mut label_keys) = (Rows::new(), Rows::new(), Vec::new());
-    let mut times = [TimesBuilder::default(), TimesBuilder::default()];
+    let mut times = [TimesBuilder::new(retire.width), TimesBuilder::new(retire.width)];
     let mut last = None;
     for (key, rank, chunk, rows) in runs {
         if last != Some((key, rank)) {
@@ -789,7 +792,7 @@ fn window_rows<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &M
         }
         let (side, times) = if chunk < retire.ins.len() { (&mut input, &mut times[0]) } else { (&mut output, &mut times[1]) };
         side.src.extend(rows.clone().map(|row| (chunk, row)));
-        times.push_range(chunks[chunk].times(), rows.start, rows.end);
+        times.push_lanes(&retire.stored[chunk], rows.start, rows.end);
         side.diffs.extend_from_slice(&chunks[chunk].diffs()[rows]);
     }
     input.starts.push(input.src.len());
@@ -833,11 +836,13 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
         // An import's history is read as of `since`; past it, stored times read as they are.
         let since = Antichain::from_elem(self.since.clone());
         let as_of = !lower.elements().iter().all(|time| self.since.less_equal(time));
-        let bounds: Vec<Vec<u64>> = upper.elements().iter().map(|time| time.coordinates().collect()).collect();
-        let floor: Vec<u64> = if as_of { self.since.coordinates().collect() } else { Vec::new() };
-        let width = ins.iter().chain(&outs).map(|chunk| chunk.times().width())
-            .chain(bounds.iter().map(Vec::len)).chain(owed.iter().map(|o| o.1.coordinates().count())).chain([floor.len(), 1]).max().unwrap_or(1);
-        let retire = Retire { ins, prior, outs, key_cols, sort_cols, read_cols, upper: bounds, floor, width };
+        let bounds: Vec<Vec<u64>> = upper.elements().iter().map(|time| time.coordinates_at(self.width)).collect();
+        let floor: Vec<u64> = if as_of { self.since.coordinates_at(self.width) } else { Vec::new() };
+        let width = self.width;
+        // The input chunks may be of an arrangement from an enclosing scope, narrower; they are
+        // read at the scope's width.
+        let stored = ins.iter().chain(&outs).map(|chunk| chunk.times().lanes_at(width)).collect();
+        let retire = Retire { ins, prior, outs, key_cols, sort_cols, read_cols, upper: bounds, floor, width, stored };
 
         let mut changed: Vec<i64> = owed.iter().map(|o| o.0).collect();
         changed.dedup();
@@ -848,7 +853,7 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
 
         // The pool of output values: the output chunks' own, then what each lambda call returns.
         let mut pool: Vec<CValue> = retire.outs.iter().map(|chunk| chunk.vals().clone()).collect();
-        let mut shipped = Shipped { keys: Vec::new(), vals: Vec::new(), times: TimesBuilder::default(), diffs: Vec::new() };
+        let mut shipped = Shipped { keys: Vec::new(), vals: Vec::new(), times: TimesBuilder::new(width), diffs: Vec::new() };
         let mut start = 0;
         while start < keys.len() {
             // The next keys, until they hold the budget of input rows. A key is never split.
@@ -922,10 +927,10 @@ mod tests {
             ("(vals map (((v, _), _) -> v) fold_max, 1) enlist", None, false),
         ] {
             let lambda = crate::ir::Lambda::new(format!("let (_, vals) = input in {body}"), &corgi::Scope::default());
-            let tactic = CorgiReduceTactic::new(Reducer::Expr(lambda), limit, shape.clone(), Time::minimum());
+            let tactic = CorgiReduceTactic::new(Reducer::Expr(lambda), limit, shape.clone(), Time::minimum(), 1);
             assert_eq!(tactic.project_values, expected, "{body}, limit={limit:?}");
         }
-        let tactic = CorgiReduceTactic::new(Reducer::Expr(Sugar::Count.lambda()), None, shape, Time::minimum());
+        let tactic = CorgiReduceTactic::new(Reducer::Expr(Sugar::Count.lambda()), None, shape, Time::minimum(), 1);
         assert!(tactic.project_values);
     }
 
@@ -979,7 +984,7 @@ mod tests {
         let pairs = |pair: fn(&Row) -> (u64, u64)| CValue::Prod(vec![ints(rows.iter().map(|r| pair(r).0)), ints(rows.iter().map(|r| pair(r).1))]);
         let keys = pairs(|r| (r.0, r.0 * 7));
         let keys = if forged { CValue::Prod(vec![ints(rows.iter().map(|r| r.0 % 2)), keys]) } else { present_key(keys) };
-        let chunk = CorgiChunk::from_columns(keys, pairs(|r| r.1), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
+        let chunk = CorgiChunk::from_columns(keys, pairs(|r| r.1), ColTimes::from_times(rows.iter().map(|r| &r.2), 3), rows.iter().map(|r| r.3).collect());
         Some(Rc::new(ChunkBatch::new(vec![chunk])))
     }
 
@@ -1060,7 +1065,7 @@ mod tests {
                         }
                         results
                     }
-                    let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), since.clone());
+                    let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), since.clone(), 3);
                     let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: &CBatch<Time>| {
                         let mut rows = Netted::new();
                         for chunk in batch.chunks.iter() {

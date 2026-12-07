@@ -8,7 +8,7 @@ fn chunk(times: &[u64]) -> CorgiChunk<u64, i64> {
     CorgiChunk::from_columns(
         Value::i64(vec![7; times.len()]),
         Value::i64(vec![8; times.len()]),
-        times.iter().copied().collect(),
+        interactive::runtime::col_times::ColTimes::from_times(times, 1),
         vec![1; times.len()],
     )
 }
