@@ -2,6 +2,7 @@
 
 Planning note, first written 2026-12-07 at `1993629c`, refreshed 2026-12-07 at `9018d09e`.
 Measurements are in `TIMES_IN_CORGI_MEASUREMENTS.md`, next to this note.
+The merge survey reproduction on captured LDBC SF1 data, and the comparison of two merge designs on both engines, are in `corgi-survey-repro/` (`BUG_REPORT.md`, `MERGE_DESIGNS.md`).
 
 ## Bottom line
 
