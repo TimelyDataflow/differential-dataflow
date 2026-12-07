@@ -449,53 +449,49 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     /// a time at or beyond the bound. It is then evaluated once, at `t`. An identifier that holds
     /// several real keys is not treated as one-time.
     ///
-    /// A key's time is its first seed, gathered into one column for all keys. Each seed is
-    /// compared with it lane by lane: a run of novel rows where its chunk stores it, and an owed
-    /// time where the column of due times holds it. Nothing builds a time.
+    /// A key's time is its first seed, and each seed is compared with it lane by lane: a run of
+    /// novel rows where its chunk stores it, and an owed time where the column of due times holds
+    /// it. Nothing builds a time.
     fn one_time(&self, retire: &Retire<T>, idents: &[i64], window: &Range<usize>, in_found: &Matches, out_found: &Matches, owed: &Owed<T>, colliding: &[bool]) -> OneTime<T> {
         let keys = idents.len();
-        // Each key's time is its first seed: its first novel row's, as read, or else its first
-        // owed time. Every key has one, as the retire's keys are those of the novel rows and of
-        // the owed times.
-        let mut first: Vec<Option<At>> = vec![None; keys];
-        for (chunk, found) in in_found.iter().enumerate().skip(retire.prior) {
-            for (key, rows) in part(found, window) { first[key - window.start].get_or_insert((chunk, rows.start)); }
-        }
-        let ranges = owed.ranges(idents);
-        let (novel_tags, novel_offsets): (Vec<usize>, Vec<usize>) = first.iter().flatten().copied().unzip();
-        let owed_first: Vec<usize> = (0..keys).filter(|&k| first[k].is_none()).map(|k| {
-            owed.rows.get(ranges[k].start).filter(|_| !ranges[k].is_empty()).expect("a retire's key without a novel row or an owed time").1
-        }).collect();
-        let (mut novel_at, mut owed_at) = (0, 0);
-        let (tags, offsets): (Vec<usize>, Vec<usize>) = first.iter().map(|first| match first {
-            Some(_) => { novel_at += 1; (0, novel_at - 1) }
-            None => { owed_at += 1; (1, owed_at - 1) }
-        }).unzip();
-        let times = ColTimes::gather_from(&[&retire.times(true, &novel_tags, &novel_offsets), &owed.times.gather(&owed_first)], &tags, &offsets);
-        // A key has one seed when every seed equals its time, lane by lane: each run of its novel
-        // rows where a chunk stores it, each joined with the floor, and each owed time.
-        let mut one = vec![true; keys];
-        let key_lanes = times.lanes();
+        let w = retire.width;
+        // Each key's time is its first seed, its first novel row's time as read, or else its
+        // first owed time, written into lanes as the seeds are read. Every key has one, as the
+        // retire's keys are those of the novel rows and of the owed times. A key has one seed
+        // when every seed equals its time: each run of its novel rows is compared with it where
+        // its chunk stores the run, and each owed time where the column of due times holds it.
+        let mut lanes = vec![vec![0; keys]; w];
+        let (mut seeded, mut one) = (vec![false; keys], vec![true; keys]);
         let floor = |j: usize| retire.floor.get(j).copied().unwrap_or(0);
         for (chunk, found) in in_found.iter().enumerate().skip(retire.prior) {
             let stored = &retire.stored[chunk];
             for (key, rows) in part(found, window) {
                 let k = key - window.start;
-                for (j, key_lane) in key_lanes.iter().enumerate() {
-                    let (bound, floor) = (key_lane[k], floor(j));
-                    one[k] &= match stored.get(j) {
-                        Some(lane) => lane[rows.clone()].iter().all(|&x| x.max(floor) == bound),
-                        None => floor == bound,
+                for (j, lane) in lanes.iter_mut().enumerate() {
+                    // A lane the chunk lacks is zero, which reads as the floor.
+                    let read = stored.get(j).map(|stored| &stored[rows.clone()]);
+                    if !seeded[k] { lane[k] = read.map_or(0, |read| read[0]).max(floor(j)); }
+                    let time = lane[k];
+                    one[k] &= match read {
+                        Some(read) => read.iter().all(|&x| x.max(floor(j)) == time),
+                        None => floor(j) == time,
                     };
                 }
+                seeded[k] = true;
             }
         }
-        let owed_lanes = owed.times.lanes();
-        for k in 0..keys {
-            for o in &owed.rows[ranges[k].clone()] {
-                one[k] &= owed_lanes.iter().zip(&key_lanes).all(|(lane, key_lane)| lane[o.1] == key_lane[k]);
+        let due = owed.times.lanes();
+        for (k, range) in owed.ranges(idents).into_iter().enumerate() {
+            for &(_, index) in &owed.rows[range] {
+                for (lane, due) in lanes.iter_mut().zip(&due) {
+                    if !seeded[k] { lane[k] = due[index]; }
+                    one[k] &= due[index] == lane[k];
+                }
+                seeded[k] = true;
             }
         }
+        assert!(!seeded.contains(&false), "a retire's key without a novel row or an owed time");
+        let times = ColTimes::from_lanes(lanes, keys);
         let beyond = retire.beyond(&times);
         let mut is: Vec<bool> = (0..keys).map(|k| one[k] && !colliding.get(k).copied().unwrap_or(false) && !beyond[k]).collect();
         let input = Held::new(retire, in_found, true, retire.prior, window, &mut is, &times);
