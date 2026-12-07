@@ -30,6 +30,7 @@
 //! where the language is chosen, not yet where it is abstracted.
 
 use corgi::{ArithOp, Builder, CmpOp, Graph, NumOp, Op, Pred, Scalar, Shape, Value as CValue};
+use corgi::flat::{col::ColData, heap::{Heap, V}};
 
 pub(crate) mod print;
 pub(crate) mod normalize;
@@ -499,8 +500,10 @@ impl corgi::HostKernel for BitLength {
     fn name(&self) -> &str { "bit_length" }
     fn input(&self) -> &Shape { &Shape::Int }
     fn output(&self) -> &Shape { &Shape::Int }
-    fn eval(&self, input: CValue) -> Res<CValue> {
-        Ok(CValue::int(input.as_i64("bit_length")?.iter().map(|&x| i64::from(64 - (x as u64).leading_zeros()))))
+    fn eval(&self, h: &mut Heap<'_>, input: V) -> V {
+        let out: Vec<i64> = h.ints(&input).iter().map(|&x| i64::from(64 - (x as u64).leading_zeros())).collect();
+        h.release(input);
+        h.leaf(ColData::i64(out))
     }
 }
 
@@ -551,7 +554,8 @@ impl F64Fn {
 /// CSE merges equal calls.
 mod float_kernels {
     use std::sync::{Arc, OnceLock};
-    use corgi::{HostKernel, HostOp, Shape, Value};
+    use corgi::flat::{col::ColData, heap::{Heap, V}};
+    use corgi::{HostKernel, HostOp, Shape};
     use super::F64Fn;
 
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -562,22 +566,33 @@ mod float_kernels {
         fn name(&self) -> &str { &self.name }
         fn input(&self) -> &Shape { &self.input }
         fn output(&self) -> &Shape { &self.output }
-        fn eval(&self, input: Value) -> Result<Value, String> {
-            Ok(match self.op {
-                FloatOp::Fn(f) => Value::f64(input.as_f64(&self.name)?.into_iter().map(|x| f.apply(x)).collect()),
-                FloatOp::ToInt => Value::i64(input.as_f64(&self.name)?.into_iter().map(|x| x as i64).collect()),
+        fn eval(&self, h: &mut Heap<'_>, input: V) -> V {
+            let out = match self.op {
+                FloatOp::Fn(f) => {
+                    let out = ColData::f64(h.floats(&input).iter().map(|&x| f.apply(x)).collect());
+                    h.release(input);
+                    out
+                }
+                FloatOp::ToInt => {
+                    let out = ColData::i64(h.floats(&input).iter().map(|&x| x as i64).collect());
+                    h.release(input);
+                    out
+                }
                 FloatOp::Pow | FloatOp::PowI => {
-                    let args = input.into_prod(&self.name)?;
-                    let x = args[0].as_f64(&self.name)?;
-                    Value::f64(if self.op == FloatOp::Pow {
-                        x.into_iter().zip(args[1].as_f64(&self.name)?).map(|(a, b)| a.powf(b)).collect()
+                    let (x, y) = h.unpair(input);
+                    let out = if self.op == FloatOp::Pow {
+                        h.floats(&x).iter().zip(h.floats(&y)).map(|(a, &b)| a.powf(b)).collect()
                     } else {
-                        x.into_iter().zip(args[1].as_i64(&self.name)?.iter()).map(|(a, &b)| {
+                        h.floats(&x).iter().zip(h.ints(&y).iter()).map(|(a, &b)| {
                             a.powi(b.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
                         }).collect()
-                    })
+                    };
+                    h.release(x);
+                    h.release(y);
+                    ColData::f64(out)
                 }
-            })
+            };
+            h.leaf(out)
         }
     }
 

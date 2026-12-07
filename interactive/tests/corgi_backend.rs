@@ -224,7 +224,13 @@ impl corgi::HostKernel for Kernel {
     fn name(&self) -> &str { self.name }
     fn input(&self) -> &corgi::Shape { &self.input }
     fn output(&self) -> &corgi::Shape { &self.output }
-    fn eval(&self, input: corgi::Value) -> Result<corgi::Value, String> { (self.body)(input) }
+    /// The body runs on `corgi::Value`s, through corgi's bridge into and out of the arena.
+    fn eval(&self, h: &mut corgi::flat::heap::Heap<'_>, input: corgi::flat::heap::V) -> corgi::flat::heap::V {
+        let value = corgi::flat::bridge::to_corgi(h, &input);
+        h.release(input);
+        let out = (self.body)(value).unwrap_or_else(|e| panic!("{}: {e}", self.name));
+        corgi::flat::bridge::to_flat(h, &out)
+    }
 }
 
 /// Register the function `name` of arguments `args`: its input is `()`, or the tuple of them.
