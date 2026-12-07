@@ -34,9 +34,13 @@
 use std::cmp::Ordering;
 use std::marker::PhantomData;
 
+use corgi::flat::heap::{Heap, V};
 use corgi::Value as CValue;
 use differential_dataflow::dynamic::pointstamp::{PointStamp, PointStampSummary};
 use differential_dataflow::lattice::Lattice;
+
+use crate::runtime::heap;
+use timely::progress::Antichain;
 use timely::progress::frontier::AntichainRef;
 use timely::progress::Timestamp;
 
@@ -174,6 +178,15 @@ impl<T> ColTimes<T> {
     /// orders rows as their times do.
     pub(crate) fn value(&self) -> CValue { CValue::Prod(self.lanes.clone()) }
 
+    /// The lanes viewed in `h` as one product, borrowed, not copied: sorted, surveyed or copied
+    /// beside keys and values, it orders rows as their times do. A column without lanes has no
+    /// rows, and is the unit.
+    pub(crate) fn view<'a>(&'a self, h: &mut Heap<'a>) -> V {
+        if self.lanes.is_empty() { return h.unit(self.len); }
+        let lanes: Vec<V> = self.lanes.iter().map(|lane| heap::view(h, lane)).collect();
+        h.prod(lanes)
+    }
+
     /// Rewrite lane `j` in place, which copies it only if it is shared.
     fn rewrite(&mut self, j: usize, f: impl FnOnce(&mut [i64])) {
         let lane = std::mem::replace(&mut self.lanes[j], CValue::Unit(0));
@@ -243,31 +256,15 @@ impl<T> ColTimes<T> {
         (0..self.len).map(|i| T::from_coordinates(lanes.iter().map(|lane| coordinate(lane[i])))).collect()
     }
 
-    /// Advance rows `0..end` by `frontier`, in place, and say whether any time changed. Advancing
-    /// by a frontier is the meet over its elements of the joins with each; in a product of chains
-    /// that is the join with the elements' meet, so each lane takes a max with one constant. An
-    /// empty frontier leaves rows unchanged. A lane that the max would not change is not
-    /// rewritten, so it is not copied when shared.
-    ///
-    /// The meet's coordinates beyond the column's width are not applied: readers in a nested scope
-    /// compact an arrangement they entered with times one lane wider than its batches. Advancing
-    /// by the meet without them advances by a lesser time, which is always sound.
+    /// Advance rows `0..end` by `frontier`, in place, and say whether any time changed: the join
+    /// with the frontier's meet ([`meet_lanes`]). An empty frontier leaves rows unchanged. A lane
+    /// that the max would not change is not rewritten, so it is not copied when shared.
     pub(crate) fn advance_by(&mut self, frontier: AntichainRef<T>, end: usize) -> bool where T: Lanes {
-        if frontier.is_empty() || end == 0 { return false; }
-        let mut meet: Option<Vec<u64>> = None;
-        for f in frontier.iter() {
-            match &mut meet {
-                // Coordinates absent from either side are zero, so the meet is as short as the shortest.
-                Some(m) => {
-                    let mut len = 0;
-                    for (m, x) in m.iter_mut().zip(f.coordinates()) { *m = (*m).min(x); len += 1; }
-                    m.truncate(len);
-                }
-                None => meet = Some(f.coordinates().collect()),
-            }
+        if end == 0 { return false; }
+        match meet_lanes(frontier) {
+            Some(meet) => self.join_prefix(&meet, end),
+            None => false,
         }
-        let meet: Vec<i64> = meet.unwrap().into_iter().map(held).collect();
-        self.join_prefix(&meet, end)
     }
 
     /// For each row, whether some element of `frontier` is less than or equal to it. A frontier
@@ -350,6 +347,41 @@ impl<T> ColTimes<T> {
             *self = self.gather(&keep);
             keep
         })
+    }
+}
+
+/// The meet of a frontier's elements, as lanes hold coordinates, or `None` for an empty frontier.
+/// Advancing by a frontier is the meet over its elements of the joins with each; in a product of
+/// chains that is the join with the elements' meet, so each lane takes a max with one constant.
+///
+/// Coordinates absent from an element are zero, so the meet is as short as the shortest element.
+/// Its coordinates beyond a column's width are not applied: readers in a nested scope compact an
+/// arrangement they entered with times one lane wider than its batches. Advancing by the meet
+/// without them advances by a lesser time, which is always sound.
+pub(crate) fn meet_lanes<T: Lanes>(frontier: AntichainRef<T>) -> Option<Vec<i64>> {
+    let mut meet: Option<Vec<u64>> = None;
+    for f in frontier.iter() {
+        match &mut meet {
+            Some(m) => {
+                let mut len = 0;
+                for (m, x) in m.iter_mut().zip(f.coordinates()) { *m = (*m).min(x); len += 1; }
+                m.truncate(len);
+            }
+            None => meet = Some(f.coordinates().collect()),
+        }
+    }
+    meet.map(|meet| meet.into_iter().map(held).collect())
+}
+
+/// Extend `residual` with the minimal times among the rows of `times`, a product of `width` lanes
+/// in `h`: owned times, at DD's boundary. Only rows the residual does not already cover can change
+/// it, and a time is built for each minimal one among those.
+pub(crate) fn extend_antichain<T: ColTime>(h: &mut Heap, times: V, width: usize, residual: &mut Antichain<T>) {
+    let covered = heap::beyond(h, &times, width, &frontier_lanes(residual.borrow(), width));
+    let fresh = heap::not(h, covered);
+    let fresh = heap::select(h, fresh, times);
+    for coords in heap::minimal(h, fresh, width) {
+        residual.insert(T::from_coordinates(coords.into_iter().map(coordinate)));
     }
 }
 
