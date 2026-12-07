@@ -116,7 +116,7 @@ use corgi::{Bounds, Demand, Graph, NumOp, Shape, Value as CValue};
 use crate::ir::{Diff, Reducer};
 use crate::lambda::compile_reduce;
 use crate::runtime::chunk::{colliding_keys, columns_to_batch, ident, key_ids, key_is_hashed, recover_key, recover_key_ref, CorgiChunk};
-use crate::runtime::col_times::{ColTime, ColTimes};
+use crate::runtime::col_times::{ColTime, ColTimes, TimesBuilder};
 use crate::runtime::search::matching_ranges;
 
 type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
@@ -238,7 +238,7 @@ impl<T> Rows<T> {
 }
 
 /// The output rows of a retire, as coordinates until the batch is built.
-struct Shipped<T> { keys: Vec<At>, vals: Vec<At>, times: ColTimes<T>, diffs: Vec<Diff> }
+struct Shipped<T> { keys: Vec<At>, vals: Vec<At>, times: TimesBuilder<T>, diffs: Vec<Diff> }
 
 /// The retire's chunks and the columns its coordinates name.
 struct Retire<'a, T: ColTime> {
@@ -267,11 +267,11 @@ impl<T: ColTime> Retire<'_, T> {
     }
     /// A chunk's time columns as they are read: `width` of them, each the stored column, which is
     /// empty where the chunk holds none, and the least value a row reads as.
-    fn lanes(&self, column: usize) -> Vec<(&[u64], u64)> {
-        let stored = self.chunk(column).times().raw_lanes();
+    fn lanes(&self, column: usize) -> Vec<(&[i64], u64)> {
+        let stored = self.chunk(column).times();
         (0..self.width).map(|j| {
             let floor = if column < self.ins.len() { self.floor.get(j).copied().unwrap_or(0) } else { 0 };
-            (stored.get(j).map_or(&[][..], |lane| &lane[..]), floor)
+            (stored.lane_slice(j).unwrap_or(&[]), floor)
         }).collect()
     }
     /// Whether the time with coordinates `time(j)` is at or beyond the upper bound.
@@ -342,7 +342,7 @@ impl Held {
                     at[to] = (base + chunk, row);
                     diffs[to] = changes[row];
                     if chunk >= novel || !is[k] { continue; }
-                    let coordinate = |j: usize| lanes[j].0.get(row).copied().unwrap_or(0).max(lanes[j].1);
+                    let coordinate = |j: usize| lanes[j].0.get(row).map_or(0, |&x| x as u64).max(lanes[j].1);
                     if (0..w).all(|j| coordinate(j) <= time[j]) { continue; }
                     later[to] = (joins.len() / w) as u32;
                     joins.extend((0..w).map(|j| coordinate(j).max(time[j])));
@@ -423,7 +423,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         for chunk in retire.prior..retire.ins.len() {
             let lanes = retire.lanes(chunk);
             for (key, rows) in part(&in_found[chunk], window) {
-                for row in rows.clone() { seed(key - window.start, &|j| lanes[j].0.get(row).copied().unwrap_or(0).max(lanes[j].1)); }
+                for row in rows.clone() { seed(key - window.start, &|j| lanes[j].0.get(row).map_or(0, |&x| x as u64).max(lanes[j].1)); }
             }
         }
         let mut is: Vec<bool> = (0..idents.len()).map(|k| {
@@ -778,6 +778,7 @@ fn window_rows<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &M
     }
     runs.sort_by_key(|run| (run.0, run.1));
     let (mut input, mut output, mut label_keys) = (Rows::new(), Rows::new(), Vec::new());
+    let mut times = [TimesBuilder::default(), TimesBuilder::default()];
     let mut last = None;
     for (key, rank, chunk, rows) in runs {
         if last != Some((key, rank)) {
@@ -786,13 +787,15 @@ fn window_rows<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &M
             input.starts.push(input.src.len());
             output.starts.push(output.src.len());
         }
-        let side = if chunk < retire.ins.len() { &mut input } else { &mut output };
+        let (side, times) = if chunk < retire.ins.len() { (&mut input, &mut times[0]) } else { (&mut output, &mut times[1]) };
         side.src.extend(rows.clone().map(|row| (chunk, row)));
-        side.times.push_range(chunks[chunk].times(), rows.start, rows.end);
+        times.push_range(chunks[chunk].times(), rows.start, rows.end);
         side.diffs.extend_from_slice(&chunks[chunk].diffs()[rows]);
     }
     input.starts.push(input.src.len());
     output.starts.push(output.src.len());
+    let [input_times, output_times] = times;
+    (input.times, output.times) = (input_times.finish(), output_times.finish());
     (input, output, label_keys)
 }
 
@@ -845,7 +848,7 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
 
         // The pool of output values: the output chunks' own, then what each lambda call returns.
         let mut pool: Vec<CValue> = retire.outs.iter().map(|chunk| chunk.vals().clone()).collect();
-        let mut shipped = Shipped { keys: Vec::new(), vals: Vec::new(), times: ColTimes::default(), diffs: Vec::new() };
+        let mut shipped = Shipped { keys: Vec::new(), vals: Vec::new(), times: TimesBuilder::default(), diffs: Vec::new() };
         let mut start = 0;
         while start < keys.len() {
             // The next keys, until they hold the budget of input rows. A key is never split.
@@ -873,7 +876,7 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
         // A one-time key's output is shipped beside its retractions, so the rows may net to nothing.
         let batch = (!shipped.diffs.is_empty()).then(|| {
             let keys = gather_refs(&retire.key_cols, shipped.keys.into_iter());
-            columns_to_batch(keys, gather_refs(&pool, shipped.vals.into_iter()), shipped.times, shipped.diffs)
+            columns_to_batch(keys, gather_refs(&pool, shipped.vals.into_iter()), shipped.times.finish(), shipped.diffs)
         }).filter(|batch| !batch.chunks.is_empty()).map(Rc::new);
         let description = Description::new(lower.clone(), upper.clone(), Antichain::from_elem(T::minimum()));
         (Some(Span::new(description, batch)), self.pending.frontier())

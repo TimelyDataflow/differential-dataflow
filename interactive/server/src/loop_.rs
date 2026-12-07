@@ -624,12 +624,8 @@ fn start_tail(
                         let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
                         let updates = Updates { keys, vals, diffs };
                         // Each change carries the scalar time at which it took effect.
-                        // Times that are all zero are stored as no lane; the frame still says them.
-                        let zeros;
-                        let epochs = match times.raw_lanes() {
-                            [] => { zeros = [vec![0; times.len()]]; &zeros[..] }
-                            lanes => &lanes[..1],
-                        };
+                        // The frame says the first coordinate, zero where the column has no lane.
+                        let epochs = &[times.lane(0)][..];
                         match format {
                             ReadFormat::Corgi => out("data", frame::encode(&updates, epochs)),
                             ReadFormat::Columns => {

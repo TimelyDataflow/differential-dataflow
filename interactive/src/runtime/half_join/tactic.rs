@@ -258,9 +258,9 @@ impl Unit {
         let width = *width;
         let [_, d0, _, dt] = &reads.columns;
         let runs = &self.runs;
-        let own: Vec<&[Vec<u64>]> = runs.iter().map(|run| run.times().raw_lanes()).collect();
-        let lanes = own.iter().map(|own| own.len()).max().unwrap_or(0);
-        let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize].get(lane).map_or(0, |lane| lane[row.2 as usize]);
+        let own: Vec<&ColTimes<Time>> = runs.iter().map(|run| run.times()).collect();
+        let lanes = own.iter().map(|own| own.width()).max().unwrap_or(0);
+        let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize].lane_slice(lane).map_or(0, |lane| lane[row.2 as usize] as u64);
         let by_time = |a: &(i64, u32, u32), b: &(i64, u32, u32)| (0..lanes).map(|lane| time(a, lane).cmp(&time(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
         let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
         assert!(lanes <= width, "half_join: a time wider than its scope");
@@ -361,16 +361,16 @@ impl Unit {
         // Each pair: a run and a row of it, a chunk and a row of it, and the product of their
         // diffs as netted.
         let (mut rs, mut us, mut cs, mut js, mut ds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<Diff>::new());
-        let own: Vec<&[Vec<u64>]> = runs.iter().map(|run| run.times().raw_lanes()).collect();
+        let own: Vec<&ColTimes<Time>> = runs.iter().map(|run| run.times()).collect();
         // Under hashed identifiers, a pair must also be of one real key.
         let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
         // A chunk row's time as read, by lane.
-        let read = |stored: &[Vec<u64>], j: usize, lane: usize| stored.get(lane).map_or(0, |lane| lane[j]).max(since.get(lane).copied().unwrap_or(0));
+        let read = |stored: &ColTimes<Time>, j: usize, lane: usize| stored.lane_slice(lane).map_or(0, |lane| lane[j] as u64).max(since.get(lane).copied().unwrap_or(0));
         // Whether a chunk's row `j`, as read, is before a released row.
-        let before = |stored: &[Vec<u64>], j: usize, row: &(i64, u32, u32)| {
+        let before = |stored: &ColTimes<Time>, j: usize, row: &(i64, u32, u32)| {
             let (run, u) = (row.1 as usize, row.2 as usize);
-            for lane in 0..stored.len().max(own[run].len()).max(since.len()) {
-                let (theirs, ours) = (read(stored, j, lane), own[run].get(lane).map_or(0, |lane| lane[u]));
+            for lane in 0..stored.width().max(own[run].width()).max(since.len()) {
+                let (theirs, ours) = (read(stored, j, lane), own[run].lane_slice(lane).map_or(0, |lane| lane[u] as u64));
                 if theirs != ours { return theirs < ours; }
             }
             !strict
@@ -380,8 +380,8 @@ impl Unit {
             let (mut c, mut q, mut j) = pass.at;
             'chunks: while c < chunks.len() {
                 let chunk = chunks[c];
-                let (lane, stored) = (ident(chunk.keys()), chunk.times().raw_lanes());
-                assert!(stored.len() <= width, "half_join: a time wider than its scope");
+                let (lane, stored) = (ident(chunk.keys()), chunk.times());
+                assert!(stored.width() <= width, "half_join: a time wider than its scope");
                 // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
                 let (least, greatest) = (lane[0], lane[lane.len() - 1]);
                 let within = pass.rows.partition_point(|row| row.0 < least)..pass.rows.partition_point(|row| row.0 <= greatest);
@@ -414,7 +414,7 @@ impl Unit {
                             // prefix, which only grows from one row of the pass to the next.
                             let timed = list.len() >= LONG && pass.starts[key as usize + 1] - pass.starts[key as usize] >= LONG;
                             if timed {
-                                let lanes = stored.len().max(since.len());
+                                let lanes = stored.width().max(since.len());
                                 list.sort_unstable_by(|&a, &b| (0..lanes).map(|lane| read(stored, a, lane).cmp(&read(stored, b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal));
                             }
                             (pass.late.0, pass.late.2) = (key, timed.then_some(0));
@@ -483,7 +483,7 @@ impl Unit {
                         if *dt != Demand::None {
                             for lane in (0..width).filter(|&lane| !matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None)) {
                                 fields.push(CValue::i64(multi.iter().map(|&(key, chunk, row)| {
-                                    read(chunks[chunk as usize].times().raw_lanes(), row as usize, lane).max(pass.meets[key as usize * width + lane]) as i64
+                                    read(chunks[chunk as usize].times(), row as usize, lane).max(pass.meets[key as usize * width + lane]) as i64
                                 }).collect()));
                             }
                         }
@@ -559,7 +559,7 @@ impl Unit {
                 let data: Vec<std::borrow::Cow<[i64]>> = data.iter().map(|data| data[lane].as_i64("half_join time lane").unwrap()).collect();
                 let since = self.since.get(lane).copied().unwrap_or(0);
                 CValue::i64((0..rows).map(|pair| {
-                    let theirs = chunks[cs[pair]].times().raw_lanes().get(lane).map_or(0, |lane| lane[js[pair]]).max(since);
+                    let theirs = chunks[cs[pair]].times().lane_slice(lane).map_or(0, |lane| lane[js[pair]] as u64).max(since);
                     data[rs[pair]][us[pair]].max(theirs as i64)
                 }).collect())
             }).collect();
@@ -572,9 +572,9 @@ impl Unit {
         let vals = columns.pop().unwrap();
         let keys = columns.pop().unwrap();
         // Each output row is at its released row's own time.
-        let lanes = (0..own.iter().map(|own| own.len()).max().unwrap_or(0))
-            .map(|lane| (0..rows).map(|pair| own[rs[pair]].get(lane).map_or(0, |lane| lane[us[pair]])).collect()).collect();
-        Some(CorgiContainer { keys, vals, times: ColTimes::from_raw_lanes(lanes, rows), diffs: ds })
+        let lanes = (0..own.iter().map(|own| own.width()).max().unwrap_or(0))
+            .map(|lane| (0..rows).map(|pair| own[rs[pair]].lane_slice(lane).map_or(0, |lane| lane[us[pair]])).collect()).collect();
+        Some(CorgiContainer { keys, vals, times: ColTimes::from_lanes(lanes, rows), diffs: ds })
     }
 }
 

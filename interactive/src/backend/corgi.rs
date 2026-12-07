@@ -127,7 +127,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             // A time as data is the root coordinates and one per scope: `level.width()` lanes, zero
             // where the column is narrower. Keys, times and diffs are untouched.
             LinearOp::Lift => {
-                let lanes = (0..level.width()).map(|j| CValue::i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
+                let lanes = (0..level.width()).map(|j| c.times.lane_value(j)).collect();
                 let vals = CValue::Prod(vec![c.vals, CValue::Prod(lanes)]);
                 CorgiContainer { keys: c.keys, vals, times: c.times, diffs: c.diffs }
             }

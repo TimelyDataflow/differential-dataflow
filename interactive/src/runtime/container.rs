@@ -15,6 +15,8 @@ use differential_dataflow::collection::containers::{Enter, Leave, Negate, Result
 use differential_dataflow::difference::Abelian;
 
 use crate::runtime::col_times::{ColTimes, LaneSummary, Lanes};
+#[cfg(test)]
+use crate::runtime::col_times::TimesBuilder;
 use crate::runtime::feed::print;
 
 /// A batch of `(key, val, time, diff)` updates: payload columnar (corgi), times as lanes, diffs native Rust.
@@ -60,14 +62,14 @@ impl<T: Lanes + 'static, R: Clone + 'static> CorgiContainer<T, R> {
     #[cfg(test)]
     pub(crate) fn from_updates(updates: Vec<((String, String), T, R)>, kshape: &corgi::Shape, vshape: &corgi::Shape) -> Self {
         let mut decoder = crate::runtime::feed::FeedDecoder::new(kshape, vshape);
-        let (mut times, mut diffs) = (ColTimes::new(), Vec::with_capacity(updates.len()));
+        let (mut times, mut diffs) = (TimesBuilder::default(), Vec::with_capacity(updates.len()));
         for ((key, val), time, diff) in updates {
             decoder.push(&key, Some(&val), 1).unwrap();
             times.push(&time);
             diffs.push(diff);
         }
         let Updates { keys, vals, .. } = decoder.finish();
-        CorgiContainer { keys, vals, times, diffs }
+        CorgiContainer { keys, vals, times: times.finish(), diffs }
     }
 
     /// Test convenience: the container's updates, their keys and values printed as a feed writes

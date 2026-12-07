@@ -75,8 +75,12 @@ impl Server {
             return Err("feed: container has the wrong shape for the input".into());
         }
         if handle.frontier().next().is_none() { return Err(format!("input {prog:?}/{input} is sealed to []")); }
-        if container.times.raw_lanes().iter().skip(handle.width).flatten().any(|&coord| coord != 0) {
+        if container.times.lanes().iter().skip(handle.width).any(|lane| lane.iter().any(|&coord| coord != 0)) {
             return Err(format!("feed: a row time exceeds the input width {}", handle.width));
+        }
+        // Coordinates are held as `i64`s, which agree with DD's `u64`s below `2^63`.
+        if container.times.lanes().iter().any(|lane| lane.iter().any(|&coord| coord < 0)) {
+            return Err("feed: a row time has a coordinate of 2^63 or more".into());
         }
         let frontier: Antichain<_> = handle.frontier().cloned().collect();
         if let Some(i) = container.times.beyond(frontier.borrow()).iter().position(|valid| !valid) {

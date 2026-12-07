@@ -250,8 +250,8 @@ fn replay<T: ColTime>(chunks: &[Vec<&CorgiChunk<T, Diff>>; 2], sides: &mut [Side
         let names = &mut named[side];
         let edits = order.iter().enumerate().map(|(q, &row)| {
             if q == 0 || groups[q] != groups[q - 1] { names.push((tags[row], offsets[row])); }
-            let lanes = chunks[side][tags[row]].times().raw_lanes();
-            let time = T::from_coordinates((0..width).map(|j| lanes.get(j).map_or(0, |lane| lane[offsets[row]]).max(floor.get(j).copied().unwrap_or(0))));
+            let lanes = chunks[side][tags[row]].times();
+            let time = T::from_coordinates((0..width).map(|j| lanes.lane_slice(j).map_or(0, |lane| lane[offsets[row]] as u64).max(floor.get(j).copied().unwrap_or(0))));
             (names.len() as u64 - 1, time, diffs[row])
         });
         histories[side].load_iter(edits, None);
@@ -345,7 +345,7 @@ impl Side {
         for j in 0..width {
             let floor = floor.get(j).copied().unwrap_or(0);
             columns.push(CValue::i64(tags.iter().zip(&offsets).map(|(&chunk, &row)| {
-                chunks[chunk].times().raw_lanes().get(j).map_or(0, |lane| lane[row]).max(floor) as i64
+                chunks[chunk].times().lane_slice(j).map_or(0, |lane| lane[row] as u64).max(floor) as i64
             }).collect()));
         }
         let (perm, groups) = sort_blocks(&labels, &CValue::Prod(columns));
@@ -546,15 +546,15 @@ impl<T: ColTime> Unit<T> {
         }
 
         // Each pair's time: the join of its rows' times as read.
-        let stored = |side: usize| -> Vec<Vec<&[u64]>> {
-            chunks[side].iter().map(|chunk| (0..width).map(|j| chunk.times().raw_lanes().get(j).map_or(&[][..], |lane| &lane[..])).collect()).collect()
+        let stored = |side: usize| -> Vec<Vec<&[i64]>> {
+            chunks[side].iter().map(|chunk| (0..width).map(|j| chunk.times().lane_slice(j).unwrap_or(&[])).collect()).collect()
         };
         let (stored0, stored1) = (stored(0), stored(1));
         let lanes: Vec<Vec<u64>> = (0..width).map(|j| {
             let floor = self.floor.get(j).copied().unwrap_or(0);
             (0..diffs.len()).map(|pair| {
-                let time0 = stored0[tags0[pair]][j].get(offsets0[pair]).copied().unwrap_or(0);
-                let time1 = stored1[tags1[pair]][j].get(offsets1[pair]).copied().unwrap_or(0);
+                let time0 = stored0[tags0[pair]][j].get(offsets0[pair]).map_or(0, |&x| x as u64);
+                let time1 = stored1[tags1[pair]][j].get(offsets1[pair]).map_or(0, |&x| x as u64);
                 time0.max(time1).max(floor)
             }).collect()
         }).collect();

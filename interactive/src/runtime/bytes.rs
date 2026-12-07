@@ -42,13 +42,13 @@ type ColStash<T> = Stash<<T as Columnar>::Container, Bytes>;
 
 /// The time section's size: `u64 lanes | u64 rows | lanes * rows` words.
 fn times_len<T>(times: &ColTimes<T>) -> usize {
-    16 + 8 * times.raw_lanes().len() * times.len()
+    16 + 8 * times.width() * times.len()
 }
 
 fn write_times<T, W: std::io::Write>(times: &ColTimes<T>, writer: &mut W) {
-    writer.write_all(&(times.raw_lanes().len() as u64).to_le_bytes()).unwrap();
+    writer.write_all(&(times.width() as u64).to_le_bytes()).unwrap();
     writer.write_all(&(times.len() as u64).to_le_bytes()).unwrap();
-    for lane in times.raw_lanes() {
+    for lane in times.lanes() {
         for x in lane { writer.write_all(&x.to_le_bytes()).unwrap(); }
     }
 }
