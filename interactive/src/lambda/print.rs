@@ -597,7 +597,7 @@ mod tests {
         fn name(&self) -> &str { self.name }
         fn input(&self) -> &Shape { &self.shape }
         fn output(&self) -> &Shape { &self.shape }
-        fn eval(&self, input: Value) -> Result<Value, String> { Ok(input) }
+        fn eval(&self, _: &mut corgi::flat::heap::Heap<'_>, input: corgi::flat::heap::V) -> corgi::flat::heap::V { input }
     }
 
     #[test]
