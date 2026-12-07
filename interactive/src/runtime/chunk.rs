@@ -1326,3 +1326,106 @@ mod test {
         }
     }
 }
+
+/// Merge and advance alone, on synthetic chunks, timed. Not run by default:
+///
+/// ```text
+/// cargo test --release -p interactive --lib runtime::chunk::bench -- --ignored --nocapture --test-threads=1
+/// ```
+///
+/// It uses only what `CorgiChunk` had before its operations moved onto the heap (`from_columns`,
+/// `merge`, `advance`, `kv`, `rows`), so the same module runs against either version.
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use std::time::Instant;
+
+    type C = CorgiChunk<u64, i64>;
+
+    /// A chunk of rows `(key, 0, time)` with their diffs, sorted and consolidated by `from_columns`.
+    fn chunk(rows: &[(u64, u64, i64)]) -> C {
+        let keys = CValue::i64(rows.iter().map(|r| r.0 as i64).collect());
+        let vals = CValue::i64(vec![0; rows.len()]);
+        let times = ColTimes::from_raw_lanes(vec![rows.iter().map(|r| r.1).collect()], rows.len());
+        C::from_columns(keys, vals, times, rows.iter().map(|r| r.2).collect())
+    }
+
+    /// The least of `reps` timings of `f`, in milliseconds.
+    fn best(reps: usize, mut f: impl FnMut()) -> f64 {
+        (0..reps).map(|_| { let start = Instant::now(); f(); start.elapsed().as_secs_f64() * 1e3 }).fold(f64::MAX, f64::min)
+    }
+
+    /// Merge two chunks as the fueled merger drives it: until one side is spent.
+    fn merge_all(a: &C, b: &C) -> usize {
+        let (mut in1, mut in2, mut out) = (VecDeque::from([a.clone()]), VecDeque::from([b.clone()]), VecDeque::new());
+        while !in1.is_empty() && !in2.is_empty() { C::merge(&mut in1, &mut in2, &mut out); }
+        out.iter().chain(&in1).chain(&in2).map(Chunk::len).sum()
+    }
+
+    /// Two merge shapes, at two sizes: the time of a whole merge, and of a survey alone over
+    /// `(key, val)` and over whole rows, by corgi's reference `survey_groups` and by the flat heap.
+    ///
+    /// - `ldbc`: each `(key, val)` holds one or two times on each side, as an update and its
+    ///   retraction do; a quarter of the keys cancel a row.
+    /// - `many`: each `(key, val)` holds 64 times on each side, interleaved.
+    #[test]
+    #[ignore]
+    fn merge_shapes() {
+        for n in [1usize << 16, 1 << 20] {
+            let n = n as u64;
+            let ldbc_a: Vec<_> = (0..n).flat_map(|k| std::iter::once((k, 1, 1)).chain((k % 3 == 0).then_some((k, 3, 1)))).collect();
+            let ldbc_b: Vec<_> = (0..n).flat_map(|k| std::iter::once((k, 2, -1)).chain((k % 4 == 0).then_some((k, 1, -1)))).collect();
+            let many_a: Vec<_> = (0..n / 64).flat_map(|k| (0..64).map(move |t| (k, 2 * t, 1))).collect();
+            let many_b: Vec<_> = (0..n / 64).flat_map(|k| (0..64).map(move |t| (k, 2 * t + 1, 1))).collect();
+            for (shape, a, b) in [("ldbc", ldbc_a, ldbc_b), ("many", many_a, many_b)] {
+                let (a, b) = (chunk(&a), chunk(&b));
+                let rows = Chunk::len(&a) + Chunk::len(&b);
+                let reps = if n <= 1 << 16 { 20 } else { 5 };
+                let mut out = 0;
+                let merge = best(reps, || out = merge_all(&a, &b));
+                let (akv, bkv, arows, brows) = (a.kv(), b.kv(), a.rows(), b.rows());
+                let corgi_kv = best(reps, || { corgi::arrange::survey_groups(&akv, &bkv); });
+                let corgi_rows = best(reps, || { corgi::arrange::survey_groups(&arows, &brows); });
+                let flat = |x: &CValue, y: &CValue| best(reps, || {
+                    let mut h = corgi::flat::heap::Heap::new();
+                    let (x, y) = (corgi::flat::bridge::view(&mut h, x), corgi::flat::bridge::view(&mut h, y));
+                    h.survey(&x, &y);
+                });
+                let (flat_kv, flat_rows) = (flat(&akv, &bkv), flat(&arows, &brows));
+                println!("BENCH merge shape {shape} rows_in {rows} rows_out {out} merge_ms {merge:.2} ns_per_row {:.1} \
+                    survey_ms corgi_kv {corgi_kv:.2} corgi_rows {corgi_rows:.2} flat_kv {flat_kv:.2} flat_rows {flat_rows:.2}",
+                    merge * 1e6 / rows as f64);
+            }
+        }
+    }
+
+    /// Advance alone, when no time moves and when times do, on one input chunk and on two: the
+    /// time of one call with `done`, and of one without, which withholds the last group.
+    /// Each key holds four times, 10 to 13; the frontier `{5}` moves none of them and `{12}`
+    /// moves two of the four.
+    #[test]
+    #[ignore]
+    fn advance_no_change() {
+        for n in [1usize << 10, 1 << 16, 1 << 20] {
+            let rows: Vec<_> = (0..(n / 4) as u64).flat_map(|k| (10..14).map(move |t| (k, t, 1))).collect();
+            let one = chunk(&rows);
+            let (lo, hi) = rows.split_at(rows.len() / 2);
+            let two = [chunk(lo), chunk(hi)];
+            let reps = if n <= 1 << 16 { 50 } else { 5 };
+            for frontier in [5u64, 12] {
+                for (inputs, chunks) in [(1, std::slice::from_ref(&one)), (2, &two[..])] {
+                    for done in [true, false] {
+                        let mut out = 0;
+                        let ms = best(reps, || {
+                            let (mut input, mut output) = (chunks.iter().cloned().collect::<VecDeque<_>>(), VecDeque::new());
+                            C::advance(&mut input, AntichainRef::new(&[frontier]), done, &mut output);
+                            out = output.iter().map(Chunk::len).sum::<usize>();
+                        });
+                        println!("BENCH advance rows {n} frontier {frontier} inputs {inputs} done {done} rows_out {out} ms {ms:.3} ns_per_row {:.1}",
+                            ms * 1e6 / n as f64);
+                    }
+                }
+            }
+        }
+    }
+}

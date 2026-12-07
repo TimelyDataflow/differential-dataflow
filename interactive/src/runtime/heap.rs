@@ -144,6 +144,14 @@ pub(crate) fn coordinates(h: &mut Heap, times: &V, width: usize, i: usize) -> Ve
 /// The minimal times among the rows of `times`, a product of `width` lanes, each once, as
 /// coordinates. The rows are sorted once; the least remaining row is minimal, and one pass over
 /// the lanes drops the rows at or beyond it. There is a pass for each minimal time.
+///
+/// Cost: one sort of n rows, then for each of the k minimal times found, a pass over the remaining
+/// rows and every lane, and a copy of the rows it keeps.
+/// With one lane the least row is at or below every row, so there is one pass.
+/// With more lanes it is quadratic when the kept times form a large antichain: every pass drops
+/// only its own row, and the passes read n + (n-1) + ... + 1 rows.
+/// The interface is a column of times in and an antichain out, so that a batch algorithm can
+/// replace this one without changing callers.
 pub(crate) fn minimal(h: &mut Heap, times: V, width: usize) -> Vec<Vec<i64>> {
     let n = h.rows(&times);
     let (perm, _) = h.sort_rows(&times, corgi::flat::heap::Ends::Affine(Affine::stride(n, 1)));
