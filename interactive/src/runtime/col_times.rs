@@ -350,11 +350,12 @@ impl<T> ColTimes<T> {
     }
 
     /// Raise coordinate `k` of each row to at least `values[i]`: the join with a time that is
-    /// `values[i]` at coordinate `k` and zero elsewhere. `k` is below the width.
-    pub(crate) fn lane_max(&mut self, k: usize, values: &[u64]) {
+    /// `values[i]` at coordinate `k` and zero elsewhere. A negative value is below every
+    /// coordinate, and changes nothing. `k` is below the width.
+    pub(crate) fn join_lane(&mut self, k: usize, values: &[i64]) {
         assert_eq!(values.len(), self.len);
         debug_assert!(k < self.lanes.len(), "lane {k} of times of {} lanes", self.lanes.len());
-        self.rewrite(k, |lane| for (x, &v) in lane.iter_mut().zip(values) { *x = (*x).max(held(v)); });
+        self.rewrite(k, |lane| for (x, &v) in lane.iter_mut().zip(values) { *x = (*x).max(v); });
     }
 
     /// Keep only the first `width` coordinates of every row, and at least one lane.
@@ -578,10 +579,10 @@ mod tests {
         let mut out = col.clone();
         assert_eq!(out.results_in(&far), Some(vec![0, 1, 2, 3]));
         assert_eq!(out.to_vec(), [0, 1, 2, 3].map(|i| far.results_in(&times[i]).unwrap()));
-        let delays = vec![3u64, 0, 1, 5, 0, 0];
+        let delays = vec![3i64, 0, 1, 5, -2, 0];
         let mut raised = col.clone();
-        raised.lane_max(2, &delays);
-        let expected: Vec<T> = times.iter().zip(&delays).map(|(x, &d)| x.join(&t(0, &[0, d]))).collect();
+        raised.join_lane(2, &delays);
+        let expected: Vec<T> = times.iter().zip(&delays).map(|(x, &d)| x.join(&t(0, &[0, d.max(0) as u64]))).collect();
         assert_eq!(raised.to_vec(), expected);
         assert_eq!(col.lane(1), vec![0, 2, 1, 0, 4, 5]);
         let mut cut = col.clone();

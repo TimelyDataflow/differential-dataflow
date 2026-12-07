@@ -135,8 +135,9 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 let g = plan.graph(&kshape, &vshape);
                 // The explode is FlatMap's: the list's flat element storage holds the new key,
                 // val, time and diff columns, and each row's span in the bounds is a repeat map
-                // carrying its time and diff across. Each time lane then joins in by `lane_max`,
-                // a negative coordinate clamping to zero, the minimum, which the max leaves alone.
+                // carrying its time and diff across. Each time lane then joins in by `join_lane`,
+                // a negative coordinate being below the minimum, zero, which the max leaves alone.
+                // The diffs multiply in one pass, and wrap as corgi's do.
                 let (bounds, elems) =
                     corgi::eval_graph(g, CValue::Prod(vec![c.keys, c.vals])).into_list("join_function list").unwrap();
                 let mut elem = elems.into_prod("join_function element").unwrap();
@@ -156,11 +157,10 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                     start = end;
                 }
                 let mut times = c.times.gather(&reps);
-                for (j, lane) in lanes.into_iter().enumerate() {
-                    let lane: Vec<u64> = lane.into_i64("join_function time lane").unwrap().into_iter().map(|x| x.max(0) as u64).collect();
-                    times.lane_max(j, &lane);
+                for (j, lane) in lanes.iter().enumerate() {
+                    times.join_lane(j, &lane.as_i64("join_function time lane").unwrap());
                 }
-                let diffs = reps.iter().zip(d2).map(|(&r, d)| c.diffs[r] * d).collect();
+                let diffs = reps.iter().zip(d2).map(|(&r, d)| c.diffs[r].wrapping_mul(d)).collect();
                 CorgiContainer { keys, vals, times, diffs }
             }
             LinearOp::FlatMap(_) => {
