@@ -1,5 +1,7 @@
 # Merge by output positions
 
+The positions merge module was removed from DDIR (`interactive/src/runtime/merge_positions.rs`) by the commit that adds this line; the item merge (`MERGE_ITEMS.md`) replaced it in `CorgiChunk::merge`, and the repro crate keeps its own copy for offline benches.
+
 ## Bottom line
 
 Measured: with `CorgiChunk::merge` merging by output positions (7ff9efe1), LDBC SF1 mixed takes 17,448 ms, against 21,639 ms at 9018d09e (−19.4%), 17,168 ms at 1993629c (+1.6%) and 17,778 ms at 697cd04a (−1.9%); SF0.1 is −19.9% against 9018d09e, −0.4% against 1993629c and −3.4% against 697cd04a.

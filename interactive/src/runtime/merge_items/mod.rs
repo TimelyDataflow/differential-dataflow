@@ -1,7 +1,7 @@
 //! Merge two sorted, consolidated columns of rows by item descent: a batch function over corgi's
 //! flat `Heap`, with no DDIR types, shaped as a corgi word could be. `CorgiChunk::merge` calls it.
-//! It replaced [`merge_positions`](super::merge_positions) there, whose arguments and result have
-//! the same form, and which the tests keep as a cross-check.
+//! It replaced the merge by output positions of 7ff9efe1, whose arguments and result had the same
+//! form. The tests check it against 9018d09e's survey merge.
 //!
 //! # Contract
 //!

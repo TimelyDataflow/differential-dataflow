@@ -8,6 +8,7 @@ It covers the work since `9018d09e`; each topic has its own note at the repo roo
 `CorgiChunk::merge` runs the positions merge (`7ff9efe1`), which took LDBC SF1 mixed from 21,639 ms at `9018d09e` to 17,448 ms on mini-00.
 The item merge (`10da6b60`) sits beside it, measured faster on every shape, and 3.3% faster on LDBC SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
 Switching to it is one line, `chunk.rs:253`, and waits on the owner's word.
+Since: `CorgiChunk::merge` calls the item merge (c0836b02), which checks its input in full in debug builds (89b22e65), and the positions merge module was removed from DDIR by the commit that adds this line; `MERGE_POSITIONS.md` and the repro crate's copy remain as records.
 Ingest consolidates in one pass, and ingest and merge read their outputs out with one `bridge::into_corgi` call each; together these took SF1 from 16,748 ms to 16,277 ms on mini-00.
 Corgi is pinned at `3c36b9be`, the merge commit of frankmcsherry/WIP#173, which makes `into_corgi` public; no other corgi change was made or needed.
 
