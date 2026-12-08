@@ -107,6 +107,20 @@ Binary sha256: before `78072be789c798042fe918489cd893f484a41a86683bc21622c837130
 
 The same timers show where the remaining `to_corgi` readouts are, before this group's changes, ms (ns a row in): container `select` 943.9 (7.09), `settle` 732.5 (0.83), `Updates::select` 94.5 (8.20), extract 0.6 (0.00; it rarely splits); ingest, outside these operations, reads out 3,090.5 ms with `into_corgi`.
 
+### Extract (`b03896a2`)
+
+Ms (ns a row in), before `198149a9`, after `b03896a2`:
+
+| | before | after |
+|---|---|---|
+| extract readout | 0.6, 0.7 (0.00, 0.00) | 0.6, 0.6 (0.00, 0.00) |
+| extract, all steps | 107.7, 103.6 (0.32, 0.30) | 107.4, 109.4 (0.32, 0.32) |
+
+On LDBC extract almost never splits a chunk: it keeps or ships 4,891 chunks whole, with no readout, so the change does not show here.
+Wire time of the timed builds, ms: before 15,244.9 and 15,551.0, after 15,429.6 and 15,578.5; initial tick 7,579.9 and 7,773.5, after 7,661.1 and 7,728.6.
+The 746 answers are the same in all four runs, and the same as in the advance runs.
+Binary sha256: before `0fe144eb498c131abd47b9a4c6e46f8cc39fad3c514d982ea7b6db2bc1654cb5`, after `10a1502bb14b360c50fe6eab8ad241ff8d02a01a06fa7d455d76c399f71ff92a`.
+
 ## Checks at the head
 
 Release tests 426 passed; debug tests 427 passed; difftest 2000 of 2000; AoC 33 of 33.
