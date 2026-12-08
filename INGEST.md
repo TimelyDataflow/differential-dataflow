@@ -3,6 +3,7 @@
 ## Bottom line
 
 Since: consolidation is now one pass over the sort's runs, and on LDBC SF1 mixed it takes 2.71 ns a row in the initial tick, against 5.10 before (53aec021) and 3.24 at 1993629c; the tick takes 8,026 ms, against 8,499 and 7,311 (see "Consolidation in one pass").
+Sort: flat's packing fires, but on these rows it costs more than it saves: with packing turned off, `sort_rows` in the initial tick takes 17.16 ns a row against 18.03 with it, and 1993629c's sort takes 15.69 (see "Sort: does packing fire?").
 
 Measured on LDBC SF1 mixed: the initial tick takes 8,507 ms at the branch head (c8f00302) and 7,276 ms at 1993629c, 1,231 ms (16.9%) more, and ingest accounts for 1,111 ms of that.
 Measured: three of ingest's steps account for the difference in the initial tick: the readout (+410 ms, 6.88 against 4.36 ns a row), the sort (+381 ms, 18.18 against 15.84 ns a row, counting 1993629c's time-word packing with its sort) and consolidation (+307 ms, 5.09 against 3.20 ns a row).
@@ -120,3 +121,52 @@ Over 179,647,143 rows: the five heap steps 841.7 ms (4.69 ns a row), the one pas
 These inputs have few equal rows (179,628,455 runs for 179,647,143 rows), so this times the pass over runs of one row, not the summing of long runs.
 Results in `corgi-survey-repro/results/consolidate-n3.tsv`.
 
+## Sort: does packing fire?
+
+Packing fires in 506 of the 736 places the initial tick's sorts try it, but rarely where it helps: on these rows it costs more than it saves.
+Measured inside `sort_rows`, initial tick: 18.19 ns a row, of which 4.18 are packing attempts (1.51 in attempts that fail and are thrown away), 13.52 are sorting, and 0.48 are set-up and the final pass.
+With packing turned off, the initial tick's sort takes 17.16 ns a row against 18.03 with it (−0.87), and the rest's 25.65 against 27.09 (−1.44).
+1993629c's sort takes 15.69 and 20.27: packing explains 0.87 of the initial tick's 2.34 ns a row against 1993629c, and the other 1.47 (5.38 in the rest) is not attributed here; that needs 1993629c's sort timed by level, which was not done.
+No code changed; the probe and the no-packing arm are measurement-only copies of corgi.
+
+### What the sort sorts
+
+`sort_rows` flattens a row `(key, val, time lanes)` into its leaf fields and sorts them one position at a time, trying at each position to pack the leading leaf fields into one word (`packed`, in `corgi/src/flat/kernels/order/sort.rs` at 915dfcc3).
+A field's bits are the spread of its order words, highest less lowest, over the rows at hand.
+`packed` takes leaf fields in order while their bits sum to at most 64, and packs if that is at least two fields; otherwise the position sorts one field (`sort_at`).
+
+The fields, in practice, weighted by rows (initial tick; the rest):
+- the leading field: a hashed key, 64 bits, for compound keys (57 M rows; 251 M); an integer key, 33 to 63 bits, LDBC ids of 37 to 46 bits (98 M; 16 M); 1 to 32 bits (6 M; 8 M); constant, 0 bits (2 M; 2 M);
+- the rest of a key and the value: ids of 37 to 46 bits; `u8` tags and small integers of 0 to 18 bits;
+- the time lanes: 0 bits wherever packing examined them in the initial tick (one time), and 0 bits in all but 33 thousand row-examinations in the rest.
+`corgi-survey-repro/results/sortprobe-sf1.txt` lists, per row shape, each position's bits and outcome.
+
+### Why packing rarely helps here
+
+Each position the initial tick's sorts reached, by outcome; ns a row in for the packing attempt and for the sort that followed (the rest's numbers in `sortprobe-sf1.txt`):
+
+| Outcome | Positions | Rows tied on entry, a row in | Attempt | Sort |
+|---|---|---|---|---|
+| not packed: a non-leaf field (a list, a sum) | 31 | 0.05 | 0.01 | 1.84 |
+| not packed: the first field is 64 bits (a hash) | 58 | 0.25 | 0.34 | 2.63 |
+| not packed: two fields over 64 bits (two ids) | 141 | 0.72 | 1.16 | 4.71 |
+| packed, at most one field varying | 350 | 0.44 | 1.29 | 2.54 |
+| packed, two or more fields varying | 156 | 0.31 | 1.39 | 1.79 |
+
+From the code and these numbers:
+- A hashed key takes all 64 bits, so nothing but a constant field packs after it.
+- Two LDBC ids take 74 to 92 bits, so an id never packs with the next id.
+- Half the packs (350 of 506) pack one varying field with constant ones, for example a value with the tick's one time, or a hash with a constant tag; the sort then orders by that one field, as `sort_at` would have, after reading every packed field.
+- An attempt reads every row of the input through the current permutation (`index.len()`), not only the rows still tied, into one `Vec<u64>` per field; a failed attempt is thrown away and `sort_at` reads the field again.
+1993629c's sort (`corgi::arrange::sort_blocks`, corgi's older sort) decides packing from declared widths, without reading data; an `i64` there is 64 bits, so it never packs two of them, and its attempts cost nothing.
+DDIR packed 1993629c's time lanes itself (`time_words`, 0.16 ns a row), dropping constant lanes.
+
+### How it was run
+
+The probe is `corgi-survey-repro/capture/apply_sortprobe.py`: it patches a copy of corgi 915dfcc3 to note, while on, each top-level position's rows tied on entry, the bits each examined field spans, how many fields packed, and the time of the attempt and of the sort after it, plus `sort_rows`'s set-up and final pass; and patches the one-pass arm (9e899a3c with ingest timers) to turn the probe on around ingest's `sort_rows`, print a line a call, and use the copy through `[patch]`.
+`capture/parse-sortprobe.py` places each line in its benchmark event and sums by phase, outcome and shape.
+The probe arm's sort step measured 18.21 ns a row in the initial tick against 17.87 to 18.11 for the same commit without it.
+The no-packing arm (`capture/run-nopack.sh`) is the one-pass arm with corgi's `packed` returning `None` at once; it ran interleaved with the one-pass arm (one pass, no packing, no packing, one pass), one run each with the lock held and no other busy process.
+Initial tick sort, ns a row: one pass 18.11 and 17.94, no packing 17.15 and 17.16; rest 27.28 and 26.89 against 25.70 and 25.60; initial tick 8,134 and 8,057 ms against 7,925 and 7,953; wire 16,881 and 16,786 against 16,517 and 16,490.
+Answers are the same in all arms.
+Binary sha256: probe `b177ff4b84652eae3fac1fd4378ef8bb24d0fcce6ad11941511af43e00c02a0b`, no packing `f09e3d5ca1935d9c67dd5dd2ce612fefedc11cba5f995e4590cc4c459de9b253`.
