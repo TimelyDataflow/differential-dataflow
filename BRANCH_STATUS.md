@@ -15,6 +15,8 @@ The positions merge (`7ff9efe1`) had taken SF1 from 21,639 ms at `9018d09e` to 1
 Ingest consolidates in one pass, and ingest, merge, advance, extract, the containers and settle each read their outputs out with one `bridge::into_corgi` call; `to_corgi` remains only in tests that read a value and keep using the heap.
 Ingest's readout at corgi `3c36b9be`, 3,107 ms a run on SF1, is 95.6% `flat_all`, the gather that resolves its rows' route; corgi's copy-every-column fallback never fires, and nothing is copied out (see "Ingest's readout, split").
 Corgi is pinned at `e3248730`, master with frankmcsherry/WIP#175, which resolves a route's leaf fields with the positions read in place (`942d50a7`); with it ingest's readout takes 131 ms less in the initial tick and 272 ms less in the rest on SF1 (see "The readout after WIP#175").
+#175 removes 210 ms of positions and tags from the initial tick, but its leaf copy (`route_leaf`) is 60 ms slower than the gathers it replaced, and lists of leaves 9 ms slower; that is the missing 38%, measured on mini-01 ("Split by node kind").
+Untimed on mini-01, the initial tick at `942d50a7` is 93.9 ms (1.3%) slower than base `697cd04a`, and the whole run 14.6% faster.
 Before that the pin was `3c36b9be`, the merge commit of WIP#173, which makes `into_corgi` public; WIP#174 (the flat survey and merge) is open and not included.
 
 ## Head against base
@@ -186,7 +188,7 @@ The positions conversion and the zero tags are inside corgi's `flat_all` (its ga
 
 Measured: with corgi at `e3248730` (WIP#175), ingest's readout takes 131 ms less in the initial tick (0.81 ns a row) and 272 ms less in the rest (0.98 ns a row).
 That is about 62% of the 211 ms the probes above put on the positions conversion and zero tags in the initial tick (165.1 and 46.3), and about 61% of their 445.5 ms in the rest (350.5 and 95.0).
-What the remaining 38% is was not split: these timers time the readout as a whole, and #175's new leaf copy may cost more or less than the gather it replaced.
+The remaining 38% is #175's leaf copy, which costs more than the gather it replaced, and a smaller slowdown in lists of leaves; the split is in "Split by node kind" below.
 
 LDBC SF1 mixed, ms (ns a row in), before `b025c8d6` (corgi `3c36b9be`), after `942d50a7` (corgi `e3248730`):
 
@@ -206,6 +208,89 @@ How: timed builds of `git archive <commit>` with `apply_ingest.py onecall` (inge
 Run on mini-02 under its bench lock, interleaved before, after, after, before, with `run-ops2.sh`'s checks for builds, servers, copies and XProtect before and after each run, on 2026-12-08 from 09:00 to 09:02 EST.
 A first set of four was thrown out: an interactive `claude` session on mini-02 (running since Nov 30, not ours) used 36.5% of a core at the check before its first run; during the kept set it used 0.65 s of CPU in all.
 Binary sha256: before `121629b4b31553881adf0aef8303e8c4faf52e30c7b379ab3a7a081e63457fa5`, after `babbc7cba04bd7831567bcb870b08f15f03612f71ddb9841257c0da7c5bb803a`.
+
+#### Split by node kind
+
+Measured on mini-01: in the initial tick #175 removes 210.3 ms of positions and tags, its leaf copy (`route_leaf`) costs 60.1 ms more than the gathers it replaced, and lists of leaves cost 8.8 ms more, so the readout saves 141.3 ms.
+In the rest it removes 455.8 ms, its leaf copy costs 151.7 ms more, and the readout saves 306.6 ms.
+So the missing 38% is the leaf copy: per value, `route_leaf` copies an `i64` in 1.050 ns against 0.944 for the old gather in the initial tick (+11%), and 1.587 against 1.454 in the rest (+9%); bytes cost more, 0.443 against 0.325 ns.
+The copies write the same bytes in both arms, and the slowdown is spread over keys, values and times (+16.9, +19.6 and +20.5 ms in the initial tick).
+What in the copy's loop costs it is not shown: the probes time each copy whole.
+The old gather read `usize` positions that `positions_of` had just written; `route_leaf` reads the `i64` positions column through `with_ints!`; both read the source with a bounds-checked `get`.
+Lists of leaves run the same code in both arms (`positions_of`, zero tags, `gather_runs`), yet take 8.8 ms more in the initial tick after #175 (runs 191.3 to 194.4 ms before, 198.8 to 202.6 after); that is unexplained, and in the rest they differ by 0.6 ms.
+
+LDBC SF1 mixed, ms (ns a row in), mean of three runs an arm; before is `b025c8d6` with corgi `3c36b9be`, after is `942d50a7` with corgi `e3248730`, both with probes:
+
+| Part | Initial tick, before | after | Rest, before | after |
+|---|---|---|---|---|
+| **readout** | **979.1 (6.01)** | **837.8 (5.15)** | **2,249.0 (8.15)** | **1,942.4 (7.04)** |
+| `route_to`, with the two releases around it | 48.9 (0.30) | 48.9 (0.30) | 84.8 (0.31) | 84.5 (0.31) |
+| …its scan for misses | 48.7 (0.30) | 48.7 (0.30) | 83.4 (0.30) | 83.2 (0.30) |
+| `flat_all` | 923.7 (5.67) | 781.9 (4.80) | 2,149.5 (7.79) | 1,843.8 (6.68) |
+| …positions to `usize` at each route | 71.1 (0.44) | — | 165.6 (0.60) | — |
+| …positions to `usize` for each leaf | 94.6 (0.58) | — | 195.4 (0.71) | — |
+| …zero tags for each leaf | 44.6 (0.27) | — | 94.8 (0.34) | — |
+| …leaf copies, `i64` | 506.2 (3.11) | 563.4 (3.46) | 1,512.7 (5.48) | 1,650.6 (5.98) |
+| …leaf copies, `u8` | 7.9 (0.05) | 10.8 (0.07) | 53.3 (0.19) | 67.1 (0.24) |
+| …leaf copies, `f64` | 0.0 | 0.0 | 0.0 | 0.0 |
+| …lists of leaves, all | 198.1 (1.22) | 206.9 (1.27) | 117.7 (0.43) | 118.3 (0.43) |
+| ……positions to `usize` | 3.7 | 5.0 | 1.6 | 1.6 |
+| ……zero tags | 1.6 | 1.4 | 0.7 | 1.2 |
+| ……`gather_runs`: runs, spans and ends, elements | 192.8: 23.8, 57.0, 110.0 | 200.5: 27.5, 61.0, 110.0 | 115.4: 11.5, 40.6, 61.8 | 115.5: 11.6, 41.2, 61.2 |
+| …lists of non-leaves, positions to `usize` | 0.0 | 0.0 | 0.0 | 0.0 |
+| …sums | none | none | none | none |
+| …product builds, non-leaf routes, releases | 0.3 | 0.3 | 2.3 | 2.4 |
+| …unaccounted | 0.9 | 0.5 | 7.7 | 5.4 |
+| value readout, heap drop, DDIR after the call | 6.5 | 7.0 | 14.7 | 14.1 |
+
+Every leaf copy after #175 takes `route_leaf`'s slice path: its constant and affine paths never ran, nor did the old gather's constant and integer paths; 31 leaves in the initial tick and 586 in the rest were empty.
+Its positions are `i64` in every call (2,681 in the initial tick, 28,689 in the rest).
+`route_to`'s scan never found a miss, so it wrote nothing; it reads the positions in place, 1,053 MB in the initial tick and 1,815 MB in the rest, and takes the same time in both arms.
+The readout before #175 is 6.01 ns a row on mini-01 against 5.98 on mini-02 ("The readout's excess").
+
+Bytes written, MB, initial tick and rest:
+
+| | Initial tick, before | after | Rest, before | after |
+|---|---|---|---|---|
+| positions as `usize`, at routes over products | 3,278.8 | — | 7,384.2 | — |
+| positions as `usize`, for each leaf | 4,486.8 | — | 9,316.8 | — |
+| zero tags, for each leaf | 4,486.8 | — | 9,316.8 | — |
+| positions as `usize`, lists of leaves | 158.5 | 158.5 | 98.2 | 98.2 |
+| zero tags, lists of leaves | 158.5 | 158.5 | 98.2 | 98.2 |
+| lists of leaves' runs (`runs_of`, 24 bytes a run) | 17.7 | 17.7 | 11.8 | 11.8 |
+| lists of leaves' spans (start and length, 16 bytes a row) | 155.6 | 155.6 | 174.4 | 174.4 |
+| positions as `usize`, lists of non-leaves | 0.03 | 0.03 | 0.9 | 0.9 |
+| sums' lanes (`lanes_of`), `route_to`'s fixed positions | 0 | 0 | 0 | 0 |
+| leaf data copied: `i64`, `u8`, `f64` | 4,292.1, 24.3, 0.2 | the same | 8,322.1, 124.3, 0.2 | the same |
+| lists of leaves' ends and elements | 142.3, 246.1 | the same | 85.2, 165.6 | the same |
+
+The zero tags are counted at 8 bytes a row as allocated; a zeroed allocation need not write them.
+After #175 the positions and tags left are those of lists of leaves and of lists of non-leaves, 317 MB in the initial tick and 197 MB in the rest, against 12,569 and 26,215 MB before.
+
+How: probe builds of `git archive 942d50a7` and `git archive b025c8d6` (the same DDIR code), each with `apply_ingest.py onecall` and DDIR's readout timers, the probe turned on before `route_to`, and a `[patch]` to a scratch copy of corgi (`e3248730` and `3c36b9be`) with the same probes wherever the two corgis' code is the same, and each version's own probes in `routes.rs`; nothing is committed.
+The probes time `route_leaf` whole, split by the storage it reads; the old route's positions, tags and leaf gather separately; each list of leaves' positions, tags and `gather_runs`, and its parts; and `route_to`'s scan, fix-up and route.
+Built and run on mini-01 (`Mac16,10`, Apple M4, 16 GiB) under its one lock for builds and runs, rustc 1.96.0, `CARGO_BUILD_JOBS=4`, mimalloc 0.1.52 (the server's allocator) in every binary, at normal priority (started with `nohup` from bash, nice 0), on 2026-12-08 from 10:25 to 10:28 EST, interleaved before, after, after, before, before, after.
+Before and after every kept run a check found no `rustc`, `cargo`, other `ddir_server`, copy or busy XProtect, and no process over 15% of a core.
+Each binary's first run was left out: XProtect was at 32% of a core at the check before the first of them.
+The 746 answers are the same in every run, and the same as mini-02's runs of `g942d50a7`.
+Binary sha256: before `db81c8d45371a3fef87d87d0a6f41d0893a3501e75d32c9d217004f0f71e9a32`, after `5b94aea946701a839d6f2fc68865ba59b0d07e3d54e14b080b49b83a6a0c8436`.
+`Cargo.lock` sha256 `356c08a23b69f4f900bd39538f105396d91235d36d45bc2e018d2b723af1ce8e` in both, made from the pinned locks (`ce63563d…` and `03b10e44…`, which differ only in corgi's line) with corgi as a path.
+A first build of the three mini-01 arms let cargo resolve a fresh `Cargo.lock` (the repo does not track one), with newer dependencies; it was set aside unrun and rebuilt with the pinned locks.
+With these probes the initial tick takes 7,682.6 ms before and 7,463.5 after, of which ingest 4,704.5 and 4,553.9.
+
+#### The initial tick against base after WIP#175
+
+Measured untimed on mini-01: the initial tick at `942d50a7` (the code of `2ccf49c4`) takes 7,422.9 ms against 7,329.0 for base `697cd04a`, 93.9 ms (1.3%) slower; the run takes 14,948.2 ms of wire time against 17,502.6 (−14.6%).
+
+| Arm | Initial tick, ms | Wire, ms |
+|---|---|---|
+| head `942d50a7` | 7,412.7, 7,421.6, 7,434.3 (mean 7,422.9) | 14,946.1, 14,931.7, 14,966.7 (14,948.2) |
+| base `697cd04a` | 7,331.6, 7,329.6, 7,325.7 (7,329.0) | 17,499.7, 17,496.2, 17,512.0 (17,502.6) |
+
+On mini-02 the head `26b77755` was 4.2% slower in the initial tick ("Head against base"); the two numbers are from different machines and different heads, so the drop is not all #175's.
+How: `benchmark.py`, the same machine, lock, checks and priority as the split above, interleaved base, head, head, base, base, head, from 10:28 to 10:31 EST, each binary's first run left out.
+The 746 answers are the same in all six runs, and the same as mini-02's.
+Binary sha256: head `29dae62a4a589c025d803d014a57ded81e6694eaff5ab3aa645e999267c7edfc` (`Cargo.lock` `03b10e4434914632ae3984f5cba3d9980bb12c42b0745434facf16eae86dc08f`), base `8d9f5b66899218e9129a02d6aec8c1de2846c7d4b4daeb9be431b38a47b6c0ca`, the binary of "Head against base", built earlier on mini-01 (`Cargo.lock` `32ef871efc409c89d95fb55c49c57f80bc666228b135957a1e08726dcf12751c`).
 
 ### How it was measured
 
@@ -366,8 +451,11 @@ Done since `213b7e6a`, on the owner's word: the switch to the item merge, its de
 
 Also done since: which mini-00 results overlapped the corgi agent's runs (below), ingest's readout split, and where the initial tick's gap goes (above, measure only).
 
-1. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Corgi takes both, on the owner's word, with no DDIR change: the positions conversion and zero tags are fixed by WIP#175, now pinned (`942d50a7`), which took 131 ms off the initial tick's readout, about 62% of the 211 ms they cost ("The readout after WIP#175"); the sort's key fields go into a corgi investigation (capture note under "The sort's excess").
-The tick's gap to base after #175 was not remeasured with untimed builds.
+1. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Corgi takes both, on the owner's word, with no DDIR change: the positions conversion and zero tags are fixed by WIP#175, now pinned (`942d50a7`), which took 131 ms off the initial tick's readout, about 62% of the 211 ms they cost ("The readout after WIP#175"); the rest is #175's leaf copy, 60 ms slower than the gathers it replaced ("Split by node kind"); the sort's key fields go into a corgi investigation (capture note under "The sort's excess").
+Untimed on mini-01 after #175, the initial tick is 93.9 ms (1.3%) slower than base ("The initial tick against base after WIP#175").
+
+Pending:
+- Run head against base once on mini-01 after DDIR switches to corgi's merge (WIP#174, once it merges); that is the number the PR will quote.
 2. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 ## Measurement hygiene
@@ -376,6 +464,8 @@ On mini-00 the corgi agent's rank-merge runs overlapped some of our measurements
 It should take the lock.
 The item-merge agent once removed another agent's lock by mistake; the lock was missing for about 7 seconds (23:11:05 to 23:11:12 EST on 2026-12-07), during run `i53aec021-d3`, while `ps` showed only our server, and the item agent's build waited for the lock, so that run is clear.
 Since 2026-12-08 mini-00 belongs to the corgi agent; we build on mini-01 and measure on mini-02 and mini-03.
+From the split by node kind on (2026-12-08, 10:25 EST), measurements run on mini-01, where the builds also run, never at the same time: one lock on mini-01 covers both.
+Other agents use mini-00, mini-02 and mini-03.
 
 ### Which mini-00 results overlapped the corgi agent's runs
 
