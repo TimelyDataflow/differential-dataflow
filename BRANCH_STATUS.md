@@ -142,6 +142,22 @@ Head minus base: key fields +484.0, value fields −82.9, set-up and final pass 
 Flat's packing attempts cost 684.6 ms (4.20 ns a row); the key fields' excess over base (2.97 ns a row) is about the size of the key-field attempts (2.84 ns a row).
 That is a match in size, not a cause: the attempts' packed results also do sorting work, and turning packing off saved only 0.87 ns a row (`INGEST.md`), leaving the sort 1.47 ns a row slower than `1993629c`'s.
 So `INGEST.md`'s 1.47 ns a row now sits in the key fields, but what in them costs it is not yet shown.
+On the owner's word this goes to a corgi investigation, with no DDIR change.
+
+#### Capturing ingest's key columns for the corgi investigation
+
+Capture the input of ingest's one sort, in `ingest` in `interactive/src/runtime/chunk.rs`, where `from_columns` and the chunker's `flush` both reach `h.sort_rows(&rows, …)` with `rows = Prod([keys, vals, times])`.
+Just before that call, read `rows` out with `bridge::to_corgi(&mut h, &rows)`, which leaves the heap usable, and write it with `corgi::bytes::write_to`; the keys are its first field.
+Write whole rows, not keys alone, so the investigation can replay the whole sort and check that the keys' cost does not depend on the values and time lanes beside them.
+
+Do it as a measurement-only patch on a `git archive` of `26b77755`, never committed, in the form of `corgi-survey-repro/capture/apply_capture.py`, which captured merge inputs at `9018d09e`:
+- print one line per call: its index, the owning arrangement (`capture_label`), whether it is in the initial tick, its rows, the sort's nanoseconds and the rows' shape;
+- with `DDIR_CAPTURE_SIG` and `DDIR_CAPTURE_DIR` set, write only the calls whose label, rows and occurrence are listed, so calls are found by what they are, not their position;
+- choose the calls from a timing-only run first, as `select_pairs.py` did: the initial tick's slowest sorts, and a seeded sample of the rest.
+
+Capture a selection, not every call: the initial tick's sorts take 162.8 M rows, and ingest's readout alone moved 5.62 GB of columns for its 131.7 M output rows ("Ingest's readout, split").
+Build on mini-01; run the capture on mini-02 under its bench lock and keep the data there, beside the merge captures; nothing on mini-00; the capture run's own times are not data.
+The replay should first reproduce the head's split by field position on the captured rows (key fields 1,968.9 ms with 462.1 ms of packing attempts, in the table above), then compare base's sort on the same rows.
 
 ### The readout's excess
 
@@ -162,7 +178,7 @@ The gathers themselves cost the same in all three arms; the head's excess is the
 
 Worked out from the probes' counts, not timed: per leaf in the initial tick the head writes 4.49 GB of positions as `usize` and 4.64 GB of zero tags in order to gather 4.29 GB of `i64` data.
 In the rest of the run the head's readout is 2,216.5 ms against 1,604.1 at base; positions 350.5 ms, tags 95.0, `route_to` 82.9 and `runs_of` 11.5 are the head's alone, and the `i64` gathers are 1,495.5 against 1,454.8 at `1993629c`.
-The positions conversion and the zero tags are inside corgi's `flat_all` (its gather takes `usize` positions and a tag per row); changing them is a corgi change.
+The positions conversion and the zero tags are inside corgi's `flat_all` (its gather takes `usize` positions and a tag per row); on the owner's word they go into a small corgi PR, with no DDIR change.
 
 ### How it was measured
 
@@ -319,7 +335,7 @@ Done since `213b7e6a`, on the owner's word: the switch to the item merge, its de
 Also done since: which mini-00 results overlapped the corgi agent's runs (below), ingest's readout split, and where the initial tick's gap goes (above, measure only).
 
 1. Whether to rerun the advance, extract and container runs, which the data copy overlapped (below).
-2. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Whether and how to fix them is for the owner and the corgi agent.
+2. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Corgi takes both, on the owner's word, with no DDIR change: the positions conversion and zero tags go into a small corgi PR, and the sort's key fields into a corgi investigation (capture note under "The sort's excess").
 3. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 ## Measurement hygiene
