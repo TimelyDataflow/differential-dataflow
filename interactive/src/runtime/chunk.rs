@@ -205,9 +205,11 @@ where
     T: ColTime,
     R: CorgiDiff,
 {
-    /// The rows of `rows` at positions `at`, with diffs `diffs`, as chunks of at most `TARGET` rows.
-    fn emit_at(h: &mut Heap, rows: &V, at: V, diffs: V, out: &mut VecDeque<Self>) {
+    /// The rows of `rows` at positions `at`, with diffs `diffs`, as pieces of at most `TARGET`
+    /// rows, still in `h`, for one readout to read them out.
+    fn pieces_at(h: &mut Heap, rows: &V, at: V, diffs: V) -> Vec<(V, V)> {
         let n = h.rows(&at);
+        let mut pieces = Vec::new();
         for s in (0..n).step_by(TARGET) {
             let (a, d) = if n <= TARGET {
                 (h.share(&at), h.share(&diffs))
@@ -217,10 +219,11 @@ where
             };
             let r = h.route_to(rows, &a);
             h.release(a);
-            out.push_back(Self::read(h, r, d));
+            pieces.push((r, d));
         }
         h.release(at);
         h.release(diffs);
+        pieces
     }
 }
 
@@ -350,15 +353,13 @@ where
         let end = bounds.last().copied().unwrap_or(0);
         // Giant-key case: a single group spanning the whole buffer → no group provably complete.
         if end == 0 {
-            let carry = (chunks.len() > 1).then(|| Self::read(&mut h, rows, diffs));
-            drop(h);
+            // More than one chunk was concatenated: the heap made every column read out.
+            let carry = (chunks.len() > 1).then(|| Self::read_all(h, &CValue::Unit(0), vec![(rows, diffs)]).pop().unwrap());
             input.push_front(carry.unwrap_or_else(|| chunks.pop().unwrap()));
             return;
         }
-        if end < n {
-            let (r, d) = (heap::range(&mut h, &rows, end, n), heap::range(&mut h, &diffs, end, n));
-            input.push_front(Self::read(&mut h, r, d));
-        }
+        // The carry is read out with the advanced pieces, last.
+        let carry = (end < n).then(|| (heap::range(&mut h, &rows, end, n), heap::range(&mut h, &diffs, end, n)));
 
         // Times of the complete rows advance a lane at a time: advancing by a frontier is the join
         // with the meet of its elements, a max with one constant per lane. The carry keeps its
@@ -376,7 +377,14 @@ where
         let (perm, starts) = h.sort_rows(&times, Ends::Col(&groups));
         let rows = h.prod([keys, vals, times]);
         let (at, sums) = heap::consolidate(&mut h, &diffs, &perm, &starts);
-        Self::emit_at(&mut h, &rows, at, sums, out);
+        let mut parts = Self::pieces_at(&mut h, &rows, at, sums);
+        let carried = carry.is_some();
+        parts.extend(carry);
+        // The pieces and the carry are read out together, in one readout.
+        let values = CValue::Prod(chunks.iter().map(|ch| ch.values()).collect());
+        let mut read = Self::read_all(h, &values, parts);
+        if carried { input.push_front(read.pop().unwrap()); }
+        out.extend(read);
     }
 
     /// Maximal packing via the harness [`pack`]: coalesce by concatenating rows, split by copying
