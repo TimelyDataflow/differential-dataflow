@@ -4,11 +4,12 @@
 //! it exposes no `Ord` key, no cursor, no sorted-trie layout — the merge/advance/settle transducers
 //! drive everything through corgi, over the rows `(key, val, time)` as one corgi value, which
 //! corgi orders as the chunk is ordered. Each operation views its chunks into one corgi [`Heap`],
-//! does every step there, and reads its output chunks back once, at the end. Merge surveys the two
-//! chunks' rows and copies the result as runs; ingest sorts and consolidates; advance joins times
+//! does every step there, and reads its output chunks back once, at the end. Merge gives every row
+//! an output position and gathers the result by position ([`merge_positions`]); ingest sorts and
+//! consolidates; advance joins times
 //! with the frontier, a lane at a time, and sorts times within their groups. No step reads a time
 //! a row at a time. The steps corgi has no one word for are DDIR's batch functions over the heap,
-//! in [`heap`](crate::runtime::heap).
+//! in [`heap`](crate::runtime::heap) and [`merge_positions`].
 //! Consumption is the tactics' job (they read the columns in bulk), which
 //! is exactly why cursor-less `Chunk` suffices here.
 //!
@@ -22,7 +23,7 @@
 //! multisets, not DDIR's `Ord`.
 //!
 //! Simplification vs `VecChunk`: `merge` processes only the two front chunks per call (no mid-merge
-//! refill), so the source positions of its runs stay valid for the whole call. The `Chunk` contract
+//! refill), so the source positions of its rows stay valid for the whole call. The `Chunk` contract
 //! permits this — "consume at least one input; the harness may re-invoke."
 
 use std::collections::VecDeque;
@@ -36,13 +37,13 @@ use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 
 use corgi::arrange::{equal_idx, gather_lanes};
 use corgi::flat::col::{Affine, Lane};
-use corgi::flat::heap::{Ends, Heap, Lens, V};
-use corgi::flat::kernels::order::Run;
-use corgi::flat::kernels::wise::{Bin, Num, Pred};
+use corgi::flat::heap::{Ends, Heap, V};
+use corgi::flat::kernels::wise::{Num, Pred};
 use corgi::Value as CValue;
 
 use crate::runtime::col_times::{extend_antichain, frontier_lanes, meet_lanes, ColTime, ColTimes};
 use crate::runtime::heap;
+use crate::runtime::merge_positions;
 
 /// The chunk size the merge and the advance emit, and the unit the fueled merger yields on.
 /// Larger than `VecChunk`'s 8192 to amortize corgi's per-chunk columnar set-up (each chunk
@@ -184,68 +185,11 @@ impl<T, R: CorgiDiff> CorgiChunk<T, R> {
     fn len_(&self) -> usize { self.0.times.len() }
 }
 
-/// Runs of rows to copy from several sources, cut into pieces of at most `TARGET` rows: a run that
-/// would cross a piece's end is split there. A run names a source and a start for its rows, and
-/// another for its diffs: a class both sides of a merge hold takes its row from one side and its
-/// diff from the sums.
-#[derive(Default)]
-struct Spans {
-    tags: Vec<usize>,
-    starts: Vec<usize>,
-    diff_tags: Vec<usize>,
-    diff_starts: Vec<usize>,
-    lens: Vec<usize>,
-    /// The rows the runs hold.
-    rows: usize,
-    /// The runs that start a piece, after the first.
-    cuts: Vec<usize>,
-}
-
-impl Spans {
-    fn push(&mut self, tag: usize, start: usize, diff_tag: usize, diff_start: usize, len: usize) {
-        let (mut start, mut diff_start, mut len) = (start, diff_start, len);
-        while len > 0 {
-            let take = len.min(TARGET - self.rows % TARGET);
-            self.tags.push(tag);
-            self.starts.push(start);
-            self.diff_tags.push(diff_tag);
-            self.diff_starts.push(diff_start);
-            self.lens.push(take);
-            self.rows += take;
-            if self.rows % TARGET == 0 { self.cuts.push(self.lens.len()); }
-            start += take;
-            diff_start += take;
-            len -= take;
-        }
-    }
-
-    /// Each piece's runs, as positions among the runs.
-    fn pieces(&self) -> Vec<std::ops::Range<usize>> {
-        let mut pieces = Vec::new();
-        let mut from = 0;
-        for &cut in self.cuts.iter().chain(std::iter::once(&self.lens.len())) {
-            if cut > from { pieces.push(from..cut); }
-            from = cut;
-        }
-        pieces
-    }
-}
-
 impl<T, R> CorgiChunk<T, R>
 where
     T: ColTime,
     R: CorgiDiff,
 {
-    /// The pieces of `spans` as chunks: their rows copied from `rows`, and their diffs from `diffs`.
-    fn emit_spans(h: &mut Heap, spans: &Spans, rows: &[&V], diffs: &[&V], out: &mut VecDeque<Self>) {
-        for piece in spans.pieces() {
-            let lens = Lens::Each(&spans.lens[piece.clone()]);
-            let r = h.gather_spans(rows, &spans.tags[piece.clone()], &spans.starts[piece.clone()], lens);
-            let d = h.gather_spans(diffs, &spans.diff_tags[piece.clone()], &spans.diff_starts[piece], lens);
-            out.push_back(Self::read(h, r, d));
-        }
-    }
-
     /// The rows of `rows` at positions `at`, with diffs `diffs`, as chunks of at most `TARGET` rows.
     fn emit_at(h: &mut Heap, rows: &V, at: V, diffs: V, out: &mut VecDeque<Self>) {
         let n = h.rows(&at);
@@ -278,14 +222,11 @@ where
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
-    /// contract). Batched: corgi's `survey` reports the interleaving of the two chunks' rows,
-    /// `(key, val, time)`, as maximal runs of rows only one side holds, and as rows both sides hold.
+    /// contract). Batched: [`merge_positions::merge`] gives every row an output position, refining
+    /// the rows field by field in corgi's order and ranking each group still tied against the other
+    /// side's, and gathers the output by position from the two chunks, in pieces of `TARGET` rows.
     /// Each side is consolidated, so a row both hold is one row on each side: its two diffs are
-    /// summed, all such pairs at once, and a sum of zero drops the row. The output is copied as
-    /// runs, a run of one side's rows as a range, by one heap call.
-    ///
-    /// A corgi program that sorted the two chunks together took twice as long as a survey (1206
-    /// against 630 ms on LDBC SF0.1).
+    /// summed, and a sum of zero drops the row.
     fn merge(in1: &mut VecDeque<Self>, in2: &mut VecDeque<Self>, out: &mut VecDeque<Self>) {
         let c1 = in1.pop_front().unwrap();
         let c2 = in2.pop_front().unwrap();
@@ -294,60 +235,22 @@ where
         let mut h = Heap::new();
         let (r1, d1) = c1.view(&mut h);
         let (r2, d2) = c2.view(&mut h);
-        let runs = h.survey(&r1, &r2);
-
-        // Where the survivor's pushed-back suffix starts. The lesser of the two chunks' last rows is
-        // the horizon: that chunk is spent, and the other's rows beyond the horizon are its suffix,
-        // the trailing run of rows only it holds.
-        let (mut s1, mut s2) = (n1, n2);
-        let mut body = runs.len();
-        while body > 0 {
-            match runs[body - 1] {
-                Run::A(lo, _) if s2 == n2 => s1 = lo,
-                Run::B(lo, _) if s1 == n1 => s2 = lo,
-                _ => break,
-            }
-            body -= 1;
-        }
-        let runs = &runs[..body];
-
-        // The rows both sides hold, and the sums of their diffs.
-        let (pa, pb): (Vec<usize>, Vec<usize>) = runs.iter().filter_map(|run| match *run {
-            Run::Both(a_lo, a_hi, b_lo, b_hi) => {
-                debug_assert!(a_hi == a_lo + 1 && b_hi == b_lo + 1, "merged chunks that are not consolidated");
-                Some((a_lo, b_lo))
-            }
-            _ => None,
-        }).unzip();
-        let da = h.gather_rows(&d1, &pa);
-        let db = h.gather_rows(&d2, &pb);
-        let sums = h.bin(da, db, Bin::Add);
-        let shared = h.share(&sums);
-        let nonzero = h.cmp_k(shared, Pred::Ne, Num::I(0));
-        let nonzero = h.mask(&nonzero).into_owned();
-
-        let mut spans = Spans::default();
-        let mut pair = 0;
-        for run in runs {
-            match *run {
-                Run::A(lo, hi) => spans.push(0, lo, 0, lo, hi - lo),
-                Run::B(lo, hi) => spans.push(1, lo, 1, lo, hi - lo),
-                Run::Both(a_lo, ..) => {
-                    if nonzero[pair] != 0 { spans.push(0, a_lo, 2, pair, 1); }
-                    pair += 1;
-                }
-            }
-        }
-        Self::emit_spans(&mut h, &spans, &[&r1, &r2], &[&d1, &d2, &sums], out);
+        let merged = merge_positions::merge(&mut h, &r1, &r2, &d1, &d2, TARGET);
+        for (r, d) in merged.pieces { out.push_back(Self::read(&mut h, r, d)); }
 
         // Push back the survivor's unconsumed suffix (all `>` the horizon), ahead of its deque.
-        if s1 < n1 {
-            let (r, d) = (heap::range(&mut h, &r1, s1, n1), heap::range(&mut h, &d1, s1, n1));
-            in1.push_front(Self::read(&mut h, r, d));
-        }
-        if s2 < n2 {
-            let (r, d) = (heap::range(&mut h, &r2, s2, n2), heap::range(&mut h, &d2, s2, n2));
-            in2.push_front(Self::read(&mut h, r, d));
+        // The lesser of the two chunks' last rows is the horizon: that chunk is spent, and the
+        // other's rows beyond the horizon are its suffix.
+        match merged.suffix {
+            Some((0, s)) => {
+                let (r, d) = (heap::range(&mut h, &r1, s, n1), heap::range(&mut h, &d1, s, n1));
+                in1.push_front(Self::read(&mut h, r, d));
+            }
+            Some((_, s)) => {
+                let (r, d) = (heap::range(&mut h, &r2, s, n2), heap::range(&mut h, &d2, s, n2));
+                in2.push_front(Self::read(&mut h, r, d));
+            }
+            None => {}
         }
     }
 
@@ -893,6 +796,137 @@ mod test {
     use std::collections::BTreeMap;
 
     fn xorshift(s: &mut u64) -> u64 { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; *s }
+
+    /// Rows `rows` with diffs `diffs`, sorted by corgi and consolidated: equal rows summed,
+    /// zero sums dropped.
+    fn sorted(rows: &CValue, diffs: &[i64]) -> (CValue, CValue) {
+        let mut h = Heap::new();
+        let v = heap::view(&mut h, rows);
+        let d = h.leaf(Lane::I64(diffs));
+        let (perm, starts) = h.sort_rows(&v, Ends::Affine(Affine::stride(rows.len(), 1)));
+        let (at, sums) = heap::consolidate(&mut h, &d, &perm, &starts);
+        let out = h.route_to(&v, &at);
+        (heap::read(&mut h, out), heap::read(&mut h, sums))
+    }
+
+    /// The merge of 9018d09e, as it was before positions: a survey over whole rows, the
+    /// survivor's trailing one-sided run withheld, matched rows' diffs summed and zeros dropped,
+    /// and the runs copied in one piece. The merged rows, their diffs, and the suffix.
+    fn survey_merge(a: &CValue, b: &CValue, da: &CValue, db: &CValue) -> (Option<CValue>, Vec<i64>, Option<(usize, usize)>) {
+        use corgi::flat::kernels::order::Run;
+        let (n1, n2) = (a.len(), b.len());
+        let mut h = Heap::new();
+        let (r1, r2) = (heap::view(&mut h, a), heap::view(&mut h, b));
+        let runs = h.survey(&r1, &r2);
+        let (mut s1, mut s2) = (n1, n2);
+        let mut body = runs.len();
+        while body > 0 {
+            match runs[body - 1] {
+                Run::A(lo, _) if s2 == n2 => s1 = lo,
+                Run::B(lo, _) if s1 == n1 => s2 = lo,
+                _ => break,
+            }
+            body -= 1;
+        }
+        let (x, y) = (da.as_i64("diffs").unwrap(), db.as_i64("diffs").unwrap());
+        let (mut tags, mut starts, mut lens, mut diffs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for run in &runs[..body] {
+            match *run {
+                Run::A(lo, hi) => { tags.push(0); starts.push(lo); lens.push(hi - lo); diffs.extend_from_slice(&x[lo..hi]); }
+                Run::B(lo, hi) => { tags.push(1); starts.push(lo); lens.push(hi - lo); diffs.extend_from_slice(&y[lo..hi]); }
+                Run::Both(a_lo, a_hi, b_lo, b_hi) => {
+                    assert!(a_hi == a_lo + 1 && b_hi == b_lo + 1);
+                    let sum = x[a_lo].wrapping_add(y[b_lo]);
+                    if sum != 0 { tags.push(0); starts.push(a_lo); lens.push(1); diffs.push(sum); }
+                }
+            }
+        }
+        let rows = (!tags.is_empty()).then(|| {
+            let g = h.gather_spans(&[&r1, &r2], &tags, &starts, corgi::flat::heap::Lens::Each(&lens));
+            heap::read(&mut h, g)
+        });
+        let suffix = if s1 < n1 { Some((0, s1)) } else if s2 < n2 { Some((1, s2)) } else { None };
+        (rows, diffs, suffix)
+    }
+
+    /// A pool of `n` random rows of shape `shape`, from small domains, so that rows tie on
+    /// prefixes and repeat: integer pairs; byte strings with shared prefixes; floats including
+    /// -0.0, NaN and infinities; sums of an integer and of a product holding a list; lists of
+    /// products holding strings; and units beside bytes.
+    fn pool(shape: usize, n: usize, seed: &mut u64) -> CValue {
+        let mut r = |k: u64| xorshift(seed) % k;
+        let ints = |r: &mut dyn FnMut(u64) -> u64, k: u64| CValue::i64((0..n).map(|_| r(k) as i64 - 1).collect());
+        let list = |r: &mut dyn FnMut(u64) -> u64, rows: usize, max: u64, elems: &mut dyn FnMut(&mut dyn FnMut(u64) -> u64, usize) -> CValue| {
+            let mut ends = Vec::with_capacity(rows);
+            let mut total = 0;
+            for _ in 0..rows { total += r(max + 1) as usize; ends.push(total); }
+            CValue::List(ends.into(), Box::new(elems(r, total)))
+        };
+        let bytes = |r: &mut dyn FnMut(u64) -> u64, k: usize| CValue::u8((0..k).map(|_| b'a' + r(2) as u8).collect());
+        match shape {
+            0 => CValue::Prod(vec![ints(&mut r, 4), ints(&mut r, 3)]),
+            1 => CValue::Prod(vec![list(&mut r, n, 4, &mut |r, k| bytes(r, k)), ints(&mut r, 2)]),
+            2 => {
+                let picks = [0.0, -0.0, 1.5, -2.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+                CValue::Prod(vec![CValue::f64((0..n).map(|_| picks[r(picks.len() as u64) as usize]).collect()), ints(&mut r, 2)])
+            }
+            3 => {
+                let tags: Vec<usize> = (0..n).map(|_| r(2) as usize).collect();
+                let ones = tags.iter().filter(|&&t| t == 1).count();
+                let lane0 = CValue::i64((0..n - ones).map(|_| r(3) as i64).collect());
+                let lane1 = CValue::Prod(vec![CValue::i64((0..ones).map(|_| r(2) as i64).collect()), list(&mut r, ones, 3, &mut |r, k| CValue::i64((0..k).map(|_| r(3) as i64).collect()))]);
+                CValue::Prod(vec![CValue::sum(tags, vec![lane0, lane1]), ints(&mut r, 2)])
+            }
+            4 => CValue::Prod(vec![list(&mut r, n, 3, &mut |r, k| CValue::Prod(vec![CValue::i64((0..k).map(|_| r(2) as i64).collect()), list(r, k, 2, &mut |r, k| bytes(r, k))])), ints(&mut r, 2)]),
+            _ => CValue::Prod(vec![CValue::Unit(n), CValue::u8((0..n).map(|_| r(3) as u8).collect()), ints(&mut r, 3)]),
+        }
+    }
+
+    /// The positions merge agrees with the survey merge it replaced, row by row, diff by diff and
+    /// in its suffix, on inputs of many shapes that corgi sorts and consolidates, in one piece and
+    /// in pieces of a few rows.
+    #[test]
+    fn merge_positions_agrees_with_the_survey_merge() {
+        let mut seed = 0x5EED_1234u64;
+        for shape in 0..6 {
+            // Rows both sides held, merged into one or cancelled, over the shape's trials.
+            let mut matched = 0;
+            for _ in 0..60 {
+                let p = (xorshift(&mut seed) % 40) as usize + 1;
+                let pool = pool(shape, p, &mut seed);
+                let side = |seed: &mut u64| {
+                    let n = (xorshift(seed) % 50) as usize;
+                    let at: Vec<usize> = (0..n).map(|_| (xorshift(seed) % p as u64) as usize).collect();
+                    let diffs: Vec<i64> = (0..n).map(|_| (xorshift(seed) % 5) as i64 - 2).collect();
+                    sorted(&gather(&pool, &at), &diffs)
+                };
+                let ((a, da), (b, db)) = (side(&mut seed), side(&mut seed));
+                let (rows, diffs, suffix) = survey_merge(&a, &b, &da, &db);
+                let withheld = suffix.map_or(0, |(side, s)| if side == 0 { a.len() - s } else { b.len() - s });
+                matched += a.len() + b.len() - withheld - diffs.len();
+                for piece in [usize::MAX, 3] {
+                    let mut h = Heap::new();
+                    let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
+                    let merged = merge_positions::merge(&mut h, &ra, &rb, &va, &vb, piece);
+                    assert_eq!(merged.suffix, suffix, "shape {shape}: suffix");
+                    let mut k = 0;
+                    for (r, d) in merged.pieces {
+                        let (r, d) = (heap::read(&mut h, r), heap::read(&mut h, d));
+                        let d = d.as_i64("diffs").unwrap();
+                        assert!(d.len() <= piece && !d.is_empty(), "shape {shape}: a piece of {} rows", d.len());
+                        assert_eq!(&d[..], &diffs[k..k + d.len()], "shape {shape}: diffs");
+                        let expected = rows.as_ref().expect("rows where the survey merge has none");
+                        let at: Vec<usize> = (0..d.len()).collect();
+                        let from: Vec<usize> = (k..k + d.len()).collect();
+                        assert!(corgi::arrange::compare_idx(&r, expected, &at, &from).iter().all(|&s| s == 0), "shape {shape}: rows differ");
+                        k += d.len();
+                    }
+                    assert_eq!(k, diffs.len(), "shape {shape}: rows merged");
+                }
+            }
+            assert!(matched > 0, "shape {shape}: no rows held by both sides");
+        }
+    }
 
     /// An integer column of these values.
     fn ints(xs: Vec<u64>) -> CValue { CValue::i64(xs.into_iter().map(|x| x as i64).collect()) }
