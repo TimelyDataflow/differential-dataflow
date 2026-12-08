@@ -7,7 +7,8 @@ It covers the work since `9018d09e`; each topic has its own note at the repo roo
 
 Measured, interleaved on mini-02 with no build, server or copy running: the head (`26b77755`) takes LDBC SF1 mixed in 15,066 ms of wire time against 17,366 ms for base `697cd04a` (−13.2%), and SF0.1 in 1,764 ms against 2,044 (−13.7%); all 746 answers match (see "Head against base").
 These runs replace earlier ones that a data copy overlapped (see "Measurement hygiene").
-The initial tick is still slower than base, by 4.2% at SF1 and 7.2% at SF0.1; that is ingest (`INGEST.md`).
+The initial tick is still slower than base, by 4.2% at SF1 and 7.2% at SF0.1.
+At SF1 ingest is 554 ms slower than base, in its sort (+349 ms, all in the key fields) and its readout (+274 ms, bookkeeping around gathers that cost the same as base's); the chunk operations are 355 ms faster, and 90 ms elsewhere in the tick is not split (see "The initial tick against base").
 Settle now reads out with one `into_corgi` call too (`26b77755`): its readout fell from 706 ms a run on SF1 to 8 ms, and settle as a whole from 1,446 ms to 777 (see "Settle").
 `CorgiChunk::merge` calls the item merge (`c0836b02`), which checks its input in full in debug builds (`89b22e65`); the positions merge module was removed from DDIR (`198149a9`), and `MERGE_POSITIONS.md` and the repro crate's copy remain as records.
 The positions merge (`7ff9efe1`) had taken SF1 from 21,639 ms at `9018d09e` to 17,448 ms on mini-00; the item merge measured faster on every shape, and 3.3% faster on SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
@@ -96,6 +97,82 @@ The merge contract: inputs sorted and consolidated, the survivor's suffix past t
 The item merge panics in release builds when a row both sides hold ties another row on either side, as the positions merge did.
 That release check misses a row repeated within one side only; debug builds also run a full adjacent-row `signs` check of each side (`89b22e65`, as `6c9dd80f` gave the positions merge).
 
+## The initial tick against base
+
+Measured: at SF1 the head's initial tick is 295 ms slower than base `697cd04a` in timed runs (7,604.8 against 7,310.2 ms) and 279 ms (3.8%) in untimed runs (7,608.9 against 7,329.6), against 303 ms in "Head against base" above.
+Ingest is 554 ms slower, the four chunk operations are 355 ms faster, and the rest of the tick, not split by these timers, is 90 ms slower.
+Within ingest, the sort (+349 ms) and the readout (+274 ms) carry the excess; concat and consolidation are faster than base.
+No fix was made: this is a report.
+
+Initial tick, LDBC SF1 mixed, ms (ns a row in), mean of the clean timed runs:
+
+| Step | head `26b77755` | `1993629c` | base `697cd04a` | head − base |
+|---|---|---|---|---|
+| view | 4.1 | — | — | +4.1 |
+| concat | 176.4 (1.08) | 195.0 (1.20) | 230.8 (1.42) | −54.4 |
+| present_key | 131.1 (0.81) | 105.4 (0.65) | 108.8 (0.67) | +22.3 |
+| drop blocks | 6.1 | 4.5 | 3.5 | +2.6 |
+| sort, time words included | 2,910.1 (17.87) | 2,619.1 (16.08) | 2,561.4 (15.73) | +348.7 |
+| consolidate | 445.0 (2.73) | 526.9 (3.24) | 489.9 (3.01) | −44.9 |
+| readout | 974.4 (5.98) | 708.9 (4.35) | 700.7 (4.30) | +273.7 |
+| drop heap | 1.8 | — | — | +1.8 |
+| **ingest** | **4,649.1 (28.55)** | **4,159.8 (25.55)** | **4,095.2 (25.15)** | **+553.9** |
+| probes | 5.4 | 0.2 | 0.2 | +5.2 |
+| merge, advance, extract, settle | 84.3, 124.8, 33.8, 199.5 | 181.2, 87.4, 55.1, 402.7 | 216.0, 150.1, 56.1, 375.1 | −131.7, −25.3, −22.3, −175.6 |
+| **four chunk operations** | **442.4** | **726.4** | **797.3** | **−354.9** |
+| rest of the tick | 2,507.9 | 2,452.5 | 2,417.6 | +90.3 |
+| **tick** | **7,604.8** | **7,338.9** | **7,310.2** | **+294.6** |
+
+The rows sum to the tick by construction; "rest of the tick" is joins, reduces, exchange and the rest, not split here.
+Its +90.3 ms is outside the run-to-run spread (head 2,501.0 to 2,512.5, base 2,394.1 to 2,433.9).
+
+### The sort's excess
+
+The head's sort is slower than base's only in the key fields.
+
+| Initial tick, ms | head | base | `1993629c` |
+|---|---|---|---|
+| key fields | 1,968.9, of which packing attempts 462.1 | 1,484.9 | 1,515.5 |
+| value fields | 868.6, of which packing attempts 222.5 | 951.5 | 977.2 |
+| time fields | 0 (no rows tied) | time words built, 27.6 | 26.9 |
+| set-up, final pass | 50.0, 21.3 | 27.1 | 27.0 |
+| ordering tied rows apart | — | 71.7 | 73.8 |
+
+Head minus base: key fields +484.0, value fields −82.9, set-up and final pass +44.2, base's tied-rows step −71.7, base's time words −27.6, together +348.7.
+Flat's packing attempts cost 684.6 ms (4.20 ns a row); the key fields' excess over base (2.97 ns a row) is about the size of the key-field attempts (2.84 ns a row).
+That is a match in size, not a cause: the attempts' packed results also do sorting work, and turning packing off saved only 0.87 ns a row (`INGEST.md`), leaving the sort 1.47 ns a row slower than `1993629c`'s.
+So `INGEST.md`'s 1.47 ns a row now sits in the key fields, but what in them costs it is not yet shown.
+
+### The readout's excess
+
+The gathers themselves cost the same in all three arms; the head's excess is the work flat's `flat_all` does around them.
+
+| Initial tick, ms | head | `1993629c` | base |
+|---|---|---|---|
+| DDIR before the gather (`route_to`, releases) | 48.4 | 0.3 | 0.1 |
+| positions converted to `usize`, once per route and once per leaf | 165.1 (1.01) | — | — |
+| zero tags (`vec![0; rows]`) built for each leaf's gather | 46.3 (0.28) | — | — |
+| `i64` leaf gathers: key, value, time | 505.7: 192.4, 176.3, 137.1 | 504.4: 193.2, 178.6, 132.7 | 496.4: 192.6, 174.6, 129.2 |
+| `u8` leaf gathers | 7.9 | 9.5 | 9.4 |
+| strings: ends, elements, and the head's `runs_of` check | 191.0: 24.3, 57.4, 109.3 | 193.9: 97.3, 94.2, 2.4 | 194.0 |
+| frees of gathered-from columns | 0.2 | 0.2 | 0.3 |
+| value readout, heap drop, split, `from_rows` | 6.1 | 0.0 | 0.0 |
+| unaccounted | 3.1 | 0.3 | 0.3 |
+| **readout** | **974.4 (5.98)** | **708.9 (4.35)** | **700.7 (4.30)** |
+
+Worked out from the probes' counts, not timed: per leaf in the initial tick the head writes 4.49 GB of positions as `usize` and 4.64 GB of zero tags in order to gather 4.29 GB of `i64` data.
+In the rest of the run the head's readout is 2,216.5 ms against 1,604.1 at base; positions 350.5 ms, tags 95.0, `route_to` 82.9 and `runs_of` 11.5 are the head's alone, and the `i64` gathers are 1,495.5 against 1,454.8 at `1993629c`.
+The positions conversion and the zero tags are inside corgi's `flat_all` (its gather takes `usize` positions and a tag per row); changing them is a corgi change.
+
+### How it was measured
+
+On mini-02 (`Mac16,10`, Apple M4), mimalloc 0.1.52 in every binary, builds on mini-01; 24 runs under the bench lock, timed and untimed builds of all three arms, interleaved A B C C B A and then the reverse, with checks for builds, servers and copies before and after each run.
+Each timed arm's first run was left out: XProtect was scanning the newly copied binaries.
+Probes sit in a scratch copy of corgi (`3c36b9be` for the head, `915dfcc3` for the others) reached by a `[patch]`, and in DDIR measurement-only timers; nothing is committed.
+The timed head's tick is within 4 ms of the untimed head's.
+The 746 answers match in all 24 runs.
+Binary sha256: timed head `ce6ba751e5a91d7c3a5d2f6aa9ee3e9ec8e8b6352890a914d750863905310652`, timed `1993629c` `069e3685f171dc4a802abf4500e3d7910b3de533fc46242f93ab36c2ed527df5`, timed base `960bfcbce54ef5c1813e8656c924d0ea526ce8a62bec8f8e0d6ff88ba332c8fe`, untimed head `08ef05a033e2e4666be430c3ce37b18ad50adef259da91d66b31fa92c1ee9d11`, untimed `1993629c` `c26e592d4c762545eb9805bc4239980e532fa49a1514618f399980b6084013ff`, untimed base `8d9f5b66899218e9129a02d6aec8c1de2846c7d4b4daeb9be431b38a47b6c0ca`.
+
 ## Ingest
 
 At `c8f00302` the initial tick of SF1 was 16.9% slower than at `1993629c`.
@@ -104,7 +181,7 @@ Three steps explained it: the readout (+410 ms), the sort (+381 ms) and consolid
 - Consolidation now takes 2.71 ns a row, against 5.10 before and 3.24 at `1993629c`.
 - The readout now takes 6.05 ns a row in the initial tick, against 7.08 before; merge's readout share fell from 470.8 ms to 89.6 ms.
 - Flat's sort packing fires in 506 of the 736 places the initial tick's sorts try it but does not pay on LDBC, where hashed keys use 64 bits and ids 37 to 46: with packing off the sort takes 17.16 ns a row against 18.03 with it, and 15.69 at `1993629c`.
-  The remaining 1.47 ns a row is not explained; it is a corgi question, left open for now.
+  The remaining 1.47 ns a row is in the key fields, by level; what there costs it is not yet shown ("The sort's excess").
 
 ### Ingest's readout, split
 
@@ -239,12 +316,11 @@ The counts are one release test and two debug tests fewer than at `89b22e65` (42
 
 Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, one `into_corgi` readout in advance, extract, the containers and settle, and the rerun of head against base on mini-02 with no copy running.
 
-Also done since: which mini-00 results overlapped the corgi agent's runs (below), and ingest's readout split (above, measure only).
+Also done since: which mini-00 results overlapped the corgi agent's runs (below), ingest's readout split, and where the initial tick's gap goes (above, measure only).
 
-1. Whether to split `flat_all` into its parts, to find where ingest's 5.6 to 7.9 ns a row of route resolution goes.
-2. Whether to rerun the advance, extract and container runs, which the data copy overlapped (below).
-3. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; the causes found are in `INGEST.md` (sort packing, and 1.47 ns a row of sort not yet attributed, a corgi question, left open for now).
-4. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
+1. Whether to rerun the advance, extract and container runs, which the data copy overlapped (below).
+2. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Whether and how to fix them is for the owner and the corgi agent.
+3. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 ## Measurement hygiene
 
