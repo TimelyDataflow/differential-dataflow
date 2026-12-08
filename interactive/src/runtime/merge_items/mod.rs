@@ -13,9 +13,13 @@
 //! one side beyond the other side's last row, is not merged: the result gives its side and first
 //! row, so that the caller can push it back.
 //!
-//! Input that is not consolidated panics, in release builds too, where the descent sees it: a
-//! group of rows tied at the last field with more than one row on a side. Equal rows on one side
-//! that no row of the other side matches are not checked.
+//! Two checks enforce that each side is sorted and consolidated, and each panics when it fails:
+//! - In every build, where the descent sees it: a group of rows tied at the last field with more
+//!   than one row on a side is input that is not consolidated. Equal rows on one side that no row
+//!   of the other side matches pass this check.
+//! - In debug builds only, in full: each side's rows are compared with their next row, one corgi
+//!   comparison of adjacent pairs a side (`Heap::signs`), and each must be strictly less, which
+//!   also catches a row repeated on one side alone, and rows out of order.
 //!
 //! # How
 //!
@@ -67,6 +71,8 @@ pub mod view;
 
 /// The message of the panic on input that is not consolidated.
 pub(crate) const NOT_CONSOLIDATED: &str = "merge_items::merge: input not consolidated";
+/// The message of the debug-only panic on input that is not sorted and consolidated.
+pub(crate) const NOT_INCREASING: &str = "merge_items::merge: an input is not sorted and consolidated";
 
 /// The result of [`merge`].
 pub struct Merged {
@@ -103,6 +109,7 @@ pub fn merge_timed(h: &mut Heap, a: &V, b: &V, da: &V, db: &V, piece: usize, pha
     h.flat_all(b);
     let (na, nb) = (h.rows(a), h.rows(b));
     assert_eq!((h.rows(da), h.rows(db)), (na, nb), "merge_items::merge: diffs and rows differ in length");
+    debug_assert!(increasing(h, a) && increasing(h, b), "{NOT_INCREASING}");
     let (ta, tb) = (nodes::take(h, a), nodes::take(h, b));
     let runs = levels::survey(&view::View::new(h, &ta, &tb, na, nb));
     let tail = runs.suffix(na, nb);
@@ -132,4 +139,13 @@ pub fn merge_timed(h: &mut Heap, a: &V, b: &V, da: &V, db: &V, piece: usize, pha
     nodes::release(h, tb);
     phases.write += start.elapsed();
     Merged { pieces, suffix: tail.map(|(side, row, _)| (side as usize, row)) }
+}
+
+/// Whether each row of `v` is strictly less than its next row, in corgi's order: one comparison
+/// of all adjacent pairs.
+fn increasing(h: &Heap, v: &V) -> bool {
+    let n = h.rows(v);
+    if n < 2 { return true; }
+    let (lo, hi): (Vec<usize>, Vec<usize>) = (0..n - 1).map(|i| (i, i + 1)).unzip();
+    h.signs(v.id(), v.id(), &lo, &hi).iter().all(|&s| s < 0)
 }
