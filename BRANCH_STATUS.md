@@ -121,6 +121,32 @@ Wire time of the timed builds, ms: before 15,244.9 and 15,551.0, after 15,429.6 
 The 746 answers are the same in all four runs, and the same as in the advance runs.
 Binary sha256: before `0fe144eb498c131abd47b9a4c6e46f8cc39fad3c514d982ea7b6db2bc1654cb5`, after `10a1502bb14b360c50fe6eab8ad241ff8d02a01a06fa7d455d76c399f71ff92a`.
 
+### Containers (`1a93bb42`)
+
+Ms (ns a row in), before `b03896a2`, after `1a93bb42`:
+
+| | before | after |
+|---|---|---|
+| container `select` readout | 934.6, 957.3 (7.02, 7.19) | 799.1, 796.9 (6.00, 5.99) |
+| container `select`, all steps | 1023.5, 1051.6 (7.69, 7.90) | 889.1, 890.7 (6.68, 6.69) |
+| `Updates::select` readout | 94.8, 94.2 (8.23, 8.18) | 84.2, 84.1 (7.31, 7.30) |
+| `Updates::select`, all steps | 114.0, 113.9 (9.89, 9.88) | 101.0, 101.0 (8.77, 8.76) |
+| `results_in` readout | 2.7, 3.0 (0.33, 0.36) | 1.0, 1.1 (0.13, 0.13) |
+| `Updates::consolidate` readout | 1.3, 1.3 (10.40, 10.52) | 1.4, 1.4 (11.60, 11.65) |
+| `regather` readout | 0.1, 0.1 (0.97, 1.00) | 0.1, 0.1 (0.87, 0.88) |
+
+Container `select` saves about 1.0 ns a row in its readout, about 145 ms over the run; with `Updates::select` and `results_in`, the group saves about 160 ms.
+`Updates::consolidate` is 0.1 ms slower over 746 calls of about 165 rows each, where the one readout's fixed cost outweighs the copies it saves.
+A first version passed the inputs' values to every readout; its consolidate readout took 1.6 ms, because it searched the parts' columns for buffers it could never share, so only `results_in`, where the heap can leave a time lane unchanged, passes them now.
+Wire time of the timed builds, ms: before 15,252.8 and 15,553.6, after 15,400.2 and 15,430.3; initial tick 7,560.9 and 7,779.7, after 7,630.1 and 7,706.0.
+The 746 answers are the same in all four runs, and the same as in the advance and extract runs.
+Binary sha256: before as for extract's after, after `a2e287d6ac874ab147cc3cd81b427eff683a044019c49a97d5ad854a51a0a666`.
+
+### Settle, not moved
+
+Settle's coalesce and split still read out with `to_corgi`, and their readout takes 712 to 734 ms a run (0.80 to 0.83 ns a row) in every run above.
+The owner's list did not name settle, so it is left for the owner's word; its heap is not needed after its readout, so it can take the same change.
+
 ## Checks at the head
 
 Release tests 426 passed; debug tests 427 passed; difftest 2000 of 2000; AoC 33 of 33.
