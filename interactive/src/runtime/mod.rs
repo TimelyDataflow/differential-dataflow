@@ -7,7 +7,6 @@
 
 pub(crate) mod bytes;
 pub(crate) mod heap;
-pub mod merge_items;
 pub mod chunk;
 pub mod col_times;
 pub mod container;

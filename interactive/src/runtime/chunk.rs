@@ -4,12 +4,12 @@
 //! it exposes no `Ord` key, no cursor, no sorted-trie layout — the merge/advance/settle transducers
 //! drive everything through corgi, over the rows `(key, val, time)` as one corgi value, which
 //! corgi orders as the chunk is ordered. Each operation views its chunks into one corgi [`Heap`],
-//! does every step there, and reads its output chunks back once, at the end. Merge refines the
-//! rows into items, field by field, and writes the result from them ([`merge_items`]); ingest sorts
-//! and consolidates; advance joins times
+//! does every step there, and reads its output chunks back once, at the end. Merge is corgi's
+//! (`Heap::merge_prefix`), which refines the rows into items, field by field, and writes the result
+//! from them; ingest sorts and consolidates; advance joins times
 //! with the frontier, a lane at a time, and sorts times within their groups. No step reads a time
 //! a row at a time. The steps corgi has no one word for are DDIR's batch functions over the heap,
-//! in [`heap`](crate::runtime::heap) and [`merge_items`].
+//! in [`heap`](crate::runtime::heap).
 //! Consumption is the tactics' job (they read the columns in bulk), which
 //! is exactly why cursor-less `Chunk` suffices here.
 //!
@@ -38,12 +38,12 @@ use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 use corgi::arrange::{equal_idx, gather_lanes};
 use corgi::flat::col::{Affine, Lane};
 use corgi::flat::heap::{Ends, Heap, V};
+use corgi::flat::kernels::order::Run;
 use corgi::flat::kernels::wise::{Num, Pred};
 use corgi::Value as CValue;
 
 use crate::runtime::col_times::{extend_antichain, frontier_lanes, meet_lanes, ColTime, ColTimes};
 use crate::runtime::heap;
-use crate::runtime::merge_items;
 
 /// The chunk size the merge and the advance emit, and the unit the fueled merger yields on.
 /// Larger than `VecChunk`'s 8192 to amortize corgi's per-chunk columnar set-up (each chunk
@@ -235,12 +235,14 @@ where
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
-    /// contract). Batched: [`merge_items::merge`] refines the rows field by field in corgi's order
-    /// into items (runs of one side, groups still tied, rows both sides hold), packs them into two
-    /// presence bits an output position, and copies each column from the two chunks straight into
-    /// pieces of `TARGET` rows.
+    /// contract). Batched: corgi's `Heap::merge_prefix` refines the rows field by field in corgi's
+    /// order into items (runs of one side, groups still tied, rows both sides hold), packs them into
+    /// two membership bits an output row, and copies each column from the two chunks into pieces of
+    /// `TARGET` rows; it withholds the trailing run of one side, and returns its range.
     /// Each side is consolidated, so a row both hold is one row on each side: its two diffs are
     /// summed, and a sum of zero drops the row.
+    /// Corgi checks that each side is consolidated: in every build where a row both sides hold is
+    /// tied with another, and in debug builds in full, each row against its next.
     fn merge(in1: &mut VecDeque<Self>, in2: &mut VecDeque<Self>, out: &mut VecDeque<Self>) {
         let c1 = in1.pop_front().unwrap();
         let c2 = in2.pop_front().unwrap();
@@ -249,15 +251,19 @@ where
         let mut h = Heap::new();
         let (r1, d1) = c1.view(&mut h);
         let (r2, d2) = c2.view(&mut h);
-        let merged = merge_items::merge(&mut h, &r1, &r2, &d1, &d2, TARGET);
-        let mut parts = merged.pieces;
+        let (mut parts, suffix) = h.merge_prefix(&r1, &d1, &r2, &d2, std::num::NonZeroUsize::new(TARGET));
 
         // Push back the survivor's unconsumed suffix (all `>` the horizon), ahead of its deque.
         // The lesser of the two chunks' last rows is the horizon: that chunk is spent, and the
         // other's rows beyond the horizon are its suffix.
-        let suffix = merged.suffix.map(|(side, s)| {
-            let (r, d, n) = if side == 0 { (&r1, &d1, n1) } else { (&r2, &d2, n2) };
-            let part = (heap::range(&mut h, r, s, n), heap::range(&mut h, d, s, n));
+        let suffix = suffix.map(|run| {
+            let (side, r, d, lo, hi) = match run {
+                Run::A(lo, hi) => (0, &r1, &d1, lo, hi),
+                Run::B(lo, hi) => (1, &r2, &d2, lo, hi),
+                Run::Both(..) => unreachable!("merge_prefix withholds only a run of one side"),
+            };
+            debug_assert_eq!(hi, if side == 0 { n1 } else { n2 }, "a suffix ends its chunk");
+            let part = (heap::range(&mut h, r, lo, hi), heap::range(&mut h, d, lo, hi));
             parts.push(part);
             side
         });
@@ -895,44 +901,56 @@ mod test {
         }
     }
 
-    /// The item merge panics on input that is not consolidated, in release builds too: here `a`
+    /// Corgi's merge panics on input that is not consolidated, in release builds too: here `a`
     /// holds a row twice that `b` also holds.
     ///
     /// In debug builds the full check fires first, with its own message.
     #[test]
-    #[cfg_attr(not(debug_assertions), should_panic(expected = "merge_items::merge: input not consolidated"))]
-    #[cfg_attr(debug_assertions, should_panic(expected = "merge_items::merge: an input is not sorted and consolidated"))]
-    fn merge_items_rejects_unconsolidated_input() {
+    #[cfg_attr(not(debug_assertions), should_panic(expected = "merge: unconsolidated tied rows"))]
+    #[cfg_attr(debug_assertions, should_panic(expected = "merge: rows must be strictly increasing"))]
+    fn merge_rejects_unconsolidated_input() {
         let (a, b) = (CValue::Prod(vec![CValue::i64(vec![1, 1, 2])]), CValue::Prod(vec![CValue::i64(vec![1, 3])]));
         let (da, db) = (CValue::i64(vec![1, 1, 1]), CValue::i64(vec![1, 1]));
         let mut h = Heap::new();
         let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
-        merge_items::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
+        h.merge_prefix(&ra, &va, &rb, &vb, None);
     }
 
     /// As above, with the repeated row on `b`'s side, behind a first field that ties.
     #[test]
-    #[cfg_attr(not(debug_assertions), should_panic(expected = "merge_items::merge: input not consolidated"))]
-    #[cfg_attr(debug_assertions, should_panic(expected = "merge_items::merge: an input is not sorted and consolidated"))]
-    fn merge_items_rejects_unconsolidated_input_on_the_other_side() {
+    #[cfg_attr(not(debug_assertions), should_panic(expected = "merge: unconsolidated tied rows"))]
+    #[cfg_attr(debug_assertions, should_panic(expected = "merge: rows must be strictly increasing"))]
+    fn merge_rejects_unconsolidated_input_on_the_other_side() {
         let (a, b) = (CValue::Prod(vec![CValue::i64(vec![0, 4]), CValue::i64(vec![1, 1])]), CValue::Prod(vec![CValue::i64(vec![0, 4, 4]), CValue::i64(vec![1, 1, 1])]));
         let (da, db) = (CValue::i64(vec![1, 1]), CValue::i64(vec![1, 1, 1]));
         let mut h = Heap::new();
         let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
-        merge_items::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
+        h.merge_prefix(&ra, &va, &rb, &vb, None);
     }
 
-    /// In debug builds, the item merge panics on input that is not consolidated even where the
+    /// In debug builds, corgi's merge panics on input that is not consolidated even where the
     /// other side holds no matching row: here `a` holds a row twice that `b` does not hold.
     #[cfg(debug_assertions)]
     #[test]
-    #[should_panic(expected = "merge_items::merge: an input is not sorted and consolidated")]
-    fn merge_items_rejects_a_repeat_on_one_side() {
+    #[should_panic(expected = "merge: rows must be strictly increasing")]
+    fn merge_rejects_a_repeat_on_one_side() {
         let (a, b) = (CValue::Prod(vec![CValue::i64(vec![1, 1, 2])]), CValue::Prod(vec![CValue::i64(vec![3])]));
         let (da, db) = (CValue::i64(vec![1, 1, 1]), CValue::i64(vec![1]));
         let mut h = Heap::new();
         let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
-        merge_items::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
+        h.merge_prefix(&ra, &va, &rb, &vb, None);
+    }
+
+    /// Corgi's merge as `CorgiChunk::merge` calls it, in pieces of at most `piece` rows: its
+    /// pieces, and the withheld suffix as its side (0 for `a`, 1 for `b`) and its first row.
+    fn merge_prefix(h: &mut Heap, a: &V, b: &V, da: &V, db: &V, piece: usize) -> (Vec<(V, V)>, Option<(usize, usize)>) {
+        let (pieces, suffix) = h.merge_prefix(a, da, b, db, std::num::NonZeroUsize::new(piece));
+        let suffix = suffix.map(|run| match run {
+            Run::A(lo, _) => (0, lo),
+            Run::B(lo, _) => (1, lo),
+            Run::Both(..) => panic!("merge_prefix withholds only a run of one side"),
+        });
+        (pieces, suffix)
     }
 
     /// Check a merge of `a` and `b`, with diffs `da` and `db`, against the reference merge's rows and
@@ -981,11 +999,11 @@ mod test {
         assert_eq!(k, diffs.len(), "{name}: rows merged");
     }
 
-    /// The item merge agrees with the reference merge (concatenate, sort, consolidate), row by row
+    /// Corgi's merge agrees with the reference merge (concatenate, sort, consolidate), row by row
     /// and diff by diff, its suffix the trailing run of one side, on inputs of many shapes that
     /// corgi sorts and consolidates, in one piece and in pieces of a few rows.
     #[test]
-    fn merge_items_agrees_with_the_reference_merge() {
+    fn merge_agrees_with_the_reference_merge() {
         let mut seed = 0x5EED_1234u64;
         for shape in 0..6 {
             // Rows both sides held, merged into one or cancelled, over the shape's trials.
@@ -1005,22 +1023,22 @@ mod test {
                 for piece in [usize::MAX, 3] {
                     let mut h = Heap::new();
                     let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
-                    let m = merge_items::merge(&mut h, &ra, &rb, &va, &vb, piece);
-                    check_pieces(&mut h, m.pieces, m.suffix, &a, &b, &da, &db, &reference, piece, &format!("shape {shape}, piece {piece}"));
+                    let (pieces, withheld) = merge_prefix(&mut h, &ra, &rb, &va, &vb, piece);
+                    check_pieces(&mut h, pieces, withheld, &a, &b, &da, &db, &reference, piece, &format!("shape {shape}, piece {piece}"));
                 }
             }
             assert!(matched > 0, "shape {shape}: no rows held by both sides");
         }
     }
 
-    /// The item merge agrees with the reference merge on longer inputs, which
-    /// reach its word boundaries, its batches of 32 tied pairs, its galloping, its first field
+    /// Corgi's merge agrees with the reference merge on longer inputs, which were chosen to reach
+    /// the item merge's word boundaries, its batches of 32 tied pairs, its galloping, its first field
     /// shared whole by two sides of one length, and its pieces that cut words: rows of an integer,
     /// a byte string, a float, a list of floats, a list of a product of a unit and an integer, and
     /// an integer from a wider domain, and the same with the last field as bytes on one side and
     /// `i64`s on the other.
     #[test]
-    fn merge_items_agrees_on_long_inputs() {
+    fn merge_agrees_on_long_inputs() {
         let mut seed = 0x1DE5_CE47u64;
         let picks = [0.0, -0.0, 1.5, f64::NAN, f64::NEG_INFINITY];
         for trial in 0..24 {
@@ -1074,17 +1092,17 @@ mod test {
             for piece in [usize::MAX, 100, 64] {
                 let mut h = Heap::new();
                 let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
-                let m = merge_items::merge(&mut h, &ra, &rb, &va, &vb, piece);
-                check_pieces(&mut h, m.pieces, m.suffix, &a, &b, &da, &db, &reference, piece, &format!("trial {trial}, piece {piece}"));
+                let (pieces, withheld) = merge_prefix(&mut h, &ra, &rb, &va, &vb, piece);
+                check_pieces(&mut h, pieces, withheld, &a, &b, &da, &db, &reference, piece, &format!("trial {trial}, piece {piece}"));
             }
         }
     }
 
-    /// The item merge reads every storage corgi has for a leaf and a list's row ends: integers as
+    /// Corgi's merge reads every storage corgi has for a leaf and a list's row ends: integers as
     /// bytes, as `i64`s and affine, floats, and rows of one length; and the two sides may store
     /// one field differently. It agrees with the reference merge over the same values read out.
     #[test]
-    fn merge_items_reads_every_storage() {
+    fn merge_reads_every_storage() {
         use corgi::flat::col::{ColData, Kind};
         use corgi::flat::heap::BoundsIn;
         // `a`: (affine 0, 2, 4, .., bytes, rows of two bytes, floats); `b`: (i64s, i64s, lists
@@ -1114,8 +1132,8 @@ mod test {
         let [ca, cb, cda, cdb] = [&a, &b, &da, &db].map(|v| { let s = h.share(v); heap::read(&mut h, s) });
         let reference = reference_merge(&ca, &cb, &cda, &cdb);
         assert!(reference.1.len() > n, "rows merged");
-        let m = merge_items::merge(&mut h, &a, &b, &da, &db, 64);
-        check_pieces(&mut h, m.pieces, m.suffix, &ca, &cb, &cda, &cdb, &reference, 64, "every storage");
+        let (pieces, withheld) = merge_prefix(&mut h, &a, &b, &da, &db, 64);
+        check_pieces(&mut h, pieces, withheld, &ca, &cb, &cda, &cdb, &reference, 64, "every storage");
     }
 
     /// An integer column of these values.
