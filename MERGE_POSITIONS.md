@@ -8,6 +8,7 @@ Measured: on the captured merges the positions merge takes 11.09 ns per input ro
 Measured: on the long-run shape it takes 6.56 ns per row, against 2.34 for survey plus emission, so long runs are 2.8 times slower than before; copying consecutive positions as blocks takes that to 5.77 but makes the captured merges 67% slower (18.54), so it is not in the commit.
 Every output matched 9018d09e's merge and the reference plan, row by row and diff by diff; LDBC answers matched; the test suite, difftest and AoC pass.
 The initial tick stays about 15% slower than 1993629c, as it was at 9018d09e; that is ingest, not merge.
+Since: merge reads its pieces and suffix out in one `into_corgi` call (corgi 3c36b9be), and its readout share on LDBC SF1 falls from 470.8 ms to 89.6 ms (see "Readout in one call").
 
 ## What changed
 
@@ -16,7 +17,7 @@ Every row gets an expanded output slot, `i + j` for a row at cursor `i` when the
 Rows are refined field by field in corgi's order: a product's fields in order, and each group still tied is ranked against the other side's.
 A leaf is ranked by a two-cursor pass (integers as integers, floats by corgi's order key `corgi::flat::col::key`); a sum or a list, whose order is corgi's own, by binary searches over `Heap::signs`, all groups' searches in one call a step; nothing is sorted.
 A row both sides hold has one slot: the row of `a` holds it with the wrapping sum of the two diffs, and a keep mask drops zero sums and the row's second slot; one pass compacts the slots.
-The output rows are gathered by position from the two inputs, one `Heap::gather` a piece; the readout (`bridge::to_corgi`) is unchanged.
+The output rows are gathered by position from the two inputs, one `Heap::gather` a piece; the readout (`bridge::to_corgi`) is unchanged here, and one `into_corgi` call since (see "Readout in one call").
 `Spans` and `emit_spans` are gone.
 Decision: the order of sums and lists is taken from corgi's `Heap::signs` rather than reimplemented, so that it agrees with corgi's sort by construction; this costs a binary search a row for those fields; in LDBC's merges lists occur only in a few small arrangements' keys and in some values (`DISTINCT.md` in the repro crate).
 Input that is not consolidated panics, in release builds too, where the merge sees it: rows still tied after the last field with more than one on a side (changed after 7ff9efe1, which summed them).
@@ -63,6 +64,26 @@ Merge's steps on LDBC, from a measurement-only copy of 7ff9efe1 with step timers
 
 The readout's second copy is 7.8% of merge at SF1.
 The `TARGET` cut is inside "write rows": each piece is one gather.
+
+## Readout in one call
+
+With corgi 3c36b9be, `CorgiChunk::merge` puts its pieces and its suffix (`heap::range` of the survivor) into one product and reads it out with one `bridge::into_corgi` call (`CorgiChunk::read_all`), which consumes the heap and moves out the columns it wrote instead of copying them.
+Before, each piece and the suffix were read by `to_corgi`, each column copied again after the gather that wrote it.
+The merge itself is unchanged.
+
+Merge's readout share on LDBC SF1 mixed, from the step timers (`capture/apply_mp_steps.py`, which marks `suffix` and `readout and drop` for the new layout), two runs an arm, interleaved, ms:
+
+| Step | before (915dfcc3) | after (3c36b9be) |
+|---|---|---|
+| readout of the pieces | 278.9, 264.9 | — |
+| suffix copy and readout, and dropping the heap | 248.6, 149.2 | — |
+| suffix copy | — | 81.8, 81.7 |
+| readout of pieces and suffix, and dropping the heap | — | 7.9, 7.8 |
+| readout share | 527.5, 414.1 (mean 470.8) | 89.7, 89.5 (mean 89.6) |
+| merge, all steps | 3492.9, 3397.0 | 3116.1, 3078.6 |
+
+The freed buffers are now dropped with the chunks that hold them, outside merge, so not all of the 381 ms is saved; the wire times in `INGEST.md` ("Readout in one call") hold both ingest's and merge's change: SF1 16,748 ms before and 16,277 after, means of two untimed runs each.
+Arms, builds and checks are as described there.
 
 ## Repro
 

@@ -1,5 +1,5 @@
 """Step timers for ingest (measurement only), on a `git archive` of DDIR:
-`apply_ingest.py <tree> head|1993629c`. Patches `CorgiChunk::from_columns` and the chunker's
+`apply_ingest.py <tree> head|onecall|1993629c` (`onecall`: ingest reads out with one `read_all`, which drops the heap, so `drop heap` is in `readout` there). Patches `CorgiChunk::from_columns` and the chunker's
 `flush` (and what they call) in `interactive/src/runtime/chunk.rs`. Each ingest call prints one
 tab-separated line to stderr: `INGEST <unix ns at start> <flush|cols> <rows in> <rows out>
 <step>=<ns> ...`. A call made inside another (1993629c's flush calls `from_columns`) is part of
@@ -60,7 +60,13 @@ pub(crate) mod ingest_timer {
 mod test {'''
 rep("\n#[cfg(test)]\nmod test {", TIMER)
 T = "ingest_timer"
-if arm == 'head':
+if arm == 'onecall':
+    # The one-readout layout (`ingest` takes the heap by value and reads out with `read_all`):
+    # turn it into the head's text for the anchors below, then back after.
+    s = s.replace("ingest(h, k, v, t, d)", "ingest(&mut h, k, v, t, d)").replace("ingest(h, keys, vals, times, diffs)", "ingest(&mut h, keys, vals, times, diffs)")
+    s = s.replace("heap::hold_wide(&mut h, vals)", "heap::hold_wide(h, vals)").replace("heap::consolidate(&mut h, &diffs", "heap::consolidate(h, &diffs")
+    rep("    // The heap made every column read out (the route's gather, the sums): no input to share.\n    CorgiChunk::read_all(h, &CValue::Unit(0), vec![(out, sums)]).pop().unwrap()\n}", "    CorgiChunk::read(h, out, sums)\n}")
+if arm in ('head', 'onecall'):
     rep('''        } else {
             let mut h = Heap::new();
             let (k, v, t) = (heap::view(&mut h, &keys), heap::view(&mut h, &vals), times.view(&mut h));
@@ -192,5 +198,9 @@ else:
         if chunk.len_() > 0 {''', f'''        let chunk = CorgiChunk::from_columns(keys, vals, times, diffs);
         {T}::finish(chunk.len_());
         if chunk.len_() > 0 {{''')
+if arm == 'onecall':
+    s = s.replace("ingest(&mut h, k, v, t, d)", "ingest(h, k, v, t, d)").replace("ingest(&mut h, keys, vals, times, diffs)", "ingest(h, keys, vals, times, diffs)")
+    s = s.replace("heap::hold_wide(h, vals)", "heap::hold_wide(&mut h, vals)").replace("heap::consolidate(h, &diffs", "heap::consolidate(&mut h, &diffs")
+    rep("    let chunk = CorgiChunk::read(h, out, sums);\n", "    let chunk = CorgiChunk::read_all(h, &CValue::Unit(0), vec![(out, sums)]).pop().unwrap();\n")
 open(f, 'w').write(s)
 print("ingest timers applied", arm)

@@ -4,6 +4,7 @@
 
 Since: consolidation is now one pass over the sort's runs, and on LDBC SF1 mixed it takes 2.71 ns a row in the initial tick, against 5.10 before (53aec021) and 3.24 at 1993629c; the tick takes 8,026 ms, against 8,499 and 7,311 (see "Consolidation in one pass").
 Sort: flat's packing fires, but on these rows it costs more than it saves: with packing turned off, `sort_rows` in the initial tick takes 17.16 ns a row against 18.03 with it, and 1993629c's sort takes 15.69 (see "Sort: does packing fire?").
+Readout: with corgi 3c36b9be, ingest reads its result out in one `into_corgi` call, which moves the columns the heap wrote instead of copying them; its readout takes 6.05 ns a row in the initial tick against 7.08 before, and LDBC SF1 mixed takes 16,277 ms against 16,748 (see "Readout in one call").
 
 Measured on LDBC SF1 mixed: the initial tick takes 8,507 ms at the branch head (c8f00302) and 7,276 ms at 1993629c, 1,231 ms (16.9%) more, and ingest accounts for 1,111 ms of that.
 Measured: three of ingest's steps account for the difference in the initial tick: the readout (+410 ms, 6.88 against 4.36 ns a row), the sort (+381 ms, 18.18 against 15.84 ns a row, counting 1993629c's time-word packing with its sort) and consolidation (+307 ms, 5.09 against 3.20 ns a row).
@@ -170,3 +171,37 @@ The no-packing arm (`capture/run-nopack.sh`) is the one-pass arm with corgi's `p
 Initial tick sort, ns a row: one pass 18.11 and 17.94, no packing 17.15 and 17.16; rest 27.28 and 26.89 against 25.70 and 25.60; initial tick 8,134 and 8,057 ms against 7,925 and 7,953; wire 16,881 and 16,786 against 16,517 and 16,490.
 Answers are the same in all arms.
 Binary sha256: probe `b177ff4b84652eae3fac1fd4378ef8bb24d0fcce6ad11941511af43e00c02a0b`, no packing `f09e3d5ca1935d9c67dd5dd2ce612fefedc11cba5f995e4590cc4c459de9b253`.
+
+## Readout in one call
+
+DDIR's corgi pin moved from 915dfcc3 to 3c36b9be (frankmcsherry/WIP#173), which makes `bridge::into_corgi` public and changes nothing else.
+`into_corgi` consumes the heap: it resolves routes, moves out each column the heap wrote instead of copying it, and shares each input column the heap left unchanged.
+Ingest now reads its rows and sums out together, as one product, in one `into_corgi` call (`heap::read_all`, `CorgiChunk::read_all`), where it made two `to_corgi` calls, each copying every column.
+Ingest's rows are a route, so the readout still gathers them once: that gather is the one copy left.
+Merge does the same with its pieces and its suffix; its numbers are in `MERGE_POSITIONS.md`.
+
+Measured, LDBC SF1 mixed, ingest step timers, two runs an arm, interleaved (before, after, after, before); readout ms (ns a row in):
+
+| | before (915dfcc3) | after (3c36b9be) |
+|---|---|---|
+| readout, initial tick | 1173.8, 1131.4 (7.08) | 984.2, 985.2 (6.05) |
+| readout, rest | 2558.0, 2540.0 (9.24) | 2292.0, 2280.6 (8.29) |
+
+In the after arm the heap is dropped inside the readout, so its `drop heap` step (0.1 to 0.3 ms) is in `readout`; before, it was its own step, 0.3 to 1.0 ms.
+1993629c's readout, a gather and `from_rows`, took 4.37 ns a row in the initial tick (above).
+
+Wire time, untimed builds, ms; the initial tick in brackets:
+
+| | before (915dfcc3) | after (3c36b9be) |
+|---|---|---|
+| SF1 | 16,730.6, 16,765.8 (8,038.1, 8,035.9) | 16,295.9, 16,258.8 (7,888.3, 7,899.8) |
+| SF0.1 | 1,913.6, 1,917.3, 1,916.1 (625.3, 626.9, 623.1) | 1,882.9, 1,884.2, 1,883.1 (620.0, 619.2, 617.1) |
+
+SF1 is 470.8 ms (2.8%) faster, its initial tick 143 ms; SF0.1 is 32.3 ms (1.7%) faster.
+The timed builds' SF1 wire times were 16,922.5 and 16,893.4 before, 16,528.6 and 16,345.7 after.
+The answers of every event match across all arms, at SF1 against the earlier runs above, and at SF0.1 between the arms.
+
+How it was run: mini-00, as above, with the lock held and no other busy process seen before any run.
+Before is a `git archive` of 3e7be791, after the same with this change; timed builds have `apply_ingest.py` (`head`, or `onecall` for the new layout) and `apply_mp_steps.py` applied, untimed builds nothing.
+`Cargo.lock` sha256: before `983fd19b…`, after `8407d3f4…`, differing only in corgi's line.
+Binary sha256: timed before `b1d7466643887088ba85d0667f62bf0d6ebe4bb58d8ba05cd084d8070a01731f`, timed after `bb94b4af113737fc3b56fb39404609ceed689083a12a2841cbcdcc26013dcdb0`, untimed before `ecba37a9338db18721de74b38fb1d21bdf1c1a57d52aa42247cb24b474a4445b`, untimed after `fcdf4ffa2e049bd311600c80f00b8a859d196068d9e19f463cbc168f00855f46`.
