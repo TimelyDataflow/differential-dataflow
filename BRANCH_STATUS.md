@@ -1,0 +1,99 @@
+# Branch status: ddir-times-in-corgi
+
+Status at `213b7e6a`, pushed 2026-12-08, for the coordinator.
+It covers the work since `9018d09e`; each topic has its own note at the repo root, named below.
+
+## Bottom line
+
+`CorgiChunk::merge` runs the positions merge (`7ff9efe1`), which took LDBC SF1 mixed from 21,639 ms at `9018d09e` to 17,448 ms on mini-00.
+The item merge (`10da6b60`) sits beside it, measured faster on every shape, and 3.3% faster on LDBC SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
+Switching to it is one line, `chunk.rs:253`, and waits on the owner's word.
+Ingest consolidates in one pass, and ingest and merge read their outputs out with one `bridge::into_corgi` call each; together these took SF1 from 16,748 ms to 16,277 ms on mini-00.
+Corgi is pinned at `3c36b9be`, the merge commit of frankmcsherry/WIP#173, which makes `into_corgi` public; no other corgi change was made or needed.
+
+No interleaved run compares the head with base `697cd04a`.
+The nearest numbers, SF1 mixed wire on mini-00 from separate sessions, are 17,778 ms for base (`MERGE_POSITIONS.md`) and 16,277 ms after the readout change (`INGEST.md`).
+
+## Commits since 9018d09e
+
+| Commit | What | Note |
+|---|---|---|
+| `47f0f79d` | Fresh measurements of base, `1993629c` and `9018d09e`; merge and advance benches; `minimal`'s cost | `TIMES_IN_CORGI_MEASUREMENTS.md`, `CORGI_ARRANGE_NOTE.md` |
+| `13764a13` | Corgi-only survey repro from captured LDBC SF1 merges; two merge designs on both engines | `corgi-survey-repro/BUG_REPORT.md`, `MERGE_DESIGNS.md` |
+| `c145d926` | Merge's emission step, measured step by step | `corgi-survey-repro/EMISSION.md` |
+| `17ef70f2` | Distinct keys, values and times in merges | `corgi-survey-repro/DISTINCT.md` |
+| `5359fc1e` | Dictionary-coded merge prototype | `corgi-survey-repro/DICTIONARY.md` |
+| `7ff9efe1`, `9f8bd8d1` | Positions merge replaces survey plus emission | `MERGE_POSITIONS.md` |
+| `c8f00302` | Unconsolidated merge input panics in release builds | `MERGE_POSITIONS.md` |
+| `53aec021` | Ingest step timers at the head and at `1993629c` | `INGEST.md` |
+| `9e899a3c` | Consolidation in one pass over the sort's runs | `INGEST.md` |
+| `6c9dd80f` | Full adjacent-row check of merge input in debug builds | `MERGE_POSITIONS.md` |
+| `3e7be791` | Where ingest's sort time goes, and whether packing fires | `INGEST.md` |
+| `2a38ac64`, `c1e52201` | Pin bump to `3c36b9be`; one `into_corgi` readout in ingest and merge | `INGEST.md`, `MERGE_POSITIONS.md` |
+| `10da6b60`, `1b80cfd6`, `213b7e6a` | Item merge, beside the positions merge | `MERGE_ITEMS.md` |
+
+## Merge
+
+The survey-based merge at `9018d09e` was slow because of its per-run cost: on LDBC, update and retraction pairs differ only in time, so whole-row runs are one row long.
+A dictionary-coded merge measured only 5% cheaper than the linear merge on the captured LDBC merges, where keys are 30% distinct, and encoding costs about 1.7 merges.
+
+The positions merge refines field by field and gives each row its output slot.
+Merge's own time on LDBC SF1 fell from about 9.7 s to 3.41 s.
+Its binary search calls `Heap::signs` once per search step over all probes, not once per row.
+
+The item merge is the corgi agent's final handoff: item descent, and a bit writer with a fourth code for cancelled matches, unconditional stores, and writes straight into the final pieces.
+It was ported and generalized to every shape the six-shape randomized test holds, each step linear, with no corgi change.
+Repro on mini-00, ns per input row:
+
+| Shape | Item merge | Without readout | Positions | Linear |
+|---|---|---|---|---|
+| Captured SF1 pairs | 8.65 | 7.61 | 11.05 | 8.28 |
+| Long runs | 2.31 | 1.24 | 6.56 | 4.38 |
+| Deep history | 5.40 | 4.76 | 6.92 | 4.33 |
+| Random distinct | 6.08 | 5.54 | 7.26 | 5.69 |
+
+The linear merge has no readout, so compare it with the "without readout" column.
+The positions merge's 2.8x regression on long runs is gone.
+Linear still wins on deep history.
+
+LDBC mixed on mini-02, wire ms, two interleaved runs an arm:
+
+| Arm | SF0.1 | SF1 |
+|---|---|---|
+| Item merge, switched on | 1907.0, 1910.5 | 16839.4, 16752.9 |
+| Positions, `7ff9efe1` | 1986.1, 1987.8 | 17465.0, 17288.7 |
+
+All 746 answers matched in every run.
+
+The merge contract: inputs sorted and consolidated, the survivor's suffix past the horizon withheld, output cut into pieces of `TARGET` rows.
+Both merges panic in release builds when a row both sides hold ties another row on either side.
+That release check misses a row repeated within one side only; the positions merge also has a full adjacent-row `signs` check in debug builds, and the item merge does not yet.
+
+## Ingest
+
+At `c8f00302` the initial tick of SF1 was 16.9% slower than at `1993629c`.
+Three steps explained it: the readout (+410 ms), the sort (+381 ms) and consolidation (+307 ms).
+
+- Consolidation now takes 2.71 ns a row, against 5.10 before and 3.24 at `1993629c`.
+- The readout now takes 6.05 ns a row in the initial tick, against 7.08 before; merge's readout share fell from 470.8 ms to 89.6 ms.
+- Flat's sort packing fires in 506 of the 736 places the initial tick's sorts try it but does not pay on LDBC, where hashed keys use 64 bits and ids 37 to 46: with packing off the sort takes 17.16 ns a row against 18.03 with it, and 15.69 at `1993629c`.
+  The remaining 1.47 ns a row is not explained; it is a corgi question.
+
+## Checks at the head
+
+Release tests 426 passed; debug tests 427 passed; difftest 2000 of 2000; AoC 33 of 33.
+With the item merge switched on, difftest and AoC also pass.
+
+## Decisions waiting on the owner
+
+1. Switch `CorgiChunk::merge` to the item merge (`chunk.rs:253`), and then remove the positions merge. Recommended.
+2. Give the item merge the debug-only full adjacent-row check the positions merge has. Recommended.
+3. Move advance, extract and the containers from `to_corgi` to `into_corgi` where the heap need not survive the readout. Recommended.
+4. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
+
+## Measurement hygiene
+
+On mini-00 the corgi agent's rank-merge runs overlapped some of our measurements, because it does not take `~/Projects/pr-1120/.bench-lock`; those runs were discarded and rerun.
+It should take the lock.
+The item-merge agent once removed another agent's lock by mistake and recreated it within about a minute; one of the four `53aec021` baseline runs for the "before" consolidation figure may have overlapped.
+The headline figures come from the new code and `1993629c`, and are not affected.
