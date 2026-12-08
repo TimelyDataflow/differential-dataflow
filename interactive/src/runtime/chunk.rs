@@ -809,6 +809,7 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::runtime::merge_items;
     use corgi::arrange::{compare_at, gather, sort_blocks};
     use std::cmp::Ordering;
     use differential_dataflow::trace::chunk::{ChunkBatchMerger, is_graded};
@@ -930,9 +931,65 @@ mod test {
         merge_positions::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
     }
 
+    /// The item merge panics on input that is not consolidated, in release builds too: here `a`
+    /// holds a row twice that `b` also holds.
+    #[test]
+    #[should_panic(expected = "merge_items::merge: input not consolidated")]
+    fn merge_items_rejects_unconsolidated_input() {
+        let (a, b) = (CValue::Prod(vec![CValue::i64(vec![1, 1, 2])]), CValue::Prod(vec![CValue::i64(vec![1, 3])]));
+        let (da, db) = (CValue::i64(vec![1, 1, 1]), CValue::i64(vec![1, 1]));
+        let mut h = Heap::new();
+        let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
+        merge_items::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
+    }
+
+    /// As above, with the repeated row on `b`'s side, behind a first field that ties.
+    #[test]
+    #[should_panic(expected = "merge_items::merge: input not consolidated")]
+    fn merge_items_rejects_unconsolidated_input_on_the_other_side() {
+        let (a, b) = (CValue::Prod(vec![CValue::i64(vec![0, 4]), CValue::i64(vec![1, 1])]), CValue::Prod(vec![CValue::i64(vec![0, 4, 4]), CValue::i64(vec![1, 1, 1])]));
+        let (da, db) = (CValue::i64(vec![1, 1]), CValue::i64(vec![1, 1, 1]));
+        let mut h = Heap::new();
+        let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
+        merge_items::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
+    }
+
+    /// Check a merge's `pieces` and `suffix` against the survey merge's `rows`, `diffs` and
+    /// `expected` suffix, and that each piece holds at most `piece` rows. Returns the pieces' rows
+    /// and diffs, read out.
+    #[allow(clippy::too_many_arguments)]
+    fn check_pieces(h: &mut Heap, pieces: Vec<(V, V)>, suffix: Option<(usize, usize)>, rows: &Option<CValue>, diffs: &[i64], expected: Option<(usize, usize)>, piece: usize, name: &str) -> Vec<(CValue, Vec<i64>)> {
+        assert_eq!(suffix, expected, "{name}: suffix");
+        let mut k = 0;
+        let mut out = Vec::new();
+        for (r, d) in pieces {
+            let (r, d) = (heap::read(h, r), heap::read(h, d));
+            let d = d.as_i64("diffs").unwrap().into_owned();
+            assert!(d.len() <= piece && !d.is_empty(), "{name}: a piece of {} rows", d.len());
+            assert_eq!(&d[..], &diffs[k..k + d.len()], "{name}: diffs");
+            let expected = rows.as_ref().expect("rows where the survey merge has none");
+            let at: Vec<usize> = (0..d.len()).collect();
+            let from: Vec<usize> = (k..k + d.len()).collect();
+            assert!(corgi::arrange::compare_idx(&r, expected, &at, &from).iter().all(|&s| s == 0), "{name}: rows differ");
+            k += d.len();
+            out.push((r, d));
+        }
+        assert_eq!(k, diffs.len(), "{name}: rows merged");
+        out
+    }
+
+    /// Whether two merges' pieces, read out, hold the same rows and diffs, cut at the same places.
+    fn same_pieces(x: &[(CValue, Vec<i64>)], y: &[(CValue, Vec<i64>)]) -> bool {
+        x.len() == y.len() && x.iter().zip(y).all(|((r, d), (s, e))| {
+            let at: Vec<usize> = (0..d.len()).collect();
+            d == e && corgi::arrange::compare_idx(r, s, &at, &at).iter().all(|&c| c == 0)
+        })
+    }
+
     /// The positions merge agrees with the survey merge it replaced, row by row, diff by diff and
     /// in its suffix, on inputs of many shapes that corgi sorts and consolidates, in one piece and
-    /// in pieces of a few rows.
+    /// in pieces of a few rows. So does the item merge, which also matches the positions merge
+    /// piece by piece.
     #[test]
     fn merge_positions_agrees_with_the_survey_merge() {
         let mut seed = 0x5EED_1234u64;
@@ -953,27 +1010,139 @@ mod test {
                 let withheld = suffix.map_or(0, |(side, s)| if side == 0 { a.len() - s } else { b.len() - s });
                 matched += a.len() + b.len() - withheld - diffs.len();
                 for piece in [usize::MAX, 3] {
-                    let mut h = Heap::new();
-                    let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
-                    let merged = merge_positions::merge(&mut h, &ra, &rb, &va, &vb, piece);
-                    assert_eq!(merged.suffix, suffix, "shape {shape}: suffix");
-                    let mut k = 0;
-                    for (r, d) in merged.pieces {
-                        let (r, d) = (heap::read(&mut h, r), heap::read(&mut h, d));
-                        let d = d.as_i64("diffs").unwrap();
-                        assert!(d.len() <= piece && !d.is_empty(), "shape {shape}: a piece of {} rows", d.len());
-                        assert_eq!(&d[..], &diffs[k..k + d.len()], "shape {shape}: diffs");
-                        let expected = rows.as_ref().expect("rows where the survey merge has none");
-                        let at: Vec<usize> = (0..d.len()).collect();
-                        let from: Vec<usize> = (k..k + d.len()).collect();
-                        assert!(corgi::arrange::compare_idx(&r, expected, &at, &from).iter().all(|&s| s == 0), "shape {shape}: rows differ");
-                        k += d.len();
+                    let mut current = None;
+                    for items in [false, true] {
+                        let mut h = Heap::new();
+                        let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
+                        let (pieces, got) = if items {
+                            let m = merge_items::merge(&mut h, &ra, &rb, &va, &vb, piece);
+                            (m.pieces, m.suffix)
+                        } else {
+                            let m = merge_positions::merge(&mut h, &ra, &rb, &va, &vb, piece);
+                            (m.pieces, m.suffix)
+                        };
+                        let name = format!("shape {shape}, {}", if items { "items" } else { "positions" });
+                        let pieces = check_pieces(&mut h, pieces, got, &rows, &diffs, suffix, piece, &name);
+                        // The item merge against the current merge: the same pieces.
+                        match current.take() {
+                            None => current = Some(pieces),
+                            Some(positions) => assert!(same_pieces(&pieces, &positions), "{name}: pieces differ from merge_positions"),
+                        }
                     }
-                    assert_eq!(k, diffs.len(), "shape {shape}: rows merged");
                 }
             }
             assert!(matched > 0, "shape {shape}: no rows held by both sides");
         }
+    }
+
+    /// The item merge agrees with the survey merge and the positions merge on longer inputs, which
+    /// reach its word boundaries, its batches of 32 tied pairs, its galloping, its first field
+    /// shared whole by two sides of one length, and its pieces that cut words: rows of an integer,
+    /// a byte string, a float, and an integer from a wider domain, and the same with the last field
+    /// as bytes on one side and `i64`s on the other.
+    #[test]
+    fn merge_items_agrees_on_long_inputs() {
+        let mut seed = 0x1DE5_CE47u64;
+        let picks = [0.0, -0.0, 1.5, f64::NAN, f64::NEG_INFINITY];
+        for trial in 0..24 {
+            let n = 200 + (xorshift(&mut seed) % 2000) as usize;
+            let k = 1 + (xorshift(&mut seed) % 64);
+            let (wide_a, wide_b) = (trial % 3 != 1, trial % 3 != 2);
+            let side = |seed: &mut u64, first: Option<&[i64]>, wide: bool| {
+                let first: Vec<i64> = match first { Some(f) => f.to_vec(), None => (0..n).map(|_| (xorshift(seed) % k) as i64).collect() };
+                let mut ends = Vec::new();
+                let mut bytes = Vec::new();
+                for _ in 0..n {
+                    for _ in 0..xorshift(seed) % 3 { bytes.push(b'a' + (xorshift(seed) % 2) as u8); }
+                    ends.push(bytes.len());
+                }
+                let floats: Vec<f64> = (0..n).map(|_| picks[(xorshift(seed) % picks.len() as u64) as usize]).collect();
+                let last: Vec<u8> = (0..n).map(|_| (xorshift(seed) % 200) as u8).collect();
+                let last = if wide { CValue::i64(last.iter().map(|&x| x as i64).collect()) } else { CValue::u8(last) };
+                let rows = CValue::Prod(vec![CValue::i64(first.clone()), CValue::List(ends.into(), Box::new(CValue::u8(bytes))), CValue::f64(floats), last]);
+                let diffs: Vec<i64> = (0..n).map(|_| (xorshift(seed) % 3) as i64 + 1).collect();
+                (sorted(&rows, &diffs), first)
+            };
+            let ((a, da), first) = side(&mut seed, None, wide_a);
+            // Every fourth trial, `b` shares `a`'s first column (as a multiset, so whole once sorted).
+            let ((b, db), _) = side(&mut seed, (trial % 4 == 0).then_some(&first[..]), wide_b);
+            // Cancel some rows both sides hold: `b` takes the negation of `a`'s diff on every
+            // third row `a` holds, which `b` also holds.
+            let db = {
+                let (x, mut y) = (da.as_i64("diffs").unwrap().into_owned(), db.as_i64("diffs").unwrap().into_owned());
+                let (mut i, mut j) = (0, 0);
+                while i < a.len() && j < b.len() {
+                    match compare_at(&a, i, &b, j) {
+                        Ordering::Less => i += 1,
+                        Ordering::Greater => j += 1,
+                        Ordering::Equal => { if j % 3 == 0 { y[j] = -x[i]; } i += 1; j += 1; }
+                    }
+                }
+                CValue::i64(y)
+            };
+            let (rows, diffs, suffix) = survey_merge(&a, &b, &da, &db);
+            for piece in [usize::MAX, 100, 64] {
+                let mut current = None;
+                for items in [false, true] {
+                    let mut h = Heap::new();
+                    let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
+                    let (pieces, got) = if items {
+                        let m = merge_items::merge(&mut h, &ra, &rb, &va, &vb, piece);
+                        (m.pieces, m.suffix)
+                    } else {
+                        let m = merge_positions::merge(&mut h, &ra, &rb, &va, &vb, piece);
+                        (m.pieces, m.suffix)
+                    };
+                    let name = format!("trial {trial}, piece {piece}, items {items}");
+                    let pieces = check_pieces(&mut h, pieces, got, &rows, &diffs, suffix, piece, &name);
+                    match current.take() {
+                        None => current = Some(pieces),
+                        Some(positions) => assert!(same_pieces(&pieces, &positions), "{name}: pieces differ from merge_positions"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The item merge reads every storage corgi has for a leaf and a list's row ends: integers as
+    /// bytes, as `i64`s and affine, floats, and rows of one length; and the two sides may store
+    /// one field differently. It agrees with the positions merge.
+    #[test]
+    fn merge_items_reads_every_storage() {
+        use corgi::flat::col::{ColData, Kind};
+        use corgi::flat::heap::BoundsIn;
+        // `a`: (affine 0, 2, 4, .., bytes, rows of two bytes, floats); `b`: (i64s, i64s, lists
+        // of i64s by ends, floats).
+        let n = 300;
+        let mut h = Heap::new();
+        let a = {
+            let f0 = h.affine_leaf(Affine { a: 0, b: 2, len: n }, Kind::I64);
+            let f1 = h.leaf(ColData::u8((0..n).map(|i| (i % 3) as u8).collect()));
+            let e = h.leaf(ColData::u8((0..2 * n).map(|i| (i % 5) as u8).collect()));
+            let f2 = h.list(BoundsIn::Stride { k: 2, rows: n }, e);
+            let f3 = h.leaf(ColData::f64((0..n).map(|i| if i % 2 == 0 { -0.0 } else { 0.0 }).collect()));
+            h.prod([f0, f1, f2, f3])
+        };
+        let b = {
+            let f0 = h.leaf(ColData::i64((0..n as i64).collect()));
+            let f1 = h.leaf(ColData::i64((0..n).map(|i| (i % 3) as i64).collect()));
+            let ends: Vec<usize> = (0..n).map(|i| 2 * i + 2 - (i % 7 == 0) as usize).collect();
+            let e = h.leaf(ColData::i64((0..*ends.last().unwrap()).map(|i| (i % 5) as i64).collect()));
+            let f2 = h.list_with(ends, e);
+            let f3 = h.leaf(ColData::f64((0..n).map(|i| if i % 4 == 0 { -0.0 } else { 0.0 }).collect()));
+            h.prod([f0, f1, f2, f3])
+        };
+        let da = h.leaf(ColData::i64(vec![1; n]));
+        let db = h.leaf(ColData::i64((0..n).map(|i| if i % 5 == 0 { -1 } else { 1 }).collect()));
+        let mut outs = Vec::new();
+        for items in [false, true] {
+            let m = if items { let m = merge_items::merge(&mut h, &a, &b, &da, &db, 64); (m.pieces, m.suffix) } else { let m = merge_positions::merge(&mut h, &a, &b, &da, &db, 64); (m.pieces, m.suffix) };
+            let pieces: Vec<(CValue, Vec<i64>)> = m.0.into_iter().map(|(r, d)| (heap::read(&mut h, r), heap::read(&mut h, d).as_i64("diffs").unwrap().into_owned())).collect();
+            outs.push((pieces, m.1));
+        }
+        assert_eq!(outs[0].1, outs[1].1, "suffix");
+        assert!(same_pieces(&outs[0].0, &outs[1].0), "pieces differ from merge_positions");
+        assert!(outs[0].0.iter().map(|p| p.1.len()).sum::<usize>() > n, "rows merged");
     }
 
     /// An integer column of these values.
