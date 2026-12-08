@@ -14,12 +14,13 @@ Settle now reads out with one `into_corgi` call too (`26b77755`): its readout fe
 The positions merge (`7ff9efe1`) had taken SF1 from 21,639 ms at `9018d09e` to 17,448 ms on mini-00; the item merge measured faster on every shape, and 3.3% faster on SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
 Ingest consolidates in one pass, and ingest, merge, advance, extract, the containers and settle each read their outputs out with one `bridge::into_corgi` call; `to_corgi` remains only in tests that read a value and keep using the heap.
 Ingest's readout at corgi `3c36b9be`, 3,107 ms a run on SF1, is 95.6% `flat_all`, the gather that resolves its rows' route; corgi's copy-every-column fallback never fires, and nothing is copied out (see "Ingest's readout, split").
-Corgi is pinned at `12f840c5`, master with frankmcsherry/WIP#176, which has `route_leaf` iterate positions held as a slice (`17c1b290`).
-Before that it was `e3248730`, master with WIP#175, which resolves a route's leaf fields with the positions read in place (`942d50a7`); with it ingest's readout takes 131 ms less in the initial tick and 272 ms less in the rest on SF1 (see "The readout after WIP#175").
+Corgi is pinned at `ec09cb7b`, master with frankmcsherry/WIP#174, which rewrites flat's survey as the item descent and adds `Heap::merge` and `Heap::merge_prefix` (`6e3917f4`).
+DDIR keeps its own item merge, on the owner's decision: corgi's `merge_prefix` took 82% more merge time on SF1, all of it in arrangements whose rows hold lists ("Merge in corgi (not switched)").
+Before that the pin was `12f840c5`, master with WIP#176, which has `route_leaf` iterate positions held as a slice (`17c1b290`), and before that `e3248730`, master with WIP#175, which resolves a route's leaf fields with the positions read in place (`942d50a7`); with it ingest's readout takes 131 ms less in the initial tick and 272 ms less in the rest on SF1 (see "The readout after WIP#175").
 #175 removes 210 ms of positions and tags from the initial tick, but its leaf copy (`route_leaf`) is 60 ms slower than the gathers it replaced, and lists of leaves 9 ms slower; that is the missing 38%, measured on mini-01 ("Split by node kind").
 #176 makes the leaf copy faster than the old gathers: `i64` values take 0.912 ns each in the initial tick and 1.387 in the rest, against 0.939 and 1.459 before #175, and the readout takes 72 ms less in the initial tick and 240 ms less in the rest than at #175 ("After WIP#176").
 Untimed on mini-01, the initial tick at `942d50a7` is 93.9 ms (1.3%) slower than base `697cd04a`, and the whole run 14.6% faster; this was not rerun at `17c1b290`.
-Before #175 the pin was `3c36b9be`, the merge commit of WIP#173, which makes `into_corgi` public; WIP#174 (the flat survey and merge) is open and not included.
+Before #175 the pin was `3c36b9be`, the merge commit of WIP#173, which makes `into_corgi` public.
 
 ## Head against base
 
@@ -66,6 +67,8 @@ The earlier runs, of head `b116cb64` (before settle's change) and the same base,
 | `26b77755` and notes | One `into_corgi` readout in settle | this note, "Settle" |
 | `942d50a7` and notes | Pin bump to `e3248730`, corgi master with WIP#175 | this note, "The readout after WIP#175" |
 | `17c1b290` and notes | Pin bump to `12f840c5`, corgi master with WIP#176 | this note, "After WIP#176" |
+| `6e3917f4` | Pin bump to `ec09cb7b`, corgi master with WIP#174 | this note, "Merge in corgi (not switched)" |
+| `18a28c92` | Merge tests check against a concatenate, sort and consolidate reference, not the survey merge | this note, "Merge in corgi (not switched)" |
 
 ## Merge
 
@@ -103,6 +106,107 @@ All 746 answers matched in every run.
 The merge contract: inputs sorted and consolidated, the survivor's suffix past the horizon withheld, output cut into pieces of `TARGET` rows.
 The item merge panics in release builds when a row both sides hold ties another row on either side, as the positions merge did.
 That release check misses a row repeated within one side only; debug builds also run a full adjacent-row `signs` check of each side (`89b22e65`, as `6c9dd80f` gave the positions merge).
+
+## Merge in corgi (not switched)
+
+Corgi's `Heap::merge_prefix` (WIP#174) is slower than DDIR's `merge_items` on LDBC, and DDIR keeps `merge_items`, on the owner's decision.
+The gap is all in arrangements whose rows hold lists (strings, `L[u8]`): they carry 106% of the rest-of-run gap on SF1 and 103% on SF0.1, and every other shape merges a little faster in corgi.
+No size bucket carries most of the gap, so the merge was not split by phase.
+The switch (`1c2a3c7f`) is on the local branch `merge-prefix-switch`, not pushed.
+
+Switch against the bump before it, interleaved on mini-01, ms (ns a row in):
+
+| | merge_items (`6e3917f4`) | merge_prefix (`1c2a3c7f`) |
+|---|---|---|
+| SF1 merge, initial tick | 81.7 (5.82) | 84.6 (6.03) |
+| SF1 merge, rest | 1,985.2 (6.85) | 3,609.2 (12.45) |
+| SF1 initial tick, untimed | 7,282.3 | 7,306.4 |
+| SF1 wire, untimed | 14,623.7 | 15,846.2 |
+| SF0.1 merge, rest | 255.3 (9.38) | 635.3 (23.33) |
+| SF0.1 initial tick, untimed | 573.0 | 573.9 |
+| SF0.1 wire, untimed | 1,690.5 | 1,970.0 |
+
+Merge time is the merge call alone, from timed builds (three kept runs a scale at SF1, four at SF0.1); tick and wire are from untimed builds, four runs each.
+Every switch run was slower than every bump run in merge time and in wire time; the initial tick is the same within the run-to-run spread.
+
+Consolidation checks: corgi's `merge_prefix` makes the same two checks as DDIR's, so the switch kept neither of DDIR's.
+In every build a tie class with more than one row on a side panics ("merge: unconsolidated tied rows"), which is DDIR's release check; in debug builds each side's rows must be strictly increasing by an adjacent `signs` check ("merge: rows must be strictly increasing"), which is `89b22e65`'s check.
+Corgi also rejects zero input diffs in every build.
+
+### Where the gap is
+
+Merge calls by size, SF1, rest of the run, the merge call alone, mean of three runs of each build interleaved; rows in are both sides' rows; the smaller side's share is the median of the smaller side's rows over the larger's:
+
+| Rows in a call | Calls | Rows | Smaller / larger | merge_items ms (ns a row) | Share of merge_items | merge_prefix ms (ns a row) | Gap ms | Share of gap |
+|---|---|---|---|---|---|---|---|---|
+| 2^1 | 245 | 549 | 1.000 | 0.5 (849.27) | 0.0% | 0.6 (1081.66) | 0.1 | 0.0% |
+| 2^2 | 636 | 3,600 | 1.000 | 1.8 (488.52) | 0.1% | 17.7 (4912.14) | 15.9 | 1.0% |
+| 2^3 | 106 | 1,199 | 1.000 | 0.2 (153.32) | 0.0% | 0.2 (140.00) | -0.0 | -0.0% |
+| 2^4 | 62 | 1,346 | 1.000 | 0.1 (108.65) | 0.0% | 0.2 (113.64) | 0.0 | 0.0% |
+| 2^5 | 316 | 15,483 | 1.000 | 2.4 (155.24) | 0.1% | 15.9 (1029.68) | 13.5 | 0.8% |
+| 2^6 | 293 | 30,174 | 1.000 | 1.8 (60.32) | 0.1% | 12.3 (407.47) | 10.5 | 0.7% |
+| 2^7 | 43 | 8,128 | 1.000 | 0.2 (26.84) | 0.0% | 2.1 (261.75) | 1.9 | 0.1% |
+| 2^8 | 59 | 24,266 | 0.144 | 0.4 (17.61) | 0.0% | 0.7 (29.51) | 0.3 | 0.0% |
+| 2^9 | 62 | 52,763 | 0.006 | 0.5 (8.98) | 0.0% | 0.8 (16.00) | 0.4 | 0.0% |
+| 2^10 | 185 | 296,558 | 1.000 | 5.5 (18.49) | 0.3% | 24.8 (83.64) | 19.3 | 1.2% |
+| 2^11 | 233 | 690,933 | 1.000 | 14.3 (20.76) | 0.7% | 84.0 (121.51) | 69.6 | 4.3% |
+| 2^12 | 230 | 1,373,779 | 1.000 | 19.0 (13.83) | 1.0% | 150.4 (109.49) | 131.4 | 8.2% |
+| 2^13 | 202 | 2,220,536 | 1.000 | 21.7 (9.79) | 1.1% | 78.3 (35.25) | 56.5 | 3.5% |
+| 2^14 | 230 | 5,236,241 | 1.000 | 50.8 (9.71) | 2.5% | 141.4 (27.00) | 90.5 | 5.7% |
+| 2^15 | 192 | 7,929,359 | 1.000 | 88.2 (11.12) | 4.4% | 374.3 (47.21) | 286.2 | 17.9% |
+| 2^16 | 98 | 8,806,010 | 1.000 | 99.9 (11.35) | 5.0% | 593.9 (67.45) | 494.0 | 30.8% |
+| 2^17 | 42 | 8,423,740 | 1.000 | 75.1 (8.92) | 3.8% | 101.8 (12.08) | 26.6 | 1.7% |
+| 2^18 | 47 | 16,692,220 | 1.000 | 173.1 (10.37) | 8.7% | 633.3 (37.94) | 460.2 | 28.7% |
+| 2^19 | 31 | 23,792,700 | 0.555 | 133.3 (5.60) | 6.7% | 120.9 (5.08) | -12.4 | -0.8% |
+| 2^20 | 67 | 84,274,390 | 0.000 | 309.5 (3.67) | 15.5% | 287.3 (3.41) | -22.1 | -1.4% |
+| 2^21 | 62 | 130,023,424 | 1.000 | 1,000.7 (7.70) | 50.1% | 959.9 (7.38) | -40.8 | -2.5% |
+| **all** | **3,441** | **289,897,398** | | **1,999.1 (6.90)** | | **3,600.8 (12.42)** | **1,601.8** | |
+
+Most merge time and most rows are in calls of 2^19 rows and more, where corgi is 4% to 9% faster; the gap is in calls of 2^10 to 2^18 rows, spread over several buckets (2^16 31%, 2^18 29%, 2^15 18%).
+In the initial tick the gap is 3.7 ms (80.8 against 84.6 ms over 66 calls), 48% of it in the three calls of 2^21 rows.
+
+By the shape of the rows (keys, values, times; "list" is a list, here always of bytes, "u8" a byte leaf, "-" only `i64` leaves and products), SF1, rest of the run, ms (ns a row in):
+
+| Shape class | Calls | Rows | merge_items | merge_prefix | Gap ms | Share of gap |
+|---|---|---|---|---|---|---|
+| keys - , vals list | 641 | 6,545,340 | 126.6 (19.34) | 1,471.5 (224.82) | 1,344.9 | 84.0% |
+| keys list, vals - | 126 | 2,209,150 | 40.0 (18.09) | 270.2 (122.30) | 230.2 | 14.4% |
+| keys u8, vals list | 96 | 2,450,832 | 44.2 (18.02) | 162.6 (66.36) | 118.5 | 7.4% |
+| keys - , vals - | 1,093 | 129,037,032 | 906.9 (7.03) | 906.2 (7.02) | -0.7 | -0.0% |
+| keys - , vals u8 | 452 | 12,950,753 | 116.7 (9.01) | 108.4 (8.37) | -8.3 | -0.5% |
+| keys u8, vals - | 866 | 136,531,614 | 762.7 (5.59) | 679.8 (4.98) | -82.9 | -5.2% |
+| nine other classes | 167 | 172,677 | 2.0 | 2.1 | 0.1 | 0.0% |
+
+The times are integer lanes in every chunk on LDBC, and no sum appears in any chunk's rows.
+Classes with a list carry 1,693.6 ms of the 1,601.8 ms gap; the others take 91.8 ms less in corgi.
+With a list, corgi takes 3.7 to 11.6 times as long a row.
+The top arrangements by gap all hold strings: `spine@[20, 29]` (rows `i | (i, L[u8]) | (i)`) 418.1 ms, 26.1%; `spine@[13, 64]` 193.0 ms, 12.1%; `spine@[20, 40]` 165.9 ms, 10.4%; `spine@[19, 25]` 136.5 ms, 8.5%; `spine@[12, 31]` 91.3 ms, 5.7%.
+
+SF0.1, rest of the run: 253.6 ms against 631.8 (gap 378.1 ms); classes with a list carry 387.7 ms of it (keys - , vals list 72.0%; keys list 19.8%; keys u8, vals list 10.8%), the others 9.6 ms less; calls of 2^13 and 2^14 rows carry 58%.
+In the initial tick of SF0.1 corgi is 0.4 ms faster (0.6 against 0.3 ms over 28 calls).
+
+How: timed builds of `git archive 6e3917f4` and `1c2a3c7f` with a per-call merge timer (`apply_mtimer2.py`: each side's rows, the merge call's time, and each side's shape read from its values' headers before the timer starts), built on mini-01, rustc 1.96.0, mimalloc 0.1.52, `Cargo.lock` sha256 `abae2737…` (corgi `ec09cb7b`); binary sha256 `a6e00910…` (merge_items) and `ede08319…` (merge_prefix).
+Interleaved B S S B B S at each scale, on 2026-12-08 from 12:55 to 13:00 EST, after four quiet checks 30 s apart, with busy checks around each run; each binary's first run left out.
+The runs made the same 3,507 merge calls at SF1 (3,251 at SF0.1), the same rows and shapes, a few late calls in another order; calls are matched by what they are, not by position.
+Arrangements are named from a run of the capture build (below), whose calls are the same; 106 keys of rows and shape carry more than one arrangement, and none of them is in the rest-of-run top list.
+The 746 answers are the same in every run.
+The earlier switch numbers (first table) are from builds that time the merge alone, without the shape, from 12:15 to 12:30 EST; one pair of those runs was left out (SafariSafeBrowsing at 74% of a core between them).
+
+### Captured merges
+
+131 rest-of-run merges of SF1 at `6e3917f4`, 701 MB, are in `corgi-survey-repro/data/merge-6e3917f4/` on mini-01, which `corgi-survey-repro/.gitignore` ignores (`/data`); nothing of it is committed.
+They are a seeded sample (seed 0) over size buckets and over rows with and without lists: three per group, five per group with lists from 2^10 to 2^18 rows (where the gap is), two per group from 2^19 up, where no call has a list.
+The format is that of the earlier merge captures (`capture/apply_capture.py` at `9018d09e`): `pair-<idx>-a.bin`, `-b.bin`, `-a.diffs.bin` and `-b.diffs.bin` in corgi's byte encoding, rows `Prod([keys, vals, Prod(time lanes)])`.
+`capture-sig.txt` lists the calls by signature (arrangement, rows of each side, occurrence), `capture-sig-selection.tsv` their phase, bucket, class and shape, and `manifest.tsv` each pair's call index and shape; all 131 signatures were found and written, with the shapes they were chosen by.
+The capture patch is `apply_capture2.py`, adapted from `apply_capture.py` to record in `CorgiChunk::merge`; it and the selection script are in the session scratchpad.
+All 131 pairs replay through `merge_items::merge` and `Heap::merge_prefix` with the same pieces, rows, diffs and suffix, in pieces of `TARGET` (2^20) rows (a scratch example on a `git archive` of `6e3917f4`, not committed), for example pair 597 (`spine@[20, 40]`, 53,163 rows a side, strings in the values) and pair 1188 (`spine@[13, 28]`, 2^20 rows a side, integers).
+
+### The merge tests' reference
+
+The merge tests now check `merge_items` against a reference that concatenates both sides, sorts with corgi's `sort_rows` and consolidates with DDIR's `heap::consolidate`, in place of the survey merge, which used corgi's survey, rewritten by #174 (`18a28c92`).
+Neither the sort nor the consolidation goes through the survey: in corgi `ec09cb7b` only `Heap::survey`, `find` and the merge call the survey code.
+The merge's pieces, then the rows of its withheld suffix, must equal the reference in order, and the suffix must be the trailing run of one side.
+The survey merge is removed; nothing else used it.
 
 ## The initial tick against base
 
@@ -479,13 +583,15 @@ Binary sha256: before `0e43b107e97d08b611630b770199ecaac6fd08a9d234d3251de2bc63d
 
 ## Checks at the head
 
-On mini-01, at `17c1b290` (the pin bump to corgi `12f840c5`), under the mini-01 lock with `CARGO_BUILD_JOBS=4`: release tests 425 passed, 0 failed, 11 ignored; debug tests 426 passed, 0 failed, 11 ignored; difftest (`DIFFTEST_SEED=0 DIFFTEST_CASES=2000`) 2000 passed, 0 refused, 0 failed; AoC `run.sh` 33 of 33.
+On mini-01, at `18a28c92` (the merge tests' new reference, corgi `ec09cb7b`), under the mini-01 lock with `CARGO_BUILD_JOBS=4`: release tests 425 passed, 0 failed, 11 ignored; debug tests 426 passed, 0 failed, 11 ignored.
+At `6e3917f4` (the pin bump to `ec09cb7b`) release tests gave 425 passed, 0 failed, 11 ignored; difftest and AoC were not rerun after `17c1b290`.
+At `17c1b290` (corgi `12f840c5`): release tests 425 passed, 0 failed, 11 ignored; debug tests 426 passed, 0 failed, 11 ignored; difftest (`DIFFTEST_SEED=0 DIFFTEST_CASES=2000`) 2000 passed, 0 refused, 0 failed; AoC `run.sh` 33 of 33.
 The same counts held at `26b77755`.
 The counts are one release test and two debug tests fewer than at `89b22e65` (426 and 428): the removed positions-merge tests.
 
 ## Decisions waiting on the owner
 
-Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, one `into_corgi` readout in advance, extract, the containers and settle, the reruns of head against base and of the advance, extract and container readouts on mini-02 with no copy running, and the corgi pin bumps to `e3248730` (WIP#175) and `12f840c5` (WIP#176).
+Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, one `into_corgi` readout in advance, extract, the containers and settle, the reruns of head against base and of the advance, extract and container readouts on mini-02 with no copy running, the corgi pin bumps to `e3248730` (WIP#175), `12f840c5` (WIP#176) and `ec09cb7b` (WIP#174), and keeping DDIR's merge rather than switching to corgi's.
 
 Also done since: which mini-00 results overlapped the corgi agent's runs (below), ingest's readout split, and where the initial tick's gap goes (above, measure only).
 
@@ -494,7 +600,7 @@ Untimed on mini-01 after #175, the initial tick is 93.9 ms (1.3%) slower than ba
 2. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 Pending:
-- Run head against base once on mini-01 after DDIR switches to corgi's merge (WIP#174, once it merges); that is the number the PR will quote.
+- Run head against base once on mini-01 for the number the PR will quote. It was to follow DDIR's switch to corgi's merge, which the owner decided against ("Merge in corgi (not switched)"); when to run it is open.
 
 ## Measurement hygiene
 
