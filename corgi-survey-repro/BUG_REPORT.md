@@ -15,7 +15,7 @@ DDIR's merge of two sorted, consolidated chunks surveys how their rows interleav
 DDIR at 1993629c called corgi's reference `survey_groups` over `(key, val)`; DDIR at 9018d09e calls flat's `Heap::survey` over whole rows `(key, val, time)`.
 On LDBC SF1 (authored plans, one worker), per-step timers measured the merge's survey at 2.4 s (2383 and 2444 ms in two runs) at 1993629c and 5.0 to 5.1 s (5035 and 5120 ms) at 9018d09e.
 That change includes both the engine change (reference to flat) and the unit change (`(key, val)` to whole rows), so LDBC alone cannot tell them apart.
-Those measurements are in `TIMES_IN_CORGI_MEASUREMENTS.md`, section 2, at the root of branch `ddir-times-in-corgi` of frankmcsherry/differential-dataflow (commit 47f0f79d).
+Those measurements are in `~/Projects/dd-master-next-lanes/TIMES_IN_CORGI_MEASUREMENTS.md` on mini-01, section 2.
 
 ## The synthetic measurement before this one
 
@@ -108,11 +108,8 @@ The selection was not tuned to make these agree.
 
 ## How to reproduce
 
-This directory is a copy of the crate without its data.
-The 7.6 GB of captured pairs are in `~/Projects/corgi-survey-repro/data` on mini-00, which is the copy the commands below were run in; to run elsewhere, copy that `data/` directory next to `Cargo.toml`.
-This copy's `Cargo.toml` has an empty `[workspace]` table, so that it builds on its own inside differential-dataflow's tree.
-
-The crate is `~/Projects/corgi-survey-repro` on mini-00; its only dependency is corgi at frankmcsherry/WIP rev `915dfcc3f86f9a7cd122d02523544c95e104f81f`, built with DDIR's release profile (opt-level 3, `lto = true`, `codegen-units = 1`, debug info).
+The crate is `~/Projects/corgi-survey-repro` on mini-00; it depends on corgi at frankmcsherry/WIP rev `915dfcc3f86f9a7cd122d02523544c95e104f81f`, built with DDIR's release profile (opt-level 3, `lto = true`, `codegen-units = 1`, debug info).
+It also depends on mimalloc 0.1.52, which only the `emission` binary (`EMISSION.md`) uses as its allocator; the survey numbers here use the system allocator.
 
 ```text
 cd ~/Projects/corgi-survey-repro

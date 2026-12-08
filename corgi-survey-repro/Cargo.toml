@@ -9,6 +9,13 @@ publish = false
 
 [dependencies]
 corgi = { git = "https://github.com/frankmcsherry/WIP", rev = "915dfcc3f86f9a7cd122d02523544c95e104f81f" }
+# The allocator of the `emission` binary only, as DDIR's server uses it.
+mimalloc = "=0.1.52"
+
+[features]
+# Times corgi's moving readout, `bridge::into_corgi`, which corgi 915dfcc3 keeps `pub(crate)`:
+# build only against a patched copy of corgi that makes it `pub` (see EMISSION.md).
+moving_readout = []
 
 # As DDIR's workspace builds its release binaries.
 [profile.release]
