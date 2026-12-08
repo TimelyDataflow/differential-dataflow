@@ -5,6 +5,7 @@
 //! `Value` in corgi's byte encoding (`corgi::bytes`). Each side is sorted by whole rows and
 //! consolidated, as a DDIR chunk is.
 
+pub mod distinct;
 pub mod plan;
 
 use std::path::Path;
