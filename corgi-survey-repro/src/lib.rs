@@ -6,6 +6,9 @@
 //! consolidated, as a DDIR chunk is.
 
 pub mod distinct;
+pub mod merge_positions;
+pub mod merge_positions_blocks;
+pub mod merge_positions_steps;
 pub mod plan;
 
 use std::path::Path;

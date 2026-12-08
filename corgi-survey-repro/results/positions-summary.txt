@@ -1,0 +1,24 @@
+== captured: 150 pairs, 179647143 input rows (least per pair over every run)
+  positions                     11.09 ns/row
+  positions, with block copy    18.54 ns/row
+  positions' readout             1.06 ns/row (10% of positions)
+  rank-merge linear              8.24 ns/row
+  rank-merge early               9.48 ns/row
+  rank-merge late                9.43 ns/row
+  rank-merge emission           37.41 ns/row
+== long: 1 pairs, 1048704 input rows (least per pair over every run)
+  positions                      6.56 ns/row
+  positions, with block copy     5.77 ns/row
+  positions' readout             1.07 ns/row (16% of positions)
+  rank-merge linear              4.40 ns/row
+  rank-merge early               3.72 ns/row
+  rank-merge late                4.13 ns/row
+  rank-merge emission            2.34 ns/row
+== deep: 1 pairs, 2099200 input rows (least per pair over every run)
+  positions                      6.91 ns/row
+  positions, with block copy    11.48 ns/row
+  positions' readout             0.68 ns/row (10% of positions)
+  rank-merge linear              4.34 ns/row
+  rank-merge early               6.90 ns/row
+  rank-merge late                7.05 ns/row
+  rank-merge emission           20.13 ns/row
