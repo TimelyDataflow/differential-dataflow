@@ -882,6 +882,18 @@ mod test {
         }
     }
 
+    /// Merge input that is not consolidated panics, in release builds too: here `a` holds a row
+    /// twice that `b` also holds.
+    #[test]
+    #[should_panic(expected = "merge_positions::merge: input not consolidated")]
+    fn merge_positions_rejects_unconsolidated_input() {
+        let (a, b) = (CValue::Prod(vec![CValue::i64(vec![1, 1, 2])]), CValue::Prod(vec![CValue::i64(vec![1, 3])]));
+        let (da, db) = (CValue::i64(vec![1, 1, 1]), CValue::i64(vec![1, 1]));
+        let mut h = Heap::new();
+        let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
+        merge_positions::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
+    }
+
     /// The positions merge agrees with the survey merge it replaced, row by row, diff by diff and
     /// in its suffix, on inputs of many shapes that corgi sorts and consolidates, in one piece and
     /// in pieces of a few rows.

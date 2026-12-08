@@ -15,11 +15,11 @@ The initial tick stays about 15% slower than 1993629c, as it was at 9018d09e; th
 Every row gets an expanded output slot, `i + j` for a row at cursor `i` when the other side's cursor is at `j`, as in the rank-merge prototype (`~/Projects/corgi-survey-investigation/survey-probe/rank-merge/src/rank.rs` on mini-00, read, not modified).
 Rows are refined field by field in corgi's order: a product's fields in order, and each group still tied is ranked against the other side's.
 A leaf is ranked by a two-cursor pass (integers as integers, floats by corgi's order key `corgi::flat::col::key`); a sum or a list, whose order is corgi's own, by binary searches over `Heap::signs`, all groups' searches in one call a step; nothing is sorted.
-Rows equal on every field share a slot: the first row of `a` holds it with the wrapping sum of the diffs, and a keep mask drops zero sums and the group's other slots; one pass compacts the slots.
+A row both sides hold has one slot: the row of `a` holds it with the wrapping sum of the two diffs, and a keep mask drops zero sums and the row's second slot; one pass compacts the slots.
 The output rows are gathered by position from the two inputs, one `Heap::gather` a piece; the readout (`bridge::to_corgi`) is unchanged.
 `Spans` and `emit_spans` are gone.
 Decision: the order of sums and lists is taken from corgi's `Heap::signs` rather than reimplemented, so that it agrees with corgi's sort by construction; this costs a binary search a row for those fields; in LDBC's merges lists occur only in a few small arrangements' keys and in some values (`DISTINCT.md` in the repro crate).
-Decision: a matched group that is not one row on each side (inputs not consolidated) is consolidated into one row rather than rejected, since a merge must not panic on data.
+Input that is not consolidated panics, in release builds too, where the merge sees it: rows still tied after the last field with more than one on a side (changed after 7ff9efe1, which summed them).
 
 ## Checks
 

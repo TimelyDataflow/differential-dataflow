@@ -9,6 +9,12 @@
 //! The survivor's suffix, the rows of one side beyond the other side's last row, is not merged:
 //! the result says where it starts, so that the caller can hold it back.
 //!
+//! Each side must be consolidated: no row of `a` equal to another row of `a`, nor of `b`. The merge
+//! checks this where it sees it for free, and panics when it does, in release builds too: rows
+//! still tied with each other after the last field are equal, and more than one of them on one side
+//! is input that is not consolidated. Equal rows on one side that no row of the other side matches
+//! are not checked.
+//!
 //! Every row has an expanded output position, its slot: a row of `a` at cursor `i`, when `b`'s
 //! cursor is at `j`, goes to slot `i + j`, as the rank-merge prototype has it, so a tied group
 //! needs only its two ranges. The rows are refined a field at a time, in the order corgi compares
@@ -16,8 +22,8 @@
 //! ranked against the other side's, never sorted: a leaf by a two-cursor pass over its values
 //! (integers as integers, floats by corgi's order key), and a sum or a list, whose order is
 //! corgi's own, by binary searches over corgi's comparison of row pairs (`Heap::signs`), every
-//! group's searches in one call a step. Rows equal on every field share a slot: the first row of
-//! `a` holds it, with the sum of the group's diffs, and a slot whose sum is zero is dropped. The
+//! group's searches in one call a step. A row both sides hold has one slot: the row of `a` holds it,
+//! with the sum of the two diffs, and a slot whose sum is zero is dropped. The
 //! output rows are gathered by position from the two inputs, one corgi gather a piece.
 
 use corgi::flat::col::{key, ColData, Kind};
@@ -48,8 +54,11 @@ pub fn merge(h: &mut Heap, a: &V, b: &V, da: &V, db: &V, piece: usize) -> Merged
     let mut slots = Slots { a: vec![0; n], b: vec![0; m] };
     let tied = refine(h, a, b, vec![Group { a0: 0, a1: n, b0: 0, b1: m }], &mut slots);
     steps::mark("walk");
-    // Rows still tied are equal on every field: they share their group's first slot.
+    // Rows still tied are equal on every field: they share their group's first slot. Each side is
+    // consolidated, so a group holds at most one row of each.
     for g in &tied {
+        assert!(g.a1 - g.a0 <= 1 && g.b1 - g.b0 <= 1,
+            "merge_positions::merge: input not consolidated: rows {}..{} of `a` and {}..{} of `b` are equal", g.a0, g.a1, g.b0, g.b1);
         for s in &mut slots.a[g.a0..g.a1] { *s = g.a0 + g.b0; }
         for s in &mut slots.b[g.b0..g.b1] { *s = g.a0 + g.b0; }
     }
@@ -71,8 +80,8 @@ pub fn merge(h: &mut Heap, a: &V, b: &V, da: &V, db: &V, piece: usize) -> Merged
     let Some(horizon) = horizon else { return Merged { pieces: Vec::new(), suffix } };
     steps::mark("horizon");
 
-    // Each slot's source row and diff, its sum where rows are equal on both sides, and whether it
-    // is kept: a slot is dropped when its rows sum to zero, and slots after a group's first are
+    // Each slot's source row and diff, its sum where a row is on both sides, and whether it is
+    // kept: a slot is dropped when its two rows sum to zero, and the second slot of such a row is
     // empty.
     let slots_n = horizon + 1;
     let (mut tags, mut offs, mut diffs, mut keep) = (vec![0usize; slots_n], vec![0usize; slots_n], vec![0i64; slots_n], vec![true; slots_n]);
@@ -84,16 +93,15 @@ pub fn merge(h: &mut Heap, a: &V, b: &V, da: &V, db: &V, piece: usize) -> Merged
         for (j, &s) in slots.b.iter().enumerate() {
             if s <= horizon { tags[s] = 1; offs[s] = j; diffs[s] = xb[j]; }
         }
-        for g in &tied {
+        for g in tied.iter().filter(|g| g.a1 > g.a0 && g.b1 > g.b0) {
             let first = g.a0 + g.b0;
             if first > horizon { continue; }
-            let (side, row) = if g.a1 > g.a0 { (0, g.a0) } else { (1, g.b0) };
-            let sum = xa[g.a0..g.a1].iter().chain(&xb[g.b0..g.b1]).fold(0i64, |s, &d| s.wrapping_add(d));
-            tags[first] = side;
-            offs[first] = row;
+            let sum = xa[g.a0].wrapping_add(xb[g.b0]);
+            tags[first] = 0;
+            offs[first] = g.a0;
             diffs[first] = sum;
             keep[first] = sum != 0;
-            for k in &mut keep[first + 1..(g.a1 + g.b1).min(slots_n)] { *k = false; }
+            if first + 1 < slots_n { keep[first + 1] = false; }
         }
     }
     // The kept slots, in order: a compaction by the mask.
