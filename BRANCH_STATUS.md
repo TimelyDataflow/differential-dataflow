@@ -246,7 +246,8 @@ Binary sha256: timed `949cf6aeca4b60c0bd509eaf219124349aed5e1aa10bc7eeee26367b05
 
 Each operation group now reads its results out with one `into_corgi` call, as ingest and merge have since `2a38ac64`; each change was measured alone against the commit before it.
 
-How: LDBC SF1 mixed, authored plans, one worker, on mini-02 (`Mac16,10`, Apple M4, 16 GiB), under `~/Projects/pr-1120/.bench-lock`, two runs an arm, interleaved (before, after, after, before), at normal priority, with no `rustc`, `cargo` or other `ddir_server` running before or after any run.
+How: LDBC SF1 mixed, authored plans, one worker, on mini-02 (`Mac16,10`, Apple M4, 16 GiB), under `~/Projects/pr-1120/.bench-lock`, two runs an arm, interleaved (before, after, after, before), at normal priority, with no `rustc`, `cargo`, other `ddir_server`, copy (`rsync`, `scp`, `cp`, `ditto`, `tar`, `gzip`) or busy XProtect before or after any run (`run-ops2.sh`).
+The advance, extract and container numbers are clean reruns from 08:25 to 08:34 EST on 2026-12-08, with the same binaries (same sha256) as the first runs, which a data copy overlapped (see "Measurement hygiene"); each section keeps one line with the first runs' means.
 Each arm is a `git archive` of its commit with measurement-only timers (`apply_opsteps.py`, in the session scratchpad and copied to `~/Projects/pr-1120` on mini-02), built on mini-01 with `cargo build --release -p ddir-server`, one `Cargo.lock` for all arms (sha256 `ce63563d…`, corgi `3c36b9be`, mimalloc 0.1.52, the server's allocator).
 The timers time each operation from entry to return, its heap's drop included, and each readout inside it: `to_corgi`, `into_corgi` with the heap's drop, and the copy or move of the diffs.
 Totals are whole-run, loading included, as of the last print, at most 100 ms before the run ends, so call and row counts differ by up to 1.5% between runs; compare ns a row.
@@ -258,16 +259,18 @@ Ms (ns a row in), before `89b22e65`, after `7d966e12`:
 
 | | before | after |
 |---|---|---|
-| advance readout | 117.0, 117.0 (0.49, 0.50) | 92.6, 91.9 (0.40, 0.39) |
-| advance, all steps | 1653.4, 1600.5 (6.95, 6.84) | 1566.8, 1564.5 (6.70, 6.64) |
+| advance readout | 117.3, 119.0 (0.49, 0.49) | 91.8, 89.8 (0.39, 0.37) |
+| advance, all steps | 1615.0, 1626.0 (6.71, 6.76) | 1562.0, 1587.1 (6.67, 6.62) |
 
-Advance saves about 0.1 ns a row in its readout and about 0.2 in all, about 60 ms of 1.6 s over the run.
+Advance saves about 0.1 ns a row in its readout and about 0.1 in all, about 20 ms of 1.6 s over the run.
 Its readout was already small: its pieces are routes, which both readouts resolve by one gather.
-Wire time of the timed builds, ms: before 15,339.3 and 15,581.8, after 15,461.3 and 15,482.4; initial tick 7,671.9 and 7,788.4, after 7,666.1 and 7,742.3.
+Wire time of the timed builds, ms: before 15,640.8 and 15,722.3, after 15,630.3 and 15,585.8; initial tick 7,807.1 and 7,855.9, after 7,831.8 and 7,831.6.
 The 746 answers are the same in all four runs.
+A first clean-rerun set was set aside: an interactive `claude` session on mini-02 used 19.6% of a core at the check before its second run; it gave all steps 6.68 and 6.64 ns a row before, 6.57 and 6.62 after, the same conclusion.
 Binary sha256: before `78072be789c798042fe918489cd893f484a41a86683bc21622c837130b4e78c8`, after `460b1c6cbbe98c08e566effc99252ba5bdafbf6053edc89bf7bb539b260fb8f7`.
+The first runs, which the copy overlapped, had means of 117.0 and 92.3 ms for the readout and 1,627.0 and 1,565.7 ms for all steps, before and after, and put the saving at about 0.2 ns a row, 60 ms.
 
-The same timers show where the remaining `to_corgi` readouts are, before this group's changes, ms (ns a row in): container `select` 943.9 (7.09), `settle` 732.5 (0.83), `Updates::select` 94.5 (8.20), extract 0.6 (0.00; it rarely splits); ingest, outside these operations, reads out 3,090.5 ms with `into_corgi`.
+The same timers show where the remaining `to_corgi` readouts are, before this group's changes, ms (ns a row in), the mean of the two before runs: container `select` 959.5 (7.21), `settle` 729.5 (0.82), `Updates::select` 94.7 (8.22), extract 0.6 (0.00; it rarely splits); ingest, outside these operations, reads out 3,071.9 ms with `into_corgi`.
 
 ### Extract (`b03896a2`)
 
@@ -275,12 +278,13 @@ Ms (ns a row in), before `198149a9`, after `b03896a2`:
 
 | | before | after |
 |---|---|---|
-| extract readout | 0.6, 0.7 (0.00, 0.00) | 0.6, 0.6 (0.00, 0.00) |
-| extract, all steps | 107.7, 103.6 (0.32, 0.30) | 107.4, 109.4 (0.32, 0.32) |
+| extract readout | 0.6, 0.6 (0.00, 0.00) | 0.6, 0.6 (0.00, 0.00) |
+| extract, all steps | 105.1, 108.5 (0.31, 0.32) | 108.8, 107.3 (0.32, 0.31) |
 
 On LDBC extract almost never splits a chunk: it keeps or ships 4,891 chunks whole, with no readout, so the change does not show here.
-Wire time of the timed builds, ms: before 15,244.9 and 15,551.0, after 15,429.6 and 15,578.5; initial tick 7,579.9 and 7,773.5, after 7,661.1 and 7,728.6.
+Wire time of the timed builds, ms: before 15,674.1 and 15,599.7, after 15,561.8 and 15,606.0; initial tick 7,773.9 and 7,814.3, after 7,803.2 and 7,792.9.
 The 746 answers are the same in all four runs, and the same as in the advance runs.
+The first runs, which the copy overlapped, had means of 0.65 and 0.6 ms for the readout and 105.7 and 108.4 ms for all steps, before and after.
 Binary sha256: before `0fe144eb498c131abd47b9a4c6e46f8cc39fad3c514d982ea7b6db2bc1654cb5`, after `10a1502bb14b360c50fe6eab8ad241ff8d02a01a06fa7d455d76c399f71ff92a`.
 
 ### Containers (`1a93bb42`)
@@ -289,19 +293,20 @@ Ms (ns a row in), before `b03896a2`, after `1a93bb42`:
 
 | | before | after |
 |---|---|---|
-| container `select` readout | 934.6, 957.3 (7.02, 7.19) | 799.1, 796.9 (6.00, 5.99) |
-| container `select`, all steps | 1023.5, 1051.6 (7.69, 7.90) | 889.1, 890.7 (6.68, 6.69) |
-| `Updates::select` readout | 94.8, 94.2 (8.23, 8.18) | 84.2, 84.1 (7.31, 7.30) |
-| `Updates::select`, all steps | 114.0, 113.9 (9.89, 9.88) | 101.0, 101.0 (8.77, 8.76) |
-| `results_in` readout | 2.7, 3.0 (0.33, 0.36) | 1.0, 1.1 (0.13, 0.13) |
-| `Updates::consolidate` readout | 1.3, 1.3 (10.40, 10.52) | 1.4, 1.4 (11.60, 11.65) |
-| `regather` readout | 0.1, 0.1 (0.97, 1.00) | 0.1, 0.1 (0.87, 0.88) |
+| container `select` readout | 959.8, 961.9 (7.21, 7.23) | 813.6, 802.7 (6.11, 6.03) |
+| container `select`, all steps | 1051.8, 1057.7 (7.90, 7.95) | 906.0, 895.6 (6.81, 6.73) |
+| `Updates::select` readout | 95.9, 95.1 (8.32, 8.25) | 86.5, 86.9 (7.51, 7.54) |
+| `Updates::select`, all steps | 114.9, 114.0 (9.97, 9.90) | 103.6, 103.8 (8.99, 9.01) |
+| `results_in` readout | 3.0, 2.9 (0.36, 0.35) | 1.0, 1.0 (0.12, 0.12) |
+| `Updates::consolidate` readout | 1.3, 1.3 (10.89, 10.63) | 1.4, 1.4 (11.72, 11.74) |
+| `regather` readout | 0.1, 0.1 (0.99, 0.98) | 0.1, 0.1 (0.90, 0.90) |
 
-Container `select` saves about 1.0 ns a row in its readout, about 145 ms over the run; with `Updates::select` and `results_in`, the group saves about 160 ms.
+Container `select` saves about 1.1 ns a row in its readout, about 150 ms over the run; with `Updates::select` and `results_in`, the group saves about 160 ms.
 `Updates::consolidate` is 0.1 ms slower over 746 calls of about 165 rows each, where the one readout's fixed cost outweighs the copies it saves.
 A first version passed the inputs' values to every readout; its consolidate readout took 1.6 ms, because it searched the parts' columns for buffers it could never share, so only `results_in`, where the heap can leave a time lane unchanged, passes them now.
-Wire time of the timed builds, ms: before 15,252.8 and 15,553.6, after 15,400.2 and 15,430.3; initial tick 7,560.9 and 7,779.7, after 7,630.1 and 7,706.0.
+Wire time of the timed builds, ms: before 15,544.0 and 15,569.1, after 15,504.2 and 15,547.4; initial tick 7,823.2 and 7,843.0, after 7,780.2 and 7,774.1.
 The 746 answers are the same in all four runs, and the same as in the advance and extract runs.
+The first runs, which the copy overlapped, had means of 946.0 and 798.0 ms for the container `select` readout and 1,037.6 and 889.9 ms for all its steps, before and after.
 Binary sha256: before as for extract's after, after `a2e287d6ac874ab147cc3cd81b427eff683a044019c49a97d5ad854a51a0a666`.
 
 ### Settle (`26b77755`)
@@ -330,13 +335,12 @@ The counts are one release test and two debug tests fewer than at `89b22e65` (42
 
 ## Decisions waiting on the owner
 
-Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, one `into_corgi` readout in advance, extract, the containers and settle, and the rerun of head against base on mini-02 with no copy running.
+Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, one `into_corgi` readout in advance, extract, the containers and settle, and the reruns of head against base and of the advance, extract and container readouts on mini-02 with no copy running.
 
 Also done since: which mini-00 results overlapped the corgi agent's runs (below), ingest's readout split, and where the initial tick's gap goes (above, measure only).
 
-1. Whether to rerun the advance, extract and container runs, which the data copy overlapped (below).
-2. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Corgi takes both, on the owner's word, with no DDIR change: the positions conversion and zero tags go into a small corgi PR, and the sort's key fields into a corgi investigation (capture note under "The sort's excess").
-3. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
+1. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Corgi takes both, on the owner's word, with no DDIR change: the positions conversion and zero tags go into a small corgi PR, and the sort's key fields into a corgi investigation (capture note under "The sort's excess").
+2. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 ## Measurement hygiene
 
@@ -365,5 +369,6 @@ Reruns of the repro go on mini-02, where its captured data now is (`~/Projects/c
 A copy of that data from mini-00 to mini-02 (`rsync` over Tailscale) ran from about 04:22 to 06:10 EST on 2026-12-08, during the advance, extract, container and head-against-base runs on mini-02, which checked for builds and servers but not for it.
 It used 23.35 s of CPU in 107 minutes (about 0.4% of one core) and read the network and wrote the disk throughout; its effect on those runs was not measured.
 The rest of the copy finished over Thunderbolt in 13 s, under the bench lock, with nothing else running.
-The head-against-base runs were rerun from 07:57 to 08:01 EST, with checks for copies too, and their numbers replace the overlapped ones; the advance, extract and container runs were not rerun.
+The head-against-base runs were rerun from 07:57 to 08:01 EST, and the advance, extract and container runs from 08:25 to 08:34 EST, with checks for copies too; their numbers replace the overlapped ones.
+Only advance's conclusion changed: it saves about 0.1 ns a row in all, not 0.2.
 The settle runs (07:55 to 07:57) came after the copy and checked for copies too.
