@@ -167,12 +167,6 @@ impl<T, R: CorgiDiff> CorgiChunk<T, R> {
         for (r, d) in views { h.release(r); h.release(d); }
         (rows, diffs)
     }
-    /// A chunk of rows and diffs that `h` holds, as [`CorgiChunk::view`] lays them out, read out.
-    fn read(h: &mut Heap, rows: V, diffs: V) -> Self {
-        let rows = heap::read(h, rows);
-        let diffs = heap::read(h, diffs);
-        Self::from_rows(rows, diffs)
-    }
     /// Chunks of rows and diffs that `h` holds, as [`CorgiChunk::view`] lays them out, read out
     /// in one readout that consumes the heap ([`heap::read_all`]), sharing `input`'s columns
     /// where the heap left them unchanged.
@@ -402,7 +396,13 @@ where
             |run| {
                 let mut h = Heap::new();
                 let (rows, diffs) = Self::view_all(&mut h, &run);
-                Self::read(&mut h, rows, diffs)
+                // The concatenation wrote every column: no input to share. Only when one chunk
+                // holds rows is it viewed, not concatenated, and the readout shares its columns.
+                let input = match run.iter().filter(|ch| ch.len_() > 0).count() {
+                    1 => CValue::Prod(run.iter().map(|ch| ch.values()).collect()),
+                    _ => CValue::Unit(0),
+                };
+                Self::read_all(h, &input, vec![(rows, diffs)]).pop().unwrap()
             },
             |chunk, m| {
                 let n = chunk.len_();
@@ -410,7 +410,11 @@ where
                 let (rows, diffs) = chunk.view(&mut h);
                 let (lr, ld) = (heap::range(&mut h, &rows, 0, m), heap::range(&mut h, &diffs, 0, m));
                 let (rr, rd) = (heap::range(&mut h, &rows, m, n), heap::range(&mut h, &diffs, m, n));
-                (Self::read(&mut h, lr, ld), Self::read(&mut h, rr, rd))
+                // The two halves are read out together, in one readout. The ranges copied every
+                // column: no input to share.
+                let mut read = Self::read_all(h, &CValue::Unit(0), vec![(lr, ld), (rr, rd)]);
+                let right = read.pop().unwrap();
+                (read.pop().unwrap(), right)
             },
             |chunk| chunk,
         );
