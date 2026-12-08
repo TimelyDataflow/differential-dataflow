@@ -46,6 +46,7 @@ Mixed, authored plans, one worker, on mini-00 (`Mac16,10`, Apple M4, 16 GiB, mac
 
 Binary sha256: 7ff9efe1 `c068696d84a31e4c85c3ad12ce7b9ef07899c3ef299709f6cfd0b08211af6963`, 9018d09e `7e124e5f9cd9f6c88ca017407c0c2153114124e91cc154758354f67794e50637`, 1993629c `643bb92fa2bd2490aca82d3da8b1b5629d4a8932344b85114900aad5767427c8`, 697cd04a `9a8abdf6b4c58c1b6b0aebade06abab7ffc9a347ed76fae9a1ca9b211fc70046`.
 A first run of the same arms (tags `s7a`, `s7b`) was started from zsh in the background, which lowers the priority of background jobs; its times were 15 to 25% higher and its two SF1 runs of 7ff9efe1 differed by 23%, so it is not used; the run above was started at normal priority.
+The corgi agent's runs and a corgi build were also active on mini-00 during that first run, so lowered priority is not the only cause.
 
 Merge's steps on LDBC, from a measurement-only copy of 7ff9efe1 with step timers (`capture/apply_mp_steps.py` in the repro crate, sha256 `f183888eeca62a744857ef7030e2677799e025b727521d03818d785f894c5dd9`; its SF1 wire time was 17,445 ms), ms:
 

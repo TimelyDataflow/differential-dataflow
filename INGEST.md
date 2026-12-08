@@ -112,7 +112,7 @@ Measured, LDBC SF1 mixed, the same harness and calls as above; means of the clea
 | initial tick | 8026.4 | 8499.0 | 7310.9 |
 | wire | 16788.4 | 17497.8 | 17088.0 |
 
-Runs: one pass 3 (tick 7,974.7 to 8,063.6), 53aec021 4 (8,436.4 to 8,535.3), 1993629c 2 (7,308.8 and 7,312.9); interleaved as 53aec021, one pass, 1993629c, 1993629c, 53aec021, one pass, then 53aec021, one pass, one pass, 53aec021.
+Runs: one pass 3 (tick 7,974.7 to 8,063.6), 53aec021 4 (8,436.4 to 8,535.3), 1993629c 2 (7,308.8 and 7,312.9); interleaved as one pass, 53aec021, 1993629c, 1993629c, 53aec021, one pass (left out, below), then 53aec021, one pass, one pass, 53aec021.
 Left out: a first set of six runs, during which another session's `rank-merge` ran at 100% CPU on mini-00 without the lock, and one run of the one-pass arm after which a `rustc` was seen at 99.8% CPU.
 The answers of every event (746 hashed answers) are the same in all three arms.
 Binary sha256, with timers: one pass `0d460a2dd4108dcdda58b3c61a903326b96ed525a3baeb83ef1f00b4eada29fb`, 53aec021 `1d82e563f90d385538103960d297829d36b32b2034526690968be98e8aa37f72`, 1993629c `c01f4aa844fa6109107cf9473a1edd4534613d32e5266c5fd98183254daece8d`; `Cargo.lock` sha256 `983fd19b…` for all three.
