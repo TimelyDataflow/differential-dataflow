@@ -201,3 +201,7 @@ Runs that did overlap and were already left out of every note: six ingest runs a
 `MERGE_DESIGNS.md`'s first table and headline percentages were measured under the system allocator; its second table is under mimalloc.
 Whether to drop the first table or rerun it under mimalloc is for the owner.
 Reruns of the repro go on mini-02, where its captured data now is (`~/Projects/corgi-survey-repro/data`).
+
+A copy of that data from mini-00 to mini-02 (`rsync` over Tailscale) ran from about 04:22 to 06:10 EST on 2026-12-08, during the advance, extract, container and head-against-base runs on mini-02, which checked for builds and servers but not for it.
+It used 23.35 s of CPU in 107 minutes (about 0.4% of one core) and read the network and wrote the disk throughout; its effect on those runs was not measured.
+The rest of the copy finished over Thunderbolt in 13 s, under the bench lock, with nothing else running.
