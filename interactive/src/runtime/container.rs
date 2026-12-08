@@ -79,9 +79,11 @@ impl<T, R> CorgiContainer<T, R> {
         let diffs = h.leaf(R::lane(&self.diffs));
         let times = h.gather_rows(&times, rows);
         let diffs = h.gather_rows(&diffs, rows);
-        let diffs = R::read(&h, &diffs);
-        let times = ColTimes::from_value(heap::read(&mut h, times), rows.len());
-        CorgiContainer::new(keys, vals, times, diffs)
+        // The times and the diffs are read out together, in one readout. The gathers wrote both
+        // columns: no input to share.
+        let mut read = heap::read_all(h, &corgi::Value::Unit(0), vec![times, diffs]).into_iter();
+        let (times, diffs) = (read.next().unwrap(), read.next().unwrap());
+        CorgiContainer::new(keys, vals, ColTimes::from_value(times, rows.len()), R::from_column(diffs))
     }
 
     /// The updates `rows`, in that order: one heap gathers the four columns.
@@ -91,7 +93,8 @@ impl<T, R> CorgiContainer<T, R> {
         let (updates, diffs) = self.view(&mut h);
         let updates = h.gather_rows(&updates, rows);
         let diffs = h.gather_rows(&diffs, rows);
-        Self::read(&mut h, updates, diffs)
+        // The gathers wrote every column: no input to share.
+        Self::read_all(h, &corgi::Value::Unit(0), updates, diffs)
     }
 
     /// The keys, values and times as one product, and the diffs, viewed in `h`: borrowed, not
@@ -104,10 +107,13 @@ impl<T, R> CorgiContainer<T, R> {
         (updates, h.leaf(R::lane(&self.diffs)))
     }
 
-    /// Updates that `h` holds, as [`CorgiContainer::view`] lays them out, read out.
-    fn read(h: &mut Heap, updates: V, diffs: V) -> Self where R: CorgiDiff {
-        let diffs = R::read(h, &diffs);
-        let mut fields = heap::read(h, updates).into_prod("container updates").unwrap();
+    /// Updates that `h` holds, as [`CorgiContainer::view`] lays them out, read out in one readout
+    /// that consumes the heap ([`heap::read_all`]), sharing `input`'s columns where the heap left
+    /// them unchanged.
+    fn read_all(h: Heap, input: &corgi::Value, updates: V, diffs: V) -> Self where R: CorgiDiff {
+        let mut read = heap::read_all(h, input, vec![updates, diffs]).into_iter();
+        let (updates, diffs) = (read.next().unwrap(), R::from_column(read.next().unwrap()));
+        let mut fields = updates.into_prod("container updates").unwrap();
         let times = ColTimes::from_value(fields.pop().unwrap(), diffs.len());
         let vals = fields.pop().unwrap();
         let keys = fields.pop().unwrap();
@@ -197,7 +203,8 @@ impl Updates {
         let (updates, diffs) = self.view(&mut h);
         let updates = h.gather_rows(&updates, rows);
         let diffs = h.gather_rows(&diffs, rows);
-        Updates::read(&mut h, updates, diffs)
+        // The gathers wrote every column: no input to share.
+        Updates::read_all(h, &corgi::Value::Unit(0), updates, diffs)
     }
 
     /// The keys and values as one product, and the diffs, viewed in `h`: borrowed, not copied.
@@ -207,10 +214,14 @@ impl Updates {
         (h.prod([keys, vals]), h.leaf(<crate::ir::Diff as CorgiDiff>::lane(&self.diffs)))
     }
 
-    /// Updates that `h` holds, as [`Updates::view`] lays them out, read out.
-    fn read(h: &mut Heap, updates: V, diffs: V) -> Self {
-        let diffs = <crate::ir::Diff as CorgiDiff>::read(h, &diffs);
-        let mut fields = heap::read(h, updates).into_prod("updates").unwrap();
+    /// Updates that `h` holds, as [`Updates::view`] lays them out, read out in one readout that
+    /// consumes the heap ([`heap::read_all`]), sharing `input`'s columns where the heap left them
+    /// unchanged.
+    fn read_all(h: Heap, input: &corgi::Value, updates: V, diffs: V) -> Self {
+        let mut read = heap::read_all(h, input, vec![updates, diffs]).into_iter();
+        let (updates, diffs) = (read.next().unwrap(), read.next().unwrap());
+        let diffs = <crate::ir::Diff as CorgiDiff>::from_column(diffs);
+        let mut fields = updates.into_prod("updates").unwrap();
         let vals = fields.pop().unwrap();
         let keys = fields.pop().unwrap();
         Updates { keys, vals, diffs }
@@ -233,7 +244,8 @@ impl Updates {
         let (order, starts) = h.sort_rows(&rows, Ends::Affine(Affine::stride(n, 1)));
         let (at, sums) = heap::consolidate(&mut h, &diffs, &order, &starts);
         let rows = h.route_to(&rows, &at);
-        Updates::read(&mut h, rows, sums)
+        // The heap made every column read out (the route's gather, the sums): no input to share.
+        Updates::read_all(h, &corgi::Value::Unit(0), rows, sums)
     }
 
     /// The updates as text: each key and value as a feed writes it ([`print`]), and its diff.
@@ -336,12 +348,14 @@ where
                 let shared = h.share(&alive);
                 let updates = heap::select(&mut h, alive, updates);
                 let diffs = heap::select(&mut h, shared, diffs);
-                Self::read(&mut h, updates, diffs)
+                // The selections wrote every column: no input to share.
+                Self::read_all(h, &corgi::Value::Unit(0), updates, diffs)
             }
             _ => {
-                let times = ColTimes::from_value(heap::read(&mut h, times), n);
-                drop(h);
-                CorgiContainer::new(self.keys, self.vals, times, self.diffs)
+                // Lanes the summary left unchanged are shared with `self`, not copied.
+                let input = self.times.value();
+                let times = heap::read_all(h, &input, vec![times]).pop().unwrap();
+                CorgiContainer::new(self.keys, self.vals, ColTimes::from_value(times, n), self.diffs)
             }
         }
     }

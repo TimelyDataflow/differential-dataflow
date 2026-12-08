@@ -68,8 +68,9 @@ pub trait CorgiDiff: Semigroup + Clone + 'static {
     fn slice(column: &CValue) -> &[Self];
     /// The diffs as a column a heap borrows: an integer leaf, which corgi sums.
     fn lane(diffs: &[Self]) -> Lane<'_>;
-    /// The diffs a heap holds in an integer leaf, read out.
-    fn read(h: &Heap, diffs: &V) -> Vec<Self>;
+    /// The diffs a readout gave as an integer leaf, owned: the column is moved, not copied, when
+    /// nothing else holds it.
+    fn from_column(column: CValue) -> Vec<Self>;
     /// Add `other`, wrapping on overflow: diffs wrap, as corgi's integers do, and a sum must
     /// not panic on data.
     fn add_wrapping(&mut self, other: &Self);
@@ -83,7 +84,7 @@ impl CorgiDiff for i64 {
         corgi::arrange::borrowed_i64(column).expect("a diff column is held as i64s")
     }
     fn lane(diffs: &[Self]) -> Lane<'_> { Lane::I64(diffs) }
-    fn read(h: &Heap, diffs: &V) -> Vec<Self> { h.ints(diffs).into_owned() }
+    fn from_column(column: CValue) -> Vec<Self> { column.into_i64("diffs").unwrap() }
     fn add_wrapping(&mut self, other: &Self) { *self = self.wrapping_add(*other); }
     fn negate_wrapping(&mut self) { *self = self.wrapping_neg(); }
 }
