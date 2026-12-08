@@ -223,7 +223,6 @@ Also done since: which mini-00 results overlapped the corgi agent's runs (below)
 1. Settle's coalesce and split still read out with `to_corgi`, about 720 ms a run on SF1 (0.8 ns a row); the same change applies there.
 2. Whether to split `flat_all` into its parts, to find where ingest's 5.6 to 7.9 ns a row of route resolution goes.
 3. Whether to rerun the mini-02 readout and head-against-base runs, which a data copy overlapped (below).
-4. Whether to drop `MERGE_DESIGNS.md`'s system-allocator table or rerun it under mimalloc, and when to rerun `BUG_REPORT.md`'s overlapped timings (below).
 5. The initial tick is 6.7% slower than base at SF1; the causes found are in `INGEST.md` (sort packing, and 1.47 ns a row of sort not yet attributed, a corgi question, left open for now).
 6. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
@@ -239,7 +238,7 @@ Since 2026-12-08 mini-00 belongs to the corgi agent; we build on mini-01 and mea
 The corgi agent left no transcript, so its activity on mini-00 was read from its files' times, its build folders, and `ps` snapshots our agents took; "clear" means no file or process evidence of corgi activity during our run.
 Times are mini-00 local (EST), 2026-12-07; the corgi agent's first file there is at 12:13:42.
 
-Overlapped, to rerun, in order:
+Overlapped (the owner decided not to rerun these: the item merge supersedes the survey, and `BUG_REPORT.md` is marked superseded):
 1. `corgi-survey-repro/BUG_REPORT.md`, system-allocator results (`survey-n5.tsv`, 12:18:26 to 12:19:58): the headline 2.5x, the ratio table, the per-arrangement table and the largest-gap pairs; corgi probes ran at 12:18:42, 12:19:09 and 12:19:50.
    They were system-allocator numbers, so the rerun is under mimalloc only.
 2. `corgi-survey-repro/BUG_REPORT.md`, mimalloc row (`survey-n5-mimalloc.tsv`, 12:20:56 to 12:21:52): a corgi debug build at 12:21:41.
@@ -248,8 +247,7 @@ Overlapped, to rerun, in order:
 Clear: all of `TIMES_IN_CORGI_MEASUREMENTS.md` (before 12:13); `MERGE_DESIGNS.md`, `EMISSION.md` and `DICTIONARY.md`; `MERGE_POSITIONS.md`'s LDBC, step, repro and readout runs; every table in `INGEST.md`; `MERGE_ITEMS.md`'s repro.
 Runs that did overlap and were already left out of every note: six ingest runs and one one-pass run (`INGEST.md`), and `MERGE_POSITIONS.md`'s first run `s7` and step run `m1`.
 
-`MERGE_DESIGNS.md`'s first table and headline percentages were measured under the system allocator; its second table is under mimalloc.
-Whether to drop the first table or rerun it under mimalloc is for the owner.
+`MERGE_DESIGNS.md`'s system-allocator table and numbers were dropped, on the owner's word; its mimalloc table remains.
 Reruns of the repro go on mini-02, where its captured data now is (`~/Projects/corgi-survey-repro/data`).
 
 A copy of that data from mini-00 to mini-02 (`rsync` over Tailscale) ran from about 04:22 to 06:10 EST on 2026-12-08, during the advance, extract, container and head-against-base runs on mini-02, which checked for builds and servers but not for it.

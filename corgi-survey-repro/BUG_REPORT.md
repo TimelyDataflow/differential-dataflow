@@ -1,5 +1,8 @@
 # Merge survey slowdown: a corgi-only reproduction
 
+**Superseded.** DDIR's merge no longer surveys: it merges by item descent (`MERGE_ITEMS.md`, `c0836b02`), so the survey timings below are kept as a record and will not be rerun.
+They are not data in any case: those under the system allocator are not, and both the system-allocator results and the mimalloc row ran while the corgi agent's probes and a build were active on mini-00 (`BRANCH_STATUS.md`, "Which mini-00 results overlapped the corgi agent's runs").
+
 ## Summary
 
 On 150 survey inputs captured from LDBC SF1, flat's `Heap::survey` over whole rows takes 2.5 times as long as corgi's reference `survey_groups` over `(key, val)`, with the system allocator (5558 against 2218 ms).
