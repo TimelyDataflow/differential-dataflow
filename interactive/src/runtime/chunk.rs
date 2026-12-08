@@ -315,8 +315,12 @@ where
         // Only kept rows can change the residual.
         let times = h.field_of(&kept_rows, 2);
         extend_antichain(&mut h, times, width, residual);
-        keep.push_back(Self::read(&mut h, kept_rows, kept_diffs));
-        ship.push_back(Self::read(&mut h, shipped_rows, shipped_diffs));
+        // The kept and the shipped rows are read out together, in one readout.
+        let values = chunk.values();
+        let mut read = Self::read_all(h, &values, vec![(kept_rows, kept_diffs), (shipped_rows, shipped_diffs)]);
+        let shipped = read.pop().unwrap();
+        keep.push_back(read.pop().unwrap());
+        ship.push_back(shipped);
     }
 
     fn advance(
