@@ -847,44 +847,19 @@ mod test {
         (heap::read(&mut h, out), heap::read(&mut h, sums))
     }
 
-    /// The merge of 9018d09e, before 7ff9efe1 replaced it: a survey over whole rows, the
-    /// survivor's trailing one-sided run withheld, matched rows' diffs summed and zeros dropped,
-    /// and the runs copied in one piece. The merged rows, their diffs, and the suffix.
-    fn survey_merge(a: &CValue, b: &CValue, da: &CValue, db: &CValue) -> (Option<CValue>, Vec<i64>, Option<(usize, usize)>) {
-        use corgi::flat::kernels::order::Run;
-        let (n1, n2) = (a.len(), b.len());
+    /// The reference for a merge of sorted, consolidated `a` and `b`: both sides' rows and diffs
+    /// concatenated, then sorted by corgi's sort and consolidated by DDIR's (`sorted`), neither of
+    /// which goes through corgi's survey. The merged rows, the survivor's suffix among them, and
+    /// their diffs.
+    fn reference_merge(a: &CValue, b: &CValue, da: &CValue, db: &CValue) -> (CValue, Vec<i64>) {
         let mut h = Heap::new();
-        let (r1, r2) = (heap::view(&mut h, a), heap::view(&mut h, b));
-        let runs = h.survey(&r1, &r2);
-        let (mut s1, mut s2) = (n1, n2);
-        let mut body = runs.len();
-        while body > 0 {
-            match runs[body - 1] {
-                Run::A(lo, _) if s2 == n2 => s1 = lo,
-                Run::B(lo, _) if s1 == n1 => s2 = lo,
-                _ => break,
-            }
-            body -= 1;
-        }
-        let (x, y) = (da.as_i64("diffs").unwrap(), db.as_i64("diffs").unwrap());
-        let (mut tags, mut starts, mut lens, mut diffs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for run in &runs[..body] {
-            match *run {
-                Run::A(lo, hi) => { tags.push(0); starts.push(lo); lens.push(hi - lo); diffs.extend_from_slice(&x[lo..hi]); }
-                Run::B(lo, hi) => { tags.push(1); starts.push(lo); lens.push(hi - lo); diffs.extend_from_slice(&y[lo..hi]); }
-                Run::Both(a_lo, a_hi, b_lo, b_hi) => {
-                    assert!(a_hi == a_lo + 1 && b_hi == b_lo + 1);
-                    let sum = x[a_lo].wrapping_add(y[b_lo]);
-                    if sum != 0 { tags.push(0); starts.push(a_lo); lens.push(1); diffs.push(sum); }
-                }
-            }
-        }
-        let rows = (!tags.is_empty()).then(|| {
-            let g = h.gather_spans(&[&r1, &r2], &tags, &starts, corgi::flat::heap::Lens::Each(&lens));
-            heap::read(&mut h, g)
-        });
-        let suffix = if s1 < n1 { Some((0, s1)) } else if s2 < n2 { Some((1, s2)) } else { None };
-        (rows, diffs, suffix)
+        let (ra, rb) = (heap::view(&mut h, a), heap::view(&mut h, b));
+        let both = h.gather_spans(&[&ra, &rb], &[0, 1], &[0, 0], corgi::flat::heap::Lens::Each(&[a.len(), b.len()]));
+        let rows = heap::read(&mut h, both);
+        let diffs: Vec<i64> = [da, db].iter().flat_map(|d| d.as_i64("diffs").unwrap().into_owned()).collect();
+        let (rows, sums) = sorted(&rows, &diffs);
+        let sums = sums.as_i64("diffs").unwrap().into_owned();
+        (rows, sums)
     }
 
     /// A pool of `n` random rows of shape `shape`, from small domains, so that rows tie on
@@ -960,31 +935,57 @@ mod test {
         merge_items::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
     }
 
-    /// Check a merge's `pieces` and `suffix` against the survey merge's `rows`, `diffs` and
-    /// `expected` suffix, and that each piece holds at most `piece` rows.
+    /// Check a merge of `a` and `b`, with diffs `da` and `db`, against the reference merge's rows and
+    /// diffs: the merge's pieces, followed by the rows of the withheld suffix, equal the reference
+    /// in order; each piece holds at least one and at most `piece` rows; and the suffix is the
+    /// trailing run of one side, its first row past the other side's last row and the row before
+    /// it not, with no suffix only where both sides end in the same row, or neither has rows.
     #[allow(clippy::too_many_arguments)]
-    fn check_pieces(h: &mut Heap, pieces: Vec<(V, V)>, suffix: Option<(usize, usize)>, rows: &Option<CValue>, diffs: &[i64], expected: Option<(usize, usize)>, piece: usize, name: &str) {
-        assert_eq!(suffix, expected, "{name}: suffix");
+    fn check_pieces(h: &mut Heap, pieces: Vec<(V, V)>, suffix: Option<(usize, usize)>, a: &CValue, b: &CValue, da: &CValue, db: &CValue, reference: &(CValue, Vec<i64>), piece: usize, name: &str) {
+        let (rows, diffs) = reference;
+        // Rows `at` of `x`, with diffs `dx`, are the reference's from row `k` on.
+        let same = |x: &CValue, dx: &[i64], at: Vec<usize>, k: usize, what: &str| {
+            assert!(k + dx.len() <= diffs.len(), "{name}: {what} past the reference's rows");
+            assert_eq!(dx, &diffs[k..k + dx.len()], "{name}: {what} diffs");
+            let from: Vec<usize> = (k..k + dx.len()).collect();
+            assert!(corgi::arrange::compare_idx(x, rows, &at, &from).iter().all(|&s| s == 0), "{name}: {what} rows differ");
+        };
         let mut k = 0;
         for (r, d) in pieces {
             let (r, d) = (heap::read(h, r), heap::read(h, d));
             let d = d.as_i64("diffs").unwrap().into_owned();
             assert!(d.len() <= piece && !d.is_empty(), "{name}: a piece of {} rows", d.len());
-            assert_eq!(&d[..], &diffs[k..k + d.len()], "{name}: diffs");
-            let expected = rows.as_ref().expect("rows where the survey merge has none");
-            let at: Vec<usize> = (0..d.len()).collect();
-            let from: Vec<usize> = (k..k + d.len()).collect();
-            assert!(corgi::arrange::compare_idx(&r, expected, &at, &from).iter().all(|&s| s == 0), "{name}: rows differ");
+            same(&r, &d, (0..d.len()).collect(), k, "piece");
             k += d.len();
+        }
+        match suffix {
+            Some((side, s)) => {
+                let (x, dx, y) = if side == 0 { (a, da, b) } else { (b, db, a) };
+                let n = x.len();
+                assert!(s < n, "{name}: an empty suffix");
+                same(x, &dx.as_i64("diffs").unwrap()[s..], (s..n).collect(), k, "suffix");
+                k += n - s;
+                if y.len() == 0 {
+                    assert_eq!(s, 0, "{name}: the other side is empty, so the suffix is the whole side");
+                } else {
+                    let last = y.len() - 1;
+                    assert_eq!(compare_at(x, s, y, last), Ordering::Greater, "{name}: the suffix's first row is not past the other side");
+                    assert!(s == 0 || compare_at(x, s - 1, y, last) != Ordering::Greater, "{name}: the suffix is not the whole trailing run");
+                }
+            }
+            None => {
+                let ends_alike = a.len() > 0 && b.len() > 0 && compare_at(a, a.len() - 1, b, b.len() - 1) == Ordering::Equal;
+                assert!(ends_alike || (a.len() == 0 && b.len() == 0), "{name}: no suffix, but one side ends past the other");
+            }
         }
         assert_eq!(k, diffs.len(), "{name}: rows merged");
     }
 
-    /// The item merge agrees with 9018d09e's survey merge, row by row, diff by diff and in its
-    /// suffix, on inputs of many shapes that corgi sorts and consolidates, in one piece and in
-    /// pieces of a few rows.
+    /// The item merge agrees with the reference merge (concatenate, sort, consolidate), row by row
+    /// and diff by diff, its suffix the trailing run of one side, on inputs of many shapes that
+    /// corgi sorts and consolidates, in one piece and in pieces of a few rows.
     #[test]
-    fn merge_items_agrees_with_the_survey_merge() {
+    fn merge_items_agrees_with_the_reference_merge() {
         let mut seed = 0x5EED_1234u64;
         for shape in 0..6 {
             // Rows both sides held, merged into one or cancelled, over the shape's trials.
@@ -999,21 +1000,20 @@ mod test {
                     sorted(&gather(&pool, &at), &diffs)
                 };
                 let ((a, da), (b, db)) = (side(&mut seed), side(&mut seed));
-                let (rows, diffs, suffix) = survey_merge(&a, &b, &da, &db);
-                let withheld = suffix.map_or(0, |(side, s)| if side == 0 { a.len() - s } else { b.len() - s });
-                matched += a.len() + b.len() - withheld - diffs.len();
+                let reference = reference_merge(&a, &b, &da, &db);
+                matched += a.len() + b.len() - reference.1.len();
                 for piece in [usize::MAX, 3] {
                     let mut h = Heap::new();
                     let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
                     let m = merge_items::merge(&mut h, &ra, &rb, &va, &vb, piece);
-                    check_pieces(&mut h, m.pieces, m.suffix, &rows, &diffs, suffix, piece, &format!("shape {shape}, piece {piece}"));
+                    check_pieces(&mut h, m.pieces, m.suffix, &a, &b, &da, &db, &reference, piece, &format!("shape {shape}, piece {piece}"));
                 }
             }
             assert!(matched > 0, "shape {shape}: no rows held by both sides");
         }
     }
 
-    /// The item merge agrees with the survey merge on longer inputs, which
+    /// The item merge agrees with the reference merge on longer inputs, which
     /// reach its word boundaries, its batches of 32 tied pairs, its galloping, its first field
     /// shared whole by two sides of one length, and its pieces that cut words: rows of an integer,
     /// a byte string, a float, a list of floats, a list of a product of a unit and an integer, and
@@ -1070,19 +1070,19 @@ mod test {
                 }
                 CValue::i64(y)
             };
-            let (rows, diffs, suffix) = survey_merge(&a, &b, &da, &db);
+            let reference = reference_merge(&a, &b, &da, &db);
             for piece in [usize::MAX, 100, 64] {
                 let mut h = Heap::new();
                 let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
                 let m = merge_items::merge(&mut h, &ra, &rb, &va, &vb, piece);
-                check_pieces(&mut h, m.pieces, m.suffix, &rows, &diffs, suffix, piece, &format!("trial {trial}, piece {piece}"));
+                check_pieces(&mut h, m.pieces, m.suffix, &a, &b, &da, &db, &reference, piece, &format!("trial {trial}, piece {piece}"));
             }
         }
     }
 
     /// The item merge reads every storage corgi has for a leaf and a list's row ends: integers as
     /// bytes, as `i64`s and affine, floats, and rows of one length; and the two sides may store
-    /// one field differently. It agrees with the survey merge over the same values read out.
+    /// one field differently. It agrees with the reference merge over the same values read out.
     #[test]
     fn merge_items_reads_every_storage() {
         use corgi::flat::col::{ColData, Kind};
@@ -1110,12 +1110,12 @@ mod test {
         };
         let da = h.leaf(ColData::i64(vec![1; n]));
         let db = h.leaf(ColData::i64((0..n).map(|i| if i % 5 == 0 { -1 } else { 1 }).collect()));
-        // The reference: the survey merge over the same values, read out of the heap.
+        // The reference: the reference merge over the same values, read out of the heap.
         let [ca, cb, cda, cdb] = [&a, &b, &da, &db].map(|v| { let s = h.share(v); heap::read(&mut h, s) });
-        let (rows, diffs, suffix) = survey_merge(&ca, &cb, &cda, &cdb);
-        assert!(diffs.len() > n, "rows merged");
+        let reference = reference_merge(&ca, &cb, &cda, &cdb);
+        assert!(reference.1.len() > n, "rows merged");
         let m = merge_items::merge(&mut h, &a, &b, &da, &db, 64);
-        check_pieces(&mut h, m.pieces, m.suffix, &rows, &diffs, suffix, 64, "every storage");
+        check_pieces(&mut h, m.pieces, m.suffix, &ca, &cb, &cda, &cdb, &reference, 64, "every storage");
     }
 
     /// An integer column of these values.
