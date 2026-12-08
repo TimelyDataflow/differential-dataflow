@@ -13,8 +13,9 @@ Settle now reads out with one `into_corgi` call too (`26b77755`): its readout fe
 `CorgiChunk::merge` calls the item merge (`c0836b02`), which checks its input in full in debug builds (`89b22e65`); the positions merge module was removed from DDIR (`198149a9`), and `MERGE_POSITIONS.md` and the repro crate's copy remain as records.
 The positions merge (`7ff9efe1`) had taken SF1 from 21,639 ms at `9018d09e` to 17,448 ms on mini-00; the item merge measured faster on every shape, and 3.3% faster on SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
 Ingest consolidates in one pass, and ingest, merge, advance, extract, the containers and settle each read their outputs out with one `bridge::into_corgi` call; `to_corgi` remains only in tests that read a value and keep using the heap.
-Ingest's readout, 3,107 ms a run on SF1, is 95.6% `flat_all`, the gather that resolves its rows' route; corgi's copy-every-column fallback never fires, and nothing is copied out (see "Ingest's readout, split").
-Corgi is pinned at `3c36b9be`, the merge commit of frankmcsherry/WIP#173, which makes `into_corgi` public; no other corgi change was made or needed.
+Ingest's readout at corgi `3c36b9be`, 3,107 ms a run on SF1, is 95.6% `flat_all`, the gather that resolves its rows' route; corgi's copy-every-column fallback never fires, and nothing is copied out (see "Ingest's readout, split").
+Corgi is pinned at `e3248730`, master with frankmcsherry/WIP#175, which resolves a route's leaf fields with the positions read in place (`942d50a7`); with it ingest's readout takes 131 ms less in the initial tick and 272 ms less in the rest on SF1 (see "The readout after WIP#175").
+Before that the pin was `3c36b9be`, the merge commit of WIP#173, which makes `into_corgi` public; WIP#174 (the flat survey and merge) is open and not included.
 
 ## Head against base
 
@@ -59,6 +60,7 @@ The earlier runs, of head `b116cb64` (before settle's change) and the same base,
 | `198149a9` | Positions merge removed from DDIR; tests check the item merge against the survey merge | `MERGE_POSITIONS.md` |
 | `7d966e12`, `b03896a2`, `1a93bb42` and notes | One `into_corgi` readout in advance, extract and the containers | this note, "Readout in one call" |
 | `26b77755` and notes | One `into_corgi` readout in settle | this note, "Settle" |
+| `942d50a7` and notes | Pin bump to `e3248730`, corgi master with WIP#175 | this note, "The readout after WIP#175" |
 
 ## Merge
 
@@ -178,7 +180,32 @@ The gathers themselves cost the same in all three arms; the head's excess is the
 
 Worked out from the probes' counts, not timed: per leaf in the initial tick the head writes 4.49 GB of positions as `usize` and 4.64 GB of zero tags in order to gather 4.29 GB of `i64` data.
 In the rest of the run the head's readout is 2,216.5 ms against 1,604.1 at base; positions 350.5 ms, tags 95.0, `route_to` 82.9 and `runs_of` 11.5 are the head's alone, and the `i64` gathers are 1,495.5 against 1,454.8 at `1993629c`.
-The positions conversion and the zero tags are inside corgi's `flat_all` (its gather takes `usize` positions and a tag per row); on the owner's word they go into a small corgi PR, with no DDIR change.
+The positions conversion and the zero tags are inside corgi's `flat_all` (its gather takes `usize` positions and a tag per row); on the owner's word they went into a small corgi PR, WIP#175, with no DDIR change, and DDIR now pins it (`942d50a7`, next section).
+
+### The readout after WIP#175
+
+Measured: with corgi at `e3248730` (WIP#175), ingest's readout takes 131 ms less in the initial tick (0.81 ns a row) and 272 ms less in the rest (0.98 ns a row).
+That is about 62% of the 211 ms the probes above put on the positions conversion and zero tags in the initial tick (165.1 and 46.3), and about 61% of their 445.5 ms in the rest (350.5 and 95.0).
+What the remaining 38% is was not split: these timers time the readout as a whole, and #175's new leaf copy may cost more or less than the gather it replaced.
+
+LDBC SF1 mixed, ms (ns a row in), before `b025c8d6` (corgi `3c36b9be`), after `942d50a7` (corgi `e3248730`):
+
+| | before | after |
+|---|---|---|
+| readout, initial tick | 950.4, 969.8 (5.84, 5.96) | 825.4, 832.3 (5.07, 5.11) |
+| readout, rest | 2,177.0, 2,206.5 (7.89, 8.00) | 1,916.2, 1,924.3 (6.94, 6.97) |
+| ingest, initial tick | 4,532.3, 4,621.9 (27.83, 28.38) | 4,444.1, 4,475.2 (27.29, 27.48) |
+| ingest, rest | 11,060.0, 11,251.8 (40.08, 40.78) | 10,923.0, 10,933.1 (39.58, 39.62) |
+| wire | 14,864.4, 15,082.8 | 14,736.2, 14,746.1 |
+| initial tick | 7,385.8, 7,551.1 | 7,293.3, 7,341.3 |
+
+Rows in: 162.8 M in the initial tick (550 calls), 275.9 M in the rest (5,584 calls), the same in all four runs.
+The 746 answers are the same in all four runs, and the same as in every run above.
+
+How: timed builds of `git archive <commit>` with `apply_ingest.py onecall` (ingest step timers; the readout step includes the heap's drop), built on mini-01, mimalloc 0.1.52 in both; the two `Cargo.lock` files differ only in corgi's line (sha256 before `ce63563d…`, after `03b10e44…`).
+Run on mini-02 under its bench lock, interleaved before, after, after, before, with `run-ops2.sh`'s checks for builds, servers, copies and XProtect before and after each run, on 2026-12-08 from 09:00 to 09:02 EST.
+A first set of four was thrown out: an interactive `claude` session on mini-02 (running since Nov 30, not ours) used 36.5% of a core at the check before its first run; during the kept set it used 0.65 s of CPU in all.
+Binary sha256: before `121629b4b31553881adf0aef8303e8c4faf52e30c7b379ab3a7a081e63457fa5`, after `babbc7cba04bd7831567bcb870b08f15f03612f71ddb9841257c0da7c5bb803a`.
 
 ### How it was measured
 
@@ -335,11 +362,12 @@ The counts are one release test and two debug tests fewer than at `89b22e65` (42
 
 ## Decisions waiting on the owner
 
-Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, one `into_corgi` readout in advance, extract, the containers and settle, and the reruns of head against base and of the advance, extract and container readouts on mini-02 with no copy running.
+Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, one `into_corgi` readout in advance, extract, the containers and settle, the reruns of head against base and of the advance, extract and container readouts on mini-02 with no copy running, and the corgi pin bump to `e3248730` (WIP#175).
 
 Also done since: which mini-00 results overlapped the corgi agent's runs (below), ingest's readout split, and where the initial tick's gap goes (above, measure only).
 
-1. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Corgi takes both, on the owner's word, with no DDIR change: the positions conversion and zero tags go into a small corgi PR, and the sort's key fields into a corgi investigation (capture note under "The sort's excess").
+1. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; where it goes is in "The initial tick against base". Both ingest excesses are in corgi: the sort's key fields, and `flat_all`'s positions conversion and zero tags in the readout. Corgi takes both, on the owner's word, with no DDIR change: the positions conversion and zero tags are fixed by WIP#175, now pinned (`942d50a7`), which took 131 ms off the initial tick's readout, about 62% of the 211 ms they cost ("The readout after WIP#175"); the sort's key fields go into a corgi investigation (capture note under "The sort's excess").
+The tick's gap to base after #175 was not remeasured with untimed builds.
 2. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 ## Measurement hygiene
