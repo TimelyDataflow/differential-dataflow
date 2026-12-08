@@ -1,19 +1,32 @@
 # Branch status: ddir-times-in-corgi
 
-Status at `213b7e6a`, pushed 2026-12-08, for the coordinator.
+Status at the commit that adds this text, after `b116cb64`, pushed 2026-12-08, for the coordinator.
 It covers the work since `9018d09e`; each topic has its own note at the repo root, named below.
 
 ## Bottom line
 
-`CorgiChunk::merge` runs the positions merge (`7ff9efe1`), which took LDBC SF1 mixed from 21,639 ms at `9018d09e` to 17,448 ms on mini-00.
-The item merge (`10da6b60`) sits beside it, measured faster on every shape, and 3.3% faster on LDBC SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
-Switching to it is one line, `chunk.rs:253`, and waits on the owner's word.
-Since: `CorgiChunk::merge` calls the item merge (c0836b02), which checks its input in full in debug builds (89b22e65), and the positions merge module was removed from DDIR by the commit that adds this line; `MERGE_POSITIONS.md` and the repro crate's copy remain as records.
-Ingest consolidates in one pass, and ingest and merge read their outputs out with one `bridge::into_corgi` call each; together these took SF1 from 16,748 ms to 16,277 ms on mini-00.
+Measured, interleaved on mini-02: the head takes LDBC SF1 mixed in 15,440 ms of wire time against 17,334 ms for base `697cd04a` (−10.9%), and SF0.1 in 1,717 ms against 1,983 (−13.4%); all 746 answers match (see "Head against base").
+The initial tick is still slower than base, by 6.7% at SF1 and 6.6% at SF0.1; that is ingest (`INGEST.md`).
+`CorgiChunk::merge` calls the item merge (`c0836b02`), which checks its input in full in debug builds (`89b22e65`); the positions merge module was removed from DDIR (`198149a9`), and `MERGE_POSITIONS.md` and the repro crate's copy remain as records.
+The positions merge (`7ff9efe1`) had taken SF1 from 21,639 ms at `9018d09e` to 17,448 ms on mini-00; the item merge measured faster on every shape, and 3.3% faster on SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
+Ingest consolidates in one pass, and ingest, merge, advance, extract and the containers each read their outputs out with one `bridge::into_corgi` call; settle is the one operation left on `to_corgi`, for the owner's word.
 Corgi is pinned at `3c36b9be`, the merge commit of frankmcsherry/WIP#173, which makes `into_corgi` public; no other corgi change was made or needed.
 
-No interleaved run compares the head with base `697cd04a`.
-The nearest numbers, SF1 mixed wire on mini-00 from separate sessions, are 17,778 ms for base (`MERGE_POSITIONS.md`) and 16,277 ms after the readout change (`INGEST.md`).
+## Head against base
+
+LDBC mixed, authored plans, one worker, on mini-02 (`Mac16,10`, Apple M4, 16 GiB), under `~/Projects/pr-1120/.bench-lock`, at normal priority, with no `rustc`, `cargo` or other `ddir_server` running before or after any run (`run-ops.sh`, tags `d1` to `d3`), interleaved base, head, head, base, base, head at each scale.
+Both arms are untimed builds of `git archive <commit>` with `cargo build --release -p ddir-server` on mini-01, rustc 1.95.0, `CARGO_BUILD_JOBS=4`, mimalloc 0.1.52 (the server's allocator), copied to mini-02 by scp.
+Head is `b116cb64` (the code of `1a93bb42`); its `Cargo.lock` sha256 is `ce63563dd8e62e8c7015a5b54febbaac36ddcbf90167d18af66dbe1068255993` (corgi `3c36b9be`), binary sha256 `46a3cfa00a4b77664e41760584644d2e53bec73126848df30d12de780783acb3`.
+Base `697cd04a` resolves corgi `915dfcc3`; its `Cargo.lock` sha256 is `32ef871efc409c89d95fb55c49c57f80bc666228b135957a1e08726dcf12751c`, differing from the head's only in corgi's line, binary sha256 `8d9f5b66899218e9129a02d6aec8c1de2846c7d4b4daeb9be431b38a47b6c0ca`.
+Ms:
+
+| Arm | SF0.1 wire | SF0.1 tick | SF1 wire | SF1 tick |
+|---|---|---|---|---|
+| head `b116cb64` | 1709.6, 1715.9, 1725.2 (mean 1716.9) | 579.9, 584.6, 585.7 (583.4) | 15350.2, 15446.6, 15523.4 (15440.1) | 7682.9, 7706.9, 7764.2 (7718.0) |
+| base `697cd04a` | 1969.3, 1985.5, 1993.7 (1982.8) | 540.3, 548.3, 553.4 (547.3) | 17177.2, 17395.2, 17430.0 (17334.1) | 7138.4, 7289.4, 7273.7 (7233.8) |
+
+The 746 reads give the same rows and sha256 in all six runs at each scale, and at SF1 the same as the item-merge arm in `MERGE_ITEMS.md`.
+Base on mini-02 here (17,334 ms) is within 2.5% of base on mini-00 in `MERGE_POSITIONS.md` (17,778 ms).
 
 ## Commits since 9018d09e
 
@@ -32,6 +45,10 @@ The nearest numbers, SF1 mixed wire on mini-00 from separate sessions, are 17,77
 | `3e7be791` | Where ingest's sort time goes, and whether packing fires | `INGEST.md` |
 | `2a38ac64`, `c1e52201` | Pin bump to `3c36b9be`; one `into_corgi` readout in ingest and merge | `INGEST.md`, `MERGE_POSITIONS.md` |
 | `10da6b60`, `1b80cfd6`, `213b7e6a` | Item merge, beside the positions merge | `MERGE_ITEMS.md` |
+| `c0836b02` | `CorgiChunk::merge` calls the item merge | `MERGE_ITEMS.md` |
+| `89b22e65` | Full adjacent-row check of item merge input in debug builds | this note, "Merge" |
+| `198149a9` | Positions merge removed from DDIR; tests check the item merge against the survey merge | `MERGE_POSITIONS.md` |
+| `7d966e12`, `b03896a2`, `1a93bb42` and notes | One `into_corgi` readout in advance, extract and the containers | this note, "Readout in one call" |
 
 ## Merge
 
@@ -67,8 +84,8 @@ LDBC mixed on mini-02, wire ms, two interleaved runs an arm:
 All 746 answers matched in every run.
 
 The merge contract: inputs sorted and consolidated, the survivor's suffix past the horizon withheld, output cut into pieces of `TARGET` rows.
-Both merges panic in release builds when a row both sides hold ties another row on either side.
-That release check misses a row repeated within one side only; the positions merge also has a full adjacent-row `signs` check in debug builds, and the item merge does not yet.
+The item merge panics in release builds when a row both sides hold ties another row on either side, as the positions merge did.
+That release check misses a row repeated within one side only; debug builds also run a full adjacent-row `signs` check of each side (`89b22e65`, as `6c9dd80f` gave the positions merge).
 
 ## Ingest
 
@@ -149,15 +166,16 @@ The owner's list did not name settle, so it is left for the owner's word; its he
 
 ## Checks at the head
 
-Release tests 426 passed; debug tests 427 passed; difftest 2000 of 2000; AoC 33 of 33.
-With the item merge switched on, difftest and AoC also pass.
+On mini-01, at `1a93bb42` (the head's code): release tests 425 passed, 0 failed, 11 ignored; debug tests 426 passed, 0 failed, 11 ignored; at `b116cb64`, difftest (`DIFFTEST_SEED=0 DIFFTEST_CASES=2000`) 2000 passed, 0 refused, 0 failed, and AoC `run.sh` 33 of 33.
+The counts are one release test and two debug tests fewer than at `89b22e65` (426 and 428): the removed positions-merge tests.
 
 ## Decisions waiting on the owner
 
-1. Switch `CorgiChunk::merge` to the item merge (`chunk.rs:253`), and then remove the positions merge. Recommended.
-2. Give the item merge the debug-only full adjacent-row check the positions merge has. Recommended.
-3. Move advance, extract and the containers from `to_corgi` to `into_corgi` where the heap need not survive the readout. Recommended.
-4. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
+Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, and one `into_corgi` readout in advance, extract and the containers.
+
+1. Settle's coalesce and split still read out with `to_corgi`, about 720 ms a run on SF1 (0.8 ns a row); the same change applies there.
+2. The initial tick is 6.7% slower than base at SF1; the causes found are in `INGEST.md` (sort packing, and 1.47 ns a row of sort not yet attributed, a corgi question).
+3. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 ## Measurement hygiene
 
