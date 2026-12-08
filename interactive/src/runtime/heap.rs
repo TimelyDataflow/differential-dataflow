@@ -10,7 +10,7 @@
 //!   elements; a column is given to it as a list of one row.
 //! - [`concat`]: values end to end, a run of rows each, by `gather_spans`.
 //! - [`consolidate`]: after a sort, each run of equal rows as its first row and the sum of its
-//!   diffs, and runs that sum to zero dropped. Corgi's `reduce` sums the runs as rows of a list.
+//!   diffs, and runs that sum to zero dropped: one pass over the sort's runs.
 //! - [`join_constant`], [`beyond`]: lattice operations of times against constant times, a lane at
 //!   a time, with corgi's elementwise max, comparisons, and masks.
 //! - [`minimal`]: the minimal times among some rows, one column pass for each one found.
@@ -20,7 +20,6 @@
 use corgi::flat::bridge;
 use corgi::flat::col::{Affine, ColData, Kind};
 use corgi::flat::heap::{BoundsIn, Heap, Lens, V};
-use corgi::flat::kernels::rows::Red;
 use corgi::flat::kernels::wise::{Bin, Num, Pred};
 use corgi::Value as CValue;
 
@@ -72,25 +71,29 @@ pub(crate) fn range(h: &mut Heap, v: &V, lo: usize, hi: usize) -> V {
 /// Consolidate rows a sort has ordered: `perm` lists rows in order and `starts` marks where each
 /// run of equal rows begins, as [`Heap::sort_rows`] returns them; `diffs` are the rows' diffs, a
 /// leaf of integers. Each run's diffs are summed, wrapping. A run whose sum is not zero gives the
-/// position of its first row, and its sum, in sorted order; the others are dropped.
+/// position of its first row, and its sum, in sorted order; the others are dropped. One pass over
+/// `perm` and `starts`, reading the diffs where the heap holds them.
 pub(crate) fn consolidate(h: &mut Heap, diffs: &V, perm: &[usize], starts: &[bool]) -> (V, V) {
-    let (mut ends, mut firsts) = (Vec::new(), Vec::new());
-    for (q, &start) in starts.iter().enumerate() {
-        if start {
-            if q > 0 { ends.push(q); }
-            firsts.push(perm[q] as i64);
+    let (firsts, sums) = {
+        let d = h.ints(diffs);
+        let (mut firsts, mut sums) = (Vec::new(), Vec::new());
+        let mut q = 0;
+        while q < perm.len() {
+            let first = perm[q];
+            let mut sum = d[first];
+            q += 1;
+            while q < perm.len() && !starts[q] {
+                sum = sum.wrapping_add(d[perm[q]]);
+                q += 1;
+            }
+            if sum != 0 {
+                firsts.push(first as i64);
+                sums.push(sum);
+            }
         }
-    }
-    if !perm.is_empty() { ends.push(perm.len()); }
-    let sorted = h.gather_rows(diffs, perm);
-    let runs = h.list_with(ends, sorted);
-    let sums = h.reduce(runs, Red::Add);
-    let shared = h.share(&sums);
-    let nonzero = h.cmp_k(shared, Pred::Ne, Num::I(0));
-    let firsts = h.leaf(ColData::i64(firsts));
-    let pair = h.prod([firsts, sums]);
-    let kept = select(h, nonzero, pair);
-    h.unpair(kept)
+        (firsts, sums)
+    };
+    (h.leaf(ColData::i64(firsts)), h.leaf(ColData::i64(sums)))
 }
 
 /// Each row of `times`, a product of `width` lanes, joined with the time `coords`, lane by lane:

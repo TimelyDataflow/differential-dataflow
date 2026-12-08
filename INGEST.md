@@ -2,6 +2,8 @@
 
 ## Bottom line
 
+Since: consolidation is now one pass over the sort's runs, and on LDBC SF1 mixed it takes 2.71 ns a row in the initial tick, against 5.10 before (53aec021) and 3.24 at 1993629c; the tick takes 8,026 ms, against 8,499 and 7,311 (see "Consolidation in one pass").
+
 Measured on LDBC SF1 mixed: the initial tick takes 8,507 ms at the branch head (c8f00302) and 7,276 ms at 1993629c, 1,231 ms (16.9%) more, and ingest accounts for 1,111 ms of that.
 Measured: three of ingest's steps account for the difference in the initial tick: the readout (+410 ms, 6.88 against 4.36 ns a row), the sort (+381 ms, 18.18 against 15.84 ns a row, counting 1993629c's time-word packing with its sort) and consolidation (+307 ms, 5.09 against 3.20 ns a row).
 Measured: concatenating blocks (−15 ms), presenting keys (+28 ms), `hold_wide`, the views and dropping the heap together change the tick by less than 20 ms.
@@ -91,3 +93,30 @@ python3 parse-ingest.py sf1-bench ic8f00302-w1 ic8f00302-w2 i1993629c-w1 i199362
 ```
 
 The scripts are in `corgi-survey-repro/capture/` (`apply_ingest.py`, `make_bench_walls.py`, `parse-ingest.py`).
+
+## Consolidation in one pass
+
+`heap::consolidate` replaced its five heap steps (the diffs gathered by the permutation, made a list with a run a row, summed by `reduce`, compared with zero, filtered) with one pass over the sort's `perm` and `starts`: each run's diffs summed with wrapping, read where the heap holds them, and the first row of each run whose sum is not zero kept.
+The gather of the kept rows that follows is unchanged, a corgi gather.
+Ingest, `advance` and `Updates::consolidate` all call it, so all three take the pass.
+
+Measured, LDBC SF1 mixed, the same harness and calls as above; means of the clean runs, ms (ns a row in):
+
+| | one pass | 53aec021 | 1993629c |
+|---|---|---|---|
+| consolidate, initial tick | 441.4 (2.71) | 830.4 (5.10) | 527.8 (3.24) |
+| consolidate, rest | 900.5 (3.26) | 1487.4 (5.39) | 1158.7 (4.20) |
+| ingest, initial tick | 4799.7 | 5206.1 | 4129.6 |
+| initial tick | 8026.4 | 8499.0 | 7310.9 |
+| wire | 16788.4 | 17497.8 | 17088.0 |
+
+Runs: one pass 3 (tick 7,974.7 to 8,063.6), 53aec021 4 (8,436.4 to 8,535.3), 1993629c 2 (7,308.8 and 7,312.9); interleaved as 53aec021, one pass, 1993629c, 1993629c, 53aec021, one pass, then 53aec021, one pass, one pass, 53aec021.
+Left out: a first set of six runs, during which another session's `rank-merge` ran at 100% CPU on mini-00 without the lock, and one run of the one-pass arm after which a `rustc` was seen at 99.8% CPU.
+The answers of every event (746 hashed answers) are the same in all three arms.
+Binary sha256, with timers: one pass `0d460a2dd4108dcdda58b3c61a903326b96ed525a3baeb83ef1f00b4eada29fb`, 53aec021 `1d82e563f90d385538103960d297829d36b32b2034526690968be98e8aa37f72`, 1993629c `c01f4aa844fa6109107cf9473a1edd4534613d32e5266c5fd98183254daece8d`; `Cargo.lock` sha256 `983fd19b…` for all three.
+
+Direct timing, `corgi-survey-repro/src/bin/consolidate.rs` on mini-00: the 150 captured merge pairs, each pair's two sides sorted together by `Heap::sort_rows`, then consolidated three ways, the sort not timed, the least of 3 runs each.
+Over 179,647,143 rows: the five heap steps 841.7 ms (4.69 ns a row), the one pass 288.9 ms (1.61), and 1993629c's `consolidate_runs` 352.7 ms (1.96); all three keep the same rows and sums.
+These inputs have few equal rows (179,628,455 runs for 179,647,143 rows), so this times the pass over runs of one row, not the summing of long runs.
+Results in `corgi-survey-repro/results/consolidate-n3.tsv`.
+
