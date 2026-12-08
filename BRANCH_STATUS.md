@@ -5,30 +5,36 @@ It covers the work since `9018d09e`; each topic has its own note at the repo roo
 
 ## Bottom line
 
-Measured, interleaved on mini-02: the head takes LDBC SF1 mixed in 15,440 ms of wire time against 17,334 ms for base `697cd04a` (−10.9%), and SF0.1 in 1,717 ms against 1,983 (−13.4%); all 746 answers match (see "Head against base").
-The initial tick is still slower than base, by 6.7% at SF1 and 6.6% at SF0.1; that is ingest (`INGEST.md`).
-A data copy ran on mini-02 throughout those runs, about 0.4% of one core plus network and disk; its effect was not measured (see "Measurement hygiene").
+Measured, interleaved on mini-02 with no build, server or copy running: the head (`26b77755`) takes LDBC SF1 mixed in 15,066 ms of wire time against 17,366 ms for base `697cd04a` (−13.2%), and SF0.1 in 1,764 ms against 2,044 (−13.7%); all 746 answers match (see "Head against base").
+These runs replace earlier ones that a data copy overlapped (see "Measurement hygiene").
+The initial tick is still slower than base, by 4.2% at SF1 and 7.2% at SF0.1; that is ingest (`INGEST.md`).
+Settle now reads out with one `into_corgi` call too (`26b77755`): its readout fell from 706 ms a run on SF1 to 8 ms, and settle as a whole from 1,446 ms to 777 (see "Settle").
 `CorgiChunk::merge` calls the item merge (`c0836b02`), which checks its input in full in debug builds (`89b22e65`); the positions merge module was removed from DDIR (`198149a9`), and `MERGE_POSITIONS.md` and the repro crate's copy remain as records.
 The positions merge (`7ff9efe1`) had taken SF1 from 21,639 ms at `9018d09e` to 17,448 ms on mini-00; the item merge measured faster on every shape, and 3.3% faster on SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
-Ingest consolidates in one pass, and ingest, merge, advance, extract and the containers each read their outputs out with one `bridge::into_corgi` call; settle is the one operation left on `to_corgi`, for the owner's word.
+Ingest consolidates in one pass, and ingest, merge, advance, extract, the containers and settle each read their outputs out with one `bridge::into_corgi` call; `to_corgi` remains only in tests that read a value and keep using the heap.
 Ingest's readout, 3,107 ms a run on SF1, is 95.6% `flat_all`, the gather that resolves its rows' route; corgi's copy-every-column fallback never fires, and nothing is copied out (see "Ingest's readout, split").
 Corgi is pinned at `3c36b9be`, the merge commit of frankmcsherry/WIP#173, which makes `into_corgi` public; no other corgi change was made or needed.
 
 ## Head against base
 
-LDBC mixed, authored plans, one worker, on mini-02 (`Mac16,10`, Apple M4, 16 GiB), under `~/Projects/pr-1120/.bench-lock`, at normal priority, with no `rustc`, `cargo` or other `ddir_server` running before or after any run (`run-ops.sh`, tags `d1` to `d3`), interleaved base, head, head, base, base, head at each scale.
-Both arms are untimed builds of `git archive <commit>` with `cargo build --release -p ddir-server` on mini-01, rustc 1.95.0, `CARGO_BUILD_JOBS=4`, mimalloc 0.1.52 (the server's allocator), copied to mini-02 by scp.
-Head is `b116cb64` (the code of `1a93bb42`); its `Cargo.lock` sha256 is `ce63563dd8e62e8c7015a5b54febbaac36ddcbf90167d18af66dbe1068255993` (corgi `3c36b9be`), binary sha256 `46a3cfa00a4b77664e41760584644d2e53bec73126848df30d12de780783acb3`.
-Base `697cd04a` resolves corgi `915dfcc3`; its `Cargo.lock` sha256 is `32ef871efc409c89d95fb55c49c57f80bc666228b135957a1e08726dcf12751c`, differing from the head's only in corgi's line, binary sha256 `8d9f5b66899218e9129a02d6aec8c1de2846c7d4b4daeb9be431b38a47b6c0ca`.
+LDBC mixed, authored plans, one worker, on mini-02 (`Mac16,10`, Apple M4, 16 GiB), under `~/Projects/pr-1120/.bench-lock`, at normal priority, interleaved base, head, head, base, base, head at each scale (`run-ops2.sh`, tags `e1` to `e3`), on 2026-12-08 from 07:57 to 08:01 EST.
+Before and after every run a check found no `rustc`, `cargo`, other `ddir_server`, `rsync`, `scp`, `cp`, `ditto`, `tar` or `gzip`, no busy XProtect, and no process over 15% of a core; the one match was an idle `pollard` (0% CPU, up 7 days), which the earlier runs' checks show too.
+Both arms are untimed builds of `git archive <commit>` with `cargo build --release -p ddir-server` on mini-01, rustc 1.95.0, `CARGO_BUILD_JOBS=4`, mimalloc 0.1.52 (the server's allocator), copied to mini-02 by scp under the bench lock.
+Head is `26b77755`; its `Cargo.lock` sha256 is `ce63563dd8e62e8c7015a5b54febbaac36ddcbf90167d18af66dbe1068255993` (corgi `3c36b9be`), binary sha256 `bac5f3eee5e98223dcaeb72844dbfed26adcc656b2d6068268e67565f283dd52`.
+Base `697cd04a` resolves corgi `915dfcc3`; its `Cargo.lock` sha256 is `32ef871efc409c89d95fb55c49c57f80bc666228b135957a1e08726dcf12751c`, differing from the head's only in corgi's line, binary sha256 `8d9f5b66899218e9129a02d6aec8c1de2846c7d4b4daeb9be431b38a47b6c0ca`, the same binary as in the earlier runs.
 Ms:
 
 | Arm | SF0.1 wire | SF0.1 tick | SF1 wire | SF1 tick |
 |---|---|---|---|---|
-| head `b116cb64` | 1709.6, 1715.9, 1725.2 (mean 1716.9) | 579.9, 584.6, 585.7 (583.4) | 15350.2, 15446.6, 15523.4 (15440.1) | 7682.9, 7706.9, 7764.2 (7718.0) |
-| base `697cd04a` | 1969.3, 1985.5, 1993.7 (1982.8) | 540.3, 548.3, 553.4 (547.3) | 17177.2, 17395.2, 17430.0 (17334.1) | 7138.4, 7289.4, 7273.7 (7233.8) |
+| head `26b77755` | 1767.8, 1760.7, 1764.3 (mean 1764.3) | 605.9, 605.4, 600.9 (604.1) | 15053.2, 15063.5, 15081.9 (15066.2) | 7568.8, 7567.4, 7586.9 (7574.4) |
+| base `697cd04a` | 2042.1, 2044.0, 2044.5 (2043.5) | 561.4, 564.7, 563.8 (563.3) | 17312.7, 17366.9, 17419.0 (17366.2) | 7239.0, 7304.5, 7271.6 (7271.7) |
 
-The 746 reads give the same rows and sha256 in all six runs at each scale, and at SF1 the same as the item-merge arm in `MERGE_ITEMS.md`.
-Base on mini-02 here (17,334 ms) is within 2.5% of base on mini-00 in `MERGE_POSITIONS.md` (17,778 ms).
+The head is 13.2% faster than base on SF1 and 13.7% on SF0.1; its initial tick is 4.2% slower on SF1 and 7.2% on SF0.1.
+The 746 reads give the same rows and sha256 in all six runs at each scale, and the same as in the earlier runs and the item-merge arm in `MERGE_ITEMS.md`.
+At SF0.1 both arms ran about 3% slower than in the earlier runs (base 2,043.5 against 1,982.8 ms); a second interleaved set right after gave base 2,028.3, 2,031.1, 2,037.2 and head 1,758.4, 1,762.0, 1,767.1, so it repeats; the cause was not found.
+At SF1 base is within 0.2% of the earlier runs, and within 2.4% of base on mini-00 in `MERGE_POSITIONS.md` (17,778 ms).
+
+The earlier runs, of head `b116cb64` (before settle's change) and the same base, overlapped a data copy on mini-02; their means were head 15,440.1 and base 17,334.1 ms on SF1, and 1,716.9 and 1,982.8 on SF0.1.
 
 ## Commits since 9018d09e
 
@@ -51,6 +57,7 @@ Base on mini-02 here (17,334 ms) is within 2.5% of base on mini-00 in `MERGE_POS
 | `89b22e65` | Full adjacent-row check of item merge input in debug builds | this note, "Merge" |
 | `198149a9` | Positions merge removed from DDIR; tests check the item merge against the survey merge | `MERGE_POSITIONS.md` |
 | `7d966e12`, `b03896a2`, `1a93bb42` and notes | One `into_corgi` readout in advance, extract and the containers | this note, "Readout in one call" |
+| `26b77755` and notes | One `into_corgi` readout in settle | this note, "Settle" |
 
 ## Merge
 
@@ -142,7 +149,7 @@ The timers add 0.66% to wire time (timed 15,569.1 and 15,726.6 ms, untimed 15,49
 The 746 answers match in all six runs, and match mini-02's runs of `b03896a2`.
 Binary sha256: timed `949cf6aeca4b60c0bd509eaf219124349aed5e1aa10bc7eeee26367b055fe0e6`, untimed `4562ec1e1291c9c9afc20d3c6455822a72954fc46a2655a5ee5249fe8b142a9d`; `Cargo.lock` sha256 untimed `ce63563d…`, timed `356c08a2…`, differing only in corgi's source line.
 
-## Readout in one call: advance, extract, containers
+## Readout in one call: advance, extract, containers, settle
 
 Each operation group now reads its results out with one `into_corgi` call, as ingest and merge have since `2a38ac64`; each change was measured alone against the commit before it.
 
@@ -204,27 +211,40 @@ Wire time of the timed builds, ms: before 15,252.8 and 15,553.6, after 15,400.2 
 The 746 answers are the same in all four runs, and the same as in the advance and extract runs.
 Binary sha256: before as for extract's after, after `a2e287d6ac874ab147cc3cd81b427eff683a044019c49a97d5ad854a51a0a666`.
 
-### Settle, not moved
+### Settle (`26b77755`)
 
-Settle's coalesce and split still read out with `to_corgi`, and their readout takes 712 to 734 ms a run (0.80 to 0.83 ns a row) in every run above.
-The owner's list did not name settle, so it is left for the owner's word; its heap is not needed after its readout, so it can take the same change.
+Ms (ns a row in), before `4fea991e` (the code of `1a93bb42`), after `26b77755`:
+
+| | before | after |
+|---|---|---|
+| settle readout | 704.9, 706.3 (0.80, 0.80) | 7.5, 8.0 (0.01, 0.01) |
+| settle, all steps | 1446.9, 1446.0 (1.63, 1.63) | 787.9, 765.1 (0.89, 0.86) |
+
+Settle saves about 698 ms a run in its readout and about 670 ms in all.
+Before, `to_corgi` copied every column that the coalesce's concatenation or the split's ranges had just written; now `into_corgi` moves them out.
+Rows in count every chunk settle is given, coalesced, split or neither: 885.7 M over the run in every run, in 35,212 to 35,271 calls.
+The coalesce passes the run's values to the readout only when one chunk of the run holds rows, the one case where the heap hands an input column back unchanged; whether that case occurs on LDBC was not measured.
+Wire time of the timed builds, ms: before 15,145.1 and 15,393.3, after 15,014.6 and 15,026.1; initial tick 7,509.3 and 7,713.0, after 7,487.4 and 7,531.3.
+The 746 answers are the same in all four runs, and the same as in the advance, extract and container runs.
+These runs' checks also looked for copies and XProtect, as in "Head against base", and found none.
+A first set of four runs was thrown out: XProtect was busy (32% of a core) at the check before its first run.
+Binary sha256: before `0e43b107e97d08b611630b770199ecaac6fd08a9d234d3251de2bc63dc225a04`, after `ed8eaade64e3434c5e7283b80bf4ea8bddbfa2bce71fbde831cca85b38c36e09`.
 
 ## Checks at the head
 
-On mini-01, at `1a93bb42` (the head's code): release tests 425 passed, 0 failed, 11 ignored; debug tests 426 passed, 0 failed, 11 ignored; at `b116cb64`, difftest (`DIFFTEST_SEED=0 DIFFTEST_CASES=2000`) 2000 passed, 0 refused, 0 failed, and AoC `run.sh` 33 of 33.
+On mini-01, at `26b77755` (the head's code): release tests 425 passed, 0 failed, 11 ignored; debug tests 426 passed, 0 failed, 11 ignored; difftest (`DIFFTEST_SEED=0 DIFFTEST_CASES=2000`) 2000 passed, 0 refused, 0 failed; AoC `run.sh` 33 of 33.
 The counts are one release test and two debug tests fewer than at `89b22e65` (426 and 428): the removed positions-merge tests.
 
 ## Decisions waiting on the owner
 
-Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, and one `into_corgi` readout in advance, extract and the containers.
+Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, one `into_corgi` readout in advance, extract, the containers and settle, and the rerun of head against base on mini-02 with no copy running.
 
 Also done since: which mini-00 results overlapped the corgi agent's runs (below), and ingest's readout split (above, measure only).
 
-1. Settle's coalesce and split still read out with `to_corgi`, about 720 ms a run on SF1 (0.8 ns a row); the same change applies there.
-2. Whether to split `flat_all` into its parts, to find where ingest's 5.6 to 7.9 ns a row of route resolution goes.
-3. Whether to rerun the mini-02 readout and head-against-base runs, which a data copy overlapped (below).
-5. The initial tick is 6.7% slower than base at SF1; the causes found are in `INGEST.md` (sort packing, and 1.47 ns a row of sort not yet attributed, a corgi question, left open for now).
-6. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
+1. Whether to split `flat_all` into its parts, to find where ingest's 5.6 to 7.9 ns a row of route resolution goes.
+2. Whether to rerun the advance, extract and container runs, which the data copy overlapped (below).
+3. The initial tick is 4.2% slower than base at SF1 and 7.2% at SF0.1; the causes found are in `INGEST.md` (sort packing, and 1.47 ns a row of sort not yet attributed, a corgi question, left open for now).
+4. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 ## Measurement hygiene
 
@@ -253,3 +273,5 @@ Reruns of the repro go on mini-02, where its captured data now is (`~/Projects/c
 A copy of that data from mini-00 to mini-02 (`rsync` over Tailscale) ran from about 04:22 to 06:10 EST on 2026-12-08, during the advance, extract, container and head-against-base runs on mini-02, which checked for builds and servers but not for it.
 It used 23.35 s of CPU in 107 minutes (about 0.4% of one core) and read the network and wrote the disk throughout; its effect on those runs was not measured.
 The rest of the copy finished over Thunderbolt in 13 s, under the bench lock, with nothing else running.
+The head-against-base runs were rerun from 07:57 to 08:01 EST, with checks for copies too, and their numbers replace the overlapped ones; the advance, extract and container runs were not rerun.
+The settle runs (07:55 to 07:57) came after the copy and checked for copies too.
