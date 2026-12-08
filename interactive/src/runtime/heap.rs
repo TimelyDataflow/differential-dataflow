@@ -3,7 +3,7 @@
 //!
 //! A chunk operation views its inputs into one heap (their columns borrowed, not copied), does
 //! every step there, with the heap's own methods and these functions, and reads its results back
-//! as corgi values once, at the end ([`read`]).
+//! as corgi values once, at the end ([`read_all`], or [`read`] while the heap is still needed).
 //!
 //! What each function stands in for:
 //! - [`select`]: the rows of a column where a mask is set. Corgi's `filter` does this to a list's
@@ -34,6 +34,23 @@ pub(crate) fn read(h: &mut Heap, v: V) -> CValue {
     let out = bridge::to_corgi(h, &v);
     h.release(v);
     out
+}
+
+/// Each of `vs` read out of `h` as a corgi value, in one readout that consumes the heap
+/// (`bridge::into_corgi`): every route is resolved, a column the heap wrote is moved out, not
+/// copied, and a column of `input` the heap left unchanged is shared, not copied. `input` holds
+/// the values the heap borrowed its inputs from (by [`view`]); a column found nowhere in it is
+/// copied, so a caller whose results the heap made entirely may pass any value. Each of `vs` is
+/// held as a list of one row, so that values of different lengths make one product.
+pub(crate) fn read_all(mut h: Heap, input: &CValue, vs: Vec<V>) -> Vec<CValue> {
+    if vs.is_empty() { return Vec::new(); }
+    let rows: Vec<V> = vs.into_iter().map(|v| {
+        let n = h.rows(&v);
+        h.list(BoundsIn::Stride { k: n, rows: 1 }, v)
+    }).collect();
+    let all = h.prod(rows);
+    let all = bridge::into_corgi(h, input, all).into_prod("heap::read_all").unwrap();
+    all.into_iter().map(|row| row.into_list("heap::read_all").unwrap().1).collect()
 }
 
 /// The rows of `x` where `mask` is set, in order: corgi's `filter`, over one list that holds every

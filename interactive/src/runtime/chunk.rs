@@ -172,6 +172,21 @@ impl<T, R: CorgiDiff> CorgiChunk<T, R> {
         let diffs = heap::read(h, diffs);
         Self::from_rows(rows, diffs)
     }
+    /// Chunks of rows and diffs that `h` holds, as [`CorgiChunk::view`] lays them out, read out
+    /// in one readout that consumes the heap ([`heap::read_all`]), sharing `input`'s columns
+    /// where the heap left them unchanged.
+    fn read_all(h: Heap, input: &CValue, parts: Vec<(V, V)>) -> Vec<Self> {
+        let vs = parts.into_iter().flat_map(|(r, d)| [r, d]).collect();
+        let mut vals = heap::read_all(h, input, vs).into_iter();
+        let mut out = Vec::new();
+        while let (Some(rows), Some(diffs)) = (vals.next(), vals.next()) { out.push(Self::from_rows(rows, diffs)); }
+        out
+    }
+    /// The chunk's rows and diffs, `Prod([keys, vals, times, diffs])` (cheap `Arc` bumps): the
+    /// values whose columns [`CorgiChunk::view`] borrows, for a readout to share.
+    fn values(&self) -> CValue {
+        CValue::Prod(vec![self.0.keys.clone(), self.0.vals.clone(), self.0.times.value(), self.0.diffs.clone()])
+    }
     /// The `(key, val)` sort payload as one corgi `Prod` column (cheap `Arc` bumps).
     #[cfg(test)]
     fn kv(&self) -> CValue { CValue::Prod(vec![self.0.keys.clone(), self.0.vals.clone()]) }
@@ -236,22 +251,26 @@ where
         let (r1, d1) = c1.view(&mut h);
         let (r2, d2) = c2.view(&mut h);
         let merged = merge_positions::merge(&mut h, &r1, &r2, &d1, &d2, TARGET);
-        for (r, d) in merged.pieces { out.push_back(Self::read(&mut h, r, d)); }
+        let mut parts = merged.pieces;
 
         // Push back the survivor's unconsumed suffix (all `>` the horizon), ahead of its deque.
         // The lesser of the two chunks' last rows is the horizon: that chunk is spent, and the
         // other's rows beyond the horizon are its suffix.
-        match merged.suffix {
-            Some((0, s)) => {
-                let (r, d) = (heap::range(&mut h, &r1, s, n1), heap::range(&mut h, &d1, s, n1));
-                in1.push_front(Self::read(&mut h, r, d));
-            }
-            Some((_, s)) => {
-                let (r, d) = (heap::range(&mut h, &r2, s, n2), heap::range(&mut h, &d2, s, n2));
-                in2.push_front(Self::read(&mut h, r, d));
-            }
+        let suffix = merged.suffix.map(|(side, s)| {
+            let (r, d, n) = if side == 0 { (&r1, &d1, n1) } else { (&r2, &d2, n2) };
+            let part = (heap::range(&mut h, r, s, n), heap::range(&mut h, d, s, n));
+            parts.push(part);
+            side
+        });
+        // The pieces and the suffix are read out together, in one readout.
+        let input = CValue::Prod(vec![c1.values(), c2.values()]);
+        let mut chunks = Self::read_all(h, &input, parts);
+        match suffix {
+            Some(0) => in1.push_front(chunks.pop().unwrap()),
+            Some(_) => in2.push_front(chunks.pop().unwrap()),
             None => {}
         }
+        out.extend(chunks);
     }
 
     fn extract(
@@ -419,16 +438,17 @@ pub(crate) fn consolidate_runs<R: CorgiDiff>(perm: &[usize], labels: &[u64], dif
 /// `sort_by` and summed with `cut` and `fold_add` took 4.4 ms on rows holding strings, against
 /// 2.6 ms for a sort and a pass over its runs, its sort alone 3.3 ms; on rows of integers it took
 /// 0.9 to 1.2 ms against 1.2 ms.
-fn ingest<T: ColTime, R: CorgiDiff>(h: &mut Heap, keys: V, vals: V, times: V, diffs: V) -> CorgiChunk<T, R> {
-    let vals = heap::hold_wide(h, vals);
+fn ingest<T: ColTime, R: CorgiDiff>(mut h: Heap, keys: V, vals: V, times: V, diffs: V) -> CorgiChunk<T, R> {
+    let vals = heap::hold_wide(&mut h, vals);
     let rows = h.prod([keys, vals, times]);
     let n = h.rows(&rows);
     let (perm, starts) = h.sort_rows(&rows, Ends::Affine(Affine::stride(n, 1)));
-    let (at, sums) = heap::consolidate(h, &diffs, &perm, &starts);
+    let (at, sums) = heap::consolidate(&mut h, &diffs, &perm, &starts);
     h.release(diffs);
     let out = h.route_to(&rows, &at);
     h.release(at);
-    CorgiChunk::read(h, out, sums)
+    // The heap made every column read out (the route's gather, the sums): no input to share.
+    CorgiChunk::read_all(h, &CValue::Unit(0), vec![(out, sums)]).pop().unwrap()
 }
 
 /// The times as corgi columns that sort as the times do, for a sort or survey to order rows by.
@@ -487,7 +507,7 @@ where
             let mut h = Heap::new();
             let (k, v, t) = (heap::view(&mut h, &keys), heap::view(&mut h, &vals), times.view(&mut h));
             let d = h.leaf(R::lane(&diffs));
-            ingest(&mut h, k, v, t, d)
+            ingest(h, k, v, t, d)
         };
         debug_assert!({
             let lane = int_lane(key_lane(chunk.keys()));
@@ -728,7 +748,7 @@ where
             let vals = heap::concat(&mut h, &vals.iter().collect::<Vec<_>>());
             let times = heap::concat(&mut h, &times.iter().collect::<Vec<_>>());
             let diffs = h.leaf(R::lane(&self.diffs));
-            ingest(&mut h, keys, vals, times, diffs)
+            ingest(h, keys, vals, times, diffs)
         };
         self.k_blocks.clear();
         self.v_blocks.clear();
