@@ -1,15 +1,17 @@
 # Branch status: ddir-times-in-corgi
 
-Status at the commit that adds this text, after `b116cb64`, pushed 2026-12-08, for the coordinator.
+Status at the commit that adds this text, pushed 2026-12-08, for the coordinator.
 It covers the work since `9018d09e`; each topic has its own note at the repo root, named below.
 
 ## Bottom line
 
 Measured, interleaved on mini-02: the head takes LDBC SF1 mixed in 15,440 ms of wire time against 17,334 ms for base `697cd04a` (−10.9%), and SF0.1 in 1,717 ms against 1,983 (−13.4%); all 746 answers match (see "Head against base").
 The initial tick is still slower than base, by 6.7% at SF1 and 6.6% at SF0.1; that is ingest (`INGEST.md`).
+A data copy ran on mini-02 throughout those runs, about 0.4% of one core plus network and disk; its effect was not measured (see "Measurement hygiene").
 `CorgiChunk::merge` calls the item merge (`c0836b02`), which checks its input in full in debug builds (`89b22e65`); the positions merge module was removed from DDIR (`198149a9`), and `MERGE_POSITIONS.md` and the repro crate's copy remain as records.
 The positions merge (`7ff9efe1`) had taken SF1 from 21,639 ms at `9018d09e` to 17,448 ms on mini-00; the item merge measured faster on every shape, and 3.3% faster on SF1 and 3.9% on SF0.1 than the positions merge on mini-02.
 Ingest consolidates in one pass, and ingest, merge, advance, extract and the containers each read their outputs out with one `bridge::into_corgi` call; settle is the one operation left on `to_corgi`, for the owner's word.
+Ingest's readout, 3,107 ms a run on SF1, is 95.6% `flat_all`, the gather that resolves its rows' route; corgi's copy-every-column fallback never fires, and nothing is copied out (see "Ingest's readout, split").
 Corgi is pinned at `3c36b9be`, the merge commit of frankmcsherry/WIP#173, which makes `into_corgi` public; no other corgi change was made or needed.
 
 ## Head against base
@@ -95,7 +97,50 @@ Three steps explained it: the readout (+410 ms), the sort (+381 ms) and consolid
 - Consolidation now takes 2.71 ns a row, against 5.10 before and 3.24 at `1993629c`.
 - The readout now takes 6.05 ns a row in the initial tick, against 7.08 before; merge's readout share fell from 470.8 ms to 89.6 ms.
 - Flat's sort packing fires in 506 of the 736 places the initial tick's sorts try it but does not pay on LDBC, where hashed keys use 64 bits and ids 37 to 46: with packing off the sort takes 17.16 ns a row against 18.03 with it, and 15.69 at `1993629c`.
-  The remaining 1.47 ns a row is not explained; it is a corgi question.
+  The remaining 1.47 ns a row is not explained; it is a corgi question, left open for now.
+
+### Ingest's readout, split
+
+Ingest's readout is almost all `flat_all`, the gather inside `into_corgi` that resolves the route to the sorted, consolidated rows; reading the value out, the heap's drop and DDIR's work around the call are each small.
+Corgi's fallback that copies every column (taken when a sum's lanes are out of row order, or a select survives) never fires: it was off in all 72,481 `into_corgi` calls of the run, ingest's and every other operation's.
+
+LDBC SF1 mixed, ms a run (ns a row in), two runs, measured on mini-03:
+
+| Part | Initial tick | Rest |
+|---|---|---|
+| Readout, total | 970.0, 983.3 (5.96, 6.04) | 2,269.1, 2,254.7 (8.22, 8.17) |
+| DDIR before the call: `release`, `route_to`, `release`, the product | 46.3, 47.9 (0.28, 0.29) | 80.5, 81.7 (0.29, 0.30) |
+| `flat_all`: resolving the route | 918.1, 929.8 (5.64, 5.71) | 2,178.0, 2,162.3 (7.89, 7.84) |
+| `sums_in_order` | 0.0, 0.0 | 0.3, 0.3 |
+| Value readout, total | 4.9, 4.8 (0.03) | 7.0, 7.1 (0.03) |
+| …integer row ends to `usize` | 4.3, 4.2 | 1.7, 1.8 |
+| …columns moved | 0.2, 0.2 | 1.6, 1.6 |
+| …columns copied, shared, or sum lanes gathered | 0 | 0 |
+| Heap drop | 0.4, 0.4 | 1.0, 0.9 |
+| DDIR after the call: split, `from_rows` | 0.4, 0.4 | 2.0, 1.9 |
+
+The same span as the 3,090.5 ms of "Readout in one call" below measures 3,107.0, 3,110.6 and 3,106.6 ms in three runs here.
+
+Counts, the same in every run:
+- Calls: 550 in the initial tick (162.8 M rows in, 131.7 M out), 5,584 in the rest (275.9 M in, 226.8 M out).
+- Leaves moved: 3,261 (5.62 GB) in the initial tick, 37,402 (10.43 GB) in the rest; none copied and none shared from the input.
+- Row ends converted to `usize`, all from columns the heap wrote: 80 lists (142 MB) in the initial tick, 3,610 (86 MB) in the rest; 1,125 and 11,807 lists have stride ends and need nothing written.
+- No sum appears in ingest's output, and no select survives `flat_all`.
+
+Shape: every call returns a product of two one-row lists, the rows `(key, val, time)` and the `i64` sums.
+Leaves are `i64` and `u8`, with `f64` in 21 of 263 shapes; strings are lists of `u8`, whose ends the heap wrote in 111 shapes and are a stride in 35.
+Most rows go through four shapes: `(i64, i64, (i64))` and `(i64, (i64, i64), (i64))` in the initial tick, `((i64, (i64, i64)), i64, (i64))` and `((i64, (i64, u8)), i64, (i64))` in the rest.
+
+Worked out from the moved bytes, not timed: `flat_all` writes about 36 to 38 bytes an output row, about 7.0 ns an output row in the initial tick and 9.6 in the rest.
+The initial tick is cheaper a row while writing about the same bytes a row; these probes do not show why.
+`flat_all`'s own parts (`positions_of`, the per-field `gather_runs`, the span gather for string lists, the release of the gathered-from columns) were not split.
+
+How: a `git archive` of `b03896a2` with `apply_ingest.py onecall` and a `[patch]` to a scratch copy of corgi `3c36b9be` with probes in `bridge.rs` (not committed), built on mini-01, and an untimed archive of the same commit.
+Measured on mini-03 (`Mac16,10`, Apple M4, 16 GiB) under its bench lock, at normal priority, one run at a time, with no `rustc` or `cargo` running; mimalloc 0.1.52, the server's allocator.
+A first timed run was left out: macOS's XProtect scanned the newly copied binary just before it.
+The timers add 0.66% to wire time (timed 15,569.1 and 15,726.6 ms, untimed 15,490.1 and 15,600.4).
+The 746 answers match in all six runs, and match mini-02's runs of `b03896a2`.
+Binary sha256: timed `949cf6aeca4b60c0bd509eaf219124349aed5e1aa10bc7eeee26367b055fe0e6`, untimed `4562ec1e1291c9c9afc20d3c6455822a72954fc46a2655a5ee5249fe8b142a9d`; `Cargo.lock` sha256 untimed `ce63563d…`, timed `356c08a2…`, differing only in corgi's source line.
 
 ## Readout in one call: advance, extract, containers
 
@@ -173,9 +218,14 @@ The counts are one release test and two debug tests fewer than at `89b22e65` (42
 
 Done since `213b7e6a`, on the owner's word: the switch to the item merge, its debug-only full check, the positions merge's removal, and one `into_corgi` readout in advance, extract and the containers.
 
+Also done since: which mini-00 results overlapped the corgi agent's runs (below), and ingest's readout split (above, measure only).
+
 1. Settle's coalesce and split still read out with `to_corgi`, about 720 ms a run on SF1 (0.8 ns a row); the same change applies there.
-2. The initial tick is 6.7% slower than base at SF1; the causes found are in `INGEST.md` (sort packing, and 1.47 ns a row of sort not yet attributed, a corgi question).
-3. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
+2. Whether to split `flat_all` into its parts, to find where ingest's 5.6 to 7.9 ns a row of route resolution goes.
+3. Whether to rerun the mini-02 readout and head-against-base runs, which a data copy overlapped (below).
+4. Whether to drop `MERGE_DESIGNS.md`'s system-allocator table or rerun it under mimalloc, and when to rerun `BUG_REPORT.md`'s overlapped timings (below).
+5. The initial tick is 6.7% slower than base at SF1; the causes found are in `INGEST.md` (sort packing, and 1.47 ns a row of sort not yet attributed, a corgi question, left open for now).
+6. Deep history, where linear still wins (4.33 against 4.76 ns a row), is for the corgi agent if it matters.
 
 ## Measurement hygiene
 

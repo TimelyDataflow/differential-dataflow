@@ -5,6 +5,7 @@
 Since: consolidation is now one pass over the sort's runs, and on LDBC SF1 mixed it takes 2.71 ns a row in the initial tick, against 5.10 before (53aec021) and 3.24 at 1993629c; the tick takes 8,026 ms, against 8,499 and 7,311 (see "Consolidation in one pass").
 Sort: flat's packing fires, but on these rows it costs more than it saves: with packing turned off, `sort_rows` in the initial tick takes 17.16 ns a row against 18.03 with it, and 1993629c's sort takes 15.69 (see "Sort: does packing fire?").
 Readout: with corgi 3c36b9be, ingest reads its result out in one `into_corgi` call, which moves the columns the heap wrote instead of copying them; its readout takes 6.05 ns a row in the initial tick against 7.08 before, and LDBC SF1 mixed takes 16,277 ms against 16,748 (see "Readout in one call").
+Since: that readout is 95.6% `flat_all`, the gather that resolves the rows' route; nothing is copied out, and corgi's copy-every-column fallback never fires (`BRANCH_STATUS.md`, "Ingest's readout, split").
 
 Measured on LDBC SF1 mixed: the initial tick takes 8,507 ms at the branch head (c8f00302) and 7,276 ms at 1993629c, 1,231 ms (16.9%) more, and ingest accounts for 1,111 ms of that.
 Measured: three of ingest's steps account for the difference in the initial tick: the readout (+410 ms, 6.88 against 4.36 ns a row), the sort (+381 ms, 18.18 against 15.84 ns a row, counting 1993629c's time-word packing with its sort) and consolidation (+307 ms, 5.09 against 3.20 ns a row).
