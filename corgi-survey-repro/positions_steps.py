@@ -9,7 +9,7 @@ def rep(old, new):
     global s
     assert s.count(old) == 1, old
     s = s.replace(old, new)
-rep("    let (n, m) = (h.rows(a), h.rows(b));\n    let mut slots", "    let (n, m) = (h.rows(a), h.rows(b));\n    steps::mark(\"merge setup\");\n    let mut slots")
+rep("    let mut slots = Slots { a: vec![0; n], b: vec![0; m] };\n", "    steps::mark(\"merge setup\");\n    let mut slots = Slots { a: vec![0; n], b: vec![0; m] };\n")
 rep("    // Rows still tied are equal on every field: they share their group's first slot. Each side is\n", "    steps::mark(\"walk\");\n    // Rows still tied are equal on every field: they share their group's first slot. Each side is\n")
 rep("    // The horizon: the lesser of the two sides' last rows.", "    steps::mark(\"tied slots\");\n    // The horizon: the lesser of the two sides' last rows.")
 rep("    let Some(horizon) = horizon else { return Merged { pieces: Vec::new(), suffix } };\n", "    let Some(horizon) = horizon else { return Merged { pieces: Vec::new(), suffix } };\n    steps::mark(\"horizon\");\n")

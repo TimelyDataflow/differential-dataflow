@@ -9,11 +9,14 @@
 //! The survivor's suffix, the rows of one side beyond the other side's last row, is not merged:
 //! the result says where it starts, so that the caller can hold it back.
 //!
-//! Each side must be consolidated: no row of `a` equal to another row of `a`, nor of `b`. The merge
-//! checks this where it sees it for free, and panics when it does, in release builds too: rows
-//! still tied with each other after the last field are equal, and more than one of them on one side
-//! is input that is not consolidated. Equal rows on one side that no row of the other side matches
-//! are not checked.
+//! Each side must be sorted and consolidated: no row of `a` equal to another row of `a`, nor of
+//! `b`. Two checks enforce this, and each panics when it fails:
+//! - In every build, where the merge sees it for free: rows still tied with each other after the
+//!   last field are equal, and more than one of them on one side is input that is not
+//!   consolidated. Equal rows on one side that no row of the other side matches pass this check.
+//! - In debug builds only, in full: each side's rows are compared with their next row, one corgi
+//!   comparison of adjacent pairs a side (`Heap::signs`), and each must be strictly less, which
+//!   also catches a row repeated on one side alone, and rows out of order.
 //!
 //! Every row has an expanded output position, its slot: a row of `a` at cursor `i`, when `b`'s
 //! cursor is at `j`, goes to slot `i + j`, as the rank-merge prototype has it, so a tied group
@@ -50,6 +53,7 @@ struct Slots { a: Vec<usize>, b: Vec<usize> }
 /// module documentation.
 pub fn merge(h: &mut Heap, a: &V, b: &V, da: &V, db: &V, piece: usize) -> Merged {
     let (n, m) = (h.rows(a), h.rows(b));
+    debug_assert!(increasing(h, a) && increasing(h, b), "merge_positions::merge: an input is not sorted and consolidated");
     let mut slots = Slots { a: vec![0; n], b: vec![0; m] };
     let tied = refine(h, a, b, vec![Group { a0: 0, a1: n, b0: 0, b1: m }], &mut slots);
     // Rows still tied are equal on every field: they share their group's first slot. Each side is
@@ -130,6 +134,15 @@ pub fn merge(h: &mut Heap, a: &V, b: &V, da: &V, db: &V, piece: usize) -> Merged
         pieces.push((rows, d));
     }
     Merged { pieces, suffix }
+}
+
+/// Whether each row of `v` is strictly less than its next row, in corgi's order: one comparison
+/// of all adjacent pairs.
+fn increasing(h: &Heap, v: &V) -> bool {
+    let n = h.rows(v);
+    if n < 2 { return true; }
+    let (lo, hi): (Vec<usize>, Vec<usize>) = (0..n - 1).map(|i| (i, i + 1)).unzip();
+    h.signs(v.id(), v.id(), &lo, &hi).iter().all(|&s| s < 0)
 }
 
 /// Refine `groups` by the values `a` and `b`, field by field in corgi's order: rows the values

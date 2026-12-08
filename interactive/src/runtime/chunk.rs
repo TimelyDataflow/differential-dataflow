@@ -884,11 +884,27 @@ mod test {
 
     /// Merge input that is not consolidated panics, in release builds too: here `a` holds a row
     /// twice that `b` also holds.
+    ///
+    /// In debug builds the full check fires first, with its own message.
     #[test]
-    #[should_panic(expected = "merge_positions::merge: input not consolidated")]
+    #[cfg_attr(not(debug_assertions), should_panic(expected = "merge_positions::merge: input not consolidated"))]
+    #[cfg_attr(debug_assertions, should_panic(expected = "merge_positions::merge: an input is not sorted and consolidated"))]
     fn merge_positions_rejects_unconsolidated_input() {
         let (a, b) = (CValue::Prod(vec![CValue::i64(vec![1, 1, 2])]), CValue::Prod(vec![CValue::i64(vec![1, 3])]));
         let (da, db) = (CValue::i64(vec![1, 1, 1]), CValue::i64(vec![1, 1]));
+        let mut h = Heap::new();
+        let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
+        merge_positions::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
+    }
+
+    /// In debug builds, merge input that is not consolidated panics even where the other side
+    /// holds no matching row: here `a` holds a row twice that `b` does not hold.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "merge_positions::merge: an input is not sorted and consolidated")]
+    fn merge_positions_rejects_a_repeat_on_one_side() {
+        let (a, b) = (CValue::Prod(vec![CValue::i64(vec![1, 1, 2])]), CValue::Prod(vec![CValue::i64(vec![3])]));
+        let (da, db) = (CValue::i64(vec![1, 1, 1]), CValue::i64(vec![1]));
         let mut h = Heap::new();
         let (ra, rb, va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b), heap::view(&mut h, &da), heap::view(&mut h, &db));
         merge_positions::merge(&mut h, &ra, &rb, &va, &vb, usize::MAX);
