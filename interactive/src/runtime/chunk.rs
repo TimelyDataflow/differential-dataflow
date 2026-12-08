@@ -4,12 +4,12 @@
 //! it exposes no `Ord` key, no cursor, no sorted-trie layout — the merge/advance/settle transducers
 //! drive everything through corgi, over the rows `(key, val, time)` as one corgi value, which
 //! corgi orders as the chunk is ordered. Each operation views its chunks into one corgi [`Heap`],
-//! does every step there, and reads its output chunks back once, at the end. Merge gives every row
-//! an output position and gathers the result by position ([`merge_positions`]); ingest sorts and
-//! consolidates; advance joins times
+//! does every step there, and reads its output chunks back once, at the end. Merge refines the
+//! rows into items, field by field, and writes the result from them ([`merge_items`]); ingest sorts
+//! and consolidates; advance joins times
 //! with the frontier, a lane at a time, and sorts times within their groups. No step reads a time
 //! a row at a time. The steps corgi has no one word for are DDIR's batch functions over the heap,
-//! in [`heap`](crate::runtime::heap) and [`merge_positions`].
+//! in [`heap`](crate::runtime::heap) and [`merge_items`].
 //! Consumption is the tactics' job (they read the columns in bulk), which
 //! is exactly why cursor-less `Chunk` suffices here.
 //!
@@ -43,7 +43,7 @@ use corgi::Value as CValue;
 
 use crate::runtime::col_times::{extend_antichain, frontier_lanes, meet_lanes, ColTime, ColTimes};
 use crate::runtime::heap;
-use crate::runtime::merge_positions;
+use crate::runtime::merge_items;
 
 /// The chunk size the merge and the advance emit, and the unit the fueled merger yields on.
 /// Larger than `VecChunk`'s 8192 to amortize corgi's per-chunk columnar set-up (each chunk
@@ -237,9 +237,10 @@ where
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
-    /// contract). Batched: [`merge_positions::merge`] gives every row an output position, refining
-    /// the rows field by field in corgi's order and ranking each group still tied against the other
-    /// side's, and gathers the output by position from the two chunks, in pieces of `TARGET` rows.
+    /// contract). Batched: [`merge_items::merge`] refines the rows field by field in corgi's order
+    /// into items (runs of one side, groups still tied, rows both sides hold), packs them into two
+    /// presence bits an output position, and copies each column from the two chunks straight into
+    /// pieces of `TARGET` rows.
     /// Each side is consolidated, so a row both hold is one row on each side: its two diffs are
     /// summed, and a sum of zero drops the row.
     fn merge(in1: &mut VecDeque<Self>, in2: &mut VecDeque<Self>, out: &mut VecDeque<Self>) {
@@ -250,7 +251,7 @@ where
         let mut h = Heap::new();
         let (r1, d1) = c1.view(&mut h);
         let (r2, d2) = c2.view(&mut h);
-        let merged = merge_positions::merge(&mut h, &r1, &r2, &d1, &d2, TARGET);
+        let merged = merge_items::merge(&mut h, &r1, &r2, &d1, &d2, TARGET);
         let mut parts = merged.pieces;
 
         // Push back the survivor's unconsumed suffix (all `>` the horizon), ahead of its deque.
@@ -809,7 +810,7 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::runtime::merge_items;
+    use crate::runtime::merge_positions;
     use corgi::arrange::{compare_at, gather, sort_blocks};
     use std::cmp::Ordering;
     use differential_dataflow::trace::chunk::{ChunkBatchMerger, is_graded};
@@ -1023,7 +1024,7 @@ mod test {
                         };
                         let name = format!("shape {shape}, {}", if items { "items" } else { "positions" });
                         let pieces = check_pieces(&mut h, pieces, got, &rows, &diffs, suffix, piece, &name);
-                        // The item merge against the current merge: the same pieces.
+                        // The item merge against the positions merge: the same pieces.
                         match current.take() {
                             None => current = Some(pieces),
                             Some(positions) => assert!(same_pieces(&pieces, &positions), "{name}: pieces differ from merge_positions"),
