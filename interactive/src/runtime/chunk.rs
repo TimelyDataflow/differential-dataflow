@@ -1038,8 +1038,9 @@ mod test {
     /// The item merge agrees with the survey merge and the positions merge on longer inputs, which
     /// reach its word boundaries, its batches of 32 tied pairs, its galloping, its first field
     /// shared whole by two sides of one length, and its pieces that cut words: rows of an integer,
-    /// a byte string, a float, and an integer from a wider domain, and the same with the last field
-    /// as bytes on one side and `i64`s on the other.
+    /// a byte string, a float, a list of floats, a list of a product of a unit and an integer, and
+    /// an integer from a wider domain, and the same with the last field as bytes on one side and
+    /// `i64`s on the other.
     #[test]
     fn merge_items_agrees_on_long_inputs() {
         let mut seed = 0x1DE5_CE47u64;
@@ -1057,9 +1058,20 @@ mod test {
                     ends.push(bytes.len());
                 }
                 let floats: Vec<f64> = (0..n).map(|_| picks[(xorshift(seed) % picks.len() as u64) as usize]).collect();
+                // Lists of floats, and lists of a product of a unit and an integer, of 0 or 1 elements.
+                let (mut float_ends, mut float_elems, mut prod_ends, mut prod_elems) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                for _ in 0..n {
+                    if xorshift(seed) % 2 == 0 { float_elems.push(picks[(xorshift(seed) % picks.len() as u64) as usize]); }
+                    float_ends.push(float_elems.len());
+                    if xorshift(seed) % 2 == 0 { prod_elems.push((xorshift(seed) % 2) as i64); }
+                    prod_ends.push(prod_elems.len());
+                }
+                let units = prod_elems.len();
+                let float_list = CValue::List(float_ends.into(), Box::new(CValue::f64(float_elems)));
+                let prod_list = CValue::List(prod_ends.into(), Box::new(CValue::Prod(vec![CValue::Unit(units), CValue::i64(prod_elems)])));
                 let last: Vec<u8> = (0..n).map(|_| (xorshift(seed) % 200) as u8).collect();
                 let last = if wide { CValue::i64(last.iter().map(|&x| x as i64).collect()) } else { CValue::u8(last) };
-                let rows = CValue::Prod(vec![CValue::i64(first.clone()), CValue::List(ends.into(), Box::new(CValue::u8(bytes))), CValue::f64(floats), last]);
+                let rows = CValue::Prod(vec![CValue::i64(first.clone()), CValue::List(ends.into(), Box::new(CValue::u8(bytes))), CValue::f64(floats), float_list, prod_list, last]);
                 let diffs: Vec<i64> = (0..n).map(|_| (xorshift(seed) % 3) as i64 + 1).collect();
                 (sorted(&rows, &diffs), first)
             };
