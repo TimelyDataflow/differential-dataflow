@@ -80,6 +80,33 @@ Three steps explained it: the readout (+410 ms), the sort (+381 ms) and consolid
 - Flat's sort packing fires in 506 of the 736 places the initial tick's sorts try it but does not pay on LDBC, where hashed keys use 64 bits and ids 37 to 46: with packing off the sort takes 17.16 ns a row against 18.03 with it, and 15.69 at `1993629c`.
   The remaining 1.47 ns a row is not explained; it is a corgi question.
 
+## Readout in one call: advance, extract, containers
+
+Each operation group now reads its results out with one `into_corgi` call, as ingest and merge have since `2a38ac64`; each change was measured alone against the commit before it.
+
+How: LDBC SF1 mixed, authored plans, one worker, on mini-02 (`Mac16,10`, Apple M4, 16 GiB), under `~/Projects/pr-1120/.bench-lock`, two runs an arm, interleaved (before, after, after, before), at normal priority, with no `rustc`, `cargo` or other `ddir_server` running before or after any run.
+Each arm is a `git archive` of its commit with measurement-only timers (`apply_opsteps.py`, in the session scratchpad and copied to `~/Projects/pr-1120` on mini-02), built on mini-01 with `cargo build --release -p ddir-server`, one `Cargo.lock` for all arms (sha256 `ce63563d…`, corgi `3c36b9be`, mimalloc 0.1.52, the server's allocator).
+The timers time each operation from entry to return, its heap's drop included, and each readout inside it: `to_corgi`, `into_corgi` with the heap's drop, and the copy or move of the diffs.
+Totals are whole-run, loading included, as of the last print, at most 100 ms before the run ends, so call and row counts differ by up to 1.5% between runs; compare ns a row.
+Before, the heap's drop is outside the readout; after, it is inside, as in `INGEST.md`.
+
+### Advance (`7d966e12`)
+
+Ms (ns a row in), before `89b22e65`, after `7d966e12`:
+
+| | before | after |
+|---|---|---|
+| advance readout | 117.0, 117.0 (0.49, 0.50) | 92.6, 91.9 (0.40, 0.39) |
+| advance, all steps | 1653.4, 1600.5 (6.95, 6.84) | 1566.8, 1564.5 (6.70, 6.64) |
+
+Advance saves about 0.1 ns a row in its readout and about 0.2 in all, about 60 ms of 1.6 s over the run.
+Its readout was already small: its pieces are routes, which both readouts resolve by one gather.
+Wire time of the timed builds, ms: before 15,339.3 and 15,581.8, after 15,461.3 and 15,482.4; initial tick 7,671.9 and 7,788.4, after 7,666.1 and 7,742.3.
+The 746 answers are the same in all four runs.
+Binary sha256: before `78072be789c798042fe918489cd893f484a41a86683bc21622c837130b4e78c8`, after `460b1c6cbbe98c08e566effc99252ba5bdafbf6053edc89bf7bb539b260fb8f7`.
+
+The same timers show where the remaining `to_corgi` readouts are, before this group's changes, ms (ns a row in): container `select` 943.9 (7.09), `settle` 732.5 (0.83), `Updates::select` 94.5 (8.20), extract 0.6 (0.00; it rarely splits); ingest, outside these operations, reads out 3,090.5 ms with `into_corgi`.
+
 ## Checks at the head
 
 Release tests 426 passed; debug tests 427 passed; difftest 2000 of 2000; AoC 33 of 33.
