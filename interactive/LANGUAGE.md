@@ -48,7 +48,7 @@ Every collection has a shape, written `(key_shape, val_shape)`.
 | `(a, b, ...)` | a tuple |
 | `List(a)` | a list; a string is `List(int)` of its UTF-8 bytes |
 | `Option(a)`, `Result(a, b)` | the built-in sums |
-| a declared name | an `enum` or `type` declared in the program |
+| a declared name | an `enum`, `struct` or `type` declared in the program |
 
 `(int, int)` is keyed by the first integer with the second as its value.
 `((int, int), ())` is keyed by both, with a unit value.
@@ -61,10 +61,31 @@ Write `int` and `x` where you mean the value itself; the two are different shape
 ```
 enum Name = Known List(int) | Unknown;     -- a sum type; a variant's payload is () when omitted
 type Pair = (int, int);                    -- an alias, erased before planning
+struct Person = { id: int, city: int };    -- a tuple whose fields have names
 ```
 
 Types are global to the program, may appear in any order, and cannot be recursive.
 Aliases are not yet available inside lambdas.
+
+### Structs
+
+A struct is a tuple whose fields have names.
+The names are erased when the program is parsed, so a program that uses them is the program written with positions.
+`Person` as a shape is `(int, int)`, its fields' shapes in declared order, which is also the order rows sort in.
+
+```
+struct Person = { id: int, city: int };
+struct Post = { author: Person, likes: int };
+let people = input 0 : (int, Person);
+let posts = input 1 : (int, Post);
+let by_city = people | map((k, p : Person) -> (p.city, p.id));
+let liked = posts(post, Post { author = Person { id, .. }, likes }) * people(id, Person { city, .. })
+          |- (city, likes);
+```
+
+In a lambda, `.f` reads field `f` of a value known to be a struct: a name bound by an ascribed pattern (`p : Person`), a field declared as a struct (`m.author.city`), or a name bound by a struct pattern.
+`Person { id = e1, city = e2 }` builds a struct, and `Person { id, city = c, .. }` takes one apart: a bare field binds a name, and `..` stands for the fields not named.
+A join fragment takes a struct apart with the same pattern, as the tuple of its fields with `_` for those `..` skips.
 
 ## Statements
 
