@@ -62,6 +62,47 @@ The 746 reads give the same rows and sha256 in every run, and the same as every 
 Earlier, on mini-02, head `26b77755` (corgi `3c36b9be`, DDIR's item merge) was 13.2% faster than base on SF1 (15,066.2 against 17,366.2 ms) and 13.7% on SF0.1 (1,764.3 against 2,043.5), and its initial tick 4.2% and 7.2% slower (7,574.4 against 7,271.7 ms, 604.1 against 563.3).
 Those runs and these are on different machines.
 
+### Where the saving comes from
+
+The SF1 wire saving is in the chunk operations: merge takes 2.31 s less and advance 1.63 s less, against 1.30 s more in ingest's sort; join and reduce cost the same.
+The wire total counts only the three timed rounds (their update, binds, releases, restore and reads); the initial tick, the load, the installs, the warmup round and the retire are not in it.
+By phase, the saving is in the binds (−1.77 s), the update (−0.86 s) and the restore (−0.72 s); the releases take 0.43 s more.
+SF0.1's initial tick is 20 ms slower (24.5 ms in the timed builds): ingest takes 27 ms more (its sort 15, its readout 7) and the container operations 28 ms more, against 27 ms less outside the timers.
+
+SF1 wire by phase, ms, the head-against-base runs above:
+
+| Phase | Head | Base | Change |
+|---|---|---|---|
+| binds | 7,372.7 | 9,143.4 | −1,770.7 |
+| update | 622.6 | 1,485.1 | −862.6 |
+| restore | 532.0 | 1,249.0 | −717.0 |
+| releases | 5,947.5 | 5,514.1 | +433.4 |
+| reads | 57.1 | 57.4 | −0.3 |
+| **total** | **14,532.0** | **17,449.2** | **−2,917.2** |
+
+SF1 timed rounds by operation, the largest changes, ms:
+
+| Operation | Head | Base | Change |
+|---|---|---|---|
+| merge | 1,409.5 | 3,722.6 | −2,313.1 |
+| advance | 1,058.6 | 2,691.0 | −1,632.4 |
+| settle | 435.0 | 703.6 | −268.6 |
+| ingest's sort | 5,221.9 | 3,917.0 | +1,304.9 |
+| containers | 223.8 | 7.1 | +216.6 |
+| outside the timers | 414.4 | 647.4 | −233.0 |
+| **wire** | **14,539.0** | **17,423.0** | **−2,884.1** |
+
+Join (2,144.8 against 2,146.2 ms) and reduce (1,094.2 against 1,040.9) change little; half join, its batcher and the exchange never run on LDBC with one worker (no calls in either arm).
+The head's container operations include `CorgiContainer::select` and `regather`, which base does not have; whatever does that work in base is outside these timers.
+SF0.1's timed rounds follow SF1's: merge −260 ms, advance −174 ms, ingest +96 ms (its sort +72), for −332 ms of wire time.
+
+How: timed builds of `git archive c1e258db` and `697cd04a` with measurement-only timers, not committed: each operation's exclusive time (`apply_optime.py`: merge, advance, extract, settle, the container operations, join, half join and its batcher, reduce, exchange) and ingest's step timers (`apply_ingest.py` for the head, `apply_base_ingest.py`, derived from the readout split's base patch, for base).
+Each timer's time goes to the wire event whose window holds it; time between events is left out.
+Built and run on mini-01 like the runs above: binary sha256 `68bc6feb…` (head) and `cbe2b2dd…` (base); three timed runs an arm a scale, interleaved base, head, head, base, base, head, on 2026-12-08 from 19:13 to 19:30 EST, then two untimed runs an arm interleaved for the timers' cost; no check flagged a run, and each new binary's first run was left out.
+The timers add 0.6 to 0.7% to SF1's wire time and 0.5 to 0.6% to its initial tick, and 3.7 to 3.8% and 2.5% at SF0.1.
+The 746 answers are the same in every run.
+The phase tables come from the head-against-base runs; the full per-operation tables, for every phase and both scales, are in `frankmcsherry/agent-reports` under `mini-01/ddir-times-in-corgi/head-vs-base/`.
+
 ## Commits since 9018d09e
 
 | Commit | What | Note |
