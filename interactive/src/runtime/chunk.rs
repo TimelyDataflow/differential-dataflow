@@ -500,7 +500,7 @@ where
 ///
 /// Crucially it **accumulates to `INGEST`** before consolidating (like `ContainerChunker`), so it
 /// emits few large chunks rather than one tiny chunk per input container — otherwise the columnar
-/// per-chunk set-up (`gather`/`sort_perm`) dominates when input arrives as many small batches.
+/// per-chunk set-up (a heap, its sort and its readout) dominates when input arrives as many small batches.
 pub(crate) struct CorgiChunker<T> {
     /// Un-consolidated key/val/time column blocks (one per absorbed container), the keys presented
     /// ([`present_key`]) and the values held wide as `from_columns` holds them, flat diffs.
