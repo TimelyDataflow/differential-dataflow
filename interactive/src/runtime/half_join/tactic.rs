@@ -248,7 +248,7 @@ fn gathered(demand: &Demand, columns: Vec<&CValue>, tags: &[usize], offsets: &[u
 /// block are equal when they are equal in every one of `fields`. Returns one row of each set of
 /// equal rows whose diffs do not sum to zero, and the sum: [call: sort by the fields], then one
 /// pass over the sets.
-fn net(labels: &[u64], fields: Vec<CValue>, diffs: &[Diff]) -> (Vec<usize>, Vec<Diff>) {
+fn consolidate_by_fields(labels: &[u64], fields: Vec<CValue>, diffs: &[Diff]) -> (Vec<usize>, Vec<Diff>) {
     // With nothing to tell rows apart, a block is one set.
     let (perm, groups) = if fields.is_empty() { ((0..labels.len()).collect(), labels.to_vec()) } else { sort_blocks(labels, &CValue::Prod(fields)) };
     consolidate_runs(&perm, &groups, diffs)
@@ -375,7 +375,7 @@ impl Unit {
                 if *d0 != Demand::None { fields.push(gathered(d0, runs.iter().map(|run| &run_fields(run)[0]).collect(), &tags, &offsets)); }
                 if *dt != Demand::None { fields.push(gathered(dt, runs.iter().map(|run| &run_fields(run)[1]).collect(), &tags, &offsets)); }
                 fields.push(ColTimes::gather_from(&times_of_runs, &tags, &offsets).value());
-                let (kept, sums) = net(&labels, fields, &multi.iter().map(|&q| diffs[q]).collect::<Vec<_>>());
+                let (kept, sums) = consolidate_by_fields(&labels, fields, &multi.iter().map(|&q| diffs[q]).collect::<Vec<_>>());
                 let mut keep = vec![true; rows.len()];
                 for &q in &multi { keep[q] = false; }
                 for (at, sum) in kept.into_iter().zip(sums) {
@@ -531,7 +531,7 @@ impl Unit {
                             }
                         }
                         let diffs: Vec<Diff> = multi.iter().map(|row| chunk_diffs[row.1 as usize][row.2 as usize]).collect();
-                        let (kept, sums) = net(&labels, fields, &diffs);
+                        let (kept, sums) = consolidate_by_fields(&labels, fields, &diffs);
                         netted.extend(kept.into_iter().zip(sums).map(|(at, sum)| (multi[at].0, multi[at].1, multi[at].2, sum)));
                         // Two runs in key order: the keys with one early row, and the rest.
                         netted.sort_by_key(|row| row.0);

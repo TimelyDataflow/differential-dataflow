@@ -528,7 +528,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             }
         }
         let (mut open, mut start) = (usize::MAX, 0);
-        net(input, &rows, &labels, &retire.sort_cols, 0, &mut carried_in, |k, at, count| {
+        count_and_carry(input, &rows, &labels, &retire.sort_cols, 0, &mut carried_in, |k, at, count| {
             if open != k {
                 (open, start) = (k, vals.len());
                 blocks.push((k, start, at));
@@ -557,7 +557,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                 }
             }
         }
-        net(output, &rows, &labels, &pool[..retire.outs.len()], retire.ins.len(), &mut carried_out, |_, _, _| unreachable!("the rows are not at or before their key's time"));
+        count_and_carry(output, &rows, &labels, &pool[..retire.outs.len()], retire.ins.len(), &mut carried_out, |_, _, _| unreachable!("the rows are not at or before their key's time"));
         pend_carried(idents, [(&input.joins, carried_in), (&output.joins, carried_out)], pend);
         if !blocks.is_empty() {
             let (out_vals, out_diffs, blocks) = self.apply(retire, vals.into_iter(), diffs, blocks);
@@ -789,7 +789,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
 /// other rows are netted by their joins with the key's time, ordered by a second sort within each
 /// run, and each join that does not net to zero goes to `carried`, as the key and the row of
 /// `held.joins` that holds the join.
-fn net<T>(held: &Held<T>, select: &[usize], labels: &[u64], columns: &[CValue], base: usize, carried: &mut Vec<(u64, usize)>, mut value: impl FnMut(usize, At, Diff)) {
+fn count_and_carry<T>(held: &Held<T>, select: &[usize], labels: &[u64], columns: &[CValue], base: usize, carried: &mut Vec<(u64, usize)>, mut value: impl FnMut(usize, At, Diff)) {
     if select.is_empty() { return; }
     let (perm, groups) = sort_blocks(labels, &gather_refs(columns, select.iter().map(|&row| (held.at[row].0 - base, held.at[row].1))));
     let diffs: Vec<Diff> = select.iter().map(|&row| held.diffs[row]).collect();

@@ -13,7 +13,7 @@ use corgi::arrange::{gather, gather_lanes, sort_blocks, survey_groups, GroupRun}
 use corgi::flat::heap::Heap;
 use corgi::Value as CValue;
 
-use crate::runtime::chunk::{consolidate_runs, net};
+use crate::runtime::chunk::{consolidate_runs, nonzero_sum};
 use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes, Lanes};
 use crate::runtime::heap;
 use crate::ir::{Diff, Time};
@@ -184,7 +184,7 @@ impl Merger for TimeMerger {
                     diffs.extend_from_slice(&bd[lo..hi]);
                 }
                 GroupRun::Both(alo, ahi, blo, bhi) => {
-                    if let Some(d) = net(ad[alo..ahi].iter().chain(&bd[blo..bhi])) {
+                    if let Some(d) = nonzero_sum(ad[alo..ahi].iter().chain(&bd[blo..bhi])) {
                         tags.push(0);
                         offs.push(alo);
                         diffs.push(d);
