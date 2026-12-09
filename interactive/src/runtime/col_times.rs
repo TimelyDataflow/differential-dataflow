@@ -275,20 +275,6 @@ impl<T> ColTimes<T> {
         out
     }
 
-    /// The minimal elements among the selected rows, as row indices, one per distinct minimal time.
-    /// Quadratic in the number of minimal elements; callers first discard rows a known frontier covers.
-    pub(crate) fn minimal(&self, rows: &[usize]) -> Vec<usize> {
-        let lanes = self.lanes();
-        let less_equal = |i: usize, j: usize| lanes.iter().all(|lane| lane[i] <= lane[j]);
-        let mut minimal: Vec<usize> = Vec::new();
-        for &i in rows {
-            if minimal.iter().any(|&m| less_equal(m, i)) { continue; }
-            minimal.retain(|&m| !less_equal(i, m));
-            minimal.push(i);
-        }
-        minimal
-    }
-
     /// Raise coordinate `k` of each row to at least `values[i]`: the join with a time that is
     /// `values[i]` at coordinate `k` and zero elsewhere. A negative value is below every
     /// coordinate, and changes nothing. `k` is below the width.
@@ -586,7 +572,7 @@ mod tests {
         assert_eq!(rebuilt.to_vec(), times);
     }
 
-    /// `advance_by`, `beyond` and `minimal` must agree with the lattice on owned timestamps.
+    /// `advance_by` and `beyond` must agree with the lattice on owned timestamps.
     #[test]
     fn lattice_operations_match_owned_times() {
         let times: Vec<T> = vec![
@@ -619,10 +605,5 @@ mod tests {
             let expected: Vec<bool> = times.iter().map(|x| timely::PartialOrder::less_equal(x, &point)).collect();
             assert_eq!(store.less_equal_to(&point), expected, "at or before {point:?}");
         }
-        let store: ColTimes<T> = times.iter().cloned().chain(times.iter().cloned()).collect();
-        let rows: Vec<usize> = (0..store.len()).rev().collect();
-        let actual: Antichain<T> = store.minimal(&rows).into_iter().map(|i| store.get(i)).collect();
-        assert_eq!(store.minimal(&rows).len(), actual.len(), "one row per distinct minimal time");
-        assert_eq!(actual, times.iter().cloned().collect::<Antichain<T>>());
     }
 }

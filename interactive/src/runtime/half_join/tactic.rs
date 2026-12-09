@@ -432,6 +432,7 @@ impl Unit {
         let (mut rs, mut us);
         let own = times.lanes();
         let chunk_times: Vec<&ColTimes<Time>> = chunks.iter().map(|chunk| chunk.times()).collect();
+        let chunk_diffs: Vec<&[Diff]> = chunks.iter().map(|chunk| chunk.diffs()).collect();
         // Under hashed identifiers, a pair must also be of one real key.
         let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
         // The time of the pass's row at hand, and which of a key's rows in a chunk are before it.
@@ -468,7 +469,7 @@ impl Unit {
                                 qs.push(q);
                                 cs.push(c);
                                 js.push(row);
-                                ds.push(chunk.diffs()[row]);
+                                ds.push(chunk_diffs[c][row]);
                                 j += 1;
                             }
                         } else {
@@ -480,7 +481,7 @@ impl Unit {
                                     qs.push(q);
                                     cs.push(c);
                                     js.push(row);
-                                    ds.push(chunk.diffs()[row]);
+                                    ds.push(chunk_diffs[c][row]);
                                 }
                                 j += 1;
                             }
@@ -503,7 +504,7 @@ impl Unit {
                     let (mut multi, mut labels) = (Vec::new(), Vec::new());
                     for group in early.chunk_by(|a, b| a.0 == b.0) {
                         if group.len() == 1 {
-                            netted.push((group[0].0, group[0].1, group[0].2, chunks[group[0].1 as usize].diffs()[group[0].2 as usize]));
+                            netted.push((group[0].0, group[0].1, group[0].2, chunk_diffs[group[0].1 as usize][group[0].2 as usize]));
                         } else {
                             multi.extend_from_slice(group);
                             labels.extend(std::iter::repeat_n(group[0].0 as u64, group.len()));
@@ -529,7 +530,7 @@ impl Unit {
                                 fields.push(CValue::i64(read[lane].iter().zip(&multi).map(|(&x, row)| x.max(meets[row.0 as usize])).collect()));
                             }
                         }
-                        let diffs: Vec<Diff> = multi.iter().map(|row| chunks[row.1 as usize].diffs()[row.2 as usize]).collect();
+                        let diffs: Vec<Diff> = multi.iter().map(|row| chunk_diffs[row.1 as usize][row.2 as usize]).collect();
                         let (kept, sums) = net(&labels, fields, &diffs);
                         netted.extend(kept.into_iter().zip(sums).map(|(at, sum)| (multi[at].0, multi[at].1, multi[at].2, sum)));
                         // Two runs in key order: the keys with one early row, and the rest.

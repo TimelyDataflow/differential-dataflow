@@ -367,7 +367,8 @@ impl Side {
         columns.push(times.value());
         let (perm, groups) = sort_blocks(&labels, &CValue::Prod(columns));
         // Sum the diffs of equal rows, and drop zeros, in one pass over the groups.
-        let diffs: Vec<Diff> = tags.iter().zip(&offsets).map(|(&chunk, &row)| chunks[chunk].diffs()[row]).collect();
+        let chunk_diffs: Vec<&[Diff]> = chunks.iter().map(|chunk| chunk.diffs()).collect();
+        let diffs: Vec<Diff> = tags.iter().zip(&offsets).map(|(&chunk, &row)| chunk_diffs[chunk][row]).collect();
         let (kept, sums) = consolidate_runs(&perm, &groups, &diffs);
         // Rebuild the side, key by key: a netted key's surviving rows, or the key's pieces. The
         // surviving rows are in sorted order, and so by key.

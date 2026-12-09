@@ -10,10 +10,12 @@ use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
 use corgi::arrange::{gather, gather_lanes, sort_blocks, survey_groups, GroupRun};
+use corgi::flat::heap::Heap;
 use corgi::Value as CValue;
 
 use crate::runtime::chunk::{consolidate_runs, net};
-use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes};
+use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes, Lanes};
+use crate::runtime::heap;
 use crate::ir::{Diff, Time};
 
 use super::{Part, Run, CC};
@@ -70,11 +72,15 @@ impl TimeChunk {
     }
 
     /// Recompute `lower` from the rows not yet released: the minimal times among them, found on
-    /// the column, with an owned time built for each minimal one alone.
+    /// a heap ([`heap::minimal`]), with an owned time built for each minimal one alone.
     fn set_lower(&mut self) {
         let times = self.times();
-        let rows: Vec<usize> = (self.start..self.diffs.len()).collect();
-        self.lower = times.minimal(&rows).into_iter().map(|i| times.get(i)).collect();
+        let mut h = Heap::new();
+        let all = times.view(&mut h);
+        let rest = heap::range(&mut h, &all, self.start, self.diffs.len());
+        h.release(all);
+        let minimal = heap::minimal(&mut h, rest, times.width());
+        self.lower = minimal.into_iter().map(|t| Time::from_coordinates(t.into_iter().map(|x| x as u64))).collect();
     }
 
     /// The end of the rows `bound` unblocks: those before the bound in the total order, and those
