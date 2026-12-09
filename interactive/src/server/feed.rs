@@ -79,6 +79,11 @@ impl Server {
         if times.lanes().iter().skip(handle.width).any(|lane| lane.iter().any(|&coord| coord != 0)) {
             return Err(format!("feed: a row time exceeds the input width {}", handle.width));
         }
+        // Coordinates are held as `i64`s, which agree with DD's `u64`s below `2^63`. The server's
+        // paths check as they convert (`checked_lanes`); this covers callers in Rust.
+        if times.lanes().iter().any(|lane| lane.iter().any(|&coord| coord < 0)) {
+            return Err("feed: a row time has a coordinate of 2^63 or more".into());
+        }
         let frontier: Antichain<_> = handle.frontier().cloned().collect();
         if let Some(i) = times.beyond(&frontier_lanes(frontier.borrow(), times.width())).iter().position(|valid| !valid) {
             return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&times.get(i)), progress::frontier_text(frontier.iter())));
