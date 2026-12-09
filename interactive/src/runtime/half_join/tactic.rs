@@ -286,16 +286,16 @@ fn places(rows: &[(i64, u32, u32)]) -> (Vec<usize>, Vec<usize>) {
     rows.iter().map(|row| (row.1 as usize, row.2 as usize)).unzip()
 }
 
-/// The times as corgi columns that sort as the times do, for a sort or survey to order rows by.
+/// The times as corgi columns that sort as the times do, for `sort_blocks` to order rows by.
 ///
 /// Times compare lexicographically by lane, each lane a non-negative integer. A lane that is
 /// constant throughout decides nothing and is left out; the others are taken as offsets from their
 /// least value, and consecutive lanes are packed into one `u64` wherever their spreads fit
 /// together, the earlier lane in the higher bits. Corgi orders an integer column as `i64`s, so each
-/// word is offset by `2^63`, under which the two orders agree. Within one flush DDIR's times differ
-/// little, so they are usually one word: one more level for the sort to refine the rows still
-/// tied, not one per lane. Measured on 2^16 rows, sorting by the lanes instead was
-/// 1.5 times slower on rows of integers and 1.2 times on rows holding strings.
+/// word is offset by `2^63`, under which the two orders agree. Times that differ little are one
+/// word: one more level for the sort to refine the rows still tied, not one per lane. Measured on 2^16 rows with `sort_blocks`, sorting by the lanes instead
+/// was 1.5 times slower on rows of integers and 1.2 times on rows holding strings. Ingest's heap
+/// sort takes the lanes; on LDBC SF1 these words would make it 3.4% faster, not 1.5 times.
 fn time_words<T>(times: &ColTimes<T>) -> Vec<CValue> {
     let lanes = times.lanes();
     let spans: Vec<(u64, u32)> = lanes.iter().map(|lane| {
