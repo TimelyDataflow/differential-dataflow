@@ -79,6 +79,12 @@ impl Plan {
     }
 }
 
+/// The container's keys and values as one `Prod`, moved out: a program over them may then reuse
+/// their buffers. The container is left with empty payload until it is given new keys and values.
+fn take_payload(c: &mut CC) -> CValue {
+    CValue::Prod(vec![std::mem::replace(&mut c.keys, CValue::Unit(0)), std::mem::replace(&mut c.vals, CValue::Unit(0))])
+}
+
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
 /// Project = corgi `eval_graph`; Filter = corgi mask + `gather`; FlatMap = `eval_graph` to a list
 /// column + a structural explode; Negate = Rust. Every slot is columnar — there is no row-wise
@@ -87,19 +93,13 @@ impl Plan {
 /// The data<->time ops are columnar and total: Lift reads every lane of `times` into `vals`; JoinFunction
 /// explodes its list column as FlatMap does and joins each element's time lanes into `times`.
 /// `level` locates the iteration coordinate and fixes the number of lanes as data.
-/// The container's keys and values as one `Prod`, moved out: a program over them may then reuse
-/// their buffers. The container is left with empty payload until it is given new keys and values.
-fn take_payload(c: &mut CC) -> CValue {
-    CValue::Prod(vec![std::mem::replace(&mut c.keys, CValue::Unit(0)), std::mem::replace(&mut c.vals, CValue::Unit(0))])
-}
-
 fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // A container with no rows may have no SHAPE either, and each op below checks its batch's
     // shapes: an empty batch passes through untouched (every `LinearOp` maps zero rows to zero
-    // rows), and nothing downstream reads its shape — `CorgiChunker::push_into` drops empty
-    // containers before they reach `concat_blocks`, the one place shapes must agree. The check
-    // belongs at the top of the LOOP, not before it: a filter can empty a batch mid-chain, and
-    // the next op in the same `ops` slice must not check the erased container.
+    // rows), and nothing downstream reads its shape — `CorgiChunker::push_into` and the half
+    // join's batcher drop empty containers before they concatenate blocks, the one place shapes
+    // must agree. The check belongs at the top of the LOOP, not before it: a filter can empty a
+    // batch mid-chain, and the next op in the same `ops` slice must not check the erased container.
     for (op, plan) in ops.iter().zip(plans) {
         if c.is_empty() {
             return c;

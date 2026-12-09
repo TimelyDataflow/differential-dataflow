@@ -1,7 +1,7 @@
-//! The corgi-native container: corgi columns for the (key,val) payload, times as a
-//! lane column, diffs a plain Rust Vec (corgi never touches the lattice). This is what flows on
-//! dataflow edges in the corgi backend; operators transform block→block via `eval_graph` with NO
-//! per-op transcode.
+//! The corgi-native container: corgi columns for the (key,val) payload, times as a lane column,
+//! diffs a plain Rust Vec; its gathers and path summary run on a corgi heap. This is what flows
+//! on dataflow edges in the corgi backend; operators transform block→block via `eval_graph` with
+//! NO per-op transcode.
 //!
 //! Trait surface: `Accountable + Default + Clone` (= `timely::Container`) for dataflow edges,
 //! `Negate`/`Enter`/`Leave`/`ResultsIn` for iterative scopes, and `ContainerBytes` (in
@@ -25,8 +25,9 @@ use crate::runtime::heap;
 /// A batch of `(key, val, time, diff)` updates: payload columnar (corgi), times as lanes, diffs native Rust.
 ///
 /// Same payload as the chunk contents in [`chunk`](crate::runtime::chunk), and the two should
-/// eventually be ONE type — see the note on the chunk's `Inner`. They now share their time
-/// storage, and differ in invariants (sorted+consolidated+shared there, raw+owned here).
+/// eventually be ONE type — see the note on the chunk's `Inner`. They share their time storage,
+/// and differ in invariants (sorted+consolidated+shared there, raw+owned here) and in their diffs
+/// (a corgi column there, a `Vec` here).
 ///
 /// The times and diffs are private: callers read them as columns ([`CorgiContainer::times`],
 /// [`CorgiContainer::diffs`]) and change them by the methods here, which move all four columns
@@ -36,7 +37,7 @@ pub struct CorgiContainer<T, R> {
     pub keys: corgi::Value,
     /// Val column (corgi columnar `Value`).
     pub vals: corgi::Value,
-    /// Per-update times as lanes (corgi never reads these; the Rust side keeps the lattice algebra).
+    /// Per-update times as lanes, which corgi gathers beside the keys and values.
     times: ColTimes<T>,
     /// Per-update diffs.
     diffs: Vec<R>,

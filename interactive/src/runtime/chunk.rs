@@ -92,8 +92,9 @@ impl CorgiDiff for i64 {
 /// Shared, immutable chunk contents. `Clone` of a `CorgiChunk` is an `Rc` bump.
 ///
 /// Same payload as [`CorgiContainer`](crate::runtime::container::CorgiContainer), and the two
-/// should eventually be ONE type: both hold times as a `ColTimes`, and they differ only in
-/// invariants (sorted+consolidated+shared here, raw+owned there).
+/// should eventually be ONE type: both hold times as a `ColTimes`, and they differ in invariants
+/// (sorted+consolidated+shared here, raw+owned there) and in their diffs (a corgi column here, a
+/// `Vec` there).
 struct Inner<T> {
     /// Key column (corgi), aligned with `vals`/`times`/`diffs`, sorted by `(key, val, time)`.
     keys: CValue,
@@ -453,7 +454,7 @@ pub(crate) fn consolidate_runs<R: CorgiDiff>(perm: &[usize], labels: &[u64], dif
 /// dropping zeros) into one chunk.
 ///
 /// One heap sort orders the rows, keys, values and times, a column at a time, and marks the runs
-/// of equal rows. Consolidation sums each run's diffs as the rows of a list, with no comparisons.
+/// of equal rows. Consolidation sums each run's diffs in one pass over the runs, with no comparisons.
 /// The rows, times included, are read out once, from the surviving source rows. An integer value
 /// is held as `i64`s, as an integer key is, so that readers may borrow it whichever chunk of the
 /// arrangement it is in.
@@ -612,8 +613,8 @@ impl<T, R> Default for CorgiChunker<T, R> {
 /// hold an integer column (a mask or a sum tag may be held as bytes); a key held narrower is
 /// widened here, once.
 ///
-/// The hash is computed ONCE here, at ingest, and thereafter moves as data: `merge`, `advance`
-/// and `settle` permute key columns with `gather_lanes`, so no transducer recomputes it.
+/// The hash is computed ONCE, at ingest, and thereafter moves as data: `merge`, `advance` and
+/// `settle` copy key columns on the heap, so no transducer recomputes it.
 pub(crate) fn present_key(keys: CValue) -> CValue {
     match corgi::arrange::leaf_slice(&keys) {
         Some(_) => hold_wide(keys),
