@@ -83,7 +83,7 @@ use corgi::{shape_of_value, Demand, Graph, NumOp, Shape, Value as CValue};
 use crate::ir::{Diff, Lambda};
 use crate::lambda::compile_projection;
 use crate::runtime::chunk::{colliding_keys, consolidate_runs, ident, key_is_hashed, recover_key_ref, CorgiChunk};
-use crate::runtime::col_times::{held_coordinates, ColTime, ColTimes, TimesBuilder};
+use crate::runtime::col_times::{held, held_coordinates, ColTime, ColTimes, TimesBuilder};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::reduce::Matches;
 use crate::runtime::search::matching_ranges;
@@ -183,8 +183,9 @@ impl<T: ColTime> CorgiJoinTactic<T> {
 
 impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T>> for CorgiJoinTactic<T> {
     fn prep(&mut self, input0: Vec<CBatch<T>>, input1: Vec<CBatch<T>>, _fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = CorgiContainer<T>>> {
-        // The join of `meet` and `since`, lane by lane.
-        let floor = held_coordinates(&meet, self.since.len()).into_iter().zip(&self.since).map(|(m, &s)| m.max(s)).collect();
+        // The join of `meet` and `since`, lane by lane. A meet coordinate no lane holds, past a
+        // loop's last round, is left out: advancing by the lesser time is sound.
+        let floor = meet.coordinates_at(self.since.len()).into_iter().zip(&self.since).map(|(m, &s)| held(m).map_or(s, |m| m.max(s))).collect();
         Box::new(Unit { projection: Rc::clone(&self.projection), batches: [input0, input1], floor, cursor: None, found: None, next: 0, window: None })
     }
 }

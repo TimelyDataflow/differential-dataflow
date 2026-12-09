@@ -14,7 +14,7 @@ use corgi::flat::col::Lane;
 use corgi::flat::heap::{Heap, V};
 use corgi::Value as CValue;
 
-use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes, Lanes};
+use crate::runtime::col_times::{before_at, before_bound, held, ColTimes, Lanes};
 use crate::runtime::heap;
 use crate::ir::{Diff, Time};
 
@@ -97,14 +97,14 @@ impl TimeChunk {
     }
 
     /// The end of the rows `bound` unblocks: those before the bound in the total order, and those
-    /// equal to it when `strict`. No bound unblocks every row.
+    /// equal to it when `strict`. A bound may be a prefix of the lanes. No bound unblocks every row.
     fn unblocked(&self, bound: Option<&[i64]>, strict: bool) -> usize {
         let Some(bound) = bound else { return self.diffs.len() };
         let lanes = self.lanes();
         let (mut lo, mut hi) = (self.start, self.diffs.len());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if before_at(lanes.iter().map(|lane| lane[mid]), bound.iter().copied(), strict) { lo = mid + 1 } else { hi = mid }
+            if before_at(lanes.iter().take(bound.len()).map(|lane| lane[mid]), bound.iter().copied(), strict) { lo = mid + 1 } else { hi = mid }
         }
         lo
     }
@@ -239,15 +239,22 @@ impl Extract for HalfJoinBatcher {
     fn extract<'a>(&'a mut self, frontier: AntichainRef<'_, Time>) -> (Option<Vec<Run>>, AntichainRef<'a, Time>) {
         let width = self.width;
         let least = frontier.iter().min();
-        let bound: Option<Vec<i64>> = least.map(|b| held_coordinates(b, width));
-        let strict = self.strict;
+        let mut strict = self.strict;
+        // A coordinate no lane holds, past a loop's last round, is above every row's: the rows
+        // before the bound are those at or before its prefix, which is the bound used.
+        let bound: Option<Vec<i64>> = least.map(|b| {
+            let coords = b.coordinates_at(width);
+            let held: Vec<i64> = coords.iter().map_while(|&x| held(x)).collect();
+            if held.len() < width { strict = true; }
+            held
+        });
 
         // Arrivals the bound already unblocks are released without entering the ladder.
         let (mut staged, mut blocked) = (Vec::new(), Vec::new());
         let mut unblocked = Vec::new();
         for c in std::mem::take(&mut self.stage) {
             let Some(b) = &bound else { staged.push(c); continue };
-            before_bound(&c.times().lanes(), 0..c.len(), b, strict, &mut unblocked);
+            before_bound(&c.times().lanes()[..b.len()], 0..c.len(), b, strict, &mut unblocked);
             // Most arrivals are released whole; look before listing rows.
             if !unblocked.contains(&false) { staged.push(c); continue; }
             let (now, later): (Vec<usize>, Vec<usize>) = (0..c.len()).partition(|&i| unblocked[i]);

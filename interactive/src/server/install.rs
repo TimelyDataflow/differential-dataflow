@@ -43,6 +43,7 @@ impl Server {
         &mut self, worker: &mut Worker, name: &str, prog: &st::Program,
         root_width: usize, as_of: HostTime,
     ) -> Result<(), String> {
+        checked_time(&as_of)?;
         if root_width == 0 || as_of.len() > root_width {
             return Err("root width must be positive and contain the as-of point".into());
         }

@@ -19,7 +19,8 @@
 //! Coordinates are DD's `u64`s, held as `i64`s, and must be below `2^63`: the two agree there,
 //! in value and in order. Fed times enter through [`checked_lanes`], which refuses larger ones.
 //! A path summary whose result would not fit drops the row, as an owned summary that overflows
-//! does. Frontiers and read points may still name larger coordinates; [`held`] bounds them.
+//! does. Clients name no larger time anywhere: [`checked_time`] refuses them in seals, trims and
+//! reads. Only a loop's own frontier, past its last round, can hold one; see [`meet_lanes`].
 //!
 //! The total order is the lexicographic order of the lanes, which is the timestamps' own `Ord`:
 //! a `PointStamp` strips trailing zeros, and a shorter prefix sorts first just as zero padding does.
@@ -93,24 +94,27 @@ impl LaneSummary for PointStampSummary<u64> {
     fn lane_steps(&self) -> (Option<usize>, Vec<u64>) { (self.retain, self.actions.clone()) }
 }
 
-/// A DD coordinate as a lane holds it. Below `2^63` the two agree. A larger coordinate, which only
-/// a frontier, a read point or a time derived from them can have, holds as `i64::MAX`: a lesser
-/// time, by which advancing and bounding are sound, as [`meet_lanes`] says. It never wraps.
+/// A DD coordinate as a lane holds it: the two agree below `2^63`, and a larger one has no lane.
 #[inline]
-fn held(x: u64) -> i64 { i64::try_from(x).unwrap_or(i64::MAX) }
+pub(crate) fn held(x: u64) -> Option<i64> { i64::try_from(x).ok() }
 
-/// Fed times as lanes: one lane of coordinates for each time coordinate, rows aligned, refused if
-/// a coordinate is `2^63` or more, which no lane holds. This is the one conversion every feed
-/// path takes from client times to lanes.
+/// Client times as lanes: one lane of coordinates for each time coordinate, rows aligned, refused
+/// if a coordinate is `2^63` or more, which no lane holds. Every client time passes this check:
+/// fed rows here, and points and frontiers through [`checked_time`].
 pub fn checked_lanes(lanes: Vec<Vec<u64>>) -> Result<Vec<Vec<i64>>, String> {
-    let held: Result<Vec<Vec<i64>>, usize> = lanes.iter().map(|lane| {
-        lane.iter().enumerate().map(|(i, &x)| i64::try_from(x).map_err(|_| i)).collect()
+    let checked: Result<Vec<Vec<i64>>, usize> = lanes.iter().map(|lane| {
+        lane.iter().enumerate().map(|(i, &x)| held(x).ok_or(i)).collect()
     }).collect();
-    held.map_err(|row| {
+    checked.map_err(|row| {
         let time: Vec<String> = lanes.iter().map(|lane| lane[row].to_string()).collect();
         let time = if time.len() == 1 { time[0].clone() } else { format!("[{}]", time.join(",")) };
         format!("time {time} has a coordinate of 2^63 or more; time coordinates must be below 2^63 = {}", 1u64 << 63)
     })
+}
+
+/// [`checked_lanes`] for one client time: a seal, a trim, a read point or a floor.
+pub fn checked_time<T: Lanes>(t: &T) -> Result<(), String> {
+    checked_lanes(t.coordinates().map(|x| vec![x]).collect()).map(|_| ())
 }
 
 /// A lane's value as a DD coordinate.
@@ -321,7 +325,8 @@ pub(crate) fn meet_lanes<T: Lanes>(frontier: AntichainRef<T>) -> Option<Vec<i64>
             None => meet = Some(f.coordinates().collect()),
         }
     }
-    meet.map(|meet| meet.into_iter().map(held).collect())
+    // A coordinate no lane holds, past a loop's last round, ends the meet as the width does.
+    meet.map(|meet| meet.into_iter().map_while(held).collect())
 }
 
 /// Extend `residual` with the minimal times among the rows of `times`, a product of `width` lanes
@@ -338,7 +343,7 @@ pub(crate) fn extend_antichain<T: ColTime>(h: &mut Heap, times: V, width: usize,
 
 /// A time's coordinates as `width` lanes hold them.
 pub(crate) fn held_coordinates<T: Lanes>(t: &T, width: usize) -> Vec<i64> {
-    t.coordinates_at(width).into_iter().map(held).collect()
+    t.coordinates_at(width).into_iter().map(|x| held(x).expect("a since or a meet below 2^63")).collect()
 }
 
 /// For each of the rows `rows` of `times`, whether it is before `bound` in the total order, or
@@ -374,7 +379,7 @@ pub(crate) fn frontier_lanes<T: Lanes>(frontier: AntichainRef<T>, width: usize) 
     frontier.iter().filter_map(|f| {
         let mut coords = Vec::with_capacity(width);
         for (j, x) in f.coordinates().enumerate() {
-            if j < width { coords.push(i64::try_from(x).ok()?); } else if x != 0 { return None; }
+            if j < width { coords.push(held(x)?); } else if x != 0 { return None; }
         }
         coords.resize(width, 0);
         Some(coords)
@@ -422,7 +427,7 @@ impl<T> TimesBuilder<T> {
     pub(crate) fn push_repeated(&mut self, t: &T, n: usize) where T: Lanes {
         debug_assert!(t.coordinates().skip(self.lanes.len()).all(|x| x == 0), "a time wider than {} lanes", self.lanes.len());
         let mut coords = t.coordinates();
-        for lane in &mut self.lanes { lane.resize(lane.len() + n, coords.next().map_or(0, held)); }
+        for lane in &mut self.lanes { lane.resize(lane.len() + n, coords.next().map_or(0, |x| held(x).expect("a row time below 2^63"))); }
         self.len += n;
     }
 
@@ -579,7 +584,7 @@ mod tests {
     }
 
     /// Fed coordinates below `2^63` hold as they are; one at or past it refuses the whole feed,
-    /// naming its time and the limit. Frontier coordinates past it hold as `i64::MAX`.
+    /// naming its time and the limit. A loop frontier's coordinate past it ends the meet.
     #[test]
     fn fed_times_refuse_at_2_pow_63() {
         let top = (1u64 << 63) - 1;
@@ -588,7 +593,9 @@ mod tests {
         assert_eq!(refused, "time [1,9223372036854775808] has a coordinate of 2^63 or more; time coordinates must be below 2^63 = 9223372036854775808");
         assert!(checked_lanes(vec![vec![u64::MAX]]).unwrap_err().starts_with("time 18446744073709551615 has"));
         assert!(ColTimes::<T>::from_raw_lanes(vec![vec![1 << 63]], 1).is_err());
-        assert_eq!(meet_lanes(Antichain::from_elem(t(1 << 63, &[2])).borrow()), Some(vec![i64::MAX, 2]));
+        assert_eq!(meet_lanes(Antichain::from_elem(t(3, &[1 << 63, 2])).borrow()), Some(vec![3]));
+        assert_eq!(checked_time(&t(3, &[top])), Ok(()));
+        assert!(checked_time(&t(3, &[1 << 63])).unwrap_err().starts_with("time [3,9223372036854775808] has"));
     }
 
     /// `advance_by` and `beyond` must agree with the lattice on owned timestamps.
