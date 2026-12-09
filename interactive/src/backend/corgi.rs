@@ -37,7 +37,7 @@ use differential_dogs3::operators::half_join::half_join_with_tactic;
 use crate::runtime::reduce::CorgiReduceTactic;
 use crate::lambda::{compile_flatmap, compile_join_function, compile_predicate, compile_projection};
 use corgi::{Graph, NumOp, Shape};
-use crate::ir::{Diff, Lambda, LinearOp, Reducer, Time};
+use crate::ir::{Lambda, LinearOp, Reducer, Time};
 use crate::scope_ir as st;
 
 /// The corgi container on dataflow edges, and the columnar trace — the shorthands the `Backend`

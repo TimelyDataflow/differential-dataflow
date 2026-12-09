@@ -3,7 +3,7 @@
 //!
 //! A chunk operation views its inputs into one heap (their columns borrowed, not copied), does
 //! every step there, with the heap's own methods and these functions, and reads its results back
-//! as corgi values once, at the end ([`read_all`]; tests that keep using the heap read with `read`).
+//! as corgi values once, at the end ([`read_all`]).
 //!
 //! What each function stands in for:
 //! - [`select`]: the rows of a column where a mask is set. Corgi's `filter` does this to a list's
@@ -24,15 +24,6 @@ use corgi::Value as CValue;
 /// A corgi value in `h`, its columns borrowed: only headers are written.
 pub(crate) fn view<'a>(h: &mut Heap<'a>, value: &'a CValue) -> V {
     bridge::view(h, value)
-}
-
-/// `v` read back out of `h` as a corgi value. Every column the heap made is copied, and every
-/// route resolved; a column borrowed from an input is copied too.
-#[cfg(test)]
-pub(crate) fn read(h: &mut Heap, v: V) -> CValue {
-    let out = bridge::to_corgi(h, &v);
-    h.release(v);
-    out
 }
 
 /// Each of `vs` read out of `h` as a corgi value, in one readout that consumes the heap
