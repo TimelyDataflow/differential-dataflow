@@ -120,7 +120,7 @@ use corgi::{Bounds, Demand, Graph, NumOp, Shape, Value as CValue};
 use crate::ir::{Diff, Reducer};
 use crate::lambda::compile_reduce;
 use crate::runtime::chunk::{colliding_keys, columns_to_batch, consolidate_runs, ident, key_ids, key_is_hashed, recover_key, recover_key_ref, CorgiChunk};
-use crate::runtime::col_times::{beyond_lanes, frontier_lanes, held_coordinates, less_equal_bound, ColTime, ColTimes, TimesBuilder};
+use crate::runtime::col_times::{frontier_lanes, held_coordinates, less_equal_bound, ColTime, ColTimes, TimesBuilder};
 use crate::runtime::search::matching_ranges;
 
 type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
@@ -307,10 +307,6 @@ impl<T: ColTime> Retire<'_, T> {
         if input && !self.floor.is_empty() { times.join_constant(&self.floor); }
         times
     }
-    /// For each row of `times`, whether it is at or beyond the upper bound.
-    fn beyond(&self, times: &ColTimes<T>) -> Vec<bool> {
-        beyond_lanes(&times.lanes(), &self.upper)
-    }
 }
 
 /// The part of one chunk's matches that is of the keys `window`.
@@ -403,7 +399,7 @@ impl<T: ColTime> Held<T> {
         if !after.is_empty() {
             joins = retire.times(input, &tags, &offsets);
             joins.join(&times.gather(&keys));
-            let beyond = retire.beyond(&joins);
+            let beyond = joins.beyond(&retire.upper);
             for (index, &row) in after.iter().enumerate() {
                 later[row] = index as u32;
                 if !beyond[index] { is[keys[index]] = false; }
@@ -492,7 +488,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         }
         assert!(!seeded.contains(&false), "a retire's key without a novel row or an owed time");
         let times = ColTimes::from_lanes(lanes, keys);
-        let beyond = retire.beyond(&times);
+        let beyond = times.beyond(&retire.upper);
         let mut is: Vec<bool> = (0..keys).map(|k| one[k] && !colliding.get(k).copied().unwrap_or(false) && !beyond[k]).collect();
         let input = Held::new(retire, in_found, true, retire.prior, window, &mut is, &times);
         let output = Held::new(retire, out_found, false, usize::MAX, window, &mut is, &times);

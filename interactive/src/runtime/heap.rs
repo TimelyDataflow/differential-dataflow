@@ -115,18 +115,19 @@ pub(crate) fn consolidate(h: &mut Heap, diffs: &V, perm: &[usize], starts: &[boo
 }
 
 /// Each row of `times`, a product of `width` lanes, joined with the time `coords`, lane by lane:
-/// a max with a constant column for each lane. Coordinates past the width are not applied.
+/// a max with a constant column for each lane. Coordinates past the width are not applied, and a
+/// lane whose coordinate is zero is shared as it is: a lane's values are at least zero.
 pub(crate) fn join_constant(h: &mut Heap, times: V, width: usize, coords: &[i64]) -> V {
     let n = h.rows(&times);
     let mut lanes = Vec::with_capacity(width);
     for j in 0..width {
         let lane = h.field_of(&times, j);
         lanes.push(match coords.get(j) {
-            Some(&c) => {
+            Some(&c) if c != 0 => {
                 let constant = h.affine_leaf(Affine::constant(c, n), Kind::I64);
                 h.bin(lane, constant, Bin::Max)
             }
-            None => lane,
+            _ => lane,
         });
     }
     h.release(times);
@@ -141,7 +142,8 @@ pub(crate) fn beyond(h: &mut Heap, times: &V, width: usize, bounds: &[Vec<i64>])
     for bound in bounds {
         debug_assert_eq!(bound.len(), width, "a bound of another width than its times");
         let mut all: Option<V> = None;
-        for (j, &b) in bound.iter().enumerate() {
+        // A lane's coordinates are at least zero, so a bound of zero there holds for every row.
+        for (j, &b) in bound.iter().enumerate().filter(|&(_, &b)| b != 0) {
             let lane = h.field_of(times, j);
             let at = h.cmp_k(lane, Pred::Ge, Num::I(b));
             all = Some(match all { Some(all) => h.bin(all, at, Bin::And), None => at });

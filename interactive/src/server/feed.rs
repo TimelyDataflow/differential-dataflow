@@ -2,7 +2,7 @@
 //! traces, and the checks they share.
 
 use super::*;
-use crate::runtime::col_times::ColTimes;
+use crate::runtime::col_times::{frontier_lanes, ColTimes};
 
 impl Server {
     /// Stage rows written as text into the input labelled `input` of installed program `prog`, at
@@ -84,7 +84,7 @@ impl Server {
             return Err("feed: a row time has a coordinate of 2^63 or more".into());
         }
         let frontier: Antichain<_> = handle.frontier().cloned().collect();
-        if let Some(i) = times.beyond(frontier.borrow()).iter().position(|valid| !valid) {
+        if let Some(i) = times.beyond(&frontier_lanes(frontier.borrow(), times.width())).iter().position(|valid| !valid) {
             return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&times.get(i)), progress::frontier_text(frontier.iter())));
         }
         // The input's times have its width, whatever lanes the feed wrote: those beyond it, all

@@ -224,25 +224,16 @@ impl<T> ColTimes<T> {
         for lane in other.lanes.iter().skip(self.width()) { self.lanes.push(lane.clone()); }
     }
 
-    /// Join every row with the time `coords`, which has a coordinate for each lane, and say whether
-    /// any time changed. A lane the max would not change is not rewritten, so it is not copied
-    /// when shared.
-    pub(crate) fn join_constant(&mut self, coords: &[i64]) -> bool {
-        debug_assert!(coords.len() >= self.width() || self.len == 0, "a constant of {} lanes joined with times of {}", coords.len(), self.width());
-        self.join_prefix(coords, self.len)
-    }
-
-    /// Join rows `0..end` with the time `coords`, lane by lane; coordinates past the width are not
-    /// applied.
-    fn join_prefix(&mut self, coords: &[i64], end: usize) -> bool {
-        let mut changed = false;
-        for (j, &m) in coords.iter().enumerate().take(self.lanes.len()) {
-            if m == 0 { continue; }
-            if slice(&self.lanes[j])[..end].iter().all(|&x| x >= m) { continue; }
-            self.rewrite(j, |lane| for x in &mut lane[..end] { *x = (*x).max(m); });
-            changed = true;
-        }
-        changed
+    /// Join every row with the time `coords`, lane by lane, on a heap ([`heap::join_constant`]).
+    /// A lane whose coordinate is zero, or that `coords` does not reach, is shared, not copied.
+    pub(crate) fn join_constant(&mut self, coords: &[i64]) {
+        if self.len == 0 { return; }
+        let (input, width) = (self.value(), self.width());
+        let mut h = Heap::new();
+        let times = self.view(&mut h);
+        let times = heap::join_constant(&mut h, times, width, coords);
+        let joined = heap::read_all(h, &input, vec![times]).pop().unwrap();
+        *self = Self::from_value(joined, self.len);
     }
 
     /// The owned time at row `i`. Reserve for boundaries where DD wants a timestamp.
@@ -256,21 +247,19 @@ impl<T> ColTimes<T> {
         (0..self.len).map(|i| T::from_coordinates(lanes.iter().map(|lane| coordinate(lane[i])))).collect()
     }
 
-    /// Advance rows `0..end` by `frontier`, in place, and say whether any time changed: the join
-    /// with the frontier's meet ([`meet_lanes`]). An empty frontier leaves rows unchanged. A lane
-    /// that the max would not change is not rewritten, so it is not copied when shared.
-    pub(crate) fn advance_by(&mut self, frontier: AntichainRef<T>, end: usize) -> bool where T: Lanes {
-        if end == 0 { return false; }
-        match meet_lanes(frontier) {
-            Some(meet) => self.join_prefix(&meet, end),
-            None => false,
-        }
+    /// Advance every row by `frontier`: the join with the frontier's meet ([`meet_lanes`]). An
+    /// empty frontier leaves rows unchanged.
+    pub(crate) fn advance_by(&mut self, frontier: AntichainRef<T>) where T: Lanes {
+        if let Some(meet) = meet_lanes(frontier) { self.join_constant(&meet); }
     }
 
-    /// For each row, whether some element of `frontier` is less than or equal to it. A frontier
-    /// element's coordinate beyond the column's width is compared with zero.
-    pub(crate) fn beyond(&self, frontier: AntichainRef<T>) -> Vec<bool> where T: Lanes {
-        beyond_lanes(&self.lanes(), &frontier_lanes(frontier, self.width()))
+    /// For each row, whether some time of `bounds` is less than or equal to it, on a heap
+    /// ([`heap::beyond`]). Each bound has a coordinate for each lane, as [`frontier_lanes`] makes them.
+    pub(crate) fn beyond(&self, bounds: &[Vec<i64>]) -> Vec<bool> {
+        let mut h = Heap::new();
+        let times = self.view(&mut h);
+        let mask = heap::beyond(&mut h, &times, self.width(), bounds);
+        h.mask(&mask).iter().map(|&b| b != 0).collect()
     }
 
     /// For each row, whether its time is less than or equal to `point`, lane by lane. A coordinate
@@ -386,25 +375,7 @@ pub(crate) fn before_rows(times: &[&[i64]], bounds: &[&[i64]], or_equal: bool, o
     }
 }
 
-/// For each row of `times`, whether some element of `bounds` is less than or equal to it, lane by
-/// lane. Each bound has a coordinate for each lane, as [`frontier_lanes`] makes them.
-pub(crate) fn beyond_lanes(times: &[&[i64]], bounds: &[Vec<i64>]) -> Vec<bool> {
-    let len = times.first().map_or(0, |lane| lane.len());
-    let mut beyond = vec![false; len];
-    let mut dominated = vec![true; len];
-    for bound in bounds {
-        debug_assert_eq!(bound.len(), times.len(), "a bound of another width than its times");
-        dominated.fill(true);
-        for (lane, &b) in times.iter().zip(bound) {
-            if b == 0 { continue; }
-            for (d, &x) in dominated.iter_mut().zip(lane.iter()) { *d &= b <= x; }
-        }
-        for (o, &d) in beyond.iter_mut().zip(&dominated) { *o |= d; }
-    }
-    beyond
-}
-
-/// A frontier's elements as `width` lanes hold them, for [`beyond_lanes`]. An element that no
+/// A frontier's elements as `width` lanes hold them, for [`ColTimes::beyond`]. An element that no
 /// time of `width` lanes is at or beyond is left out: one with a coordinate past `width` that is
 /// not zero, or with a coordinate at or past `2^63`, which no lane holds.
 pub(crate) fn frontier_lanes<T: Lanes>(frontier: AntichainRef<T>, width: usize) -> Vec<Vec<i64>> {
@@ -585,9 +556,8 @@ mod tests {
         }
         let floor = t(1, &[2]);
         let mut raised = col.clone();
-        assert!(raised.join_constant(&held_coordinates(&floor, 4)));
+        raised.join_constant(&held_coordinates(&floor, 4));
         assert_eq!(raised.to_vec(), times.iter().map(|x| x.join(&floor)).collect::<Vec<_>>());
-        assert!(!raised.join_constant(&held_coordinates(&floor, 4)), "a second join changes nothing");
         let second = ColTimes::<T>::from_times(&others, 4);
         let (tags, offsets) = (vec![1, 0, 0, 1, 1], vec![5, 0, 3, 2, 2]);
         let gathered = ColTimes::gather_from(&[&col, &second, &ColTimes::default()], &tags, &offsets);
@@ -631,15 +601,15 @@ mod tests {
         for frontier in &frontiers {
             let mut store: ColTimes<T> = times.iter().cloned().collect();
             let expected: Vec<_> = times.iter().map(|x| frontier.less_equal(x)).collect();
-            assert_eq!(store.beyond(frontier.borrow()), expected, "beyond {frontier:?}");
+            assert_eq!(store.beyond(&frontier_lanes(frontier.borrow(), store.width())), expected, "beyond {frontier:?}");
             // A frontier element no lane can reach bounds no row.
             let mut far = frontier.clone();
             far.insert(t(0, &[1 << 63]));
             far.insert(t(0, &[0, 0, 0, 0, 0, 1]));
-            assert_eq!(store.beyond(far.borrow()), expected, "beyond {far:?}");
-            store.advance_by(frontier.borrow(), 5);
+            assert_eq!(store.beyond(&frontier_lanes(far.borrow(), store.width())), expected, "beyond {far:?}");
+            store.advance_by(frontier.borrow());
             let mut expected = times.clone();
-            for x in expected[..5].iter_mut() { x.advance_by(frontier.borrow()); }
+            for x in expected.iter_mut() { x.advance_by(frontier.borrow()); }
             assert_eq!(store.to_vec(), expected, "advance by {frontier:?}");
         }
         // `less_equal_to` agrees with the owned order, for a point wider than the column and for a

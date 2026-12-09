@@ -261,7 +261,7 @@ fn chunk_containers<'s, T: ColTime>(
                         for ch in payload.chunks.iter().filter(|c| c.len() > 0) {
                             let mut times = ch.times().padded(width);
                             if let Some(since) = &since {
-                                times.advance_by(since.borrow(), times.len());
+                                times.advance_by(since.borrow());
                             }
                             // Drop the arrangement's leading identifier lane: edges carry
                             // the key the program wrote, so `$0` indexes what it always did.
