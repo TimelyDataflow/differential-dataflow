@@ -103,7 +103,7 @@ impl TimeChunk {
 /// Staged updates as rows `(t, key, val)`, their times `width` lanes, and their diffs.
 fn stage_rows(stage: Vec<CC>, width: usize) -> Option<(CValue, Vec<Diff>)> {
     if stage.is_empty() { return None; }
-    debug_assert!(stage.iter().all(|c| c.times().width() == width), "half_join: times of another width than the scope's");
+    assert!(stage.iter().all(|c| c.times().width() == width), "half_join: times of another width than the scope's");
     let keys = concat_blocks(&stage.iter().map(|c| c.keys.clone()).collect::<Vec<_>>());
     let vals = concat_blocks(&stage.iter().map(|c| c.vals.clone()).collect::<Vec<_>>());
     let lanes = concat_blocks(&stage.iter().map(|c| c.times().value()).collect::<Vec<_>>());
