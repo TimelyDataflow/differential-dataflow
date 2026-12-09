@@ -12,7 +12,7 @@ use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 use corgi::arrange::{gather, gather_lanes, sort_blocks, survey_groups, GroupRun};
 use corgi::Value as CValue;
 
-use crate::runtime::chunk::{concat_blocks, consolidate_runs, net};
+use crate::runtime::chunk::{consolidate_runs, net};
 use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes};
 use crate::ir::{Diff, Time};
 
@@ -98,6 +98,24 @@ impl TimeChunk {
         self.set_lower();
         released
     }
+}
+
+/// Concatenate column blocks into one column, copying each block a range at a time.
+///
+/// Each block goes to corgi's multi-source `gather_lanes` as a list of one row that holds the
+/// whole block, so the gather picks one row per block rather than one per row, and corgi copies
+/// each block's elements as one range at every level it can (leaves, products, lists, references
+/// into one arena); a sum falls back to row positions, as a gather of rows would. The result's
+/// one list holds the concatenation.
+fn concat_blocks(blocks: &[CValue]) -> CValue {
+    if blocks.len() == 1 {
+        return blocks[0].clone();
+    }
+    let lists: Vec<CValue> = blocks.iter().map(|b| CValue::List(corgi::Bounds::Stride(b.len(), 1), Box::new(b.clone()))).collect();
+    let srcs: Vec<Option<&CValue>> = lists.iter().map(Some).collect();
+    let picks: Vec<usize> = (0..blocks.len()).collect();
+    let (_, column) = gather_lanes(&srcs, &picks, &vec![0; blocks.len()]).into_list("concat_blocks").unwrap();
+    column
 }
 
 /// Staged updates as rows `(t, key, val)`, their times `width` lanes, and their diffs.

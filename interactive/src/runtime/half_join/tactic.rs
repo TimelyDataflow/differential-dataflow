@@ -126,7 +126,7 @@ use corgi::{shape_of_value, Demand, Graph, NumOp, Shape, Value as CValue};
 
 use crate::ir::{Diff, Lambda, Time};
 use crate::lambda::compile_projection;
-use crate::runtime::chunk::{consolidate_runs, ident, key_is_hashed, recover_key_ref, time_words, CorgiChunk};
+use crate::runtime::chunk::{consolidate_runs, ident, key_is_hashed, recover_key_ref, CorgiChunk};
 use crate::runtime::col_times::{before_at, before_bound, before_rows, held_coordinates, ColTimes};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::join::{demanded, Reads};
@@ -284,6 +284,45 @@ fn chunks_of(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time, Diff>> {
 /// Rows' runs and places in them, as tags and offsets for a gather.
 fn places(rows: &[(i64, u32, u32)]) -> (Vec<usize>, Vec<usize>) {
     rows.iter().map(|row| (row.1 as usize, row.2 as usize)).unzip()
+}
+
+/// The times as corgi columns that sort as the times do, for a sort or survey to order rows by.
+///
+/// Times compare lexicographically by lane, each lane a non-negative integer. A lane that is
+/// constant throughout decides nothing and is left out; the others are taken as offsets from their
+/// least value, and consecutive lanes are packed into one `u64` wherever their spreads fit
+/// together, the earlier lane in the higher bits. Corgi orders an integer column as `i64`s, so each
+/// word is offset by `2^63`, under which the two orders agree. Within one flush DDIR's times differ
+/// little, so they are usually one word: one more level for the sort to refine the rows still
+/// tied, not one per lane. Measured on 2^16 rows, sorting by the lanes instead was
+/// 1.5 times slower on rows of integers and 1.2 times on rows holding strings.
+fn time_words<T>(times: &ColTimes<T>) -> Vec<CValue> {
+    let lanes = times.lanes();
+    let spans: Vec<(u64, u32)> = lanes.iter().map(|lane| {
+        let (least, most) = lane.iter().fold((u64::MAX, 0), |(l, m), &x| (l.min(x as u64), m.max(x as u64)));
+        (least, 64 - most.saturating_sub(least).leading_zeros())
+    }).collect();
+    let mut words = Vec::new();
+    let mut j = 0;
+    while j < lanes.len() {
+        let (least, bits) = spans[j];
+        j += 1;
+        if bits == 0 {
+            continue;
+        }
+        let mut word: Vec<u64> = lanes[j - 1].iter().map(|&x| x as u64 - least).collect();
+        let mut used = bits;
+        while j < lanes.len() && used + spans[j].1 <= 64 {
+            let (least, bits) = spans[j];
+            if bits > 0 {
+                for (w, &x) in word.iter_mut().zip(lanes[j]) { *w = (*w << bits) | (x as u64 - least); }
+                used += bits;
+            }
+            j += 1;
+        }
+        words.push(CValue::i64(word.into_iter().map(|w| (w ^ (1 << 63)) as i64).collect()));
+    }
+    words
 }
 
 impl Unit {
@@ -663,6 +702,29 @@ mod tests {
     use timely::progress::Timestamp;
     use crate::runtime::col_times::Lanes;
     use crate::runtime::chunk::{columns_to_batch, present_key};
+
+    /// The words `time_words` builds order rows exactly as their times do, whatever the lanes
+    /// hold: a constant lane, values across the whole range below `2^63`, spreads too wide to
+    /// share one word.
+    #[test]
+    fn time_words_order_rows_as_their_times() {
+        let mut rng = Rng(7);
+        let n = 512;
+        let picks = [0, 1, 5, (1 << 62) - 1, 1 << 62, (1 << 63) - 1];
+        let lanes: Vec<Vec<u64>> = vec![
+            vec![9; n],
+            (0..n).map(|_| rng.below(4)).collect(),
+            (0..n).map(|_| picks[rng.below(picks.len() as u64) as usize]).collect(),
+            (0..n).map(|_| rng.below(3)).collect(),
+        ];
+        let times = ColTimes::<Time>::from_raw_lanes(lanes, n);
+        let (order, labels) = sort_blocks(&[], &CValue::Prod(time_words(&times)));
+        for k in 1..n {
+            let (a, b) = (order[k - 1], order[k]);
+            assert_ne!(times.get(a).cmp(&times.get(b)), std::cmp::Ordering::Greater);
+            assert_eq!(times.get(a) == times.get(b), labels[k - 1] == labels[k]);
+        }
+    }
 
     /// Keep the complete timed match row.
     fn pairing() -> Lambda { Lambda::new("let row = input in row".into(), &corgi::Scope::default()) }

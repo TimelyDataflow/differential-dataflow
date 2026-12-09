@@ -35,7 +35,7 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::difference::Semigroup;
 use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 
-use corgi::arrange::{equal_idx, gather_lanes};
+use corgi::arrange::equal_idx;
 use corgi::flat::col::{Affine, Lane};
 use corgi::flat::heap::{Ends, Heap, V};
 use corgi::flat::kernels::order::Run;
@@ -476,45 +476,6 @@ fn ingest<T: ColTime, R: CorgiDiff>(mut h: Heap, keys: V, vals: V, times: V, dif
     CorgiChunk::read_all(h, &CValue::Unit(0), vec![(out, sums)]).pop().unwrap()
 }
 
-/// The times as corgi columns that sort as the times do, for a sort or survey to order rows by.
-///
-/// Times compare lexicographically by lane, each lane a non-negative integer. A lane that is
-/// constant throughout decides nothing and is left out; the others are taken as offsets from their
-/// least value, and consecutive lanes are packed into one `u64` wherever their spreads fit
-/// together, the earlier lane in the higher bits. Corgi orders an integer column as `i64`s, so each
-/// word is offset by `2^63`, under which the two orders agree. Within one flush DDIR's times differ
-/// little, so they are usually one word: one more level for the sort to refine the rows still
-/// tied, not one per lane. Measured on 2^16 rows, sorting by the lanes instead was
-/// 1.5 times slower on rows of integers and 1.2 times on rows holding strings.
-pub(crate) fn time_words<T>(times: &ColTimes<T>) -> Vec<CValue> {
-    let lanes = times.lanes();
-    let spans: Vec<(u64, u32)> = lanes.iter().map(|lane| {
-        let (least, most) = lane.iter().fold((u64::MAX, 0), |(l, m), &x| (l.min(x as u64), m.max(x as u64)));
-        (least, 64 - most.saturating_sub(least).leading_zeros())
-    }).collect();
-    let mut words = Vec::new();
-    let mut j = 0;
-    while j < lanes.len() {
-        let (least, bits) = spans[j];
-        j += 1;
-        if bits == 0 {
-            continue;
-        }
-        let mut word: Vec<u64> = lanes[j - 1].iter().map(|&x| x as u64 - least).collect();
-        let mut used = bits;
-        while j < lanes.len() && used + spans[j].1 <= 64 {
-            let (least, bits) = spans[j];
-            if bits > 0 {
-                for (w, &x) in word.iter_mut().zip(lanes[j]) { *w = (*w << bits) | (x as u64 - least); }
-                used += bits;
-            }
-            j += 1;
-        }
-        words.push(CValue::i64(word.into_iter().map(|w| (w ^ (1 << 63)) as i64).collect()));
-    }
-    words
-}
-
 impl<T, R> CorgiChunk<T, R>
 where
     T: ColTime,
@@ -732,24 +693,6 @@ pub(super) fn colliding_keys(
     colliding
 }
 
-/// Concatenate column blocks into one column, copying each block a range at a time.
-///
-/// Each block goes to corgi's multi-source `gather_lanes` as a list of one row that holds the
-/// whole block, so the gather picks one row per block rather than one per row, and corgi copies
-/// each block's elements as one range at every level it can (leaves, products, lists, references
-/// into one arena); a sum falls back to row positions, as a gather of rows would. The result's
-/// one list holds the concatenation.
-pub(crate) fn concat_blocks(blocks: &[CValue]) -> CValue {
-    if blocks.len() == 1 {
-        return blocks[0].clone();
-    }
-    let lists: Vec<CValue> = blocks.iter().map(|b| CValue::List(corgi::Bounds::Stride(b.len(), 1), Box::new(b.clone()))).collect();
-    let srcs: Vec<Option<&CValue>> = lists.iter().map(Some).collect();
-    let picks: Vec<usize> = (0..blocks.len()).collect();
-    let (_, column) = gather_lanes(&srcs, &picks, &vec![0; blocks.len()]).into_list("concat_blocks").unwrap();
-    column
-}
-
 impl<T, R> CorgiChunker<T, R>
 where
     T: ColTime,
@@ -834,7 +777,7 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
-    use corgi::arrange::{compare_at, gather, sort_blocks};
+    use corgi::arrange::{compare_at, gather};
     use std::cmp::Ordering;
     use differential_dataflow::trace::chunk::{ChunkBatchMerger, is_graded};
         use differential_dataflow::trace::implementations::spine_fueled::Merger;
@@ -896,29 +839,6 @@ mod test {
                     assert_eq!(result.diffs()[i], diff);
                 }
             }
-        }
-    }
-
-    /// The words `time_words` builds order rows exactly as their times do, whatever the lanes
-    /// hold: a constant lane, values across the whole range below `2^63`, spreads too wide to
-    /// share one word.
-    #[test]
-    fn time_words_order_rows_as_their_times() {
-        let mut seed = 7;
-        let n = 512;
-        let picks = [0, 1, 5, (1 << 62) - 1, 1 << 62, (1 << 63) - 1];
-        let lanes: Vec<Vec<u64>> = vec![
-            vec![9; n],
-            (0..n).map(|_| xorshift(&mut seed) % 4).collect(),
-            (0..n).map(|_| picks[xorshift(&mut seed) as usize % picks.len()]).collect(),
-            (0..n).map(|_| xorshift(&mut seed) % 3).collect(),
-        ];
-        let times = ColTimes::<crate::ir::Time>::from_raw_lanes(lanes, n);
-        let (order, labels) = sort_blocks(&[], &CValue::Prod(time_words(&times)));
-        for k in 1..n {
-            let (a, b) = (order[k - 1], order[k]);
-            assert_ne!(times.get(a).cmp(&times.get(b)), Ordering::Greater);
-            assert_eq!(times.get(a) == times.get(b), labels[k - 1] == labels[k]);
         }
     }
 
