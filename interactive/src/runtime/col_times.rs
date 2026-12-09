@@ -262,19 +262,6 @@ impl<T> ColTimes<T> {
         h.mask(&mask).iter().map(|&b| b != 0).collect()
     }
 
-    /// For each row, whether its time is less than or equal to `point`, lane by lane. A coordinate
-    /// of `point` past the width bounds nothing, as the row's is zero there, and one at or past
-    /// `2^63` bounds every row's.
-    pub(crate) fn less_equal_to(&self, point: &T) -> Vec<bool> where T: Lanes {
-        let mut out = vec![true; self.len];
-        // A coordinate `point` lacks is zero.
-        for (lane, bound) in self.lanes().into_iter().zip(point.coordinates().chain(std::iter::repeat(0))) {
-            let bound = i64::try_from(bound).unwrap_or(i64::MAX);
-            for (o, &x) in out.iter_mut().zip(lane) { *o &= x <= bound; }
-        }
-        out
-    }
-
     /// Raise coordinate `k` of each row to at least `values[i]`: the join with a time that is
     /// `values[i]` at coordinate `k` and zero elsewhere. A negative value is below every
     /// coordinate, and changes nothing. `k` is below the width.
@@ -598,12 +585,16 @@ mod tests {
             for x in expected.iter_mut() { x.advance_by(frontier.borrow()); }
             assert_eq!(store.to_vec(), expected, "advance by {frontier:?}");
         }
-        // `less_equal_to` agrees with the owned order, for a point wider than the column and for a
-        // point with a coordinate past what a lane holds.
+        // `less_equal_bound` agrees with the owned order, for a point wider than the column, read
+        // at the column's width, and for a point with a coordinate past what a lane holds, read as
+        // `i64::MAX`.
         let store: ColTimes<T> = times.iter().cloned().collect();
         for point in [t(1, &[2]), t(2, &[5, 0, 2]), t(5, &[4, 3, 2, 1]), t(3, &[u64::MAX]), t(u64::MAX, &[])] {
             let expected: Vec<bool> = times.iter().map(|x| timely::PartialOrder::less_equal(x, &point)).collect();
-            assert_eq!(store.less_equal_to(&point), expected, "at or before {point:?}");
+            let bound: Vec<i64> = point.coordinates().map(|x| i64::try_from(x).unwrap_or(i64::MAX)).chain(std::iter::repeat(0)).take(store.width()).collect();
+            let mut got = vec![true; store.len()];
+            less_equal_bound(&store.lanes(), 0..store.len(), &bound, &mut got);
+            assert_eq!(got, expected, "at or before {point:?}");
         }
     }
 }

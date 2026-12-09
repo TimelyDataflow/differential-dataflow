@@ -1,10 +1,16 @@
 //! Reading published traces: snapshots, keyed peeks, and export taps' change streams.
 
 use super::*;
+use crate::runtime::col_times::{less_equal_bound, Lanes};
 
-/// The updates of `container` at times less than or equal to `point`.
+/// The updates of `container` at times less than or equal to `point`. A coordinate of `point` past
+/// the times' width bounds nothing, as theirs is zero there, and one at or past `2^63` bounds
+/// every row's.
 fn at_or_before(container: HostContainer, point: &HostTime) -> Updates {
-    let keep = container.times().less_equal_to(point);
+    let times = container.times().lanes();
+    let bound: Vec<i64> = point.coordinates().map(|x| i64::try_from(x).unwrap_or(i64::MAX)).chain(std::iter::repeat(0)).take(times.len()).collect();
+    let mut keep = vec![true; container.len()];
+    less_equal_bound(&times, 0..container.len(), &bound, &mut keep);
     let part = container.without_times();
     if !keep.contains(&false) { return part; }
     part.select(&keep.iter().enumerate().filter_map(|(i, &k)| k.then_some(i)).collect::<Vec<_>>())
