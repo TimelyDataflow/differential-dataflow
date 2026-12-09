@@ -88,7 +88,7 @@ use crate::runtime::container::CorgiContainer;
 use crate::runtime::reduce::Matches;
 use crate::runtime::search::matching_ranges;
 
-type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
+type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T>>>;
 
 /// Rows of each chunk of the input that gives the keys, per block of keys. Small under test, so
 /// that small inputs take many blocks; likewise the two bounds below.
@@ -152,7 +152,7 @@ pub(super) fn demanded<'a>(demand: &Demand, cols: impl Iterator<Item = &'a CValu
 /// read a fixed number of rows, then discover how far the block can reach — leaves whatever
 /// was read past the bound to be discarded and read again next block, and the further apart
 /// the chunks' key densities are, the more that is.
-fn block_horizon<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], starts: &[usize], budget: usize) -> Option<i64> {
+fn block_horizon<T: ColTime>(chunks: &[&CorgiChunk<T>], starts: &[usize], budget: usize) -> Option<i64> {
     let mut horizon: Option<i64> = None;
     for (c, &s) in chunks.iter().zip(starts) {
         let lane = ident(c.keys());
@@ -181,8 +181,8 @@ impl<T: ColTime> CorgiJoinTactic<T> {
     }
 }
 
-impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T, Diff>> for CorgiJoinTactic<T> {
-    fn prep(&mut self, input0: Vec<CBatch<T>>, input1: Vec<CBatch<T>>, _fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = CorgiContainer<T, Diff>>> {
+impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T>> for CorgiJoinTactic<T> {
+    fn prep(&mut self, input0: Vec<CBatch<T>>, input1: Vec<CBatch<T>>, _fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = CorgiContainer<T>>> {
         // The join of `meet` and `since`, lane by lane.
         let floor = held_coordinates(&meet, self.since.len()).into_iter().zip(&self.since).map(|(m, &s)| m.max(s)).collect();
         Box::new(Unit { projection: Rc::clone(&self.projection), batches: [input0, input1], floor, cursor: None, found: None, next: 0, window: None })
@@ -246,7 +246,7 @@ impl<T> Pairs<TimesBuilder<T>> {
 /// time, and nets each side's rows that the other side's remaining times cannot tell apart, so
 /// the work follows the netted accumulations. It works on time values and on names for values:
 /// here a value's name is its rank among the key's values as read, by one sort.
-fn replay<T: ColTime>(chunks: &[Vec<&CorgiChunk<T, Diff>>; 2], sides: &mut [Side; 2], k: usize, floor: &[i64], reads: &[Demand], pairs: &mut Pairs<TimesBuilder<T>>) {
+fn replay<T: ColTime>(chunks: &[Vec<&CorgiChunk<T>>; 2], sides: &mut [Side; 2], k: usize, floor: &[i64], reads: &[Demand], pairs: &mut Pairs<TimesBuilder<T>>) {
     let width = floor.len();
     // Per side: the history, and a row holding each named value.
     let mut histories = [ValueHistory::<u64, T, Diff>::new(), ValueHistory::new()];
@@ -302,7 +302,7 @@ struct Side {
 }
 
 /// The chunks of some batches that hold rows, in order.
-fn chunks_of<T: ColTime>(batches: &[CBatch<T>]) -> Vec<&CorgiChunk<T, Diff>> {
+fn chunks_of<T: ColTime>(batches: &[CBatch<T>]) -> Vec<&CorgiChunk<T>> {
     batches.iter().flat_map(|batch| batch.chunks.iter()).filter(|chunk| !chunk.diffs().is_empty()).collect()
 }
 
@@ -316,7 +316,7 @@ impl Side {
     /// whose rows can merge is netted by the value the projection reads, `demand`, and its time
     /// as read, at or after `floor`, one coordinate for each lane. The keys `colliding` marks are
     /// left as they are.
-    fn new<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], found: &Matches, window: &Range<usize>, common: &[bool], floor: &[i64], demand: &Demand, colliding: &[bool]) -> Self {
+    fn new<T: ColTime>(chunks: &[&CorgiChunk<T>], found: &Matches, window: &Range<usize>, common: &[bool], floor: &[i64], demand: &Demand, colliding: &[bool]) -> Self {
         let keys = window.len();
         let mut starts = vec![0; keys + 1];
         for (key, _) in found.iter().flat_map(|found| part(found, window)) {
@@ -480,7 +480,7 @@ impl<T: ColTime> Unit<T> {
     }
 
     /// The window's next pairs, as a container; `None` when it has no more.
-    fn pairs(&mut self) -> Option<CorgiContainer<T, Diff>> {
+    fn pairs(&mut self) -> Option<CorgiContainer<T>> {
         let chunks = [chunks_of(&self.batches[0]), chunks_of(&self.batches[1])];
         let width = self.floor.len();
         let Window { sides: [left, right], colliding, at, replayed } = self.window.as_mut()?;
@@ -600,7 +600,7 @@ fn retain_kept<X>(column: &mut Vec<X>, keep: &[bool]) {
 }
 
 impl<T: ColTime> Iterator for Unit<T> {
-    type Item = CorgiContainer<T, Diff>;
+    type Item = CorgiContainer<T>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {

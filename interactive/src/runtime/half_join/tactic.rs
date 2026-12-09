@@ -277,7 +277,7 @@ fn run_times(runs: &[Run], width: usize) -> Vec<&ColTimes<Time>> {
 }
 
 /// The chunks of some batches that hold rows, in order.
-fn chunks_of(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time, Diff>> {
+fn chunks_of(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time>> {
     batches.iter().flat_map(|batch| batch.chunks.iter()).filter(|chunk| !chunk.diffs().is_empty()).collect()
 }
 
@@ -417,7 +417,7 @@ impl Unit {
     }
 
     /// The current pass's next pairs, as a container; `None` when it has no more.
-    fn pairs(&mut self, chunks: &[&CorgiChunk<Time, Diff>]) -> Option<CC> {
+    fn pairs(&mut self, chunks: &[&CorgiChunk<Time>]) -> Option<CC> {
         let (graph, reads, width) = &*self.projection;
         let width = *width;
         let [dk, d0, d1, dt] = &reads.columns;
@@ -629,7 +629,7 @@ impl Unit {
 /// and `own` are the pass's keys and times. A chunk row whose time as read, `stored ∨ since`, is
 /// before the time of its key's first row in the pass, its least, is before every row of the key.
 #[allow(clippy::too_many_arguments)]
-fn open(chunk: &CorgiChunk<Time, Diff>, c: usize, within: &[(i64, u32, u32)], first_key: u32, starts: &[usize], own: &[&[i64]], since: &[i64], or_equal: bool, early: &mut Vec<(u32, u32, u32)>) -> Opened {
+fn open(chunk: &CorgiChunk<Time>, c: usize, within: &[(i64, u32, u32)], first_key: u32, starts: &[usize], own: &[&[i64]], since: &[i64], or_equal: bool, early: &mut Vec<(u32, u32, u32)>) -> Opened {
     // FIND: both lists ascend, and are searched together.
     let mut ids: Vec<i64> = within.iter().map(|row| row.0).collect();
     ids.dedup();

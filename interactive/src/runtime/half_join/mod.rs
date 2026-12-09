@@ -35,8 +35,8 @@ mod tactic;
 pub(crate) use batcher::HalfJoinBatcher;
 pub(crate) use tactic::CorgiHalfJoinTactic;
 
-type CC = CorgiContainer<Time, Diff>;
-type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time, Diff>>>;
+type CC = CorgiContainer<Time>;
+type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time>>>;
 
 /// A run of released updates, as the batcher hands them to the tactic: in the order the batcher
 /// held them, with keys as [`present_key`] presents them. One extraction releases several runs.

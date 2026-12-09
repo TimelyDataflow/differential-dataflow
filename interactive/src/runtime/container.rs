@@ -13,11 +13,11 @@ use timely::progress::Timestamp;
 
 use differential_dataflow::collection::containers::{Enter, Leave, Negate, ResultsIn};
 
-use corgi::flat::col::{Affine, Kind};
+use corgi::flat::col::{Affine, Kind, Lane};
 use corgi::flat::heap::{Ends, Heap, V};
 use corgi::flat::kernels::wise::{Bin, Num, Pred};
 
-use crate::runtime::chunk::CorgiDiff;
+use crate::ir::Diff;
 use crate::runtime::col_times::{ColTimes, LaneSummary, Lanes};
 use crate::runtime::feed::print;
 use crate::runtime::heap;
@@ -32,7 +32,7 @@ use crate::runtime::heap;
 /// The times and diffs are private: callers read them as columns ([`CorgiContainer::times`],
 /// [`CorgiContainer::diffs`]) and change them by the methods here, which move all four columns
 /// together and keep their row counts equal.
-pub struct CorgiContainer<T, R> {
+pub struct CorgiContainer<T> {
     /// Key column (corgi columnar `Value`).
     pub keys: corgi::Value,
     /// Val column (corgi columnar `Value`).
@@ -40,12 +40,12 @@ pub struct CorgiContainer<T, R> {
     /// Per-update times as lanes, which corgi gathers beside the keys and values.
     times: ColTimes<T>,
     /// Per-update diffs.
-    diffs: Vec<R>,
+    diffs: Vec<Diff>,
 }
 
-impl<T, R> CorgiContainer<T, R> {
+impl<T> CorgiContainer<T> {
     /// The updates `(keys[i], vals[i], times[i], diffs[i])`. The four columns have one length.
-    pub fn new(keys: corgi::Value, vals: corgi::Value, times: ColTimes<T>, diffs: Vec<R>) -> Self {
+    pub fn new(keys: corgi::Value, vals: corgi::Value, times: ColTimes<T>, diffs: Vec<Diff>) -> Self {
         let rows = diffs.len();
         assert!(times.len() == rows && keys.len() == rows && vals.len() == rows,
             "corgi container: {} keys, {} vals, {} times and {rows} diffs", keys.len(), vals.len(), times.len());
@@ -61,10 +61,15 @@ impl<T, R> CorgiContainer<T, R> {
     pub fn times(&self) -> &ColTimes<T> { &self.times }
 
     /// The diffs.
-    pub fn diffs(&self) -> &[R] { &self.diffs }
+    pub fn diffs(&self) -> &[Diff] { &self.diffs }
 
     /// The four columns: keys, vals, times and diffs.
-    pub fn into_parts(self) -> (corgi::Value, corgi::Value, ColTimes<T>, Vec<R>) { (self.keys, self.vals, self.times, self.diffs) }
+    pub fn into_parts(self) -> (corgi::Value, corgi::Value, ColTimes<T>, Vec<Diff>) { (self.keys, self.vals, self.times, self.diffs) }
+
+    /// The updates without their times.
+    pub fn without_times(self) -> Updates {
+        Updates { keys: self.keys, vals: self.vals, diffs: self.diffs }
+    }
 
     /// The same updates with these keys and values, one for each.
     pub(crate) fn with_payload(self, keys: corgi::Value, vals: corgi::Value) -> Self {
@@ -73,22 +78,22 @@ impl<T, R> CorgiContainer<T, R> {
 
     /// The updates `rows`, in that order, with these keys and values, one for each: a row's time
     /// and diff are gathered, and repeat where a row does. One heap gathers both.
-    pub(crate) fn regather(&self, keys: corgi::Value, vals: corgi::Value, rows: &[usize]) -> Self where R: CorgiDiff {
+    pub(crate) fn regather(&self, keys: corgi::Value, vals: corgi::Value, rows: &[usize]) -> Self {
         if rows.is_empty() { return CorgiContainer::new(keys, vals, ColTimes::default(), Vec::new()); }
         let mut h = Heap::new();
         let times = self.times.view(&mut h);
-        let diffs = h.leaf(R::lane(&self.diffs));
+        let diffs = h.leaf(Lane::I64(&self.diffs));
         let times = h.gather_rows(&times, rows);
         let diffs = h.gather_rows(&diffs, rows);
         // The times and the diffs are read out together, in one readout. The gathers wrote both
         // columns: no input to share.
         let mut read = heap::read_all(h, &corgi::Value::Unit(0), vec![times, diffs]).into_iter();
         let (times, diffs) = (read.next().unwrap(), read.next().unwrap());
-        CorgiContainer::new(keys, vals, ColTimes::from_value(times, rows.len()), R::from_column(diffs))
+        CorgiContainer::new(keys, vals, ColTimes::from_value(times, rows.len()), diffs.into_i64("diffs").unwrap())
     }
 
     /// The updates `rows`, in that order: one heap gathers the four columns.
-    pub(crate) fn select(&self, rows: &[usize]) -> Self where R: CorgiDiff {
+    pub(crate) fn select(&self, rows: &[usize]) -> Self {
         if rows.is_empty() { return CorgiContainer::default(); }
         let mut h = Heap::new();
         let (updates, diffs) = self.view(&mut h);
@@ -100,20 +105,20 @@ impl<T, R> CorgiContainer<T, R> {
 
     /// The keys, values and times as one product, and the diffs, viewed in `h`: borrowed, not
     /// copied.
-    fn view<'a>(&'a self, h: &mut Heap<'a>) -> (V, V) where R: CorgiDiff {
+    fn view<'a>(&'a self, h: &mut Heap<'a>) -> (V, V) {
         let keys = heap::view(h, &self.keys);
         let vals = heap::view(h, &self.vals);
         let times = self.times.view(h);
         let updates = h.prod([keys, vals, times]);
-        (updates, h.leaf(R::lane(&self.diffs)))
+        (updates, h.leaf(Lane::I64(&self.diffs)))
     }
 
     /// Updates that `h` holds, as [`CorgiContainer::view`] lays them out, read out in one readout
     /// that consumes the heap ([`heap::read_all`]), sharing `input`'s columns where the heap left
     /// them unchanged.
-    fn read_all(h: Heap, input: &corgi::Value, updates: V, diffs: V) -> Self where R: CorgiDiff {
+    fn read_all(h: Heap, input: &corgi::Value, updates: V, diffs: V) -> Self {
         let mut read = heap::read_all(h, input, vec![updates, diffs]).into_iter();
-        let (updates, diffs) = (read.next().unwrap(), R::from_column(read.next().unwrap()));
+        let (updates, diffs) = (read.next().unwrap(), read.next().unwrap().into_i64("diffs").unwrap());
         let mut fields = updates.into_prod("container updates").unwrap();
         let times = ColTimes::from_value(fields.pop().unwrap(), diffs.len());
         let vals = fields.pop().unwrap();
@@ -122,32 +127,32 @@ impl<T, R> CorgiContainer<T, R> {
     }
 }
 
-impl<T, R> Default for CorgiContainer<T, R> {
+impl<T> Default for CorgiContainer<T> {
     fn default() -> Self {
         // Empty sentinel columns (shape-agnostic length-0 unit columns).
         CorgiContainer { keys: corgi::Value::Unit(0), vals: corgi::Value::Unit(0), times: ColTimes::default(), diffs: Vec::new() }
     }
 }
 
-impl<T, R: Clone> Clone for CorgiContainer<T, R> {
+impl<T> Clone for CorgiContainer<T> {
     fn clone(&self) -> Self {
         // corgi `Value` clone is an Arc bump on the leaf buffers — columns are shared, not copied.
         CorgiContainer { keys: self.keys.clone(), vals: self.vals.clone(), times: self.times.clone(), diffs: self.diffs.clone() }
     }
 }
 
-impl<T: 'static, R: 'static> Accountable for CorgiContainer<T, R> {
+impl<T: 'static> Accountable for CorgiContainer<T> {
     #[inline]
     fn record_count(&self) -> i64 {
         self.diffs.len() as i64
     }
 }
 
-impl<T: Lanes + 'static, R: Clone + 'static> CorgiContainer<T, R> {
+impl<T: Lanes + 'static> CorgiContainer<T> {
     /// Test convenience: a container from updates whose keys and values are written as a feed
     /// writes them, at the collection's shapes.
     #[cfg(test)]
-    pub(crate) fn from_updates(updates: Vec<((String, String), T, R)>, kshape: &corgi::Shape, vshape: &corgi::Shape) -> Self {
+    pub(crate) fn from_updates(updates: Vec<((String, String), T, Diff)>, kshape: &corgi::Shape, vshape: &corgi::Shape) -> Self {
         let mut decoder = crate::runtime::feed::FeedDecoder::new(kshape, vshape);
         let (mut times, mut diffs) = (Vec::with_capacity(updates.len()), Vec::with_capacity(updates.len()));
         for ((key, val), time, diff) in updates {
@@ -162,16 +167,9 @@ impl<T: Lanes + 'static, R: Clone + 'static> CorgiContainer<T, R> {
     /// Test convenience: the container's updates, their keys and values printed as a feed writes
     /// them.
     #[cfg(test)]
-    pub(crate) fn into_updates(self) -> Vec<((String, String), T, R)> {
+    pub(crate) fn into_updates(self) -> Vec<((String, String), T, Diff)> {
         let rows = (0..self.diffs.len()).map(|i| (print(&self.keys, i), print(&self.vals, i)));
         rows.zip(self.times.to_vec()).zip(self.diffs).map(|((row, time), diff)| (row, time, diff)).collect()
-    }
-}
-
-impl<T> CorgiContainer<T, crate::ir::Diff> {
-    /// The updates without their times.
-    pub fn without_times(self) -> Updates {
-        Updates { keys: self.keys, vals: self.vals, diffs: self.diffs }
     }
 }
 
@@ -212,7 +210,7 @@ impl Updates {
     fn view<'a>(&'a self, h: &mut Heap<'a>) -> (V, V) {
         let keys = heap::view(h, &self.keys);
         let vals = heap::view(h, &self.vals);
-        (h.prod([keys, vals]), h.leaf(<crate::ir::Diff as CorgiDiff>::lane(&self.diffs)))
+        (h.prod([keys, vals]), h.leaf(Lane::I64(&self.diffs)))
     }
 
     /// Updates that `h` holds, as [`Updates::view`] lays them out, read out in one readout that
@@ -221,7 +219,7 @@ impl Updates {
     fn read_all(h: Heap, input: &corgi::Value, updates: V, diffs: V) -> Self {
         let mut read = heap::read_all(h, input, vec![updates, diffs]).into_iter();
         let (updates, diffs) = (read.next().unwrap(), read.next().unwrap());
-        let diffs = <crate::ir::Diff as CorgiDiff>::from_column(diffs);
+        let diffs = diffs.into_i64("diffs").unwrap();
         let mut fields = updates.into_prod("updates").unwrap();
         let vals = fields.pop().unwrap();
         let keys = fields.pop().unwrap();
@@ -281,31 +279,31 @@ impl<'de> serde::Deserialize<'de> for Updates {
 // The lanes change where the scope does: the renderer adds the child's lane after `Enter`, and pops
 // it before `Leave`, each by a `ResultsIn` summary.
 
-impl<T: Timestamp, R: CorgiDiff> Negate for CorgiContainer<T, R> {
+impl<T: Timestamp> Negate for CorgiContainer<T> {
     /// Negates every diff, wrapping: the least diff is its own negation.
     fn negate(mut self) -> Self {
         for d in self.diffs.iter_mut() {
-            d.negate_wrapping();
+            *d = d.wrapping_neg();
         }
         self
     }
 }
 
-impl<T: Timestamp, R: 'static> Enter<T, T> for CorgiContainer<T, R> {
+impl<T: Timestamp> Enter<T, T> for CorgiContainer<T> {
     type InnerContainer = Self;
     fn enter(self) -> Self {
         self
     }
 }
 
-impl<T: Timestamp, R: 'static> Leave<T, T> for CorgiContainer<T, R> {
+impl<T: Timestamp> Leave<T, T> for CorgiContainer<T> {
     type OuterContainer = Self;
     fn leave(self) -> Self {
         self
     }
 }
 
-impl<T: Timestamp, R: CorgiDiff> ResultsIn<T::Summary> for CorgiContainer<T, R>
+impl<T: Timestamp> ResultsIn<T::Summary> for CorgiContainer<T>
 where
     T::Summary: LaneSummary,
 {

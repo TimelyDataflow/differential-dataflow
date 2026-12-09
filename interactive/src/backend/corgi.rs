@@ -42,8 +42,8 @@ use crate::scope_ir as st;
 
 /// The corgi container on dataflow edges, and the columnar trace — the shorthands the `Backend`
 /// methods below are written in terms of.
-type CC = CorgiContainer<Time, Diff>;
-type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk<Time, Diff>>;
+type CC = CorgiContainer<Time>;
+type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk<Time>>;
 
 /// The compiled form of one `LinearOp`, at the shapes of the batches it reads, which install
 /// inferred. A chain compiles once, when the operator is built; every batch reuses the graph, and
@@ -245,11 +245,11 @@ fn step_back(t: &Time, out: &mut Antichain<Time>) {
 /// place, one lane-wise max; a container's rows may then coincide, which the arrange
 /// that reads them consolidates. A chunk narrower than `width` gains lanes of zeros.
 fn chunk_containers<'s, T: ColTime>(
-    stream: timely::dataflow::Stream<'s, T, Vec<Span<T, std::rc::Rc<ChunkBatch<CorgiChunk<T, Diff>>>>>>,
+    stream: timely::dataflow::Stream<'s, T, Vec<Span<T, std::rc::Rc<ChunkBatch<CorgiChunk<T>>>>>>,
     name: &str,
     since: T,
     width: usize,
-) -> Collection<'s, T, CorgiContainer<T, Diff>> {
+) -> Collection<'s, T, CorgiContainer<T>> {
     let since = (since != T::minimum()).then(|| Antichain::from_elem(since));
     stream
         .unary(Pipeline, name, move |_, _| {
@@ -319,7 +319,7 @@ impl Backend for CorgiBackend {
             c.inner,
             CorgiPact,
             "CorgiArrange",
-            ChunkBatcher::<CorgiChunker<Time, Diff>, _>::new,
+            ChunkBatcher::<CorgiChunker<Time>, _>::new,
         ), level.width())
     }
 

@@ -123,7 +123,7 @@ use crate::runtime::chunk::{colliding_keys, columns_to_batch, consolidate_runs, 
 use crate::runtime::col_times::{frontier_lanes, held_coordinates, less_equal_bound, ColTime, ColTimes, TimesBuilder};
 use crate::runtime::search::matching_ranges;
 
-type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
+type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T>>>;
 
 /// A `(column, row)`.
 type At = (usize, usize);
@@ -182,7 +182,7 @@ impl Reads {
 ///
 /// Both the keys and stored identifier lane are sorted; [`matching_ranges`] chooses between
 /// merging them and searching the keys in lockstep.
-fn search<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], keys: &[i64]) -> Matches {
+fn search<T: ColTime>(chunks: &[&CorgiChunk<T>], keys: &[i64]) -> Matches {
     let mut scratch = Vec::new();
     chunks.iter().map(|chunk| {
         let mut found = Vec::new();
@@ -192,7 +192,7 @@ fn search<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], keys: &[i64]) -> Matches 
     }).collect()
 }
 
-fn chunks_of<T>(batches: &[CBatch<T>]) -> Vec<&CorgiChunk<T, Diff>>
+fn chunks_of<T>(batches: &[CBatch<T>]) -> Vec<&CorgiChunk<T>>
 where
     T: ColTime,
 {
@@ -201,7 +201,7 @@ where
 
 /// A retire's keys, ascending: those the novel batches touch, and the `changed` set the harness
 /// supplies.
-fn retire_keys<T: ColTime>(novel_chunks: &[&CorgiChunk<T, Diff>], changed: &[i64]) -> Vec<i64> {
+fn retire_keys<T: ColTime>(novel_chunks: &[&CorgiChunk<T>], changed: &[i64]) -> Vec<i64> {
     let mut keys: Vec<i64> = novel_chunks.iter().flat_map(|chunk| key_ids(chunk.keys())).chain(changed.iter().copied()).collect();
     keys.sort_unstable();
     keys.dedup();
@@ -269,9 +269,9 @@ impl<T> Owed<'_, T> {
 /// The retire's chunks and the columns its coordinates name.
 struct Retire<'a, T: ColTime> {
     /// Input chunks, prior then novel; `ins[prior..]` are novel.
-    ins: Vec<&'a CorgiChunk<T, Diff>>,
+    ins: Vec<&'a CorgiChunk<T>>,
     prior: usize,
-    outs: Vec<&'a CorgiChunk<T, Diff>>,
+    outs: Vec<&'a CorgiChunk<T>>,
     /// The input then output chunks' key columns.
     key_cols: Vec<CValue>,
     /// The input chunks' values, as consolidated: whole, or projected when that is sound.
@@ -293,7 +293,7 @@ struct Retire<'a, T: ColTime> {
 
 impl<T: ColTime> Retire<'_, T> {
     /// The chunk a row's `(column, row)` names: the input chunks, then the output chunks.
-    fn chunk(&self, column: usize) -> &CorgiChunk<T, Diff> {
+    fn chunk(&self, column: usize) -> &CorgiChunk<T> {
         if column < self.ins.len() { self.ins[column] } else { self.outs[column - self.ins.len()] }
     }
     /// The times of the input chunks' rows (`input`), or the output chunks', each row `offsets[i]`
@@ -850,7 +850,7 @@ fn consolidate_wrapping(changes: &mut Vec<(u64, Diff)>) {
 /// as an index into the window. A label is one real key: an identifier that holds several is
 /// split, by one sort of its rows' real keys.
 fn window_rows<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &Matches, window: Range<usize>, skip: &[bool], colliding: &[bool]) -> (Rows<T>, Rows<T>, Vec<usize>) {
-    let chunks: Vec<&CorgiChunk<T, Diff>> = retire.ins.iter().chain(&retire.outs).copied().collect();
+    let chunks: Vec<&CorgiChunk<T>> = retire.ins.iter().chain(&retire.outs).copied().collect();
     // (key, rank of the real key under it, chunk, rows)
     let mut runs: Vec<(usize, u64, usize, Range<usize>)> = Vec::new();
     for (chunk, found) in in_found.iter().chain(out_found).enumerate() {
