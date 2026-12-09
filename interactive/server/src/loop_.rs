@@ -13,7 +13,7 @@ use interactive::runtime::container::Updates;
 use interactive::runtime::exchange::GatherPact;
 use interactive::runtime::feed::render_row;
 use interactive::runtime::frame;
-use interactive::server::{Command as ServerCommand, FeedTimes, HostContainer, HostTime, OuterTime, Server};
+use interactive::server::{Command as ServerCommand, FeedTimes, HostTime, OuterTime, Server};
 use timely::dataflow::channels::pact::Pipeline;
 use timely::dataflow::operators::generic::operator::Operator;
 use timely::dataflow::operators::probe::Handle as ProbeHandle;
@@ -405,9 +405,8 @@ fn execute(
             }
             ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::PerRow { lanes, least, width } } => server.has_input(&prog, &input).and_then(|()| {
                 server.validate_batch(&prog, &input, &least, width)?;
-                let times = interactive::runtime::col_times::ColTimes::from_raw_lanes(lanes, columns.len());
-                let interactive::runtime::container::Updates { keys, vals, diffs } = columns;
-                server.feed_container(&prog, &input, HostContainer { keys, vals, times, diffs })?;
+                let times = interactive::runtime::col_times::ColTimes::from_lanes(lanes, columns.len());
+                server.feed_container(&prog, &input, columns, times)?;
                 Ok(format!("fed {} rows to {prog:?} input {input} at their times",
                     logical_count.expect("a timed batch retains its logical row count")))
             }),
@@ -585,7 +584,8 @@ fn start_tail(
     let mut trace = server
         .published(name)
         .ok_or_else(|| format!("no trace {:?}", name))?;
-    if server.trace_width(name).is_some_and(|w| w > 1) {
+    let width = server.trace_width(name).ok_or_else(|| format!("no trace {:?}", name))?;
+    if width > 1 {
         return Err("tail requires scalar time; use peek as-of with a point for this trace".into());
     }
     let as_of = server.trace_since(name).ok_or("trace history released")?.clone();
@@ -597,7 +597,7 @@ fn start_tail(
     let tag = reqid.to_string();
     let mut probe = ProbeHandle::new();
     let shutdown = interactive::server::host_dataflow(worker, |scope| {
-        let (containers, shutdown) = trace.import_containers(scope, "TailImport", as_of);
+        let (containers, shutdown) = trace.import_containers(scope, "TailImport", as_of, width);
         let pending = Arc::new(AtomicUsize::new(0));
         let (mut last_frontier, mut dropped) = (None, false);
         containers
@@ -621,24 +621,21 @@ fn start_tail(
                         send_frame(response, &tag, kind, bytes, Some(Arc::clone(&pending)));
                     };
                     input.for_each(|_time, data| {
-                        let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
+                        let (keys, vals, times, diffs) = std::mem::take(data).into_parts();
                         let updates = Updates { keys, vals, diffs };
                         // Each change carries the scalar time at which it took effect.
-                        // Times that are all zero are stored as no lane; the frame still says them.
-                        let zeros;
-                        let epochs = match times.raw_lanes() {
-                            [] => { zeros = [vec![0; times.len()]]; &zeros[..] }
-                            lanes => &lanes[..1],
-                        };
+                        // The frame says the first coordinate, its lane borrowed as the column
+                        // holds it.
+                        let lanes = times.lanes();
+                        let epochs: &[i64] = lanes.first().copied().unwrap_or(&[]);
                         match format {
-                            ReadFormat::Corgi => out("data", frame::encode(&updates, epochs)),
+                            ReadFormat::Corgi => out("data", frame::encode(&updates, &[epochs])),
                             ReadFormat::Columns => {
-                                let epochs: Vec<OuterTime> = (0..times.len()).map(|i| times.get(i).first().copied().unwrap_or(0)).collect();
                                 send(response, &tag, "data", format!("times={:?} diffs={:?} keys={:?} vals={:?}", epochs, updates.diffs, updates.keys, updates.vals));
                             }
                             ReadFormat::Rows => {
-                                for row in 0..updates.len() {
-                                    send(response, &tag, "data", render_row(&updates, row, Some(times.get(row).first().copied().unwrap_or(0))));
+                                for (row, &epoch) in epochs.iter().enumerate() {
+                                    send(response, &tag, "data", render_row(&updates, row, Some(epoch as OuterTime)));
                                 }
                             }
                         }
@@ -752,7 +749,7 @@ mod tests {
             assert_eq!(columns.len(), rows.len());
             for (i, (key, _, _)) in columns.rows().iter().enumerate() {
                 assert_eq!(key, &rows[i].to_string());
-                assert_eq!((lanes[0][i], lanes[1][i]), (times[0][rows[i]], times[1][rows[i]]));
+                assert_eq!((lanes[0][i], lanes[1][i]), (times[0][rows[i]] as i64, times[1][rows[i]] as i64));
             }
             assert_eq!(width, 2);
             assert_eq!(least, [HostTime::new([0, 7].into_iter().collect()), host_time(8)]);

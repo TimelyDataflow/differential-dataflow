@@ -16,7 +16,7 @@ For a first session, load a program, feed timestamped updates, seal the contribu
 | `feed P I KEY [val=V] time=T [diff=D]` | Supply a signed update at T. Text batches and binary frames accept per-row times or one shared header time. Feeding leaves the write frontier in place, so updates may arrive out of time order. |
 | `seal P I F` | Advance one input’s write frontier. Every new frontier element must be reachable from the old frontier. A scalar seal to 8 still permits writes at 8. `[]` finishes the input permanently. The reply acknowledges the promise immediately. |
 | `spin` | Wait for each output and active tail to reach or pass the meet of its program’s input and import write frontiers. An open input can limit this target. Use this to flush active tails, measure completion time, or sequence work across outputs. A peek waits for its own read. |
-| `peek P::OUT [KEY] [as-of T]` | Return a consolidated snapshot of the updates through T, optionally filtered to one key. T must be complete and retained. A successful read replies `ok as-of=T`, even for zero rows. A default scalar peek selects the latest complete retained time, or reports `err` if none exists. After all contributing inputs finish, a default scalar peek reads at `18446744073709551615` (the largest scalar timestamp). The returned point can be supplied to another peek. Multidimensional outputs require a point. |
+| `peek P::OUT [KEY] [as-of T]` | Return a consolidated snapshot of the updates through T, optionally filtered to one key. T must be complete and retained. A successful read replies `ok as-of=T`, even for zero rows. A default scalar peek selects the latest complete retained time, or reports `err` if none exists. After all contributing inputs finish, a default scalar peek reads at `9223372036854775807` (2^63−1, the largest time a client may name). The returned point can be supplied to another peek. Multidimensional outputs require a point. |
 | `tail P::OUT` | Subscribe to a scalar output. Replay starts at its retained read floor and continues with timestamped changes, including retractions. Use `as corgi` for binary data and progress frames. |
 | `stop ID` | Cancel the tail started under request ID on this connection. |
 | `open` … `shut` | Run the commands between as one request, back to back, with one answer. A group holds `feed`, `seal`, `trim` and `spin`. [Groups](#groups-open-and-shut) |
@@ -28,7 +28,7 @@ A keyed `peek` joins a single request row against the published arrangement and 
 
 Each row carries **one update time**. That time determines which snapshots include its diff. A container carries a separate **Timely message stamp**, the full set of capabilities held by the input when it sends the container. For example, a message stamped with `[[2,0],[0,2]]` can carry one row at `[2,0]` and another at `[0,2]`. The stamp cannot tell a reader which time belongs to which row. `feed` takes that information from the caller.
 
-A write frontier is the set of minimal times at which future writes are possible. Each row’s time must be at or beyond at least one frontier element. Scalars use unsigned 64-bit times. For product time, write coordinates as `[x,y]` and an antichain as `[[x1,y1],[x2,y2]]`, without spaces. Coordinates compare component by component. An explicit peek at T is complete once no contributing frontier element is at or before T. A complete, retained time can yield an empty snapshot. An open or discarded point yields an error.
+A write frontier is the set of minimal times at which future writes are possible. Each row’s time must be at or beyond at least one frontier element. Scalars use unsigned 64-bit times below 2^63: a feed, seal, trim or read naming a coordinate of 2^63 or more is refused. For product time, write coordinates as `[x,y]` and an antichain as `[[x1,y1],[x2,y2]]`, without spaces. Coordinates compare component by component. An explicit peek at T is complete once no contributing frontier element is at or before T. A complete, retained time can yield an empty snapshot. An open or discarded point yields an error.
 
 ### Programs and sessions
 
@@ -214,7 +214,7 @@ A program that already has the updates as columns can skip the text:
     feed <prog> <in> frame <nbytes>
 
 is followed by exactly `nbytes` bytes. Each row has its own timestamp. The layout is `rows | lanes | keys | vals | diffs | times`,
-with one column of unsigned 64-bit integers per coordinate. Wire loads and frames
+with one column of unsigned 64-bit integers per coordinate, each below 2^63. Wire loads and frames
 support up to 64 coordinates. A frame without time lanes needs a header time, either `time=T` or `time=now`. On WebSocket the header line and its bytes are one binary message. The
 session checks that the keys and values have the input's declared shapes (any
 integer storage will do) and admits the columns as one feed, as above. A frame

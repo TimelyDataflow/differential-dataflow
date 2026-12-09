@@ -4,11 +4,11 @@ use differential_dataflow::batcher::merge::Merger;
 use differential_dataflow::trace::chunk::{Chunk, ChunkMerger};
 use interactive::runtime::chunk::CorgiChunk;
 
-fn chunk(times: &[u64]) -> CorgiChunk<u64, i64> {
+fn chunk(times: &[u64]) -> CorgiChunk<u64> {
     CorgiChunk::from_columns(
         Value::i64(vec![7; times.len()]),
         Value::i64(vec![8; times.len()]),
-        times.iter().copied().collect(),
+        interactive::runtime::col_times::ColTimes::from_times(times, 1),
         vec![1; times.len()],
     )
 }
@@ -33,5 +33,5 @@ fn merge_keeps_time_order_when_an_equal_value_class_crosses_a_chunk_boundary() {
 #[test]
 #[ignore = "scale confirmation with fully graded inputs; the small case tests the same merge contract"]
 fn merge_horizon_with_graded_input_chains() {
-    check_horizon(CorgiChunk::<u64, i64>::TARGET);
+    check_horizon(CorgiChunk::<u64>::TARGET);
 }

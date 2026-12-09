@@ -19,8 +19,9 @@ use crate::ir::Diff;
 pub const MAX_LANES: u64 = 64;
 
 /// `updates`, each at its time in `lanes` (one column per time coordinate; none for no times), as
-/// a frame's payload.
-pub fn encode(updates: &Updates, lanes: &[Vec<u64>]) -> Vec<u8> {
+/// a frame's payload. The lanes are borrowed as a column of times holds them: coordinates below
+/// `2^63`, whose `i64` words are their `u64` words.
+pub fn encode(updates: &Updates, lanes: &[&[i64]]) -> Vec<u8> {
     let rows = updates.len();
     assert!(lanes.len() as u64 <= MAX_LANES, "a frame holds at most {MAX_LANES} time lanes");
     assert!(lanes.iter().all(|lane| lane.len() == rows), "every time lane has a time per update");
@@ -33,7 +34,7 @@ pub fn encode(updates: &Updates, lanes: &[Vec<u64>]) -> Vec<u8> {
     for diff in &updates.diffs {
         bytes.extend_from_slice(&diff.to_le_bytes());
     }
-    for time in lanes.iter().flatten() {
+    for time in lanes.iter().flat_map(|lane| lane.iter()) {
         bytes.extend_from_slice(&time.to_le_bytes());
     }
     bytes
@@ -102,8 +103,7 @@ mod tests {
         decoder.push("tuple(-7,list())", Some("inject(1,tuple())"), -1).unwrap();
         let updates = decoder.finish();
         assert_eq!(decode(&encode(&updates, &[])).unwrap(), (updates.clone(), vec![]));
-        let lanes = vec![vec![4, 9]];
-        assert_eq!(decode(&encode(&updates, &lanes)).unwrap(), (updates.clone(), lanes));
+        assert_eq!(decode(&encode(&updates, &[&[4, 9]])).unwrap(), (updates.clone(), vec![vec![4, 9]]));
         let mut short = encode(&updates, &[]);
         short.pop();
         assert!(decode(&short).is_err(), "a frame cut short");
@@ -119,7 +119,7 @@ mod tests {
         decoder.push("tuple(-7,list())", None, -1).unwrap();
         let updates = decoder.finish();
         assert_eq!(decode_feed(&encode(&updates, &[]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![]));
-        assert_eq!(decode_feed(&encode(&updates, &[vec![4, 9]]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![vec![4, 9]]), "a frame with times");
+        assert_eq!(decode_feed(&encode(&updates, &[&[4, 9]]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![vec![4, 9]]), "a frame with times");
         assert!(decode_feed(&encode(&updates, &[]), &(Shape::Int, Shape::Unit), 1 << 20).is_err(), "another shape");
         let units = Updates { keys: corgi::Value::Unit(5), vals: corgi::Value::Unit(5), diffs: vec![1; 5] };
         let unit = (Shape::Unit, Shape::Unit);

@@ -1,20 +1,48 @@
-//! Per-tuple times for `CorgiChunk`, stored as lanes of integers.
+//! Per-tuple times for `CorgiChunk`, stored as corgi integer columns.
 //!
 //! Every DDIR time is a product of integers: an epoch and one coordinate per enclosing scope.
-//! A column of them is `width` lanes of `u64`, one lane per coordinate, `width` the most
-//! coordinates any row carries; shorter rows are padded with zero, each coordinate's minimum.
-//! The chunk's time operations are then lane-wise passes over integers, and a timestamp is only
-//! built where DD wants one (`get`, `to_vec`, and the residual frontier).
+//! A column of them is `width` corgi `Int` leaves held as `i64`s, one lane per coordinate.
+//! The width is the scope's, set where the column is built: the root's width, and one lane more
+//! for each enclosing scope. It does not depend on the data: a coordinate a `PointStamp` strips is
+//! a lane of zeros. Columns that meet, in a merge, a concatenation or a comparison, have one width.
+//!
+//! Widths change only where scopes do. Entering a scope adds a lane of zeros (a path summary one
+//! lane wider than the column, in the container's `results_in`), and leaving one truncates. An
+//! arrangement entered into a nested scope keeps its batches as they are, narrower than the
+//! scope, and its readers read them at the scope's width ([`ColTimes::padded`]).
+//!
+//! Because the lanes are corgi columns, a chunk's times sort, survey and gather together with its
+//! keys and values in one corgi call: [`ColTimes::value`] is the lanes as one `Prod`, and
+//! [`ColTimes::from_value`] takes such a `Prod` back. A timestamp is only built where DD wants one
+//! (`get`, `to_vec`, and the residual frontier).
+//!
+//! Coordinates are DD's `u64`s, held as `i64`s, and must be below `2^63`: the two agree there,
+//! in value and in order. Fed times enter through [`checked_lanes`], which refuses larger ones.
+//! A path summary whose result would not fit drops the row, as an owned summary that overflows
+//! does. Clients name no larger time anywhere: [`checked_time`] refuses them in seals, trims and
+//! reads. Only a loop's own frontier, past its last round, can hold one; see [`meet_lanes`].
 //!
 //! The total order is the lexicographic order of the lanes, which is the timestamps' own `Ord`:
 //! a `PointStamp` strips trailing zeros, and a shorter prefix sorts first just as zero padding does.
 //! The partial order and the lattice operations are lane-wise, as a product of chains is distributive.
+//!
+//! A column with rows has at least one lane, so that its `Prod` carries its row count: a corgi
+//! product with no fields has none. Every scope has a lane, the root's epoch.
+//!
+//! The lanes are shared: cloning a column bumps reference counts, and an operation that rewrites
+//! a lane in place copies it only when it is shared. A column is built a row at a time by a
+//! [`TimesBuilder`], which owns its buffers until it is finished.
 
 use std::cmp::Ordering;
 use std::marker::PhantomData;
 
+use corgi::flat::heap::{Heap, V};
+use corgi::Value as CValue;
 use differential_dataflow::dynamic::pointstamp::{PointStamp, PointStampSummary};
 use differential_dataflow::lattice::Lattice;
+
+use crate::runtime::heap;
+use timely::progress::Antichain;
 use timely::progress::frontier::AntichainRef;
 use timely::progress::Timestamp;
 
@@ -25,6 +53,14 @@ pub trait Lanes: Sized {
     fn coordinates(&self) -> impl Iterator<Item = u64> + '_;
     /// The time with these coordinates; an iterator shorter than the time's own coordinates supplies zeros.
     fn from_coordinates(coords: impl Iterator<Item = u64>) -> Self;
+    /// The coordinates as `width` of them, zeros after the time's own. A time is at most as wide
+    /// as its scope; a coordinate beyond `width` is not returned.
+    fn coordinates_at(&self, width: usize) -> Vec<u64> {
+        debug_assert!(self.coordinates().skip(width).all(|x| x == 0), "a time wider than {width} lanes");
+        let mut coords: Vec<u64> = self.coordinates().take(width).collect();
+        coords.resize(width, 0);
+        coords
+    }
 }
 
 impl Lanes for u64 {
@@ -43,7 +79,8 @@ pub trait ColTime: Timestamp + Lattice + Lanes {}
 impl<T: Timestamp + Lattice + Lanes> ColTime for T {}
 
 /// A path summary as lane operations: keep the first `retain` lanes (all if `None`), then add
-/// `adds[j]` to lane `j`, where lanes beyond the column's width start at zero. A result that
+/// `adds[j]` to lane `j`. A summary with more `adds` than the column has lanes adds lanes of
+/// zeros first: entering a scope is such a summary, of zeros one lane wider. A result that
 /// overflows does not exist, as the owned summary's `None`.
 pub trait LaneSummary {
     fn lane_steps(&self) -> (Option<usize>, Vec<u64>);
@@ -57,13 +94,49 @@ impl LaneSummary for PointStampSummary<u64> {
     fn lane_steps(&self) -> (Option<usize>, Vec<u64>) { (self.retain, self.actions.clone()) }
 }
 
-/// A column of times as lanes: `lanes[j][i]` is coordinate `j` of row `i`.
+/// A DD coordinate as a lane holds it: the two agree below `2^63`, and a larger one has no lane.
+#[inline]
+pub(crate) fn held(x: u64) -> Option<i64> { i64::try_from(x).ok() }
+
+/// Client times as lanes: one lane of coordinates for each time coordinate, rows aligned, refused
+/// if a coordinate is `2^63` or more, which no lane holds. Every client time passes this check:
+/// fed rows here, and points and frontiers through [`checked_time`].
+pub fn checked_lanes(lanes: Vec<Vec<u64>>) -> Result<Vec<Vec<i64>>, String> {
+    let checked: Result<Vec<Vec<i64>>, usize> = lanes.iter().map(|lane| {
+        lane.iter().enumerate().map(|(i, &x)| held(x).ok_or(i)).collect()
+    }).collect();
+    checked.map_err(|row| {
+        let time: Vec<String> = lanes.iter().map(|lane| lane[row].to_string()).collect();
+        let time = if time.len() == 1 { time[0].clone() } else { format!("[{}]", time.join(",")) };
+        format!("time {time} has a coordinate of 2^63 or more; time coordinates must be below 2^63 = {}", 1u64 << 63)
+    })
+}
+
+/// [`checked_lanes`] for one client time: a seal, a trim, a read point or a floor.
+pub fn checked_time<T: Lanes>(t: &T) -> Result<(), String> {
+    checked_lanes(t.coordinates().map(|x| vec![x]).collect()).map(|_| ())
+}
+
+/// A lane's value as a DD coordinate.
+#[inline]
+fn coordinate(x: i64) -> u64 { x as u64 }
+
+/// An integer column's `i64`s, borrowed. Every lane is built as `i64`s and corgi's gathers keep
+/// them so.
+fn slice(lane: &CValue) -> &[i64] {
+    corgi::arrange::borrowed_i64(lane).expect("a time lane is held as i64s")
+}
+
+/// A column of times as lanes: `lanes[j]` holds coordinate `j` of every row.
 pub struct ColTimes<T> {
-    lanes: Vec<Vec<u64>>,
+    lanes: Vec<CValue>,
     len: usize,
     _t: PhantomData<T>,
 }
 
+/// No rows and no lanes: the column of an empty container, which timely makes without knowing
+/// its scope. An empty column's width says nothing, and widths are checked only between columns
+/// that have rows.
 impl<T> Default for ColTimes<T> {
     fn default() -> Self { ColTimes { lanes: Vec::new(), len: 0, _t: PhantomData } }
 }
@@ -74,250 +147,309 @@ impl<T> Clone for ColTimes<T> {
 
 impl<T> ColTimes<T> {
     #[inline]
-    pub(crate) fn new() -> Self { Self::default() }
-
-    #[inline]
     pub fn len(&self) -> usize { self.len }
 
     #[inline]
     pub fn is_empty(&self) -> bool { self.len == 0 }
 
-    /// Empty the column, retaining allocation.
-    pub(crate) fn clear(&mut self) {
-        for lane in &mut self.lanes { lane.clear(); }
-        self.len = 0;
+    /// A column from lanes that each hold `len` rows; its width is the number of lanes. Fed times
+    /// come from [`checked_lanes`].
+    pub fn from_lanes(lanes: Vec<Vec<i64>>, len: usize) -> Self {
+        assert!(lanes.iter().all(|lane| lane.len() == len), "every lane must hold {len} rows");
+        debug_assert!(len == 0 || !lanes.is_empty(), "a column with rows has a lane");
+        ColTimes { lanes: lanes.into_iter().map(CValue::i64).collect(), len, _t: PhantomData }
     }
 
-    /// Coordinate `j` of row `i`, zero beyond the column's width.
-    #[inline]
-    fn at(&self, j: usize, i: usize) -> u64 {
-        self.lanes.get(j).map_or(0, |lane| lane[i])
+    /// A column from DD coordinates in lanes that each hold `len` rows, refused as [`checked_lanes`]
+    /// refuses them.
+    pub fn from_raw_lanes(lanes: Vec<Vec<u64>>, len: usize) -> Result<Self, String> {
+        Ok(Self::from_lanes(checked_lanes(lanes)?, len))
     }
 
-    /// Add zero lanes until the column has `width` lanes.
-    fn widen(&mut self, width: usize) {
-        while self.lanes.len() < width {
-            self.lanes.push(vec![0; self.len]);
-        }
+    /// The column [`ColTimes::value`] made, or any `Prod` of integer lanes of `len` rows.
+    pub(crate) fn from_value(value: CValue, len: usize) -> Self {
+        let lanes = value.into_prod("time lanes").unwrap();
+        debug_assert!(lanes.iter().all(|lane| corgi::arrange::borrowed_i64(lane).is_some_and(|l| l.len() == len)));
+        debug_assert!(len == 0 || !lanes.is_empty(), "a column with rows has a lane");
+        ColTimes { lanes, len, _t: PhantomData }
     }
 
-    /// Append an owned time, each coordinate directly into its lane.
-    pub(crate) fn push(&mut self, t: &T) where T: Lanes {
-        let mut width = 0;
-        for (j, x) in t.coordinates().enumerate() {
-            if j == self.lanes.len() { self.lanes.push(vec![0; self.len]); }
-            self.lanes[j].push(x);
-            width = j + 1;
-        }
-        for lane in &mut self.lanes[width..] { lane.push(0); }
-        self.len += 1;
-    }
-
-    /// Append the time with these coordinates, absent ones being zero.
-    pub(crate) fn push_coordinates(&mut self, coords: &[u64]) {
-        self.widen(coords.len());
-        for (j, lane) in self.lanes.iter_mut().enumerate() { lane.push(coords.get(j).copied().unwrap_or(0)); }
-        self.len += 1;
+    /// The times at `width`, a row at a time, each coordinate directly into its lane.
+    pub fn from_times<'a>(times: impl IntoIterator<Item = &'a T>, width: usize) -> Self where T: Lanes + 'a {
+        let mut out = TimesBuilder::new(width);
+        for t in times { out.push(t); }
+        out.finish()
     }
 
     /// The number of lanes.
     pub(crate) fn width(&self) -> usize { self.lanes.len() }
 
-    /// Widen to at least `width` lanes and reserve room for `additional` more rows in each.
-    pub(crate) fn reserve(&mut self, width: usize, additional: usize) {
-        self.widen(width);
-        for lane in &mut self.lanes { lane.reserve(additional); }
+    /// The lanes, borrowed: `lanes()[j][i]` is coordinate `j` of row `i`.
+    pub fn lanes(&self) -> Vec<&[i64]> { self.lanes.iter().map(slice).collect() }
+
+    /// The column at `width`: the column's own lanes, shared, then a new lane of zeros for each it
+    /// lacks. A reader in a nested scope that hands an enclosing arrangement's rows on builds them
+    /// so, as does one that gathers them.
+    pub(crate) fn padded(&self, width: usize) -> Self {
+        assert!(self.lanes.len() <= width || self.len == 0, "times of {} lanes read at {width}, a time wider than its scope", self.lanes.len());
+        let mut lanes = self.lanes.clone();
+        lanes.resize_with(width, || CValue::i64(vec![0; self.len]));
+        ColTimes { lanes, len: self.len, _t: PhantomData }
     }
 
-    /// Release capacity beyond the current rows.
-    pub(crate) fn shrink_to_fit(&mut self) {
-        for lane in &mut self.lanes { lane.shrink_to_fit(); }
+    /// The lanes as one corgi `Prod`. Sorted, surveyed or gathered beside keys and values, it
+    /// orders rows as their times do.
+    pub(crate) fn value(&self) -> CValue { CValue::Prod(self.lanes.clone()) }
+
+    /// The lanes viewed in `h` as one product, borrowed, not copied: sorted, surveyed or copied
+    /// beside keys and values, it orders rows as their times do. A column without lanes has no
+    /// rows, and is the unit.
+    pub(crate) fn view<'a>(&'a self, h: &mut Heap<'a>) -> V {
+        if self.lanes.is_empty() { return h.unit(self.len); }
+        let lanes: Vec<V> = self.lanes.iter().map(|lane| heap::view(h, lane)).collect();
+        h.prod(lanes)
     }
 
-    /// Append `other`'s row `i`.
-    #[inline]
-    pub(crate) fn push_ref(&mut self, other: &ColTimes<T>, i: usize) {
-        self.push_range(other, i, i + 1);
-    }
-
-    /// Append rows `[s, e)` of `other`, one slice copy per lane.
-    pub(crate) fn push_range(&mut self, other: &ColTimes<T>, s: usize, e: usize) {
-        if e <= s { return; }
-        self.widen(other.lanes.len());
-        for (j, lane) in self.lanes.iter_mut().enumerate() {
-            match other.lanes.get(j) {
-                Some(src) => lane.extend_from_slice(&src[s..e]),
-                None => lane.resize(lane.len() + (e - s), 0),
-            }
-        }
-        self.len += e - s;
+    /// Rewrite lane `j` in place, which copies it only if it is shared.
+    fn rewrite(&mut self, j: usize, f: impl FnOnce(&mut [i64])) {
+        let lane = std::mem::replace(&mut self.lanes[j], CValue::Unit(0));
+        let mut xs = lane.into_i64("time lane").unwrap();
+        f(&mut xs);
+        self.lanes[j] = CValue::i64(xs);
     }
 
     /// A new column of the selected rows, in selection order.
     pub(crate) fn gather(&self, rows: &[usize]) -> Self {
-        let lanes = self.lanes.iter().map(|lane| rows.iter().map(|&i| lane[i]).collect()).collect();
+        let lanes = self.lanes.iter().map(|lane| corgi::arrange::gather(lane, rows)).collect();
         ColTimes { lanes, len: rows.len(), _t: PhantomData }
+    }
+
+    /// A new column of row `offsets[i]` of `columns[tags[i]]` for each `i`: one corgi gather for
+    /// all lanes. The columns are of one scope's batches, and so of one width, which the result has.
+    pub(crate) fn gather_from(columns: &[&ColTimes<T>], tags: &[usize], offsets: &[usize]) -> Self {
+        if tags.is_empty() { return ColTimes::default(); }
+        let mut widths = columns.iter().filter(|c| c.len > 0).map(|c| c.width());
+        let width = widths.next().expect("rows gathered from columns without rows");
+        assert!(widths.all(|w| w == width), "times of two widths gathered together");
+        let values: Vec<Option<CValue>> = columns.iter().map(|c| (c.len > 0).then(|| c.value())).collect();
+        let sources: Vec<Option<&CValue>> = values.iter().map(Option::as_ref).collect();
+        Self::from_value(corgi::arrange::gather_lanes(&sources, tags, offsets), tags.len())
+    }
+
+    /// Join every row with the same row of `other`, lane by lane: the lane-wise max. A lane only
+    /// `other` has is taken from it, shared, as a missing lane is zero.
+    pub(crate) fn join(&mut self, other: &ColTimes<T>) {
+        assert_eq!(self.len, other.len, "times of two lengths joined");
+        for j in 0..self.width().min(other.width()) {
+            let theirs = slice(&other.lanes[j]);
+            self.rewrite(j, |lane| for (x, &y) in lane.iter_mut().zip(theirs) { *x = (*x).max(y); });
+        }
+        for lane in other.lanes.iter().skip(self.width()) { self.lanes.push(lane.clone()); }
+    }
+
+    /// Join every row with the time `coords`, lane by lane, on a heap ([`heap::join_constant`]).
+    /// A lane whose coordinate is zero, or that `coords` does not reach, is shared, not copied.
+    pub(crate) fn join_constant(&mut self, coords: &[i64]) {
+        if self.len == 0 { return; }
+        let (input, width) = (self.value(), self.width());
+        let mut h = Heap::new();
+        let times = self.view(&mut h);
+        let times = heap::join_constant(&mut h, times, width, coords);
+        let joined = heap::read_all(h, &input, vec![times]).pop().unwrap();
+        *self = Self::from_value(joined, self.len);
     }
 
     /// The owned time at row `i`. Reserve for boundaries where DD wants a timestamp.
     pub fn get(&self, i: usize) -> T where T: Lanes {
-        T::from_coordinates(self.lanes.iter().map(|lane| lane[i]))
+        T::from_coordinates(self.lanes.iter().map(|lane| coordinate(slice(lane)[i])))
     }
 
     /// Materialize the whole column to `Vec<T>`.
     pub fn to_vec(&self) -> Vec<T> where T: Lanes {
-        (0..self.len).map(|i| self.get(i)).collect()
+        let lanes = self.lanes();
+        (0..self.len).map(|i| T::from_coordinates(lanes.iter().map(|lane| coordinate(lane[i])))).collect()
     }
 
-    /// Order rows `i` and `j` within this column.
-    #[inline]
-    pub(crate) fn cmp(&self, i: usize, j: usize) -> Ordering {
-        for lane in &self.lanes {
-            match lane[i].cmp(&lane[j]) {
-                Ordering::Equal => continue,
-                o => return o,
-            }
-        }
-        Ordering::Equal
+    /// Advance every row by `frontier`: the join with the frontier's meet ([`meet_lanes`]). An
+    /// empty frontier leaves rows unchanged.
+    pub(crate) fn advance_by(&mut self, frontier: AntichainRef<T>) where T: Lanes {
+        if let Some(meet) = meet_lanes(frontier) { self.join_constant(&meet); }
     }
 
-    /// Order this column's row `i` against `other`'s row `j`.
-    #[inline]
-    pub(crate) fn cmp_cross(&self, i: usize, other: &ColTimes<T>, j: usize) -> Ordering {
-        for k in 0..self.lanes.len().max(other.lanes.len()) {
-            match self.at(k, i).cmp(&other.at(k, j)) {
-                Ordering::Equal => continue,
-                o => return o,
-            }
-        }
-        Ordering::Equal
-    }
-
-    /// Whether row `i` is less than or equal to row `j` in the partial order.
-    fn less_equal(&self, i: usize, j: usize) -> bool {
-        self.lanes.iter().all(|lane| lane[i] <= lane[j])
-    }
-
-    /// Advance rows `0..end` by `frontier`, in place. Advancing by a frontier is the meet over its
-    /// elements of the joins with each; in a product of chains that is the join with the elements'
-    /// meet, so each lane takes a max with one constant. An empty frontier leaves rows unchanged.
-    pub(crate) fn advance_by(&mut self, frontier: AntichainRef<T>, end: usize) where T: Lanes {
-        if frontier.is_empty() || end == 0 { return; }
-        let mut meet: Option<Vec<u64>> = None;
-        for f in frontier.iter() {
-            match &mut meet {
-                // Coordinates absent from either side are zero, so the meet is as short as the shortest.
-                Some(m) => {
-                    let mut len = 0;
-                    for (m, x) in m.iter_mut().zip(f.coordinates()) { *m = (*m).min(x); len += 1; }
-                    m.truncate(len);
-                }
-                None => meet = Some(f.coordinates().collect()),
-            }
-        }
-        let meet = meet.unwrap();
-        self.widen(meet.len());
-        for (lane, &m) in self.lanes.iter_mut().zip(&meet) {
-            if m == 0 { continue; }
-            for x in &mut lane[..end] { *x = (*x).max(m); }
-        }
-    }
-
-    /// For each row, whether some element of `frontier` is less than or equal to it.
-    pub(crate) fn beyond(&self, frontier: AntichainRef<T>) -> Vec<bool> where T: Lanes {
-        let mut beyond = vec![false; self.len];
-        let mut dominated = vec![true; self.len];
-        for f in frontier.iter() {
-            dominated.fill(true);
-            for (j, bound) in f.coordinates().enumerate() {
-                if bound == 0 { continue; }
-                match self.lanes.get(j) {
-                    Some(lane) => for (d, &x) in dominated.iter_mut().zip(lane) { *d &= bound <= x; },
-                    None => dominated.fill(false),
-                }
-            }
-            for (b, &d) in beyond.iter_mut().zip(&dominated) { *b |= d; }
-        }
-        beyond
-    }
-
-    /// The minimal elements among the selected rows, as row indices, one per distinct minimal time.
-    /// Quadratic in the number of minimal elements; callers first discard rows a known frontier covers.
-    pub(crate) fn minimal(&self, rows: &[usize]) -> Vec<usize> {
-        let mut minimal: Vec<usize> = Vec::new();
-        for &i in rows {
-            if minimal.iter().any(|&m| self.less_equal(m, i)) { continue; }
-            minimal.retain(|&m| !self.less_equal(i, m));
-            minimal.push(i);
-        }
-        minimal
-    }
-
-    /// Coordinate `k` of every row, zero where the column is narrower.
-    pub(crate) fn lane(&self, k: usize) -> Vec<u64> {
-        self.lanes.get(k).cloned().unwrap_or_else(|| vec![0; self.len])
+    /// For each row, whether some time of `bounds` is less than or equal to it, on a heap
+    /// ([`heap::beyond`]). Each bound has a coordinate for each lane, as [`frontier_lanes`] makes them.
+    pub(crate) fn beyond(&self, bounds: &[Vec<i64>]) -> Vec<bool> {
+        let mut h = Heap::new();
+        let times = self.view(&mut h);
+        let mask = heap::beyond(&mut h, &times, self.width(), bounds);
+        h.mask(&mask).iter().map(|&b| b != 0).collect()
     }
 
     /// Raise coordinate `k` of each row to at least `values[i]`: the join with a time that is
-    /// `values[i]` at coordinate `k` and zero elsewhere.
-    pub(crate) fn lane_max(&mut self, k: usize, values: &[u64]) {
+    /// `values[i]` at coordinate `k` and zero elsewhere. A negative value is below every
+    /// coordinate, and changes nothing. `k` is below the width.
+    pub(crate) fn join_lane(&mut self, k: usize, values: &[i64]) {
         assert_eq!(values.len(), self.len);
-        self.widen(k + 1);
-        for (x, &v) in self.lanes[k].iter_mut().zip(values) { *x = (*x).max(v); }
+        debug_assert!(k < self.lanes.len(), "lane {k} of times of {} lanes", self.lanes.len());
+        self.rewrite(k, |lane| for (x, &v) in lane.iter_mut().zip(values) { *x = (*x).max(v); });
     }
 
-    /// Keep only the first `width` coordinates of every row.
+    /// Keep only the first `width` coordinates of every row, and at least one lane.
     pub(crate) fn truncate(&mut self, width: usize) {
-        self.lanes.truncate(width);
-    }
-
-    /// Apply a path summary to every row, in place. Returns the surviving row indices when some
-    /// row's result overflowed and was dropped, and `None` when every row survived.
-    pub(crate) fn results_in<S: LaneSummary>(&mut self, step: &S) -> Option<Vec<usize>> {
-        let (retain, adds) = step.lane_steps();
-        if let Some(retain) = retain { self.truncate(retain); }
-        self.widen(adds.len());
-        let len = self.len;
-        let mut alive: Option<Vec<bool>> = None;
-        for (lane, &add) in self.lanes.iter_mut().zip(&adds) {
-            if add == 0 { continue; }
-            for (i, x) in lane.iter_mut().enumerate() {
-                match x.checked_add(add) {
-                    Some(y) => *x = y,
-                    None => alive.get_or_insert_with(|| vec![true; len])[i] = false,
-                }
-            }
+        if width == 0 && self.len > 0 {
+            self.lanes.truncate(1);
+            self.rewrite(0, |lane| lane.fill(0));
+        } else {
+            self.lanes.truncate(width);
         }
-        alive.map(|alive| {
-            let keep: Vec<usize> = (0..self.len).filter(|&i| alive[i]).collect();
-            *self = self.gather(&keep);
-            keep
-        })
-    }
-
-    /// The lanes, for a wire format.
-    pub fn raw_lanes(&self) -> &[Vec<u64>] { &self.lanes }
-
-    /// A column from lanes that each hold `len` rows.
-    pub fn from_raw_lanes(lanes: Vec<Vec<u64>>, len: usize) -> Self {
-        assert!(lanes.iter().all(|lane| lane.len() == len), "every lane must hold {len} rows");
-        ColTimes { lanes, len, _t: PhantomData }
     }
 }
 
+/// The meet of a frontier's elements, as lanes hold coordinates, or `None` for an empty frontier.
+/// Advancing by a frontier is the meet over its elements of the joins with each; in a product of
+/// chains that is the join with the elements' meet, so each lane takes a max with one constant.
+///
+/// Coordinates absent from an element are zero, so the meet is as short as the shortest element.
+/// Its coordinates beyond a column's width are not applied: readers in a nested scope compact an
+/// arrangement they entered with times one lane wider than its batches. Advancing by the meet
+/// without them advances by a lesser time, which is always sound.
+pub(crate) fn meet_lanes<T: Lanes>(frontier: AntichainRef<T>) -> Option<Vec<i64>> {
+    let mut meet: Option<Vec<u64>> = None;
+    for f in frontier.iter() {
+        match &mut meet {
+            Some(m) => {
+                let mut len = 0;
+                for (m, x) in m.iter_mut().zip(f.coordinates()) { *m = (*m).min(x); len += 1; }
+                m.truncate(len);
+            }
+            None => meet = Some(f.coordinates().collect()),
+        }
+    }
+    // A coordinate no lane holds, past a loop's last round, ends the meet as the width does.
+    meet.map(|meet| meet.into_iter().map_while(held).collect())
+}
+
+/// Extend `residual` with the minimal times among the rows of `times`, a product of `width` lanes
+/// in `h`: owned times, at DD's boundary. Only rows the residual does not already cover can change
+/// it, and a time is built for each minimal one among those.
+pub(crate) fn extend_antichain<T: ColTime>(h: &mut Heap, times: V, width: usize, residual: &mut Antichain<T>) {
+    let covered = heap::beyond(h, &times, width, &frontier_lanes(residual.borrow(), width));
+    let fresh = heap::not(h, covered);
+    let fresh = heap::select(h, fresh, times);
+    for coords in heap::minimal(h, fresh, width) {
+        residual.insert(T::from_coordinates(coords.into_iter().map(coordinate)));
+    }
+}
+
+/// A time's coordinates as `width` lanes hold them.
+pub(crate) fn held_coordinates<T: Lanes>(t: &T, width: usize) -> Vec<i64> {
+    t.coordinates_at(width).into_iter().map(|x| held(x).expect("a since or a meet below 2^63")).collect()
+}
+
+/// For each of the rows `rows` of `times`, whether it is before `bound` in the total order, or
+/// equal to it when `or_equal`, into `out`. `times` and `bound` have one width.
+///
+/// The total order is lexicographic, so a column of verdicts is built from the last lane to the
+/// first: a lane decides the rows that differ from the bound there, and leaves the others with
+/// the verdict of the lanes after it.
+pub(crate) fn before_bound(times: &[&[i64]], rows: std::ops::Range<usize>, bound: &[i64], or_equal: bool, out: &mut Vec<bool>) {
+    debug_assert_eq!(times.len(), bound.len(), "times compared with a bound of another width");
+    out.clear();
+    out.resize(rows.len(), or_equal);
+    for (lane, &b) in times.iter().zip(bound).rev() {
+        for (o, &x) in out.iter_mut().zip(&lane[rows.clone()]) { *o = x < b || (x == b && *o); }
+    }
+}
+
+/// For each row, whether its time in `times` is before its time in `bounds` in the total order,
+/// or equal to it when `or_equal`, into `out`; as [`before_bound`], with a bound for each row.
+pub(crate) fn before_rows(times: &[&[i64]], bounds: &[&[i64]], or_equal: bool, out: &mut Vec<bool>) {
+    debug_assert_eq!(times.len(), bounds.len(), "times compared with bounds of another width");
+    out.clear();
+    out.resize(times.first().map_or(0, |lane| lane.len()), or_equal);
+    for (lane, bound) in times.iter().zip(bounds).rev() {
+        for ((o, &x), &b) in out.iter_mut().zip(lane.iter()).zip(bound.iter()) { *o = x < b || (x == b && *o); }
+    }
+}
+
+/// A frontier's elements as `width` lanes hold them, for [`ColTimes::beyond`]. An element that no
+/// time of `width` lanes is at or beyond is left out: one with a coordinate past `width` that is
+/// not zero, or with a coordinate at or past `2^63`, which no lane holds.
+pub(crate) fn frontier_lanes<T: Lanes>(frontier: AntichainRef<T>, width: usize) -> Vec<Vec<i64>> {
+    frontier.iter().filter_map(|f| {
+        let mut coords = Vec::with_capacity(width);
+        for (j, x) in f.coordinates().enumerate() {
+            if j < width { coords.push(held(x)?); } else if x != 0 { return None; }
+        }
+        coords.resize(width, 0);
+        Some(coords)
+    }).collect()
+}
+
+/// For each of the rows `rows` of `times`, whether it is less than or equal to `bound` in the
+/// partial order, into `out`, one verdict a row: lane by lane. `times` may have fewer lanes than
+/// `bound`: a lane it lacks is zero, and a bound's coordinate is at least zero.
+pub(crate) fn less_equal_bound(times: &[&[i64]], rows: std::ops::Range<usize>, bound: &[i64], out: &mut [bool]) {
+    debug_assert!(times.len() <= bound.len(), "times compared with a bound of fewer lanes");
+    debug_assert_eq!(out.len(), rows.len());
+    out.fill(true);
+    for (lane, &b) in times.iter().zip(bound) {
+        for (o, &x) in out.iter_mut().zip(&lane[rows.clone()]) { *o &= x <= b; }
+    }
+}
+
+/// Whether one time, as its coordinates, is before another in the total order, or equal to it
+/// when `or_equal`: for a search or a merge that compares one pair at a time.
+#[inline]
+pub(crate) fn before_at(time: impl Iterator<Item = i64>, bound: impl Iterator<Item = i64>, or_equal: bool) -> bool {
+    match time.cmp(bound) {
+        Ordering::Less => true,
+        Ordering::Equal => or_equal,
+        Ordering::Greater => false,
+    }
+}
+
+/// Builds a [`ColTimes`] of a fixed width a row or a range at a time, in buffers it owns.
+pub(crate) struct TimesBuilder<T> {
+    lanes: Vec<Vec<i64>>,
+    len: usize,
+    _t: PhantomData<T>,
+}
+
+impl<T> TimesBuilder<T> {
+    /// A builder of columns of `width` lanes.
+    pub(crate) fn new(width: usize) -> Self { TimesBuilder { lanes: vec![Vec::new(); width], len: 0, _t: PhantomData } }
+
+    /// Append an owned time, each coordinate directly into its lane, zeros after its own.
+    pub(crate) fn push(&mut self, t: &T) where T: Lanes { self.push_repeated(t, 1) }
+
+    /// Append an owned time `n` times: a lane at a time, one fill of each.
+    pub(crate) fn push_repeated(&mut self, t: &T, n: usize) where T: Lanes {
+        debug_assert!(t.coordinates().skip(self.lanes.len()).all(|x| x == 0), "a time wider than {} lanes", self.lanes.len());
+        let mut coords = t.coordinates();
+        for lane in &mut self.lanes { lane.resize(lane.len() + n, coords.next().map_or(0, |x| held(x).expect("a row time below 2^63"))); }
+        self.len += n;
+    }
+
+    /// Append rows `[s, e)` of `lanes`, one for each lane, one slice copy per lane.
+    pub(crate) fn push_lanes(&mut self, lanes: &[&[i64]], s: usize, e: usize) {
+        debug_assert_eq!(lanes.len(), self.lanes.len(), "lanes for a column of another width");
+        if e <= s { return; }
+        for (lane, src) in self.lanes.iter_mut().zip(lanes) { lane.extend_from_slice(&src[s..e]); }
+        self.len += e - s;
+    }
+
+    /// The column built.
+    pub(crate) fn finish(self) -> ColTimes<T> { ColTimes::from_lanes(self.lanes, self.len) }
+}
+
+/// Test convenience: the times as a column as wide as the widest of them, and at least one lane.
+#[cfg(test)]
 impl<T: Lanes> FromIterator<T> for ColTimes<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let mut out = ColTimes::new();
-        for t in iter { out.push(&t); }
-        out
-    }
-}
-
-impl<'a, T: Lanes> FromIterator<&'a T> for ColTimes<T> {
-    fn from_iter<I: IntoIterator<Item = &'a T>>(iter: I) -> Self {
-        let mut out = ColTimes::new();
-        for t in iter { out.push(t); }
-        out
+        let times: Vec<T> = iter.into_iter().collect();
+        let width = times.iter().map(|t| t.coordinates().count()).max().unwrap_or(0).max(1);
+        Self::from_times(&times, width)
     }
 }
 
@@ -333,28 +465,35 @@ mod tests {
     }
 
     #[test]
-    fn range_copy_and_gather_across_widths() {
+    fn range_copy_gather_and_padding() {
         let values = vec![t(0, &[]), t(1, &[2]), t(2, &[3, 4]), t(3, &[]), t(4, &[5, 6, 7])];
-        let source: ColTimes<T> = values.iter().cloned().collect();
-        let mut copy: ColTimes<T> = std::iter::once(t(9, &[8, 7])).collect();
-        copy.push_range(&source, 1, 4);
-        copy.push_range(&source, 2, 2);
-        copy.push_range(&source, 0, 5);
+        let source = ColTimes::<T>::from_times(&values, 4);
+        assert_eq!(source.width(), 4);
+        let mut copy = TimesBuilder::new(4);
+        copy.push(&t(9, &[8, 7]));
+        copy.push_lanes(&source.lanes(), 1, 4);
+        copy.push_lanes(&source.lanes(), 2, 2);
+        copy.push_lanes(&source.lanes(), 0, 5);
         let expected: Vec<_> = std::iter::once(t(9, &[8, 7]))
             .chain(values[1..4].iter().cloned()).chain(values.iter().cloned()).collect();
-        assert_eq!(copy.to_vec(), expected);
-        copy.clear();
-        copy.push_range(&source, 4, 5);
-        assert_eq!(copy.to_vec(), values[4..5]);
-        let narrow: ColTimes<T> = values[..2].iter().cloned().collect();
-        let mut wide: ColTimes<T> = std::iter::once(t(0, &[1, 2, 3])).collect();
-        wide.push_range(&narrow, 0, 2);
-        assert_eq!(wide.to_vec(), vec![t(0, &[1, 2, 3]), values[0].clone(), values[1].clone()]);
+        assert_eq!(copy.finish().to_vec(), expected);
         assert_eq!(source.gather(&[4, 0, 4]).to_vec(), vec![values[4].clone(), values[0].clone(), values[4].clone()]);
+        // A narrower column read or built at a wider width has lanes of zeros, and the same times.
+        let narrow = ColTimes::<T>::from_times(&values[..3], 3);
+        let padded = narrow.padded(5);
+        assert_eq!(padded.width(), 5);
+        assert!(padded.lanes()[3..].iter().all(|lane| lane.len() == 3 && lane.iter().all(|&x| x == 0)));
+        assert_eq!(padded.to_vec(), values[..3]);
+        // A column of minimum times still has its lanes, so its `Prod` has rows.
+        let least = ColTimes::<T>::from_times(&vec![t(0, &[]); 3], 2);
+        assert_eq!(least.width(), 2);
+        assert_eq!(least.value().len(), 3);
+        assert_eq!(least.to_vec(), vec![t(0, &[]); 3]);
     }
 
-    /// The lane order must agree with the timestamp's own `Ord` for every pair: the chunk sorts and
-    /// merges by the former and every other layer reasons with the latter.
+    /// The lane order, as corgi orders the lanes' `Prod`, must agree with the timestamp's own `Ord`
+    /// for every pair: the chunk sorts and merges by the former and every other layer reasons
+    /// with the latter.
     #[test]
     fn col_times_order_matches_owned_order() {
         let times: Vec<T> = vec![
@@ -362,58 +501,104 @@ mod tests {
             t(0, &[1, 1]), t(0, &[1, 2]), t(0, &[2, 1]), t(0, &[3, 1]), t(0, &[3, 2]),
             t(0, &[1, 1, 1]), t(0, &[3, 1, 2]), t(0, &[3, 2, 1]),
             t(1, &[]), t(1, &[3]), t(1, &[3, 1]),
+            t((1 << 63) - 1, &[]), t(1 << 40, &[1]),
         ];
         let store: ColTimes<T> = times.iter().cloned().collect();
-        let narrow: ColTimes<T> = times[..5].iter().cloned().collect();
-        for i in 0..times.len() {
-            for j in 0..times.len() {
-                assert_eq!(times[i].cmp(&times[j]), store.cmp(i, j), "{:?} vs {:?}", times[i], times[j]);
-                if j < 5 {
-                    assert_eq!(times[i].cmp(&times[j]), store.cmp_cross(i, &narrow, j));
-                    assert_eq!(times[j].cmp(&times[i]), narrow.cmp_cross(j, &store, i));
+        let narrow = ColTimes::<T>::from_times(&times[..5], store.width());
+        let column = store.value();
+        let n = times.len();
+        let (ia, ib): (Vec<usize>, Vec<usize>) = (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).unzip();
+        let signs = corgi::arrange::compare_idx(&column, &column, &ia, &ib);
+        for ((&i, &j), sign) in ia.iter().zip(&ib).zip(signs) {
+            assert_eq!(times[i].cmp(&times[j]), sign.cmp(&0), "{:?} vs {:?}", times[i], times[j]);
+        }
+        // The column comparisons, against a bound and against a bound for each row, and the one
+        // comparison of a pair, agree with the owned order, with equal times counted or not.
+        let lanes = store.lanes();
+        let narrow_lanes = narrow.lanes();
+        let mut out = Vec::new();
+        for or_equal in [false, true] {
+            let before = |a: &T, b: &T| a < b || (or_equal && a == b);
+            for j in 0..narrow.len() {
+                let bound: Vec<i64> = narrow_lanes.iter().map(|lane| lane[j]).collect();
+                before_bound(&lanes, 0..n, &bound, or_equal, &mut out);
+                assert_eq!(out, times.iter().map(|x| before(x, &times[j])).collect::<Vec<_>>(), "against {:?}", times[j]);
+                for i in 0..n {
+                    let at = before_at(lanes.iter().map(|lane| lane[i]), bound.iter().copied(), or_equal);
+                    assert_eq!(at, before(&times[i], &times[j]), "{:?} against {:?}", times[i], times[j]);
                 }
             }
+            let reversed: Vec<T> = times.iter().rev().cloned().collect();
+            let bounds = ColTimes::<T>::from_times(&reversed, store.width());
+            before_rows(&lanes, &bounds.lanes(), or_equal, &mut out);
+            assert_eq!(out, times.iter().zip(&reversed).map(|(a, b)| before(a, b)).collect::<Vec<_>>());
         }
     }
 
-    /// The edge operations on lanes must agree with the same operations on owned timestamps: a path
-    /// summary on every row, raising one coordinate, reading one coordinate, and truncation.
+    /// The column joins agree with joins of owned times: of two columns of one width, of columns
+    /// of two widths, with a constant, and of rows gathered from several columns.
+    #[test]
+    fn joins_and_gathers_match_owned_times() {
+        let times: Vec<T> = vec![t(0, &[]), t(0, &[2]), t(1, &[1, 1]), t(2, &[0, 3]), t(3, &[4]), t(1, &[5, 0, 2])];
+        let others: Vec<T> = vec![t(1, &[1]), t(0, &[]), t(0, &[2, 0]), t(5, &[1]), t(0, &[0, 0, 7]), t(1, &[5, 0, 2])];
+        let col = ColTimes::<T>::from_times(&times, 4);
+        for width in [2, 4, 5] {
+            let other = ColTimes::<T>::from_times(&others.iter().map(|x| T::from_coordinates(x.coordinates().take(width))).collect::<Vec<_>>(), width);
+            let mut joined = col.clone();
+            joined.join(&other);
+            assert_eq!(joined.width(), width.max(4));
+            let expected: Vec<T> = times.iter().zip(other.to_vec()).map(|(a, b)| a.join(&b)).collect();
+            assert_eq!(joined.to_vec(), expected, "width {width}");
+            assert_eq!(col.to_vec(), times, "the shared original is unchanged");
+        }
+        let floor = t(1, &[2]);
+        let mut raised = col.clone();
+        raised.join_constant(&held_coordinates(&floor, 4));
+        assert_eq!(raised.to_vec(), times.iter().map(|x| x.join(&floor)).collect::<Vec<_>>());
+        let second = ColTimes::<T>::from_times(&others, 4);
+        let (tags, offsets) = (vec![1, 0, 0, 1, 1], vec![5, 0, 3, 2, 2]);
+        let gathered = ColTimes::gather_from(&[&col, &second, &ColTimes::default()], &tags, &offsets);
+        let sources = [&times, &others];
+        assert_eq!(gathered.to_vec(), tags.iter().zip(&offsets).map(|(&c, &i)| sources[c][i].clone()).collect::<Vec<_>>());
+    }
+
+    /// The edge operations on lanes must agree with the same operations on owned timestamps:
+    /// raising one coordinate, reading one coordinate, and truncation. A path summary on every
+    /// row is the container's (`CorgiContainer::results_in`), tested there.
     #[test]
     fn edge_operations_match_owned_times() {
-        use differential_dataflow::dynamic::pointstamp::PointStampSummary;
-        use timely::progress::PathSummary;
         let times: Vec<T> = vec![t(0, &[]), t(0, &[2]), t(1, &[1, 1]), t(2, &[0, 3]), t(3, &[4]), t(1, &[5, 0, 2])];
         let col: ColTimes<T> = times.iter().cloned().collect();
-        let steps = [
-            PointStampSummary { retain: None, actions: vec![0, 0, 1] },
-            PointStampSummary { retain: Some(2), actions: vec![1] },
-            PointStampSummary { retain: Some(1), actions: vec![0, 7] },
-            PointStampSummary { retain: None, actions: vec![0, 0, 0, 0, 1] },
-            PointStampSummary { retain: None, actions: vec![0, u64::MAX - 3] },
-        ];
-        for step in &steps {
-            let mut out = col.clone();
-            let keep = out.results_in(step);
-            let expected: Vec<(usize, T)> = times.iter().enumerate().filter_map(|(i, x)| step.results_in(x).map(|y| (i, y))).collect();
-            assert_eq!(out.to_vec(), expected.iter().map(|(_, y)| y.clone()).collect::<Vec<_>>(), "{step:?}");
-            let kept: Vec<usize> = expected.iter().map(|(i, _)| *i).collect();
-            assert_eq!(keep.unwrap_or_else(|| (0..times.len()).collect()), kept, "{step:?}");
-        }
-        let delays = vec![3u64, 0, 1, 5, 0, 0];
+        let delays = vec![3i64, 0, 1, 5, -2, 0];
         let mut raised = col.clone();
-        raised.lane_max(2, &delays);
-        let expected: Vec<T> = times.iter().zip(&delays).map(|(x, &d)| x.join(&t(0, &[0, d]))).collect();
+        raised.join_lane(2, &delays);
+        let expected: Vec<T> = times.iter().zip(&delays).map(|(x, &d)| x.join(&t(0, &[0, d.max(0) as u64]))).collect();
         assert_eq!(raised.to_vec(), expected);
-        assert_eq!(col.lane(1), vec![0, 2, 1, 0, 4, 5]);
-        assert_eq!(col.lane(9), vec![0; 6]);
+        assert_eq!(col.lanes()[1], [0, 2, 1, 0, 4, 5]);
         let mut cut = col.clone();
         cut.truncate(2);
         assert_eq!(cut.to_vec(), vec![t(0, &[]), t(0, &[2]), t(1, &[1]), t(2, &[0]), t(3, &[4]), t(1, &[5])]);
-        let rebuilt = ColTimes::<T>::from_raw_lanes(col.raw_lanes().to_vec(), col.len());
+        let raw: Vec<Vec<u64>> = col.lanes().iter().map(|lane| lane.iter().map(|&x| x as u64).collect()).collect();
+        let rebuilt = ColTimes::<T>::from_raw_lanes(raw, col.len()).unwrap();
         assert_eq!(rebuilt.to_vec(), times);
     }
 
-    /// `advance_by`, `beyond` and `minimal` must agree with the lattice on owned timestamps.
+    /// Fed coordinates below `2^63` hold as they are; one at or past it refuses the whole feed,
+    /// naming its time and the limit. A loop frontier's coordinate past it ends the meet.
+    #[test]
+    fn fed_times_refuse_at_2_pow_63() {
+        let top = (1u64 << 63) - 1;
+        assert_eq!(checked_lanes(vec![vec![0, top], vec![5, 6]]), Ok(vec![vec![0, i64::MAX], vec![5, 6]]));
+        let refused = checked_lanes(vec![vec![0, 1, 2], vec![7, 1 << 63, u64::MAX]]).unwrap_err();
+        assert_eq!(refused, "time [1,9223372036854775808] has a coordinate of 2^63 or more; time coordinates must be below 2^63 = 9223372036854775808");
+        assert!(checked_lanes(vec![vec![u64::MAX]]).unwrap_err().starts_with("time 18446744073709551615 has"));
+        assert!(ColTimes::<T>::from_raw_lanes(vec![vec![1 << 63]], 1).is_err());
+        assert_eq!(meet_lanes(Antichain::from_elem(t(3, &[1 << 63, 2])).borrow()), Some(vec![3]));
+        assert_eq!(checked_time(&t(3, &[top])), Ok(()));
+        assert!(checked_time(&t(3, &[1 << 63])).unwrap_err().starts_with("time [3,9223372036854775808] has"));
+    }
+
+    /// `advance_by` and `beyond` must agree with the lattice on owned timestamps.
     #[test]
     fn lattice_operations_match_owned_times() {
         let times: Vec<T> = vec![
@@ -428,16 +613,27 @@ mod tests {
         for frontier in &frontiers {
             let mut store: ColTimes<T> = times.iter().cloned().collect();
             let expected: Vec<_> = times.iter().map(|x| frontier.less_equal(x)).collect();
-            assert_eq!(store.beyond(frontier.borrow()), expected, "beyond {frontier:?}");
-            store.advance_by(frontier.borrow(), 5);
+            assert_eq!(store.beyond(&frontier_lanes(frontier.borrow(), store.width())), expected, "beyond {frontier:?}");
+            // A frontier element no lane can reach bounds no row.
+            let mut far = frontier.clone();
+            far.insert(t(0, &[1 << 63]));
+            far.insert(t(0, &[0, 0, 0, 0, 0, 1]));
+            assert_eq!(store.beyond(&frontier_lanes(far.borrow(), store.width())), expected, "beyond {far:?}");
+            store.advance_by(frontier.borrow());
             let mut expected = times.clone();
-            for x in expected[..5].iter_mut() { x.advance_by(frontier.borrow()); }
+            for x in expected.iter_mut() { x.advance_by(frontier.borrow()); }
             assert_eq!(store.to_vec(), expected, "advance by {frontier:?}");
         }
-        let store: ColTimes<T> = times.iter().cloned().chain(times.iter().cloned()).collect();
-        let rows: Vec<usize> = (0..store.len()).rev().collect();
-        let actual: Antichain<T> = store.minimal(&rows).into_iter().map(|i| store.get(i)).collect();
-        assert_eq!(store.minimal(&rows).len(), actual.len(), "one row per distinct minimal time");
-        assert_eq!(actual, times.iter().cloned().collect::<Antichain<T>>());
+        // `less_equal_bound` agrees with the owned order, for a point wider than the column, read
+        // at the column's width, and for a point with a coordinate past what a lane holds, read as
+        // `i64::MAX`.
+        let store: ColTimes<T> = times.iter().cloned().collect();
+        for point in [t(1, &[2]), t(2, &[5, 0, 2]), t(5, &[4, 3, 2, 1]), t(3, &[u64::MAX]), t(u64::MAX, &[])] {
+            let expected: Vec<bool> = times.iter().map(|x| timely::PartialOrder::less_equal(x, &point)).collect();
+            let bound: Vec<i64> = point.coordinates().map(|x| i64::try_from(x).unwrap_or(i64::MAX)).chain(std::iter::repeat(0)).take(store.width()).collect();
+            let mut got = vec![true; store.len()];
+            less_equal_bound(&store.lanes(), 0..store.len(), &bound, &mut got);
+            assert_eq!(got, expected, "at or before {point:?}");
+        }
     }
 }

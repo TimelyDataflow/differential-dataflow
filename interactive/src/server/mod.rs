@@ -87,7 +87,8 @@ mod time;
 mod progress;
 
 pub use self::evaluate::{evaluate, evaluate_labelled};
-pub use self::time::{host_dataflow, host_time, HostTime, OuterTime};
+pub use self::time::{host_dataflow, host_time, HostTime, OuterTime, LARGEST};
+use crate::runtime::col_times::checked_time;
 use self::sources::{InputContainer, ServerInput, COLUMN_BATCH};
 
 /// The name an installed program's output is published under: `<program>::<output>`. Every
@@ -106,19 +107,20 @@ pub struct Published(pub crate::backend::corgi::ExportTrace);
 impl Published {
     /// Import into `scope` as containers, one per chunk of each batch, read as of `as_of`
     /// (see [`Server::install_read_floor`]), with the import's shutdown button. Each worker reads its own
-    /// share.
+    /// share. `width` is the trace's root width ([`Server::trace_width`]).
     pub fn import_containers<'s>(
         &mut self,
         scope: timely::dataflow::Scope<'s, HostTime>,
         name: &str,
         as_of: HostTime,
+        width: usize,
     ) -> (
         differential_dataflow::Collection<'s, HostTime, HostContainer>,
         ShutdownButton<CapabilitySet<HostTime>>,
     ) {
         debug_assert!(self.0.get_logical_compaction().less_equal(&as_of), "an import as of {as_of:?}, before its trace's compaction frontier");
         let (arranged, shutdown) = self.0.import_core(scope, name);
-        (crate::backend::corgi::export_containers(arranged, as_of), shutdown)
+        (crate::backend::corgi::export_containers(arranged, as_of, width), shutdown)
     }
 }
 
@@ -126,7 +128,7 @@ impl Published {
 pub type RowShape = (corgi::Shape, corgi::Shape);
 
 /// A container of corgi columns at the program time, as a published trace's readers see them.
-pub type HostContainer = crate::runtime::container::CorgiContainer<HostTime, Diff>;
+pub type HostContainer = crate::runtime::container::CorgiContainer<HostTime>;
 
 /// Where an installed entry came from. Only `Program` is writable by `feed`;
 #[derive(Clone, Copy, PartialEq)]
@@ -156,7 +158,8 @@ pub enum FeedTimes {
     /// One explicit point or, for `time=now`, the input’s sole frontier element.
     Shared(Option<HostTime>),
     /// One lane per coordinate, accompanied by the least points and width of the whole batch.
-    PerRow { lanes: Vec<Vec<u64>>, least: Vec<HostTime>, width: usize },
+    /// The lanes are as [`crate::runtime::col_times::checked_lanes`] made them.
+    PerRow { lanes: Vec<Vec<i64>>, least: Vec<HostTime>, width: usize },
 }
 
 /// A unit of server work, already parsed/lowered/validated on the intake side.

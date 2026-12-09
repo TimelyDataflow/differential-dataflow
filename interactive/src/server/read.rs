@@ -1,7 +1,19 @@
 //! Reading published traces: snapshots, keyed peeks, and export taps' change streams.
 
 use super::*;
-use timely::PartialOrder;
+use crate::runtime::col_times::{held, less_equal_bound, Lanes};
+
+/// The updates of `container` at times less than or equal to `point`, a checked client point. A
+/// coordinate of `point` past the times' width bounds nothing, as theirs is zero there.
+fn at_or_before(container: HostContainer, point: &HostTime) -> Updates {
+    let times = container.times().lanes();
+    let bound: Vec<i64> = point.coordinates().map(|x| held(x).expect("a checked point")).chain(std::iter::repeat(0)).take(times.len()).collect();
+    let mut keep = vec![true; container.len()];
+    less_equal_bound(&times, 0..container.len(), &bound, &mut keep);
+    let part = container.without_times();
+    if !keep.contains(&false) { return part; }
+    part.select(&keep.iter().enumerate().filter_map(|(i, &k)| k.then_some(i)).collect::<Vec<_>>())
+}
 
 impl Server {
     /// This worker's share of a width-one trace, consolidated at its latest readable point, read
@@ -18,11 +30,7 @@ impl Server {
         let batches = trace.batches_through(upper.borrow()).ok_or_else(|| format!("trace {name:?} has no readable cut"))?;
         let parts = crate::backend::corgi::batch_containers(batches)
             .into_iter()
-            .map(|HostContainer { keys, vals, times, diffs }| {
-                let part = Updates { keys, vals, diffs };
-                let before: Vec<usize> = (0..times.len()).filter(|&i| times.get(i).less_equal(&point)).collect();
-                if before.len() == part.len() { part } else { part.select(&before) }
-            })
+            .map(|container| at_or_before(container, &point))
             .collect();
         Ok(Updates::consolidate(parts, &self.shapes[name]))
     }
@@ -64,6 +72,7 @@ impl Server {
         let Some(point) = point else { return Ok(Updates::consolidate(Vec::new(), &shape)); };
         let mut published = self.published(name).expect("validated snapshot trace");
         let as_of = self.trace_since(name).expect("point is readable").clone();
+        let width = self.outputs[name].width;
         let parts: Rc<RefCell<Vec<Updates>>> = Rc::new(RefCell::new(Vec::new()));
         let parts_in = parts.clone();
         let mut probe = ProbeHandle::new();
@@ -72,19 +81,16 @@ impl Server {
             let point = point.clone();
             // The dataflow is dropped once drained, which releases the import.
             let containers = if let Some(request) = request {
-                published.lookup(scope, request, &point, &shape)
+                published.lookup(scope, request, &point, &shape, width)
             } else {
-                published.import_containers(scope, "SnapshotImport", as_of).0
+                published.import_containers(scope, "SnapshotImport", as_of, width).0
             };
             containers
                 .inner
                 .unary::<timely::container::CapacityContainerBuilder<HostContainer>, _, _, _>(crate::runtime::exchange::GatherPact, "Snapshot", move |_, _| {
                     move |input, _output| {
                         input.for_each(|_cap, data| {
-                            let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
-                            let part = Updates { keys, vals, diffs };
-                            let before: Vec<usize> = (0..times.len()).filter(|&i| times.get(i).less_equal(&point)).collect();
-                            parts_in.borrow_mut().push(if before.len() == part.len() { part } else { part.select(&before) });
+                            parts_in.borrow_mut().push(at_or_before(std::mem::take(data), &point));
                         });
                     }
                 })
@@ -109,7 +115,7 @@ impl Server {
         }
         let frontier = self.target(name)?;
         let Some(epoch) = frontier.elements().first().map(|t| t.get(0).copied().unwrap_or(0)) else {
-            return Ok(Some(host_time(OuterTime::MAX)));
+            return Ok(Some(host_time(LARGEST)));
         };
         if epoch == 0 { return Ok(None); }
         // A program that imports other traces starts where they are read from, and has
@@ -143,22 +149,25 @@ impl Server {
 }
 
 impl Published {
-    /// Join one request at `point` against this arrangement. A match at time `t` emerges
-    /// at the join of `t` and `point`, so the snapshot includes it exactly when `t <= point`.
+    /// Join one request at `point` against this arrangement, whose times have `width` lanes. A
+    /// match at time `t` emerges at the join of `t` and `point`, so the snapshot includes it
+    /// exactly when `t <= point`.
     fn lookup<'s>(
         &mut self,
         scope: timely::dataflow::Scope<'s, HostTime>,
         request: Updates,
         point: &HostTime,
         shape: &RowShape,
+        width: usize,
     ) -> differential_dataflow::Collection<'s, HostTime, HostContainer> {
         use crate::backend::{Backend, corgi::{Arr, CorgiBackend}};
+        use crate::runtime::col_times::ColTimes;
         use differential_dataflow::AsCollection;
         use timely::container::CapacityContainerBuilder;
         use timely::dataflow::operators::generic::operator::source;
 
         let Updates { keys, vals, diffs } = request;
-        let row = HostContainer { keys, vals, times: std::iter::once(point).collect(), diffs };
+        let row = HostContainer::new(keys, vals, ColTimes::from_times([point], width), diffs);
         let stream = source::<_, CapacityContainerBuilder<HostContainer>, _, _>(scope, "PeekKey", |cap, _| {
             let mut request = (scope.worker().index() == 0).then_some((cap, row));
             move |output| {
@@ -167,8 +176,8 @@ impl Published {
                 }
             }
         });
-        let keys = CorgiBackend::arrange(stream.as_collection());
-        let target = Arr { arranged: self.0.import_named(scope, "PeekImport"), since: point.clone() };
+        let keys = CorgiBackend::arrange(stream.as_collection(), crate::level::Level::root(width));
+        let target = Arr { arranged: self.0.import_named(scope, "PeekImport"), since: point.clone(), width };
         let project = crate::ir::Lambda::new("let (k, (_, v)) = input in (k, v)".into(), &corgi::Scope::default());
         CorgiBackend::join(keys, target, &project, ((shape.0.clone(), corgi::Shape::Unit), shape.clone()))
     }

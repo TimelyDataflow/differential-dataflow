@@ -262,6 +262,7 @@ pub fn prepare(command: Cmd, catalog: &Catalog) -> Result<PreparedCommand, Strin
         Cmd::FeedTimed { prog, input, columns, times } => {
             let width = times.iter().rposition(|lane| lane.iter().any(|&x| x != 0)).map_or(0, |i| i + 1);
             let least = least_times(&times[..width], columns.len());
+            let times = interactive::runtime::col_times::checked_lanes(times).map_err(|e| format!("feed: {e}"))?;
             ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::PerRow { lanes: times, least, width } }
         },
         Cmd::Seal { prog, input, frontier } => ServerCommand::Seal { prog, input, frontier },
@@ -1197,7 +1198,7 @@ mod tests {
         rows.push("tuple(1,2)", None, 1).unwrap();
         rows.push("tuple(3,-4)", None, 2).unwrap();
         let columns = rows.finish();
-        let bytes = interactive::runtime::frame::encode(&columns, &[vec![5, 9]]);
+        let bytes = interactive::runtime::frame::encode(&columns, &[&[5, 9]]);
         assert!(p.feed(&format!("r1 feed world 0 frame {}", bytes.len())).is_none());
         match p.frame(&bytes) {
             Some((reqid, Ok(Cmd::FeedTimed { prog, input, columns: got, times }))) => {

@@ -2,6 +2,7 @@
 //! traces, and the checks they share.
 
 use super::*;
+use crate::runtime::col_times::{frontier_lanes, ColTimes};
 
 impl Server {
     /// Stage rows written as text into the input labelled `input` of installed program `prog`, at
@@ -58,31 +59,40 @@ impl Server {
     /// effect once the input moves past it, by [`Server::seal`].
     pub fn feed_timed(&mut self, prog: &str, input: &InputId, columns: Updates, times: Vec<OuterTime>) -> Result<(), String> {
         let n = times.len();
-        let Updates { keys, vals, diffs } = columns;
-        let times = crate::runtime::col_times::ColTimes::from_raw_lanes(vec![times], n);
-        self.feed_container(prog, input, HostContainer { keys, vals, times, diffs })
+        let times = ColTimes::from_raw_lanes(vec![times], n).map_err(|e| format!("feed: {e}"))?;
+        self.feed_container(prog, input, columns, times)
     }
 
-    /// Admit one container with arbitrary row times under the input’s full capability set.
+    /// Admit updates, each at its own time in `times`, under the input’s full capability set.
     /// Validate all columns and times before handing anything to Timely.
-    pub fn feed_container(&mut self, prog: &str, input: &InputId, container: HostContainer) -> Result<(), String> {
+    pub fn feed_container(&mut self, prog: &str, input: &InputId, columns: Updates, mut times: ColTimes<HostTime>) -> Result<(), String> {
         let handle = self.writable_input(prog, input)?;
-        let n = container.diffs.len();
-        if container.times.len() != n || container.keys.len() != n || container.vals.len() != n {
+        let Updates { keys, vals, diffs } = columns;
+        let n = diffs.len();
+        if times.len() != n || keys.len() != n || vals.len() != n {
             return Err("feed: key, value, time and diff columns must have equal lengths".into());
         }
-        if (corgi::shape_of_value(&container.keys), corgi::shape_of_value(&container.vals)) != handle.shape {
+        if (corgi::shape_of_value(&keys), corgi::shape_of_value(&vals)) != handle.shape {
             return Err("feed: container has the wrong shape for the input".into());
         }
         if handle.frontier().next().is_none() { return Err(format!("input {prog:?}/{input} is sealed to []")); }
-        if container.times.raw_lanes().iter().skip(handle.width).flatten().any(|&coord| coord != 0) {
+        if times.lanes().iter().skip(handle.width).any(|lane| lane.iter().any(|&coord| coord != 0)) {
             return Err(format!("feed: a row time exceeds the input width {}", handle.width));
         }
-        let frontier: Antichain<_> = handle.frontier().cloned().collect();
-        if let Some(i) = container.times.beyond(frontier.borrow()).iter().position(|valid| !valid) {
-            return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&container.times.get(i)), progress::frontier_text(frontier.iter())));
+        // Coordinates are held as `i64`s, which agree with DD's `u64`s below `2^63`. The server's
+        // paths check as they convert (`checked_lanes`); this covers callers in Rust.
+        if times.lanes().iter().any(|lane| lane.iter().any(|&coord| coord < 0)) {
+            return Err("feed: a row time has a coordinate of 2^63 or more".into());
         }
-        self.programs.get_mut(prog).unwrap().inputs.get_mut(input).unwrap().give(container);
+        let frontier: Antichain<_> = handle.frontier().cloned().collect();
+        if let Some(i) = times.beyond(&frontier_lanes(frontier.borrow(), times.width())).iter().position(|valid| !valid) {
+            return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&times.get(i)), progress::frontier_text(frontier.iter())));
+        }
+        // The input's times have its width, whatever lanes the feed wrote: those beyond it, all
+        // zeros as checked above, are dropped, and those it lacks are zeros.
+        times.truncate(handle.width);
+        let times = times.padded(handle.width);
+        self.programs.get_mut(prog).unwrap().inputs.get_mut(input).unwrap().give(HostContainer::new(keys, vals, times, diffs));
         Ok(())
     }
 

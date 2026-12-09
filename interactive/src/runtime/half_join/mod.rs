@@ -35,8 +35,8 @@ mod tactic;
 pub(crate) use batcher::HalfJoinBatcher;
 pub(crate) use tactic::CorgiHalfJoinTactic;
 
-type CC = CorgiContainer<Time, Diff>;
-type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time, Diff>>>;
+type CC = CorgiContainer<Time>;
+type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time>>>;
 
 /// A run of released updates, as the batcher hands them to the tactic: in the order the batcher
 /// held them, with keys as [`present_key`] presents them. One extraction releases several runs.
@@ -73,30 +73,21 @@ struct Part<'a> {
 }
 
 impl Part<'_> {
-    /// The part's rows as runs of at most `size` rows, their times written as `width` lanes. Each
-    /// run is gathered from one window of the part, so its reads stay within it.
-    fn runs(&self, size: usize, width: usize, out: &mut Vec<Run>) {
+    /// The part's rows as runs of at most `size` rows, their times its lanes, one for each of the
+    /// scope's. Each run is gathered from one window of the part, so its reads stay within it.
+    fn runs(&self, size: usize, out: &mut Vec<Run>) {
         let keys = present_key(self.keys.clone());
         for lo in self.rows.clone().step_by(size) {
-            let rows: Vec<usize> = (lo..(lo + size).min(self.rows.end)).collect();
-            let lanes = (0..width).map(|k| rows.iter().map(|&i| self.times.get(k).map_or(0, |lane| lane[i] as u64)).collect()).collect();
+            let hi = (lo + size).min(self.rows.end);
+            let rows: Vec<usize> = (lo..hi).collect();
+            let lanes = self.times.iter().map(|lane| lane[lo..hi].to_vec()).collect();
             out.push(Run {
                 keys: gather(&keys, &rows),
                 vals: gather(self.vals, &rows),
-                times: ColTimes::from_raw_lanes(lanes, rows.len()),
+                times: ColTimes::from_lanes(lanes, rows.len()),
                 diffs: rows.iter().map(|&i| self.diffs[i]).collect(),
             });
         }
-    }
-}
-
-/// The rows of `c` at `rows`, in that order.
-fn gather_rows(c: &CC, rows: &[usize]) -> CC {
-    CorgiContainer {
-        keys: gather(&c.keys, rows),
-        vals: gather(&c.vals, rows),
-        times: c.times.gather(rows),
-        diffs: rows.iter().map(|&i| c.diffs[i]).collect(),
     }
 }
 
@@ -107,9 +98,11 @@ mod test_util {
     /// The time `[outer, inner]`, at scope depth one.
     pub(super) fn t(outer: u64, inner: u64) -> Time { Time::new(smallvec::smallvec![outer, inner]) }
     pub(super) fn ints(xs: &[i64]) -> CValue { CValue::i64(xs.to_vec()) }
+    /// Times at scope depth one, as a column of the scope's width, as every batch of it is.
+    pub(super) fn times(ts: &[Time]) -> ColTimes<Time> { ColTimes::from_times(ts, 2) }
     pub(super) fn lifted(s: &[(i64, i64)]) -> CValue { CValue::Prod(vec![ints(&s.iter().map(|p| p.0).collect::<Vec<_>>()), ints(&s.iter().map(|p| p.1).collect::<Vec<_>>())]) }
     pub(super) fn container(keys: &[i64], vals: &[i64], s: &[(i64, i64)], times: &[Time], diffs: &[Diff]) -> CC {
-        CorgiContainer { keys: ints(keys), vals: CValue::Prod(vec![ints(vals), lifted(s)]), times: times.iter().cloned().collect(), diffs: diffs.to_vec() }
+        CorgiContainer::new(ints(keys), CValue::Prod(vec![ints(vals), lifted(s)]), ColTimes::from_times(times, 2), diffs.to_vec())
     }
     /// A row's key or value as a feed writes it: an integer, or a tuple of them.
     pub(super) fn int(n: i64) -> String { n.to_string() }

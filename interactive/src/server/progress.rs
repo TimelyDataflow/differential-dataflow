@@ -59,6 +59,7 @@ impl Server {
         let installed = self.programs.get_mut(prog).ok_or_else(|| format!("no program {prog:?}"))?;
         if installed.origin != Origin::Program { return Err(format!("source {prog:?} is not writable")); }
         let handle = installed.inputs.get_mut(input).ok_or_else(|| no_input(prog, input))?;
+        for point in frontier.iter() { checked_time(point).map_err(|e| format!("seal: {e}"))?; }
         if frontier.iter().any(|point| point.len() > handle.width || !handle.frontier().any(|t| t.less_equal(point))) {
             return Err(format!("cannot seal input {prog:?}/{input} to {} from {} at width {}", frontier_text(frontier.iter()), frontier_text(handle.frontier()), handle.width));
         }
@@ -153,6 +154,7 @@ impl Server {
 
     pub(super) fn output(&self, name: &str, point: &HostTime) -> Result<&Output, String> {
         let output = self.outputs.get(name).ok_or_else(|| format!("no trace {name:?}"))?;
+        checked_time(point)?;
         if point.len() > output.width { return Err(format!("point {} exceeds trace {name:?}'s width {}", coordinates(point), output.width)); }
         Ok(output)
     }

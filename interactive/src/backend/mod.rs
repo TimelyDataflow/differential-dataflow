@@ -4,8 +4,9 @@
 //! rendering — lives once in `render_tree`, generic over a `Backend`. A
 //! backend fixes the differential container and supplies the substrate leaf
 //! operators (`linear`/`join`/`reduce`/`arrange`/`inspect`);
-//! enter/leave/concat/feedback and dropping child coordinates with `retime` are
-//! container-generic. Time is always `ir::Time`; only the container varies.
+//! enter/leave/concat/feedback and adding and dropping child coordinates with `retime` are
+//! container-generic. Every collection in a scope has times of the scope's width,
+//! `level.width()` lanes. Time is always `ir::Time`; only the container varies.
 //!
 //! The server is a thin driver: it picks a backend and calls `render_tree`.
 
@@ -42,9 +43,10 @@ pub(crate) trait Backend {
 
     /// `shape` is the input's row shape, as install inferred it.
     fn linear<'s>(c: Collection<'s, Time, Self::Container>, ops: Vec<LinearOp>, level: Level, shape: st::RowShape) -> Collection<'s, Time, Self::Container>;
-    fn arrange<'s>(c: Collection<'s, Time, Self::Container>) -> Self::Arr<'s>;
+    /// `level` is the scope's, whose width the collection's times have.
+    fn arrange<'s>(c: Collection<'s, Time, Self::Container>, level: Level) -> Self::Arr<'s>;
     /// Bring an arrangement into a child region. Regions share the timestamp, so this shares
-    /// the trace rather than rebuilding it.
+    /// the trace rather than rebuilding it; its readers in the child read its times one lane wider.
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r>;
     fn as_collection<'s>(a: Self::Arr<'s>) -> Collection<'s, Time, Self::Container>;
     /// `shapes` are the two inputs' row shapes.
@@ -120,14 +122,23 @@ impl<'s, B: Backend> Clone for Rendered<'s, B> {
     }
 }
 
+/// Bring a collection into a child region at `child`'s width: its times gain the child's lane,
+/// as zeros. Entering does not change a time, so the summary is zeros, one lane wider.
+fn enter_collection<'s, 'r, C>(c: Collection<'s, Time, C>, region: Scope<'r, Time>, child: Level) -> Collection<'r, Time, C>
+where
+    C: Container + Enter<Time, Time, InnerContainer = C> + ResultsIn<PointStampSummary<u64>>,
+{
+    retime(c.enter(region), PointStampSummary { retain: None, actions: vec![0; child.width()] }, "EnterDynamic")
+}
+
 impl<'s, B: Backend> Rendered<'s, B> {
-    /// Bring the value into a child region. An arrangement enters as the same trace, and rows
-    /// already flattened from one enter with it.
-    fn enter<'r>(&self, region: Scope<'r, Time>) -> Rendered<'r, B> {
+    /// Bring the value into a child region at `child`. An arrangement enters as the same trace,
+    /// which its readers read one lane wider, and rows already flattened from one enter with it.
+    fn enter<'r>(&self, region: Scope<'r, Time>, child: Level) -> Rendered<'r, B> {
         match self {
-            Rendered::Collection(c) => Rendered::Collection(c.clone().enter(region)),
+            Rendered::Collection(c) => Rendered::Collection(enter_collection(c.clone(), region, child)),
             Rendered::Arrangement(a) => Rendered::Arrangement(B::enter_region(a.clone(), region)),
-            Rendered::Both(a, c) => Rendered::Both(B::enter_region(a.clone(), region), c.clone().enter(region)),
+            Rendered::Both(a, c) => Rendered::Both(B::enter_region(a.clone(), region), enter_collection(c.clone(), region, child)),
         }
     }
     pub(crate) fn collection(&self) -> Collection<'s, Time, B::Container> {
@@ -136,10 +147,11 @@ impl<'s, B: Backend> Rendered<'s, B> {
             Rendered::Arrangement(a) => B::as_collection(a.clone()),
         }
     }
-    pub(crate) fn arrange(&self) -> B::Arr<'s> {
+    /// The value as an arrangement; a collection is arranged at `level`, its scope's.
+    pub(crate) fn arrange(&self, level: Level) -> B::Arr<'s> {
         match self {
             Rendered::Arrangement(a) | Rendered::Both(a, _) => a.clone(),
-            Rendered::Collection(c) => B::arrange(c.clone()),
+            Rendered::Collection(c) => B::arrange(c.clone(), level),
         }
     }
 }
@@ -247,19 +259,19 @@ pub(crate) fn render_scope<'s, B: Backend>(
                         for r in &refs[1..] { c = c.concat(resolve(&items, &imports, &var_cols, r).collection()); }
                         Rendered::Collection(c)
                     },
-                    st::Node::Arrange(r) => Rendered::Arrangement(resolve(&items, &imports, &var_cols, r).arrange()),
+                    st::Node::Arrange(r) => Rendered::Arrangement(resolve(&items, &imports, &var_cols, r).arrange(level)),
                     st::Node::Join { left, right, projection } => {
-                        let l = resolve(&items, &imports, &var_cols, left).arrange();
-                        let r = resolve(&items, &imports, &var_cols, right).arrange();
+                        let l = resolve(&items, &imports, &var_cols, left).arrange(level);
+                        let r = resolve(&items, &imports, &var_cols, right).arrange(level);
                         Rendered::Collection(B::join(l, r, projection, (shape_of(left), shape_of(right))))
                     },
                     st::Node::HalfJoin { stream, arrangement, strict, projection } => {
                         let c = resolve(&items, &imports, &var_cols, stream).collection();
-                        let a = resolve(&items, &imports, &var_cols, arrangement).arrange();
+                        let a = resolve(&items, &imports, &var_cols, arrangement).arrange(level);
                         Rendered::Collection(B::half_join(c, a, *strict, projection, level, (shape_of(stream), shape_of(arrangement))))
                     },
                     st::Node::Reduce { input, reducer, limit } => {
-                        let a = resolve(&items, &imports, &var_cols, input).arrange();
+                        let a = resolve(&items, &imports, &var_cols, input).arrange(level);
                         Rendered::Arrangement(B::reduce(a, reducer, *limit, shape_of(input)))
                     },
                     st::Node::Inspect { input, label } => {
@@ -274,11 +286,11 @@ pub(crate) fn render_scope<'s, B: Backend>(
                     st::Source::Parent(r) => resolve(&items, &imports, &var_cols, r),
                     other => panic!("non-root scope with external source {:?}", other),
                 }).collect();
-                // Each `{}` scope is a real timely region: imports enter it,
-                // the child renders inside, exports leave it structurally —
-                // and then pop the child's dynamic coordinate.
+                // Each `{}` scope is a real timely region: imports enter it and
+                // gain the child's dynamic coordinate, the child renders inside,
+                // exports leave it structurally — and then pop the coordinate.
                 let exported = scope.region_named(&child.name, |region| {
-                    let entered: Vec<_> = child_imports.iter().map(|imp| imp.enter(region)).collect();
+                    let entered: Vec<_> = child_imports.iter().map(|imp| imp.enter(region, level.child())).collect();
                     let ItemShapes::Sub(child_shapes) = &shapes.items[index] else { panic!("a child scope's shapes are a scope's") };
                     let exports = render_tree::<B>(child, region, level.child(), entered, child_shapes);
                     exports.into_iter().map(|c| c.leave(scope)).collect::<Vec<_>>()
@@ -302,7 +314,7 @@ pub(crate) fn render_scope<'s, B: Backend>(
         // an update and its retraction at one time would both go around again, at every later
         // time. Arranging the bound value nets them first.
         if level.depth == 0 {
-            c = B::as_collection(B::arrange(c));
+            c = B::as_collection(B::arrange(c, level));
         }
         var_handles[bind.var].take().expect("bind: variable already bound").set(c);
     }

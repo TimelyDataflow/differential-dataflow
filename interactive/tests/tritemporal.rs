@@ -10,7 +10,7 @@ use timely::progress::Antichain;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use interactive::server::{HostTime, Server};
+use interactive::server::{HostTime, Server, LARGEST};
 use interactive::{lower, parse};
 use timely::order::PartialOrder;
 
@@ -222,8 +222,8 @@ fn run(steps: Vec<Step>, workers: usize) -> Checks {
             for export in EXPORTS { server.wait_for(worker, export, &at([system, 0, 0])).unwrap(); }
             let mut peeked = false;
             for s in 0..=6 {
-                for a in [0, 1, 2, 3, u64::MAX] {
-                    for b in [0, 1, 2, 3, u64::MAX] {
+                for a in [0, 1, 2, 3, LARGEST] {
+                    for b in [0, 1, 2, 3, LARGEST] {
                         let point = [s, a, b];
                         let time = at(point);
                         if edge_frontier.less_equal(&time) || allow_frontier.less_equal(&time)

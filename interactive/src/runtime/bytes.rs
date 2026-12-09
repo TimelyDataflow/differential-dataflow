@@ -34,6 +34,7 @@ use columnar::bytes::stash::Stash;
 use timely::bytes::arc::Bytes;
 use timely::dataflow::channels::ContainerBytes;
 
+use crate::ir::Diff;
 use crate::runtime::col_times::ColTimes;
 use crate::runtime::container::CorgiContainer;
 
@@ -42,23 +43,25 @@ type ColStash<T> = Stash<<T as Columnar>::Container, Bytes>;
 
 /// The time section's size: `u64 lanes | u64 rows | lanes * rows` words.
 fn times_len<T>(times: &ColTimes<T>) -> usize {
-    16 + 8 * times.raw_lanes().len() * times.len()
+    16 + 8 * times.width() * times.len()
 }
 
 fn write_times<T, W: std::io::Write>(times: &ColTimes<T>, writer: &mut W) {
-    writer.write_all(&(times.raw_lanes().len() as u64).to_le_bytes()).unwrap();
+    writer.write_all(&(times.width() as u64).to_le_bytes()).unwrap();
     writer.write_all(&(times.len() as u64).to_le_bytes()).unwrap();
-    for lane in times.raw_lanes() {
+    for lane in times.lanes() {
         for x in lane { writer.write_all(&x.to_le_bytes()).unwrap(); }
     }
 }
 
+/// The lanes [`write_times`] wrote, each read from its bytes into its column of `i64`s.
 fn read_times<T>(bytes: &[u8]) -> ColTimes<T> {
     let (width, rows) = (header_word(bytes, 0), header_word(bytes, 1));
     assert_eq!(bytes.len(), 16 + 8 * width * rows, "time section: {} bytes for {width} lanes of {rows} rows", bytes.len());
-    let words: Vec<u64> = bytes[16..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
-    let lanes = if rows == 0 { vec![Vec::new(); width] } else { words.chunks_exact(rows).map(<[u64]>::to_vec).collect() };
-    ColTimes::from_raw_lanes(lanes, rows)
+    let lanes = (0..width).map(|j| {
+        bytes[16 + 8 * rows * j..][..8 * rows].chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect()
+    }).collect();
+    ColTimes::from_lanes(lanes, rows)
 }
 
 /// Read a `u64` length word out of the framing header.
@@ -74,7 +77,7 @@ fn to_owned_vec<T: Columnar>(stash: &ColStash<T>) -> Vec<T> {
     (0..borrowed.len()).map(|i| <T as Columnar>::into_owned(borrowed.get(i))).collect()
 }
 
-impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
+impl<T> ContainerBytes for CorgiContainer<T> {
     fn from_bytes(mut bytes: Bytes) -> Self {
         let header = bytes.extract_to(32);
         let (kl, vl, tl, dl) = (header_word(&header, 0), header_word(&header, 1), header_word(&header, 2), header_word(&header, 3));
@@ -87,8 +90,8 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
         assert_eq!(vread, vl, "corgi val column decode read {vread} of {vl} bytes");
 
         let times: ColTimes<T> = read_times(&bytes.extract_to(tl));
-        let diffs: ColStash<R> = Stash::try_from_bytes(bytes.extract_to(dl)).expect("diff column decode");
-        let container = CorgiContainer { keys, vals, times, diffs: to_owned_vec(&diffs) };
+        let diffs: ColStash<Diff> = Stash::try_from_bytes(bytes.extract_to(dl)).expect("diff column decode");
+        let diffs = to_owned_vec(&diffs);
 
         // The four columns are one table, so they must agree on how many rows it has. Checking
         // that here is not ceremony — it is the only layer that knows the answer.
@@ -103,27 +106,24 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
         // legitimately multiplies and the row count no longer bounds the element count. That is
         // the sender's honesty, which is the boundary a cluster-internal exchange accepts anyway;
         // a caller that wants a hard ceiling has `corgi::bytes::declared_rows`.
-        let rows = container.times.len();
-        assert_eq!(container.diffs.len(), rows, "corgi container: {} diffs for {rows} times", container.diffs.len());
-        assert_eq!(container.keys.len(), rows, "corgi container: {} keys for {rows} times", container.keys.len());
-        assert_eq!(container.vals.len(), rows, "corgi container: {} vals for {rows} times", container.vals.len());
-        container
+        // `CorgiContainer::new` asserts that they agree.
+        CorgiContainer::new(keys, vals, times, diffs)
     }
 
     fn length_in_bytes(&self) -> usize {
-        let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
+        let diffs: ColStash<Diff> = Stash::Typed(Diff::as_columns(self.diffs().iter()));
         32 + corgi::bytes::length_in_bytes(&self.keys)
            + corgi::bytes::length_in_bytes(&self.vals)
-           + times_len(&self.times)
+           + times_len(self.times())
            + diffs.length_in_bytes()
     }
 
     fn into_bytes<W: std::io::Write>(&self, writer: &mut W) {
-        let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
+        let diffs: ColStash<Diff> = Stash::Typed(Diff::as_columns(self.diffs().iter()));
         let lens = [
             corgi::bytes::length_in_bytes(&self.keys) as u64,
             corgi::bytes::length_in_bytes(&self.vals) as u64,
-            times_len(&self.times) as u64,
+            times_len(self.times()) as u64,
             diffs.length_in_bytes() as u64,
         ];
         for l in lens {
@@ -131,7 +131,7 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
         }
         corgi::bytes::write_to(&self.keys, writer).unwrap();
         corgi::bytes::write_to(&self.vals, writer).unwrap();
-        write_times(&self.times, writer);
+        write_times(self.times(), writer);
         diffs.write_bytes(writer).unwrap();
     }
 }
@@ -147,14 +147,14 @@ mod test {
 
     /// Serialize through the same two-step timely uses (size, then write) and decode the result,
     /// checking that the promised size is the size delivered.
-    fn round_trip(c: &CorgiContainer<Time, Diff>) -> CorgiContainer<Time, Diff> {
+    fn round_trip(c: &CorgiContainer<Time>) -> CorgiContainer<Time> {
         let len = c.length_in_bytes();
         let mut buf: Vec<u8> = Vec::with_capacity(len);
         c.into_bytes(&mut buf);
         assert_eq!(buf.len(), len, "length_in_bytes disagrees with into_bytes");
         assert_eq!(buf.len() % 8, 0, "encoding is not word-aligned");
         let bytes = timely::bytes::arc::BytesMut::from(buf).freeze();
-        <CorgiContainer<Time, Diff> as ContainerBytes>::from_bytes(bytes)
+        <CorgiContainer<Time> as ContainerBytes>::from_bytes(bytes)
     }
 
     fn time(outer: u64, coords: &[u64]) -> Time {
@@ -210,7 +210,7 @@ mod test {
         }
     }
 
-    fn container_of(name: &str, updates: Vec<Update>) -> CorgiContainer<Time, Diff> {
+    fn container_of(name: &str, updates: Vec<Update>) -> CorgiContainer<Time> {
         let (k, v) = shapes_of(name);
         CorgiContainer::from_updates(updates, &k, &v)
     }
@@ -229,7 +229,7 @@ mod test {
     /// back must be empty rather than malformed.
     #[test]
     fn round_trip_empty() {
-        let c = CorgiContainer::<Time, Diff>::default();
+        let c = CorgiContainer::<Time>::default();
         let back = round_trip(&c);
         assert_eq!(back.into_updates(), Vec::new());
     }
@@ -254,7 +254,7 @@ mod test {
     #[test]
     fn key_columns_cost_their_payload() {
         let updates = (0..1000i64).map(|i| ((i.to_string(), (i * 2).to_string()), time(0, &[]), 1)).collect();
-        let c = CorgiContainer::<Time, Diff>::from_updates(updates, &corgi::Shape::Int, &corgi::Shape::Int);
+        let c = CorgiContainer::<Time>::from_updates(updates, &corgi::Shape::Int, &corgi::Shape::Int);
         assert_eq!(corgi::bytes::length_in_bytes(&c.keys), 24 + 8 * 1000);
         assert_eq!(corgi::bytes::length_in_bytes(&c.vals), 24 + 8 * 1000);
     }
