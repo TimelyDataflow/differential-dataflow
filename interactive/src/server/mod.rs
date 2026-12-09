@@ -157,7 +157,8 @@ pub enum FeedTimes {
     /// One explicit point or, for `time=now`, the input’s sole frontier element.
     Shared(Option<HostTime>),
     /// One lane per coordinate, accompanied by the least points and width of the whole batch.
-    PerRow { lanes: Vec<Vec<u64>>, least: Vec<HostTime>, width: usize },
+    /// The lanes are as [`crate::runtime::col_times::checked_lanes`] made them.
+    PerRow { lanes: Vec<Vec<i64>>, least: Vec<HostTime>, width: usize },
 }
 
 /// A unit of server work, already parsed/lowered/validated on the intake side.

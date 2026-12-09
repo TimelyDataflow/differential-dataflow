@@ -17,8 +17,9 @@
 //! (`get`, `to_vec`, and the residual frontier).
 //!
 //! Coordinates are DD's `u64`s, held as `i64`s, and must be below `2^63`: the two agree there,
-//! in value and in order. A path summary whose result would not fit drops the row, as an owned
-//! summary that overflows does.
+//! in value and in order. Fed times enter through [`checked_lanes`], which refuses larger ones.
+//! A path summary whose result would not fit drops the row, as an owned summary that overflows
+//! does. Frontiers and read points may still name larger coordinates; [`held`] bounds them.
 //!
 //! The total order is the lexicographic order of the lanes, which is the timestamps' own `Ord`:
 //! a `PointStamp` strips trailing zeros, and a shorter prefix sorts first just as zero padding does.
@@ -92,9 +93,25 @@ impl LaneSummary for PointStampSummary<u64> {
     fn lane_steps(&self) -> (Option<usize>, Vec<u64>) { (self.retain, self.actions.clone()) }
 }
 
-/// A DD coordinate as a lane holds it. Coordinates are below `2^63`, where the two agree.
+/// A DD coordinate as a lane holds it. Below `2^63` the two agree. A larger coordinate, which only
+/// a frontier, a read point or a time derived from them can have, holds as `i64::MAX`: a lesser
+/// time, by which advancing and bounding are sound, as [`meet_lanes`] says. It never wraps.
 #[inline]
-fn held(x: u64) -> i64 { x as i64 }
+fn held(x: u64) -> i64 { i64::try_from(x).unwrap_or(i64::MAX) }
+
+/// Fed times as lanes: one lane of coordinates for each time coordinate, rows aligned, refused if
+/// a coordinate is `2^63` or more, which no lane holds. This is the one conversion every feed
+/// path takes from client times to lanes.
+pub fn checked_lanes(lanes: Vec<Vec<u64>>) -> Result<Vec<Vec<i64>>, String> {
+    let held: Result<Vec<Vec<i64>>, usize> = lanes.iter().map(|lane| {
+        lane.iter().enumerate().map(|(i, &x)| i64::try_from(x).map_err(|_| i)).collect()
+    }).collect();
+    held.map_err(|row| {
+        let time: Vec<String> = lanes.iter().map(|lane| lane[row].to_string()).collect();
+        let time = if time.len() == 1 { time[0].clone() } else { format!("[{}]", time.join(",")) };
+        format!("time {time} has a coordinate of 2^63 or more; time coordinates must be below 2^63 = {}", 1u64 << 63)
+    })
+}
 
 /// A lane's value as a DD coordinate.
 #[inline]
@@ -131,16 +148,18 @@ impl<T> ColTimes<T> {
     #[inline]
     pub fn is_empty(&self) -> bool { self.len == 0 }
 
-    /// A column from lanes that each hold `len` rows; its width is the number of lanes.
-    pub(crate) fn from_lanes(lanes: Vec<Vec<i64>>, len: usize) -> Self {
+    /// A column from lanes that each hold `len` rows; its width is the number of lanes. Fed times
+    /// come from [`checked_lanes`].
+    pub fn from_lanes(lanes: Vec<Vec<i64>>, len: usize) -> Self {
         assert!(lanes.iter().all(|lane| lane.len() == len), "every lane must hold {len} rows");
         debug_assert!(len == 0 || !lanes.is_empty(), "a column with rows has a lane");
         ColTimes { lanes: lanes.into_iter().map(CValue::i64).collect(), len, _t: PhantomData }
     }
 
-    /// A column from DD coordinates in lanes that each hold `len` rows. The buffers are reused.
-    pub fn from_raw_lanes(lanes: Vec<Vec<u64>>, len: usize) -> Self {
-        Self::from_lanes(lanes.into_iter().map(|lane| lane.into_iter().map(held).collect()).collect(), len)
+    /// A column from DD coordinates in lanes that each hold `len` rows, refused as [`checked_lanes`]
+    /// refuses them.
+    pub fn from_raw_lanes(lanes: Vec<Vec<u64>>, len: usize) -> Result<Self, String> {
+        Ok(Self::from_lanes(checked_lanes(lanes)?, len))
     }
 
     /// The column [`ColTimes::value`] made, or any `Prod` of integer lanes of `len` rows.
@@ -555,8 +574,21 @@ mod tests {
         cut.truncate(2);
         assert_eq!(cut.to_vec(), vec![t(0, &[]), t(0, &[2]), t(1, &[1]), t(2, &[0]), t(3, &[4]), t(1, &[5])]);
         let raw: Vec<Vec<u64>> = col.lanes().iter().map(|lane| lane.iter().map(|&x| x as u64).collect()).collect();
-        let rebuilt = ColTimes::<T>::from_raw_lanes(raw, col.len());
+        let rebuilt = ColTimes::<T>::from_raw_lanes(raw, col.len()).unwrap();
         assert_eq!(rebuilt.to_vec(), times);
+    }
+
+    /// Fed coordinates below `2^63` hold as they are; one at or past it refuses the whole feed,
+    /// naming its time and the limit. Frontier coordinates past it hold as `i64::MAX`.
+    #[test]
+    fn fed_times_refuse_at_2_pow_63() {
+        let top = (1u64 << 63) - 1;
+        assert_eq!(checked_lanes(vec![vec![0, top], vec![5, 6]]), Ok(vec![vec![0, i64::MAX], vec![5, 6]]));
+        let refused = checked_lanes(vec![vec![0, 1, 2], vec![7, 1 << 63, u64::MAX]]).unwrap_err();
+        assert_eq!(refused, "time [1,9223372036854775808] has a coordinate of 2^63 or more; time coordinates must be below 2^63 = 9223372036854775808");
+        assert!(checked_lanes(vec![vec![u64::MAX]]).unwrap_err().starts_with("time 18446744073709551615 has"));
+        assert!(ColTimes::<T>::from_raw_lanes(vec![vec![1 << 63]], 1).is_err());
+        assert_eq!(meet_lanes(Antichain::from_elem(t(1 << 63, &[2])).borrow()), Some(vec![i64::MAX, 2]));
     }
 
     /// `advance_by` and `beyond` must agree with the lattice on owned timestamps.

@@ -59,7 +59,7 @@ impl Server {
     /// effect once the input moves past it, by [`Server::seal`].
     pub fn feed_timed(&mut self, prog: &str, input: &InputId, columns: Updates, times: Vec<OuterTime>) -> Result<(), String> {
         let n = times.len();
-        let times = ColTimes::from_raw_lanes(vec![times], n);
+        let times = ColTimes::from_raw_lanes(vec![times], n).map_err(|e| format!("feed: {e}"))?;
         self.feed_container(prog, input, columns, times)
     }
 
@@ -78,10 +78,6 @@ impl Server {
         if handle.frontier().next().is_none() { return Err(format!("input {prog:?}/{input} is sealed to []")); }
         if times.lanes().iter().skip(handle.width).any(|lane| lane.iter().any(|&coord| coord != 0)) {
             return Err(format!("feed: a row time exceeds the input width {}", handle.width));
-        }
-        // Coordinates are held as `i64`s, which agree with DD's `u64`s below `2^63`.
-        if times.lanes().iter().any(|lane| lane.iter().any(|&coord| coord < 0)) {
-            return Err("feed: a row time has a coordinate of 2^63 or more".into());
         }
         let frontier: Antichain<_> = handle.frontier().cloned().collect();
         if let Some(i) = times.beyond(&frontier_lanes(frontier.borrow(), times.width())).iter().position(|valid| !valid) {

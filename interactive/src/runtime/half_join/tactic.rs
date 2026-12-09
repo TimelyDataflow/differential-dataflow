@@ -718,7 +718,7 @@ mod tests {
             (0..n).map(|_| picks[rng.below(picks.len() as u64) as usize]).collect(),
             (0..n).map(|_| rng.below(3)).collect(),
         ];
-        let times = ColTimes::<Time>::from_raw_lanes(lanes, n);
+        let times = ColTimes::<Time>::from_raw_lanes(lanes, n).unwrap();
         let (order, labels) = sort_blocks(&[], &CValue::Prod(time_words(&times)));
         for k in 1..n {
             let (a, b) = (order[k - 1], order[k]);

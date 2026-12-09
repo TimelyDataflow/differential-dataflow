@@ -405,7 +405,7 @@ fn execute(
             }
             ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::PerRow { lanes, least, width } } => server.has_input(&prog, &input).and_then(|()| {
                 server.validate_batch(&prog, &input, &least, width)?;
-                let times = interactive::runtime::col_times::ColTimes::from_raw_lanes(lanes, columns.len());
+                let times = interactive::runtime::col_times::ColTimes::from_lanes(lanes, columns.len());
                 server.feed_container(&prog, &input, columns, times)?;
                 Ok(format!("fed {} rows to {prog:?} input {input} at their times",
                     logical_count.expect("a timed batch retains its logical row count")))
@@ -749,7 +749,7 @@ mod tests {
             assert_eq!(columns.len(), rows.len());
             for (i, (key, _, _)) in columns.rows().iter().enumerate() {
                 assert_eq!(key, &rows[i].to_string());
-                assert_eq!((lanes[0][i], lanes[1][i]), (times[0][rows[i]], times[1][rows[i]]));
+                assert_eq!((lanes[0][i], lanes[1][i]), (times[0][rows[i]] as i64, times[1][rows[i]] as i64));
             }
             assert_eq!(width, 2);
             assert_eq!(least, [HostTime::new([0, 7].into_iter().collect()), host_time(8)]);

@@ -54,7 +54,8 @@ impl ServerInput {
         }
         let Updates { keys, vals, diffs } = columns;
         let n = diffs.len();
-        let times = crate::runtime::col_times::ColTimes::from_raw_lanes((0..self.width).map(|j| vec![time.get(j).copied().unwrap_or(0); n]).collect(), n);
+        let lanes = (0..self.width).map(|j| vec![time.get(j).copied().unwrap_or(0); n]).collect();
+        let times = crate::runtime::col_times::ColTimes::from_raw_lanes(lanes, n).map_err(|e| format!("feed: {e}"))?;
         self.give(InputContainer::new(keys, vals, times, diffs));
         Ok(())
     }
