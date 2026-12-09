@@ -81,7 +81,8 @@
 //! The first key and every value accept variables, `_`, tuples, integer/list/string literals,
 //! and constructors with payload patterns, such as `Some(x)` or `Type::Variant(x)`.
 //! A bare constructor such as `None` means its empty payload; a constructor needing a payload
-//! must supply one. A name unknown as a constructor is a variable.
+//! must supply one. A name unknown as a constructor is a variable. A struct pattern
+//! `Name { f, g = pat, .. }` is the tuple of its fields, `_` for those `..` skips.
 //! An empty list pattern `[]` tests emptiness; inside a list literal its element shape must
 //! come from sibling constants, otherwise DDIR rejects the literal with a shape error.
 //! Reusing a variable tests equality. Plain filters run as soon as their fields are bound,
@@ -103,8 +104,9 @@
 //! `var x : (key_shape, val_shape);` declares a feedback variable; the latter
 //! checks the shape inferred for its `set` value. An `output` may also declare
 //! its shape. `enum Name = V0 shape? | V1 shape? …;` declares a sum type, an
-//! enum of the program's lambdas (below); `type Name = shape;` declares an erased alias.
-//! Neither declaration emits IR.
+//! enum of the program's lambdas (below); `type Name = shape;` declares an erased alias;
+//! `struct Name = { f: shape, … };` declares a tuple whose fields have names, a struct of the
+//! program's lambdas. No declaration emits IR.
 //!
 //! A shape is `int`, `float`, `()`, `(a, b, …)`, `List(a)`, `Option(a)`, `Result(a, b)`, or a
 //! declared type's name. A variant's payload shape is `()` when omitted, and a type's payloads
@@ -143,6 +145,8 @@
 //!   and a negative integer gives 64.
 //! - The program's `enum` declarations are corgi enums of the same
 //!   names and variants. A variant two types share is written `Type::Variant`.
+//!   Its `struct` declarations are corgi structs, so `p : Person -> p.name` reads a field by
+//!   name, and `Person { id, .. }` takes one apart; the names erase at parse.
 //!   Aliases are not yet available inside lambdas.
 //! - `Option` (`None`, `Some`) and `Result` (`Ok`, `Err`) are enums whose payload lanes are open,
 //!   `None` aside: `x inject Some` takes its lane's shape from `x`, and `branch`, `map_variant` and
@@ -156,7 +160,7 @@ mod fragment;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
-    Let, Var, Set, Output, Type, Enum,
+    Let, Var, Set, Output, Type, Enum, Struct,
     Input, Import, Map, Join, Min, Distinct, Count, Collect, Arrange, Negate, Filter, FlatMap, Inspect,
     Ident(String), Int(i64), Str(String),
     /// A slot written as a corgi lambda, `pat -> body`, kept as corgi source.
@@ -164,7 +168,7 @@ enum Token {
     Turnstile, Head(String), RelationArgs(Vec<String>),
     LParen, RParen, LBrace, RBrace,
     Comma, Semi, Colon, ColonColon, Eq,
-    Pipe, Plus, Minus, Star, Bang, Question, At, LBracket, RBracket, Eof,
+    Pipe, Plus, Minus, Star, Bang, Question, At, LBracket, RBracket, DotDot, Eof,
 }
 
 /// A shape before names in type declarations have been resolved.
@@ -195,6 +199,7 @@ struct TypeDecl {
 enum TypeBody {
     Enum(Vec<(String, TypeShape)>),
     Alias(TypeShape),
+    Struct(Vec<(String, TypeShape)>),
 }
 
 /// The source as a stream of chars, with the byte offset of the next one.
@@ -346,6 +351,7 @@ fn lex(input: &str) -> Vec<Token> {
             '@' => { chars.next(); tokens.push(Token::At); },
             '[' => { chars.next(); tokens.push(Token::LBracket); },
             ']' => { chars.next(); tokens.push(Token::RBracket); },
+            '.' if chars.clone().nth(1) == Some('.') => { chars.next(); chars.next(); tokens.push(Token::DotDot); },
             '=' => { chars.next(); tokens.push(Token::Eq); },
             '"' => {
                 // String literal: the quoted name in `input "..."` / `output "..." = ...`.
@@ -387,7 +393,7 @@ fn lex(input: &str) -> Vec<Token> {
 fn keyword(ident: &str) -> Option<Token> {
     Some(match ident {
         "let" => Token::Let, "var" => Token::Var, "set" => Token::Set, "output" => Token::Output,
-        "type" => Token::Type, "enum" => Token::Enum,
+        "type" => Token::Type, "enum" => Token::Enum, "struct" => Token::Struct,
         "input" => Token::Input, "import" => Token::Import,
         "map" => Token::Map,
         "join" => Token::Join, "min" => Token::Min, "distinct" => Token::Distinct,
@@ -407,6 +413,9 @@ struct Parser {
     types: std::collections::HashMap<String, Vec<(String, corgi::Shape)>>,
     /// Erased aliases, resolved in the same dependency order as enums.
     aliases: std::collections::HashMap<String, corgi::Shape>,
+    /// Declared structs: name -> the fields in order, each with its shape and the struct it is
+    /// declared as, if one.
+    structs: std::collections::HashMap<String, Vec<(String, corgi::Shape, Option<String>)>>,
     /// The declared types, in dependency order.
     type_order: Vec<String>,
     /// The corgi scope lambdas are parsed in, built at the first lambda.
@@ -424,11 +433,11 @@ struct Parser {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         let written = tokens.iter().filter_map(|t| match t { Token::Ident(name) => Some(name.clone()), _ => None }).collect();
-        Parser { tokens, pos: 0, types: Default::default(), aliases: Default::default(), type_order: Vec::new(), scope: None, hoisted: Vec::new(), fresh: 0, written }
+        Parser { tokens, pos: 0, types: Default::default(), aliases: Default::default(), structs: Default::default(), type_order: Vec::new(), scope: None, hoisted: Vec::new(), fresh: 0, written }
     }
 
     /// The corgi scope of this program's lambdas: the registered functions and the base words
-    /// as words, the built-in `Option` and `Result`, and all declared enums.
+    /// as words, the built-in `Option` and `Result`, and all declared enums and structs.
     fn lambda_scope(&mut self) -> &corgi::Scope {
         if self.scope.is_none() {
             let mut scope = crate::lambda::base_scope();
@@ -438,6 +447,9 @@ impl Parser {
             for name in &self.type_order {
                 if let Some(variants) = self.types.get(name) {
                     declare_enum(&mut scope, name, variants, &self.types);
+                }
+                if let Some(fields) = self.structs.get(name) {
+                    declare_struct(&mut scope, name, fields, &self.types);
                 }
             }
             self.scope = Some(scope);
@@ -454,7 +466,7 @@ impl Parser {
         let mut indices = std::collections::HashMap::new();
         let mut ranges = Vec::new();
         while *self.peek() != Token::Eof {
-            if !matches!(self.peek(), Token::Type | Token::Enum) { self.next(); continue; }
+            if !matches!(self.peek(), Token::Type | Token::Enum | Token::Struct) { self.next(); continue; }
             let start = self.pos;
             let kind = self.next();
             let name = self.parse_ident();
@@ -473,6 +485,19 @@ impl Parser {
                         "enum `{name}` declares `{variant}` twice");
                 }
                 TypeBody::Enum(variants)
+            } else if kind == Token::Struct {
+                self.expect(&Token::LBrace);
+                let mut fields = Vec::new();
+                loop {
+                    let field = self.parse_ident();
+                    assert!(!fields.iter().any(|(other, _)| *other == field), "struct `{name}` declares `{field}` twice");
+                    self.expect(&Token::Colon);
+                    fields.push((field, self.parse_type_shape()));
+                    if *self.peek() != Token::Comma { break; }
+                    self.next();
+                }
+                self.expect(&Token::RBrace);
+                TypeBody::Struct(fields)
             } else {
                 let shape = self.parse_type_shape();
                 // Anything but `;` after the shape, such as a `|` or a variant's payload, was meant as a sum.
@@ -576,8 +601,11 @@ impl Parser {
             TypeShape::List(inner) => Shape::List(Box::new(self.resolve_shape(inner))),
             TypeShape::Option(inner) => Shape::Sum(vec![Shape::Unit, self.resolve_shape(inner)]),
             TypeShape::Result(ok, err) => Shape::Sum(vec![self.resolve_shape(ok), self.resolve_shape(err)]),
-            TypeShape::Named(name) => self.aliases.get(name).cloned()
-                .unwrap_or_else(|| Shape::Sum(self.type_lanes(name))),
+            TypeShape::Named(name) => match (self.aliases.get(name), self.structs.get(name)) {
+                (Some(shape), _) => shape.clone(),
+                (None, Some(fields)) => Shape::Prod(fields.iter().map(|(_, shape, _)| shape.clone()).collect()),
+                (None, None) => Shape::Sum(self.type_lanes(name)),
+            },
         }
     }
 
@@ -843,6 +871,7 @@ fn declare_type(
     match &decl.body {
         TypeBody::Enum(variants) => for (_, shape) in variants { shape.dependencies(&mut dependencies); },
         TypeBody::Alias(shape) => shape.dependencies(&mut dependencies),
+        TypeBody::Struct(fields) => for (_, shape) in fields { shape.dependencies(&mut dependencies); },
     }
     for name in dependencies {
         let dependency = *indices.get(&name).unwrap_or_else(|| panic!("unknown type `{name}`"));
@@ -854,6 +883,13 @@ fn declare_type(
             parser.types.insert(decl.name.clone(), variants);
         }
         TypeBody::Alias(shape) => { parser.aliases.insert(decl.name.clone(), parser.resolve_shape(shape)); }
+        TypeBody::Struct(fields) => {
+            let fields = fields.iter().map(|(field, shape)| {
+                let named = match shape { TypeShape::Named(n) if parser.structs.contains_key(n) => Some(n.clone()), _ => None };
+                (field.clone(), parser.resolve_shape(shape), named)
+            }).collect();
+            parser.structs.insert(decl.name.clone(), fields);
+        }
     }
     parser.type_order.push(decl.name.clone());
     stack.pop();
@@ -861,50 +897,56 @@ fn declare_type(
 }
 
 /// Declare the DDIR type `name` in a lambda scope, as the corgi enum of the same name and variants.
-/// A payload that is itself a sum is written as the name of a declared type with those lanes, or
-/// else as a fresh enum declared for it, with names no program writes.
 fn declare_enum(scope: &mut corgi::Scope, name: &str, variants: &[(String, corgi::Shape)], types: &std::collections::HashMap<String, Vec<(String, corgi::Shape)>>) {
-    fn render(s: &corgi::Shape, scope: &mut corgi::Scope, types: &std::collections::HashMap<String, Vec<(String, corgi::Shape)>>) -> String {
-        use corgi::Shape;
-        match s {
-            Shape::Int => "int".into(),
-            Shape::Float => "float".into(),
-            Shape::Unit => "()".into(),
-            Shape::Prod(fs) => format!("({})", fs.iter().map(|f| render(f, scope, types)).collect::<Vec<_>>().join(", ")),
-            Shape::List(e) => format!("List({})", render(e, scope, types)),
-            Shape::Sum(lanes) => {
-                let named = types.iter()
-                    .filter(|(n, vs)| vs.iter().map(|(_, s)| s).eq(lanes.iter()) && scope.variants(n).is_some())
-                    .map(|(n, _)| n)
-                    .min();
-                if let Some(n) = named { return n.clone(); }
-                let mut k = 0;
-                while scope.variants(&format!("__sum{k}")).is_some() { k += 1; }
-                let fresh = format!("__sum{k}");
-                let body: Vec<String> = lanes.iter().enumerate().map(|(i, l)| format!("{fresh}_{i} {}", render(l, scope, types))).collect();
-                scope.declare(&format!("enum {fresh} = {}", body.join(" | "))).unwrap_or_else(|e| panic!("{e}"));
-                fresh
-            }
-            Shape::Ref(_) => panic!("a type cannot hold a reference"),
-        }
-    }
     let body: Vec<String> = variants.iter().map(|(v, s)| format!("{v} {}", render(s, scope, types))).collect();
     scope.declare(&format!("enum {name} = {}", body.join(" | "))).unwrap_or_else(|e| panic!("enum `{name}`: {e}"));
 }
 
+/// Declare the DDIR struct `name` in a lambda scope, as the corgi struct of the same name and
+/// fields. A field declared as a struct is written by its name, so `.f` reads through it.
+fn declare_struct(scope: &mut corgi::Scope, name: &str, fields: &[(String, corgi::Shape, Option<String>)], types: &std::collections::HashMap<String, Vec<(String, corgi::Shape)>>) {
+    let body: Vec<String> = fields.iter().map(|(f, s, named)| format!("{f}: {}", named.clone().unwrap_or_else(|| render(s, scope, types)))).collect();
+    scope.declare(&format!("struct {name} = {{ {} }}", body.join(", "))).unwrap_or_else(|e| panic!("struct `{name}`: {e}"));
+}
+
+/// A shape as corgi writes it in a declaration. A sum is written as the name of a declared type
+/// with those lanes, or else as a fresh enum declared for it, with names no program writes.
+fn render(s: &corgi::Shape, scope: &mut corgi::Scope, types: &std::collections::HashMap<String, Vec<(String, corgi::Shape)>>) -> String {
+    use corgi::Shape;
+    match s {
+        Shape::Int => "int".into(),
+        Shape::Float => "float".into(),
+        Shape::Unit => "()".into(),
+        Shape::Prod(fs) => format!("({})", fs.iter().map(|f| render(f, scope, types)).collect::<Vec<_>>().join(", ")),
+        Shape::List(e) => format!("List({})", render(e, scope, types)),
+        Shape::Sum(lanes) => {
+            let named = types.iter()
+                .filter(|(n, vs)| vs.iter().map(|(_, s)| s).eq(lanes.iter()) && scope.variants(n).is_some())
+                .map(|(n, _)| n)
+                .min();
+            if let Some(n) = named { return n.clone(); }
+            let mut k = 0;
+            while scope.variants(&format!("__sum{k}")).is_some() { k += 1; }
+            let fresh = format!("__sum{k}");
+            let body: Vec<String> = lanes.iter().enumerate().map(|(i, l)| format!("{fresh}_{i} {}", render(l, scope, types))).collect();
+            scope.declare(&format!("enum {fresh} = {}", body.join(" | "))).unwrap_or_else(|e| panic!("{e}"));
+            fresh
+        }
+        Shape::Ref(_) => panic!("a type cannot hold a reference"),
+    }
+}
+
 pub fn parse(input: &str) -> Vec<Stmt> { let tokens = tokenize(input); let mut p = Parser::new(tokens); p.collect_types(); p.parse_program() }
 
-/// The resolved type declarations and lambda scope, retained by the plan printer.
-pub(crate) fn print_context(input: &str) -> (Vec<(String, Vec<(String, corgi::Shape)>)>, corgi::Scope, std::collections::BTreeSet<String>) {
+/// The resolved enum and struct declarations, in dependency order, and the lambda scope,
+/// retained by the plan printer.
+pub(crate) fn print_context(input: &str) -> (Vec<(String, Vec<(String, corgi::Shape)>)>, corgi::Scope, Vec<(String, Vec<(String, corgi::Shape, Option<String>)>)>) {
     let mut p = Parser::new(tokenize(input));
     p.collect_types();
     let scope = p.lambda_scope().clone();
     let types = p.type_order.iter().filter_map(|name| p.types.get(name).map(|vs| (name.clone(), vs.clone()))).collect();
-    let sources = p.tokens.iter().filter_map(|token| match token {
-        Token::Lambda { pat, body } => Some(format!("let {pat} = input in {body}")),
-        _ => None,
-    }).collect();
-    (types, scope, sources)
+    let structs = p.type_order.iter().filter_map(|name| p.structs.get(name).map(|fs| (name.clone(), fs.clone()))).collect();
+    (types, scope, structs)
 }
 
 #[cfg(test)]

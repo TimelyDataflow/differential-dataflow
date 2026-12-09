@@ -325,6 +325,7 @@ impl Parser {
                 Pattern::Tuple(ps)
             }
             Token::Ident(n) if n == "_" => Pattern::Wild,
+            Token::Ident(n) if *self.peek() == Token::LBrace => self.struct_pattern(&n),
             Token::Ident(mut n) => {
                 if *self.peek() == Token::ColonColon { self.next(); n += &format!("::{}", self.parse_ident()); }
                 let scope = self.lambda_scope();
@@ -369,6 +370,31 @@ impl Parser {
             }
             t => panic!("expected fragment pattern, got {t:?}"),
         }
+    }
+
+    /// `Name { f, g = pat, .. }`: struct `Name` taken apart by field names, as the tuple of its
+    /// fields in declared order, `_` for those `..` skips. A bare `f` binds the variable `f`.
+    /// Without `..` every field is named.
+    fn struct_pattern(&mut self, name: &str) -> Pattern {
+        let fields: Vec<String> = self.lambda_scope().fields(name)
+            .unwrap_or_else(|| panic!("fragment pattern: unknown struct `{name}`"))
+            .into_iter().map(|(f, _)| f.to_string()).collect();
+        self.expect(&Token::LBrace);
+        let (mut items, mut rest) = (vec![None; fields.len()], false);
+        loop {
+            if *self.peek() == Token::DotDot { self.next(); rest = true; break; }
+            let field = self.parse_ident();
+            let i = fields.iter().position(|f| *f == field).unwrap_or_else(|| panic!("struct `{name}` has no field `{field}`"));
+            let item = if *self.peek() == Token::Eq { self.next(); self.fragment_pattern() } else { Pattern::Var(field.clone()) };
+            assert!(items[i].replace(item).is_none(), "`{name} {{ … }}` names `{field}` twice");
+            if *self.peek() != Token::Comma { break; }
+            self.next();
+        }
+        self.expect(&Token::RBrace);
+        Pattern::Tuple(items.into_iter().zip(&fields).map(|(item, field)| item.unwrap_or_else(|| {
+            assert!(rest, "`{name} {{ … }}` does not name `{field}`; write `..` for the fields it skips");
+            Pattern::Wild
+        })).collect())
     }
 }
 
