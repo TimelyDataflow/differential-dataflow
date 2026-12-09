@@ -89,14 +89,6 @@ impl<T> Default for CorgiChunk<T> {
     }
 }
 
-/// The sum of `diffs`, or `None` when it is zero: the consolidation of one set of equal rows.
-/// The sum wraps.
-pub(crate) fn nonzero_sum<'a>(mut diffs: impl Iterator<Item = &'a Diff>) -> Option<Diff> {
-    let mut sum = *diffs.next()?;
-    for d in diffs { sum = sum.wrapping_add(*d); }
-    (sum != 0).then_some(sum)
-}
-
 /// Whether the chunks' times have one width, as every chunk of one trace does: its scope's.
 /// Chunks without rows have no width to agree on.
 fn one_width<'a, T: 'a>(chunks: impl IntoIterator<Item = &'a CorgiChunk<T>>) -> bool {
@@ -407,7 +399,8 @@ pub(crate) fn consolidate_runs(perm: &[usize], labels: &[u64], diffs: &[Diff]) -
     while q < perm.len() {
         let start = q;
         while q < perm.len() && labels[q] == labels[start] { q += 1; }
-        if let Some(sum) = nonzero_sum(perm[start..q].iter().map(|&row| &diffs[row])) {
+        let sum = perm[start..q].iter().fold(0, |sum: Diff, &row| sum.wrapping_add(diffs[row]));
+        if sum != 0 {
             rows.push(perm[start]);
             sums.push(sum);
         }

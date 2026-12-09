@@ -9,11 +9,11 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
-use corgi::arrange::{gather, gather_lanes, sort_blocks, survey_groups, GroupRun};
-use corgi::flat::heap::Heap;
+use corgi::arrange::{gather, gather_lanes};
+use corgi::flat::col::Lane;
+use corgi::flat::heap::{Heap, V};
 use corgi::Value as CValue;
 
-use crate::runtime::chunk::{consolidate_runs, nonzero_sum};
 use crate::runtime::col_times::{before_at, before_bound, held_coordinates, ColTimes, Lanes};
 use crate::runtime::heap;
 use crate::ir::{Diff, Time};
@@ -51,12 +51,25 @@ impl TimeChunk {
         chunk
     }
 
-    /// Sorts and consolidates rows `(t, key, val)`.
+    /// Sorts and consolidates rows `(t, key, val)` on a heap ([`heap::consolidate`]).
     fn form(rows: CValue, diffs: Vec<Diff>) -> Option<Self> {
-        let (perm, labels) = sort_blocks(&[], &rows);
-        let (keep, kept) = consolidate_runs(&perm, &labels, &diffs);
-        if kept.is_empty() { return None; }
-        Some(TimeChunk::new(gather(&rows, &keep), kept))
+        let mut h = Heap::new();
+        let r = heap::view(&mut h, &rows);
+        let d = h.leaf(Lane::I64(&diffs));
+        let (at, sums) = heap::consolidate(&mut h, &r, None, &d);
+        if h.rows(&sums) == 0 { return None; }
+        let r = h.route_to(&r, &at);
+        // The heap made every column read out (the route's gather, the sums): no input to share.
+        TimeChunk::read_all(h, &CValue::Unit(0), vec![(r, sums)]).pop()
+    }
+
+    /// Chunks of rows and diffs that `h` holds, read out in one readout that consumes the heap
+    /// ([`heap::read_all`]), sharing `input`'s columns where the heap left them unchanged.
+    fn read_all(h: Heap, input: &CValue, parts: Vec<(V, V)>) -> Vec<Self> {
+        let mut read = heap::read_all(h, input, parts.into_iter().flat_map(|(r, d)| [r, d]).collect()).into_iter();
+        let mut out = Vec::new();
+        while let (Some(rows), Some(diffs)) = (read.next(), read.next()) { out.push(TimeChunk::new(rows, diffs.into_i64("half_join diffs").unwrap())); }
+        out
     }
 
     /// The number of rows not yet released.
@@ -167,35 +180,18 @@ pub(super) struct TimeMerger;
 impl Merger for TimeMerger {
     type Chunk = TimeChunk;
 
+    /// Corgi's `Heap::merge` of the chains' unreleased rows: it sums the diffs of rows both hold,
+    /// drops the sums of zero, and writes pieces of at most `TIME_TARGET` rows.
     fn merge(&mut self, list1: Vec<TimeChunk>, list2: Vec<TimeChunk>, output: &mut Vec<TimeChunk>, _stash: &mut Vec<TimeChunk>) {
         let (a, ad) = live_rows(&list1);
         let (b, bd) = live_rows(&list2);
-        let (mut tags, mut offs, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
-        for run in survey_groups(&a, &b) {
-            match run {
-                GroupRun::A(lo, hi) => {
-                    tags.resize(tags.len() + (hi - lo), 0);
-                    offs.extend(lo..hi);
-                    diffs.extend_from_slice(&ad[lo..hi]);
-                }
-                GroupRun::B(lo, hi) => {
-                    tags.resize(tags.len() + (hi - lo), 1);
-                    offs.extend(lo..hi);
-                    diffs.extend_from_slice(&bd[lo..hi]);
-                }
-                GroupRun::Both(alo, ahi, blo, bhi) => {
-                    if let Some(d) = nonzero_sum(ad[alo..ahi].iter().chain(&bd[blo..bhi])) {
-                        tags.push(0);
-                        offs.push(alo);
-                        diffs.push(d);
-                    }
-                }
-            }
-        }
-        for lo in (0..diffs.len()).step_by(TIME_TARGET) {
-            let hi = (lo + TIME_TARGET).min(diffs.len());
-            output.push(TimeChunk::new(gather_lanes(&[Some(&a), Some(&b)], &tags[lo..hi], &offs[lo..hi]), diffs[lo..hi].to_vec()));
-        }
+        // A chain whose rows all cancelled has no chunks, and nothing to merge.
+        if ad.is_empty() || bd.is_empty() { output.extend(list1.into_iter().chain(list2)); return; }
+        let mut h = Heap::new();
+        let (va, vb) = (heap::view(&mut h, &a), heap::view(&mut h, &b));
+        let (da, db) = (h.leaf(Lane::I64(&ad)), h.leaf(Lane::I64(&bd)));
+        let pieces = h.merge(&va, &da, &vb, &db, std::num::NonZeroUsize::new(TIME_TARGET));
+        output.extend(TimeChunk::read_all(h, &CValue::Prod(vec![a.clone(), b.clone()]), pieces));
     }
 
     fn len(chunk: &TimeChunk) -> usize { chunk.len() }
