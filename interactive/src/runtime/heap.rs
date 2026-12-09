@@ -9,7 +9,7 @@
 //! - [`select`]: the rows of a column where a mask is set. Corgi's `filter` does this to a list's
 //!   elements; a column is given to it as a list of one row.
 //! - [`concat`]: values end to end, a run of rows each, by `gather_spans`.
-//! - [`consolidate`]: after a sort, each run of equal rows as its first row and the sum of its
+//! - [`consolidate`]: a sort, then each run of equal rows as its first row and the sum of its
 //!   diffs, and runs that sum to zero dropped: one pass over the sort's runs.
 //! - [`join_constant`], [`beyond`]: lattice operations of times against constant times, a lane at
 //!   a time, with corgi's elementwise max, comparisons, and masks.
@@ -17,7 +17,7 @@
 
 use corgi::flat::bridge;
 use corgi::flat::col::{Affine, ColData, Kind};
-use corgi::flat::heap::{BoundsIn, Heap, Lens, V};
+use corgi::flat::heap::{BoundsIn, Ends, Heap, Lens, V};
 use corgi::flat::kernels::wise::{Bin, Num, Pred};
 use corgi::Value as CValue;
 
@@ -75,12 +75,15 @@ pub(crate) fn range(h: &mut Heap, v: &V, lo: usize, hi: usize) -> V {
     h.gather_spans(&[v], &[0], &[lo], Lens::All(hi - lo))
 }
 
-/// Consolidate rows a sort has ordered: `perm` lists rows in order and `starts` marks where each
-/// run of equal rows begins, as [`Heap::sort_rows`] returns them; `diffs` are the rows' diffs, a
-/// leaf of integers. Each run's diffs are summed, wrapping. A run whose sum is not zero gives the
-/// position of its first row, and its sum, in sorted order; the others are dropped. One pass over
-/// `perm` and `starts`, reading the diffs where the heap holds them.
-pub(crate) fn consolidate(h: &mut Heap, diffs: &V, perm: &[usize], starts: &[bool]) -> (V, V) {
+/// Sort the rows of `rows` and consolidate them: within each group, the groups ending at `groups`
+/// (all rows one group if `None`), [`Heap::sort_rows`] orders the rows and marks where each run of
+/// equal rows begins; `diffs` are the rows' diffs, a leaf of integers. Each run's diffs are summed,
+/// wrapping. A run whose sum is not zero gives the position of its first row, and its sum, in
+/// sorted order; the others are dropped. After the sort, one pass over its runs, reading the diffs
+/// where the heap holds them.
+pub(crate) fn consolidate(h: &mut Heap, rows: &V, groups: Option<&[i64]>, diffs: &V) -> (V, V) {
+    let n = h.rows(rows);
+    let (perm, starts) = h.sort_rows(rows, groups.map_or(Ends::Affine(Affine::stride(n, 1)), Ends::Col));
     let (firsts, sums) = {
         let d = h.ints(diffs);
         let (mut firsts, mut sums) = (Vec::new(), Vec::new());
@@ -166,7 +169,7 @@ pub(crate) fn coordinates(h: &mut Heap, times: &V, width: usize, i: usize) -> Ve
 /// replace this one without changing callers.
 pub(crate) fn minimal(h: &mut Heap, times: V, width: usize) -> Vec<Vec<i64>> {
     let n = h.rows(&times);
-    let (perm, _) = h.sort_rows(&times, corgi::flat::heap::Ends::Affine(Affine::stride(n, 1)));
+    let (perm, _) = h.sort_rows(&times, Ends::Affine(Affine::stride(n, 1)));
     let mut rest = h.gather_copy(&[&times], &vec![0; n], &perm);
     h.release(times);
     let mut found = Vec::new();

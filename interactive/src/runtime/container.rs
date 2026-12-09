@@ -14,7 +14,7 @@ use timely::progress::Timestamp;
 use differential_dataflow::collection::containers::{Enter, Leave, Negate, ResultsIn};
 
 use corgi::flat::col::{Affine, Kind, Lane};
-use corgi::flat::heap::{Ends, Heap, V};
+use corgi::flat::heap::{Heap, V};
 use corgi::flat::kernels::wise::{Bin, Num, Pred};
 
 use crate::ir::Diff;
@@ -239,9 +239,7 @@ impl Updates {
         let rows = heap::concat(&mut h, &views.iter().map(|v| &v.0).collect::<Vec<_>>());
         let diffs = heap::concat(&mut h, &views.iter().map(|v| &v.1).collect::<Vec<_>>());
         // The sort marks runs of equal rows as it orders them; one sum per run, wrapping.
-        let n = h.rows(&rows);
-        let (order, starts) = h.sort_rows(&rows, Ends::Affine(Affine::stride(n, 1)));
-        let (at, sums) = heap::consolidate(&mut h, &diffs, &order, &starts);
+        let (at, sums) = heap::consolidate(&mut h, &rows, None, &diffs);
         let rows = h.route_to(&rows, &at);
         // The heap made every column read out (the route's gather, the sums): no input to share.
         Updates::read_all(h, &corgi::Value::Unit(0), rows, sums)

@@ -348,9 +348,8 @@ where
             None => times,
         };
         let groups: Vec<i64> = bounds.iter().map(|&e| e as i64).collect();
-        let (perm, starts) = h.sort_rows(&times, Ends::Col(&groups));
+        let (at, sums) = heap::consolidate(&mut h, &times, Some(&groups), &diffs);
         let rows = h.prod([keys, vals, times]);
-        let (at, sums) = heap::consolidate(&mut h, &diffs, &perm, &starts);
         let mut parts = Self::pieces_at(&mut h, &rows, at, sums);
         let carried = carry.is_some();
         parts.extend(carry);
@@ -433,9 +432,7 @@ pub(crate) fn consolidate_runs(perm: &[usize], labels: &[u64], diffs: &[Diff]) -
 /// 0.9 to 1.2 ms against 1.2 ms.
 fn ingest<T: ColTime>(mut h: Heap, keys: V, vals: V, times: V, diffs: V) -> CorgiChunk<T> {
     let rows = h.prod([keys, vals, times]);
-    let n = h.rows(&rows);
-    let (perm, starts) = h.sort_rows(&rows, Ends::Affine(Affine::stride(n, 1)));
-    let (at, sums) = heap::consolidate(&mut h, &diffs, &perm, &starts);
+    let (at, sums) = heap::consolidate(&mut h, &rows, None, &diffs);
     h.release(diffs);
     let out = h.route_to(&rows, &at);
     h.release(at);
