@@ -455,16 +455,15 @@ pub(crate) fn consolidate_runs<R: CorgiDiff>(perm: &[usize], labels: &[u64], dif
 ///
 /// One heap sort orders the rows, keys, values and times, a column at a time, and marks the runs
 /// of equal rows. Consolidation sums each run's diffs in one pass over the runs, with no comparisons.
-/// The rows, times included, are read out once, from the surviving source rows. An integer value
-/// is held as `i64`s, as an integer key is, so that readers may borrow it whichever chunk of the
-/// arrangement it is in.
+/// The rows, times included, are read out once, from the surviving source rows. Its callers hold
+/// an integer value as `i64`s, as an integer key is, so that readers may borrow it whichever chunk
+/// of the arrangement it is in.
 ///
 /// This is not a corgi program: on 2^16 rows, a program that sorted with
 /// `sort_by` and summed with `cut` and `fold_add` took 4.4 ms on rows holding strings, against
 /// 2.6 ms for a sort and a pass over its runs, its sort alone 3.3 ms; on rows of integers it took
 /// 0.9 to 1.2 ms against 1.2 ms.
 fn ingest<T: ColTime, R: CorgiDiff>(mut h: Heap, keys: V, vals: V, times: V, diffs: V) -> CorgiChunk<T, R> {
-    let vals = heap::hold_wide(&mut h, vals);
     let rows = h.prod([keys, vals, times]);
     let n = h.rows(&rows);
     let (perm, starts) = h.sort_rows(&rows, Ends::Affine(Affine::stride(n, 1)));
@@ -485,10 +484,11 @@ where
     /// ingest — no transcode): one heap sorts the rows `(key, val, time)` and sums the diffs of
     /// equal rows ([`ingest`]).
     pub fn from_columns(keys: CValue, vals: CValue, times: ColTimes<T>, diffs: Vec<R>) -> Self {
+        // An integer value is held as `i64`s, as an integer key is, so that readers may borrow it
+        // whichever chunk of the arrangement it is in.
+        let vals = hold_wide(vals);
         let chunk = if times.is_empty() {
-            // An integer value is held as `i64`s, as an integer key is, so that readers may borrow
-            // it whichever chunk of the arrangement it is in.
-            Self::from_parts(keys, hold_wide(vals), times, R::column(diffs))
+            Self::from_parts(keys, vals, times, R::column(diffs))
         } else {
             let mut h = Heap::new();
             let (k, v, t) = (heap::view(&mut h, &keys), heap::view(&mut h, &vals), times.view(&mut h));
@@ -537,7 +537,8 @@ where
 /// emits few large chunks rather than one tiny chunk per input container — otherwise the columnar
 /// per-chunk set-up (`gather`/`sort_perm`) dominates when input arrives as many small batches.
 pub(crate) struct CorgiChunker<T, R> {
-    /// Un-consolidated key/val/time column blocks (one per absorbed container), flat diffs.
+    /// Un-consolidated key/val/time column blocks (one per absorbed container), the keys presented
+    /// ([`present_key`]) and the values held wide as `from_columns` holds them, flat diffs.
     k_blocks: Vec<CValue>,
     v_blocks: Vec<CValue>,
     t_blocks: Vec<ColTimes<T>>,
@@ -699,7 +700,7 @@ where
     R: CorgiDiff,
 {
     /// Consolidate the accumulated blocks into one graded chunk, on one heap: concatenate the
-    /// columns, present the keys ([`heap::present_key`]), then sort and consolidate ([`ingest`]).
+    /// columns, then sort and consolidate ([`ingest`]).
     fn flush(&mut self) {
         if self.rows == 0 {
             return;
@@ -712,7 +713,6 @@ where
             let vals: Vec<V> = self.v_blocks.iter().map(|b| heap::view(&mut h, b)).collect();
             let times: Vec<V> = self.t_blocks.iter().map(|b| b.view(&mut h)).collect();
             let keys = heap::concat(&mut h, &keys.iter().collect::<Vec<_>>());
-            let keys = heap::present_key(&mut h, keys);
             let vals = heap::concat(&mut h, &vals.iter().collect::<Vec<_>>());
             let times = heap::concat(&mut h, &times.iter().collect::<Vec<_>>());
             let diffs = h.leaf(R::lane(&self.diffs));
@@ -740,8 +740,8 @@ where
             return;
         }
         let (keys, vals, times, mut diffs) = std::mem::take(c).into_parts();
-        self.k_blocks.push(keys);
-        self.v_blocks.push(vals);
+        self.k_blocks.push(present_key(keys));
+        self.v_blocks.push(hold_wide(vals));
         self.rows += times.len();
         self.t_blocks.push(times);
         if self.diffs.is_empty() {

@@ -14,8 +14,6 @@
 //! - [`join_constant`], [`beyond`]: lattice operations of times against constant times, a lane at
 //!   a time, with corgi's elementwise max, comparisons, and masks.
 //! - [`minimal`]: the minimal times among some rows, one column pass for each one found.
-//! - [`present_key`]: an arrangement's key, its identifier lane leading (corgi's hash, or the
-//!   integer key held as `i64`s).
 
 use corgi::flat::bridge;
 use corgi::flat::col::{Affine, ColData, Kind};
@@ -193,69 +191,11 @@ pub(crate) fn minimal(h: &mut Heap, times: V, width: usize) -> Vec<Vec<i64>> {
     found
 }
 
-/// An arrangement's key column, in the form every reader of a chunk relies on: it leads with an
-/// integer identifier held as `i64`s (see [`crate::runtime::chunk::present_key`], which this
-/// agrees with). An integer key is its own identifier, widened if corgi holds it narrower; any
-/// other key has its content hash prepended.
-pub(crate) fn present_key(h: &mut Heap, keys: V) -> V {
-    if integer_column(h, &keys) {
-        return hold_wide(h, keys);
-    }
-    let shared = h.share(&keys);
-    let hashes = h.hash_rows(shared);
-    h.prod([hashes, keys])
-}
-
-/// Whether `v` is an integer leaf, or a product of one field that is.
-fn integer_column(h: &Heap, v: &V) -> bool {
-    let mut s = h.sh(v);
-    while s.arity() == Some(1) { s = s.field(0); }
-    s.is_int()
-}
-
-/// An integer column (an integer leaf, or a product of one field that is one) held as `i64`s:
-/// corgi may hold an integer column as bytes. Any other column as it is.
-pub(crate) fn hold_wide(h: &mut Heap, v: V) -> V {
-    if h.sh(&v).arity() == Some(1) {
-        let field = h.field(v, 0);
-        let wide = hold_wide(h, field);
-        return h.prod([wide]);
-    }
-    if h.sh(&v).leaf() == Some(Kind::U8) {
-        let wide = h.ints(&v).into_owned();
-        h.release(v);
-        return h.leaf(ColData::i64(wide));
-    }
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ints(xs: &[i64]) -> CValue { CValue::i64(xs.to_vec()) }
-
-    /// `present_key` on the heap agrees with the one on corgi values, which the readers of an
-    /// arrangement and the exchange use: integer keys of either storage, products, lists, sums.
-    #[test]
-    fn present_key_agrees_with_corgi_values() {
-        let xs = ints(&[3, -1, 3, 9]);
-        let bytes = corgi::eval_graph(&{
-            let mut b = corgi::Builder::<corgi::NumOp>::default();
-            let input = b.input();
-            let out = b.add(corgi::CmpOp::RelImm(corgi::Pred::Gt, corgi::Scalar::Int(0)), vec![input]);
-            b.finish(out)
-        }, xs.clone());
-        let pair = CValue::Prod(vec![xs.clone(), ints(&[0, 1, 0, 1])]);
-        let list = CValue::List(vec![1usize, 1, 3, 4].into(), Box::new(ints(&[5, 6, 7, 8])));
-        for keys in [xs.clone(), CValue::Prod(vec![xs]), bytes.clone(), CValue::Prod(vec![bytes]), pair, list] {
-            let expected = crate::runtime::chunk::present_key(keys.clone());
-            let mut h = Heap::new();
-            let v = view(&mut h, &keys);
-            let presented = present_key(&mut h, v);
-            assert_eq!(read(&mut h, presented), expected, "{keys:?}");
-        }
-    }
 
     /// `minimal` and `beyond` agree with the partial order on coordinates.
     #[test]
