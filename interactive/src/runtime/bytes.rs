@@ -243,8 +243,8 @@ mod test {
             let c = container_of(name, updates);
             let (keys, vals) = (c.keys.clone(), c.vals.clone());
             let back = round_trip(&c);
-            assert_eq!(corgi::hash(&back.keys), corgi::hash(&keys), "{name} keys");
-            assert_eq!(corgi::hash(&back.vals), corgi::hash(&vals), "{name} vals");
+            assert_eq!(crate::runtime::heap::hash(&back.keys), crate::runtime::heap::hash(&keys), "{name} keys");
+            assert_eq!(crate::runtime::heap::hash(&back.vals), crate::runtime::heap::hash(&vals), "{name} vals");
         }
     }
 

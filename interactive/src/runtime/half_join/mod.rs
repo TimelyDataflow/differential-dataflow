@@ -21,7 +21,7 @@ use std::rc::Rc;
 
 use differential_dataflow::trace::chunk::ChunkBatch;
 
-use corgi::arrange::gather;
+use crate::runtime::heap::gather;
 use corgi::Value as CValue;
 
 use crate::runtime::chunk::{present_key, CorgiChunk};

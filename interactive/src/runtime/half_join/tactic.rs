@@ -108,7 +108,7 @@ use std::rc::Rc;
 use differential_dogs3::operators::half_join::HalfJoinTactic;
 use timely::progress::Antichain;
 
-use corgi::arrange::{equal_idx, gather_lanes, sort_blocks};
+use crate::runtime::heap::{equal_idx, gather_lanes, sort_blocks};
 use corgi::{shape_of_value, Demand, Graph, NumOp, Shape, Value as CValue};
 
 use crate::ir::{Diff, Lambda, Time};

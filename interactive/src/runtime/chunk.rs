@@ -3,8 +3,9 @@
 //! per-row `PointStamp`); diffs stay a `Vec`.
 //! It is a **`Chunk` but NOT `NavigableChunk`**:
 //! it exposes no `Ord` key, no cursor, no sorted-trie layout — the merge/advance/settle transducers
-//! drive everything through corgi's own structural order (`compare_at`) and gather primitives
-//! (`gather`, `gather_lanes`). Consumption is the tactics' job (they read the columns in bulk), which
+//! drive everything through corgi's structural order and gather primitives, run on corgi's flat
+//! heap ([`heap`](crate::runtime::heap): `sort_blocks`, `survey`, `group_bounds`, `gather`,
+//! `gather_lanes`). Consumption is the tactics' job (they read the columns in bulk), which
 //! is exactly why cursor-less `Chunk` suffices here.
 //!
 //! This is a faithful port of the reference [`VecChunk`](differential_dataflow::trace::chunk::vec):
@@ -12,7 +13,7 @@
 //! `Rc<Vec<row>>` swapped for corgi columns. Adopting the `Chunk` framework gives us the fueled,
 //! graded `ChunkBatchMerger` for free.
 //!
-//! Order: `(key, val)` by corgi structural order (`compare_at` over `Prod([keys, vals])`), then `time`
+//! Order: `(key, val)` by corgi structural order (over `Prod([keys, vals])`), then `time`
 //! by `Ord`. Any consistent total order is fine — correctness compares multisets, not DDIR's `Ord`.
 //!
 //! Simplification vs `VecChunk`: `merge` processes only the two front chunks per call (no mid-merge
@@ -28,7 +29,7 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::difference::Semigroup;
 use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 
-use corgi::arrange::{equal_idx, gather, gather_lanes, group_bounds, sort_blocks, survey_groups, GroupRun};
+use crate::runtime::heap::{self, equal_idx, gather, gather_lanes, group_bounds, sort_blocks, survey, Run};
 use corgi::Value as CValue;
 
 use crate::runtime::col_times::{ColTime, ColTimes};
@@ -165,7 +166,7 @@ where
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
-    /// contract). Batched: corgi's `survey_groups` reports the interleaving of the two `(key, val)`
+    /// contract). Batched: flat's survey ([`heap::survey`]) reports the interleaving of the two `(key, val)`
     /// columns as maximal ranges exclusive to one side and equal classes as their ranges on BOTH
     /// sides, so rows only one side holds are copied by range, and only the classes both sides
     /// hold — where consolidation can happen — are merged row by row, on their times, which corgi
@@ -178,7 +179,7 @@ where
         let (t1, d1) = (c1.times(), c1.diffs());
         let (t2, d2) = (c2.times(), c2.diffs());
 
-        let runs = survey_groups(&kv1, &kv2);
+        let runs = survey(&kv1, &kv2);
         let (mut tags, mut offs) = (Vec::with_capacity(n1 + n2), Vec::with_capacity(n1 + n2));
         // Emitted chunks own this allocation. Size it by surviving rows so cancellation
         // does not leave a small result holding storage for both full inputs. Times are
@@ -198,13 +199,13 @@ where
         for (r, run) in runs.iter().enumerate() {
             let last = r + 1 == runs.len();
             match *run {
-                GroupRun::A(lo, hi) => {
+                Run::A(lo, hi) => {
                     if last { p1 = lo; } else { copy(&mut tags, &mut offs, &mut times, &mut diffs, 0, lo, hi); }
                 }
-                GroupRun::B(lo, hi) => {
+                Run::B(lo, hi) => {
                     if last { p2 = lo; } else { copy(&mut tags, &mut offs, &mut times, &mut diffs, 1, lo, hi); }
                 }
-                GroupRun::Both(a_lo, a_hi, b_lo, b_hi) => {
+                Run::Both(a_lo, a_hi, b_lo, b_hi) => {
                     // Both classes hold one `(key, val)`, sorted by time: merge on time, summing the
                     // diffs of equal times, which is the consolidation.
                     let (mut i, mut j) = (a_lo, b_lo);
@@ -246,16 +247,14 @@ where
 
         // Push back the survivor's unconsumed suffix (all `>` the horizon), ahead of its deque.
         if p1 < n1 {
-            let idx: Vec<usize> = (p1..n1).collect();
             let mut t = ColTimes::new();
             t.push_range(t1, p1, n1);
-            in1.push_front(Self::from_kv(gather(&kv1, &idx), t, d1[p1..].to_vec()));
+            in1.push_front(Self::from_kv(heap::range(&kv1, p1, n1), t, d1[p1..].to_vec()));
         }
         if p2 < n2 {
-            let idx: Vec<usize> = (p2..n2).collect();
             let mut t = ColTimes::new();
             t.push_range(t2, p2, n2);
-            in2.push_front(Self::from_kv(gather(&kv2, &idx), t, d2[p2..].to_vec()));
+            in2.push_front(Self::from_kv(heap::range(&kv2, p2, n2), t, d2[p2..].to_vec()));
         }
     }
 
@@ -326,7 +325,7 @@ where
         let n = ctimes.len();
         if n == 0 { return; }
 
-        // Group boundaries in ONE pass (corgi `group_bounds`) instead of a per-row `compare_at` scan.
+        // Group boundaries in ONE pass (flat's `group_bounds`) instead of a per-row `compare_at` scan.
         let bounds = group_bounds(&ckv); // exclusive group ends, ascending, `bounds.last() == n`
 
         // Giant-key case: a single group spanning the whole buffer → no group provably complete.
@@ -338,10 +337,9 @@ where
         // Withhold the trailing group as the carry unless `done` (its start = the 2nd-to-last end).
         let end = if done { n } else { bounds[bounds.len() - 2] };
         if end < n {
-            let idx: Vec<usize> = (end..n).collect();
             let mut ct = ColTimes::new();
             ct.push_range(&ctimes, end, n);
-            input.push_front(Self::from_kv(gather(&ckv, &idx), ct, cdiffs[end..].to_vec()));
+            input.push_front(Self::from_kv(heap::range(&ckv, end, n), ct, cdiffs[end..].to_vec()));
         }
 
         // Advance + consolidate each complete group; emit `TARGET`-sized chunks. All rows of a group
@@ -381,8 +379,8 @@ where
         if !rows.is_empty() { Self::emit(&srcs, &tags, &offs, ctimes.gather(&rows), odiffs, out); }
     }
 
-    /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns (`gather_lanes`),
-    /// split with `gather`, seal as a no-op (corgi chunks are never paged here).
+    /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns ([`heap::concat`]),
+    /// split by ranges ([`heap::range`]), seal as a no-op (corgi chunks are never paged here).
     fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>) {
         pack(
             input,
@@ -395,13 +393,11 @@ where
             |chunk, m| {
                 let kv = chunk.kv();
                 let n = chunk.len_();
-                let left: Vec<usize> = (0..m).collect();
-                let right: Vec<usize> = (m..n).collect();
                 let (mut lt, mut rt) = (ColTimes::new(), ColTimes::new());
                 lt.push_range(chunk.times(), 0, m);
                 rt.push_range(chunk.times(), m, n);
-                let l = Self::from_kv(gather(&kv, &left), lt, chunk.diffs()[..m].to_vec());
-                let r = Self::from_kv(gather(&kv, &right), rt, chunk.diffs()[m..].to_vec());
+                let l = Self::from_kv(heap::range(&kv, 0, m), lt, chunk.diffs()[..m].to_vec());
+                let r = Self::from_kv(heap::range(&kv, m, n), rt, chunk.diffs()[m..].to_vec());
                 (l, r)
             },
             |chunk| chunk,
@@ -591,7 +587,7 @@ pub(crate) fn present_key(keys: CValue) -> CValue {
     match corgi::arrange::leaf_slice(&keys) {
         Some(_) => hold_wide(keys),
         None => {
-            let hashes = corgi::hash(&keys).into_iter().map(|h| h as i64).collect();
+            let hashes = heap::hash(&keys).into_iter().map(|h| h as i64).collect();
             CValue::Prod(vec![CValue::i64(hashes), keys])
         }
     }
@@ -706,20 +702,11 @@ pub(super) fn colliding_keys(
 
 /// Concatenate column blocks into one column, copying each block a range at a time.
 ///
-/// Each block goes to corgi's multi-source `gather_lanes` as a list of one row that holds the
-/// whole block, so the gather picks one row per block rather than one per row, and corgi copies
-/// each block's elements as one range at every level it can (leaves, products, lists, references
-/// into one arena); a sum falls back to row positions, as a gather of rows would. The result's
-/// one list holds the concatenation.
+/// Each block is one run of rows for flat's `gather_spans` ([`heap::concat`]), which copies a
+/// run as one range at every level it can; a sum, which names rows one at a time, takes its run
+/// as rows, as a gather of rows would.
 pub(crate) fn concat_blocks(blocks: &[CValue]) -> CValue {
-    if blocks.len() == 1 {
-        return blocks[0].clone();
-    }
-    let lists: Vec<CValue> = blocks.iter().map(|b| CValue::List(corgi::Bounds::Stride(b.len(), 1), Box::new(b.clone()))).collect();
-    let srcs: Vec<Option<&CValue>> = lists.iter().map(Some).collect();
-    let picks: Vec<usize> = (0..blocks.len()).collect();
-    let (_, column) = gather_lanes(&srcs, &picks, &vec![0; blocks.len()]).into_list("concat_blocks").unwrap();
-    column
+    heap::concat(blocks)
 }
 
 impl<T, R> CorgiChunker<T, R>

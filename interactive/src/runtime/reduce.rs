@@ -110,7 +110,7 @@ use differential_dataflow::operators::reduce::ReduceTactic;
 use differential_dataflow::trace::chunk::ChunkBatch;
 use differential_dataflow::trace::{Description, Span};
 
-use corgi::arrange::{equal_idx, gather_lanes, sort_blocks};
+use crate::runtime::heap::{equal_idx, gather_lanes, sort_blocks};
 use corgi::{Bounds, Demand, Graph, NumOp, Shape, Value as CValue};
 
 use crate::ir::{Diff, Reducer};
@@ -628,7 +628,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         // Output values are named as they are met: here the output rows of every label at once.
         let held: Vec<(usize, usize, At)> = loads.iter().enumerate()
             .flat_map(|(index, load)| output.of(load.0).map(move |row| (index, row, (output.src[row].0 - retire.ins.len(), output.src[row].1)))).collect();
-        let hashes = if held.is_empty() { Vec::new() } else { corgi::hash(&gather_refs(pool, held.iter().map(|held| held.2))) };
+        let hashes = if held.is_empty() { Vec::new() } else { crate::runtime::heap::hash(&gather_refs(pool, held.iter().map(|held| held.2))) };
         let asks: Vec<(usize, u64, At)> = held.iter().zip(hashes).map(|(held, hash)| (held.0, hash, held.2)).collect();
         let names = name_all(&mut live, pool, &asks);
         let mut next = 0;
@@ -663,7 +663,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             let (column, mut desired) = (pool.len(), (Vec::new(), Vec::new(), Vec::new()));
             if !blocks.is_empty() {
                 let (vals, diffs, blocks) = self.apply(retire, vals.into_iter(), diffs, blocks);
-                desired = (corgi::hash(&vals), diffs, blocks);
+                desired = (crate::runtime::heap::hash(&vals), diffs, blocks);
                 pool.push(vals);
             }
             // Each label's corrections: what it wants, less what it has, by name.

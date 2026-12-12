@@ -13,6 +13,7 @@ pub mod exchange;
 pub mod feed;
 pub mod frame;
 pub(crate) mod half_join;
+pub(crate) mod heap;
 pub(crate) mod join;
 pub(crate) mod reduce;
 mod search;

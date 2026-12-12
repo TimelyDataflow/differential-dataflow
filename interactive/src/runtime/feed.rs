@@ -243,14 +243,16 @@ pub(crate) fn print(v: &CValue, row: usize) -> String {
 
 fn write(v: &CValue, row: usize, out: &mut String) {
     use std::fmt::Write;
+    use corgi::arrange::Leaf;
     match v {
-        CValue::Prim(_) => {
-            let one = corgi::arrange::gather(v, &[row]);
-            match corgi::arrange::leaf_slice(&one) {
-                Some(x) => write!(out, "{}", x[0]).unwrap(),
-                None => write!(out, "{:?}", one.as_f64("print").unwrap()[0]).unwrap(),
-            }
-        }
+        // The leaf read where it is stored, decoding only this row: a gather or a view per row
+        // would copy (for floats, decode) the whole column each time, quadratic over a print of
+        // every row.
+        CValue::Prim(_) => match corgi::arrange::borrowed_leaf(v).expect("a leaf") {
+            Leaf::I64(xs) => write!(out, "{}", xs[row]).unwrap(),
+            Leaf::U8(xs) => write!(out, "{}", xs[row]).unwrap(),
+            Leaf::F64Keys(ks) => write!(out, "{:?}", corgi::arrange::f64_of_key(ks[row])).unwrap(),
+        },
         CValue::Unit(_) => out.push_str("tuple()"),
         CValue::Prod(fields) => wrapped(out, "tuple(", fields.iter().map(|f| (f, row))),
         CValue::List(bounds, elems) => {
@@ -382,6 +384,15 @@ mod tests {
             let read = read.finish();
             assert_eq!((read.keys, read.vals, read.diffs), (columns.keys, columns.vals, columns.diffs));
         }
+    }
+
+    /// A narrowed integer leaf (bytes) prints as the integers it holds, as a wide one does.
+    #[test]
+    fn byte_leaves_print_as_integers() {
+        let bytes = CValue::u8(vec![0, 7, 255]);
+        assert_eq!((0..3).map(|row| print(&bytes, row)).collect::<Vec<_>>(), ["0", "7", "255"]);
+        let pair = CValue::Prod(vec![bytes, CValue::f64(vec![0.5, -2.0, 1e300])]);
+        assert_eq!(print(&pair, 1), "tuple(7,-2.0)");
     }
 
     #[test]

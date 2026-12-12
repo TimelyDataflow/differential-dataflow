@@ -105,8 +105,8 @@ impl Updates {
     /// The updates at `rows`, in that order.
     pub fn select(&self, rows: &[usize]) -> Self {
         Updates {
-            keys: corgi::arrange::gather(&self.keys, rows),
-            vals: corgi::arrange::gather(&self.vals, rows),
+            keys: crate::runtime::heap::gather(&self.keys, rows),
+            vals: crate::runtime::heap::gather(&self.vals, rows),
             diffs: rows.iter().map(|&r| self.diffs[r]).collect(),
         }
     }
@@ -121,10 +121,10 @@ impl Updates {
         // The parts end to end, as one key-and-value column, then sorted.
         let (tags, offs): (Vec<usize>, Vec<usize>) = parts.iter().enumerate().flat_map(|(p, part)| (0..part.len()).map(move |i| (p, i))).unzip();
         let rows: Vec<corgi::Value> = parts.iter().map(|p| corgi::Value::Prod(vec![p.keys.clone(), p.vals.clone()])).collect();
-        let rows = corgi::arrange::gather_lanes(&rows.iter().map(Some).collect::<Vec<_>>(), &tags, &offs);
+        let rows = crate::runtime::heap::gather_lanes(&rows.iter().map(Some).collect::<Vec<_>>(), &tags, &offs);
         let diffs: Vec<crate::ir::Diff> = parts.iter().flat_map(|p| p.diffs.iter().copied()).collect();
         // The sort labels runs of equal rows as it orders them; one sum per run.
-        let (order, runs) = corgi::arrange::sort_blocks(&[], &rows);
+        let (order, runs) = crate::runtime::heap::sort_blocks(&[], &rows);
         let (mut keep, mut sums) = (Vec::new(), Vec::new());
         let mut start = 0;
         for run in runs.chunk_by(|a, b| a == b) {
@@ -133,7 +133,7 @@ impl Updates {
             let sum: crate::ir::Diff = members.iter().map(|&row| diffs[row]).sum();
             if sum != 0 { keep.push(members[0]); sums.push(sum); }
         }
-        let mut fields = corgi::arrange::gather(&rows, &keep).into_prod("consolidated rows").unwrap();
+        let mut fields = crate::runtime::heap::gather(&rows, &keep).into_prod("consolidated rows").unwrap();
         let vals = fields.pop().unwrap();
         let keys = fields.pop().unwrap();
         Updates { keys, vals, diffs: sums }
@@ -200,8 +200,8 @@ where
         // The summary applies lane by lane; a row whose result overflows is dropped, as the
         // owned summary's `None` drops it.
         let Some(keep) = self.times.results_in(step) else { return self };
-        let keys = corgi::arrange::gather(&self.keys, &keep);
-        let vals = corgi::arrange::gather(&self.vals, &keep);
+        let keys = crate::runtime::heap::gather(&self.keys, &keep);
+        let vals = crate::runtime::heap::gather(&self.vals, &keep);
         let diffs = keep.iter().map(|&i| self.diffs[i].clone()).collect();
         CorgiContainer { keys, vals, times: self.times, diffs }
     }
