@@ -30,7 +30,7 @@
 //! where the language is chosen, not yet where it is abstracted.
 
 use corgi::{ArithOp, Builder, CmpOp, Graph, NumOp, Op, Pred, Scalar, Shape, Value as CValue};
-use corgi::flat::{col::ColData, heap::{Heap, V}};
+use crate::runtime::kernels::{ColData, Heap, V};
 
 pub(crate) mod print;
 pub(crate) mod normalize;
@@ -554,7 +554,7 @@ impl F64Fn {
 /// CSE merges equal calls.
 mod float_kernels {
     use std::sync::{Arc, OnceLock};
-    use corgi::flat::{col::ColData, heap::{Heap, V}};
+    use crate::runtime::kernels::{ColData, Heap, V};
     use corgi::{HostKernel, HostOp, Shape};
     use super::F64Fn;
 

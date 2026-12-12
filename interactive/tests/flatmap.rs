@@ -1,4 +1,5 @@
 //! Complete rows and zero-or-one lists; only the passing match lane builds output.
+use interactive::runtime::kernels::{Heap, V};
 use interactive::server::host_time;
 use timely::progress::Antichain;
 use interactive::{lower, parse, passes, plan, server::Server};
@@ -25,7 +26,7 @@ impl corgi::HostKernel for Survivor {
     fn name(&self) -> &str { "survivor" }
     fn input(&self) -> &corgi::Shape { &self.0 }
     fn output(&self) -> &corgi::Shape { &corgi::Shape::Int }
-    fn eval(&self, h: &mut corgi::flat::heap::Heap<'_>, input: corgi::flat::heap::V) -> corgi::flat::heap::V {
+    fn eval(&self, h: &mut Heap<'_>, input: V) -> V {
         let input = h.field(input, 0);
         assert!(h.ints(&input).iter().all(|&x| x != 0), "built a dropped row");
         input

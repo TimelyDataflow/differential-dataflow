@@ -40,9 +40,10 @@ pub mod plan;
 // Only the statement labels escape (`LabelEvent`, `LabelEventBuilder`), for a logger to read;
 // the `Backend` trait and `render_tree` are the crate's own.
 pub mod backend;
-// The columnar runtime. Only its data formats escape: `container`'s `Updates` and
+// The columnar runtime. Its public data formats include `container`'s `Updates` and
 // `CorgiContainer`, `chunk::CorgiChunk`, their time columns (`col_times::ColTimes`),
 // `feed::FeedDecoder`, `frame`'s encoders and decoders, and `exchange::GatherPact`.
+// External host kernels use the arena types exported by `runtime::kernels`.
 pub mod runtime;
 
 // The host: installing, feeding and reading programs.

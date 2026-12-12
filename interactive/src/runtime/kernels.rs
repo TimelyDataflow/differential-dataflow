@@ -5,10 +5,8 @@
 //! written), does its steps there with the heap's own methods, and reads any value it produces
 //! back as a corgi value once, at the end (`bridge::into_corgi`).
 //!
-//! They stand in for `corgi::arrange::{sort_blocks, group_bounds, survey_groups, gather,
-//! gather_lanes, equal_idx}` and `corgi::hash`, which wrap corgi's older row engine, with the same
-//! contracts, so that the chunk algorithms calling them are unchanged. Times and diffs are not
-//! here: they stay host-side, in `ColTimes` and `Vec<R>`.
+//! This is the only DDIR module that names `corgi::flat`.
+//! Times and diffs stay host-side, in `ColTimes` and `Vec<R>`.
 //!
 //! Order and hash are flat's. Flat's structural order is corgi's, and its content hash is
 //! identical to corgi's (`flat/kernels/order/hash.rs`), so content ids do not change. Every sort
@@ -17,8 +15,11 @@
 
 use corgi::flat::bridge;
 use corgi::flat::col::Affine;
-use corgi::flat::heap::{Ends, Heap, Lens, V};
+use corgi::flat::heap::{Ends, Lens};
 use corgi::Value as CValue;
+
+/// Types and conversions used by DDIR host kernels.
+pub use corgi::flat::{bridge::{to_corgi, to_flat}, col::ColData, heap::{Heap, V}};
 
 pub(crate) use corgi::flat::kernels::order::Run;
 
@@ -26,7 +27,7 @@ pub(crate) use corgi::flat::kernels::order::Run;
 /// label per row, a block the maximal run of one label, or empty for one block. Returns
 /// `(perm, refined)`: `perm[k]` is the row at sorted position `k` (stable, so ties keep input
 /// order), and `refined[k]` numbers the runs of rows equal and in one block densely from zero,
-/// aligned with `perm`. This is corgi's `sort_blocks` contract.
+/// aligned with `perm`.
 pub(crate) fn sort_blocks(labels: &[u64], v: &CValue) -> (Vec<usize>, Vec<u64>) {
     let n = v.len();
     debug_assert!(labels.is_empty() || labels.len() == n, "sort_blocks: one label per row");
@@ -51,8 +52,7 @@ pub(crate) fn sort_blocks(labels: &[u64], v: &CValue) -> (Vec<usize>, Vec<u64>) 
 }
 
 /// Exclusive ends of the maximal runs of equal neighbouring rows in `keys` (sorted, or grouped so
-/// that equal rows are adjacent): the last is `keys.len()`, and empty for no rows. This is corgi's
-/// `group_bounds` contract.
+/// that equal rows are adjacent): the last is `keys.len()`, and empty for no rows.
 pub(crate) fn group_bounds(keys: &CValue) -> Vec<usize> {
     let mut h = Heap::new();
     let x = bridge::view(&mut h, keys);
@@ -60,8 +60,8 @@ pub(crate) fn group_bounds(keys: &CValue) -> Vec<usize> {
 }
 
 /// How two columns, each in structural order, interleave: maximal runs of one side below the
-/// other's next row, and classes of rows equal on both sides, maximal on both. This is corgi's
-/// `survey_groups` contract, with flat's [`Run`] for corgi's `GroupRun` (the same three cases).
+/// other's next row, and classes of rows equal on both sides, maximal on both.
+/// Each [`Run`] holds ranges in one or both inputs.
 pub(crate) fn survey(a: &CValue, b: &CValue) -> Vec<Run> {
     let mut h = Heap::new();
     let x = bridge::view(&mut h, a);
@@ -69,7 +69,7 @@ pub(crate) fn survey(a: &CValue, b: &CValue) -> Vec<Run> {
     h.survey(&x, &y)
 }
 
-/// Rows `idx` of `v`, in order: corgi's `gather`.
+/// Rows `idx` of `v`, in order.
 pub(crate) fn gather(v: &CValue, idx: &[usize]) -> CValue {
     let mut h = Heap::new();
     let x = bridge::view(&mut h, v);
@@ -87,8 +87,8 @@ pub(crate) fn range(v: &CValue, lo: usize, hi: usize) -> CValue {
     bridge::into_corgi(h, v, out)
 }
 
-/// Row `i` of the result is row `offs[i]` of `srcs[tags[i]]`, all sources one shape: corgi's
-/// `gather_lanes`. A `None` source is one no tag names; at least one source is present.
+/// Row `i` of the result is row `offs[i]` of `srcs[tags[i]]`, all sources one shape.
+/// A `None` source is one no tag names; at least one source is present.
 pub(crate) fn gather_lanes(srcs: &[Option<&CValue>], tags: &[usize], offs: &[usize]) -> CValue {
     let witness = srcs.iter().flatten().next().copied().expect("gather_lanes: no source present");
     let mut h = Heap::new();
@@ -118,14 +118,19 @@ pub(crate) fn concat(blocks: &[CValue]) -> CValue {
 }
 
 /// For each `k`, zero when row `ia[k]` of `a` equals row `ib[k]` of `b` (same shape), and nonzero
-/// otherwise: corgi's `equal_idx`. Flat's indexed equality (`pairs_differ`) is not public, so
-/// this asks for the order (`signs`), whose zeros are the equal pairs.
+/// otherwise.
 pub(crate) fn equal_idx(a: &CValue, b: &CValue, ia: &[usize], ib: &[usize]) -> Vec<i8> {
-    assert_eq!(ia.len(), ib.len(), "equal_idx: pair count");
     let mut h = Heap::new();
     let x = bridge::view(&mut h, a);
     let y = bridge::view(&mut h, b);
-    h.signs(x.id(), y.id(), ia, ib)
+    h.equal_idx(&x, &y, ia, ib)
+}
+
+/// First row at which two equal-length columns disagree.
+pub(crate) fn first_difference(a: &CValue, b: &CValue) -> Option<usize> {
+    assert_eq!(a.len(), b.len());
+    let rows: Vec<_> = (0..a.len()).collect();
+    equal_idx(a, b, &rows, &rows).iter().position(|&d| d != 0)
 }
 
 /// The content hash of each row of `v`: flat's, identical to corgi's `hash`.
@@ -142,38 +147,27 @@ mod tests {
 
     fn ints(xs: &[i64]) -> CValue { CValue::i64(xs.to_vec()) }
 
-    /// `sort_blocks` keeps blocks in place, sorts within them stably, and numbers runs densely,
-    /// as corgi's does.
     #[test]
-    fn sort_blocks_matches_corgi() {
-        let v = CValue::Prod(vec![ints(&[3, 1, 3, 5, 2, 5, 5]), ints(&[0, 0, 0, 1, 1, 1, 0])]);
-        for labels in [vec![], vec![0u64, 0, 0, 1, 1, 1, 1], vec![0, 0, 0, 0, 0, 2, 2]] {
-            assert_eq!(sort_blocks(&labels, &v), corgi::arrange::sort_blocks(&labels, &v), "labels {labels:?}");
-        }
+    fn sort_is_stable_within_blocks_and_numbers_their_runs() {
+        let v = ints(&[3, 1, 3, 5, 2, 5, 5]);
+        assert_eq!(sort_blocks(&[], &v), (vec![1, 4, 0, 2, 3, 5, 6], vec![0, 1, 2, 2, 3, 3, 3]));
+        assert_eq!(sort_blocks(&[0, 0, 0, 1, 1, 1, 1], &v),
+            (vec![1, 0, 2, 4, 3, 5, 6], vec![0, 1, 1, 2, 3, 3, 3]));
+        assert_eq!(sort_blocks(&[0, 1], &ints(&[3, 3])).1, [0, 1]);
     }
 
-    /// The other kernels agree with corgi's on a small product with a list field.
     #[test]
-    fn kernels_match_corgi() {
-        let list = CValue::List(corgi::Bounds::offsets(vec![1, 1, 3, 4, 6]), Box::new(ints(&[7, 1, 2, 9, 1, 2])));
-        let a = CValue::Prod(vec![ints(&[1, 1, 2, 2, 3]), list]);
-        let sorted = corgi::arrange::gather(&a, &corgi::arrange::sort_perm(&a));
-        let b = gather(&sorted, &[0, 2, 2, 4]);
-        assert_eq!(b, corgi::arrange::gather(&sorted, &[0, 2, 2, 4]));
-        assert_eq!(group_bounds(&b), corgi::arrange::group_bounds(&b));
-        let runs: Vec<_> = survey(&sorted, &b).into_iter().map(|r| match r {
-            Run::A(l, h) => corgi::arrange::GroupRun::A(l, h),
-            Run::B(l, h) => corgi::arrange::GroupRun::B(l, h),
-            Run::Both(a, b, c, d) => corgi::arrange::GroupRun::Both(a, b, c, d),
-        }).collect();
-        assert_eq!(runs, corgi::arrange::survey_groups(&sorted, &b));
-        let (ia, ib) = ([0, 1, 2, 4], [0, 1, 1, 3]);
-        let same = |s: Vec<i8>| s.into_iter().map(|x| x == 0).collect::<Vec<_>>();
-        assert_eq!(same(equal_idx(&sorted, &b, &ia, &ib)), same(corgi::arrange::equal_idx(&sorted, &b, &ia, &ib)));
+    fn sorted_runs_and_column_operations() {
+        let a = ints(&[1, 1, 2, 4]);
+        let b = ints(&[1, 2, 2, 3]);
+        assert_eq!(group_bounds(&a), [2, 3, 4]);
+        assert_eq!(group_bounds(&b), [1, 3, 4]);
+        assert_eq!(survey(&a, &b), [Run::Both(0, 2, 0, 1), Run::Both(2, 3, 1, 3), Run::B(3, 4), Run::A(3, 4)]);
+        assert_eq!(first_difference(&a, &b), Some(1));
+        assert_eq!(first_difference(&a, &a), None);
         assert_eq!(hash(&a), corgi::hash(&a));
-        let lanes = gather_lanes(&[Some(&a), None, Some(&b)], &[2, 0, 2], &[1, 4, 3]);
-        assert_eq!(lanes, corgi::arrange::gather_lanes(&[Some(&a), None, Some(&b)], &[2, 0, 2], &[1, 4, 3]));
-        assert_eq!(concat(&[a.clone(), b.clone()]), corgi::arrange::gather_lanes(&[Some(&a), Some(&b)], &[0, 0, 0, 0, 0, 1, 1, 1, 1], &[0, 1, 2, 3, 4, 0, 1, 2, 3]));
-        assert_eq!(range(&a, 1, 4), corgi::arrange::gather(&a, &[1, 2, 3]));
+        assert_eq!(gather_lanes(&[Some(&a), None, Some(&b)], &[2, 0, 2], &[1, 3, 3]), ints(&[2, 4, 3]));
+        assert_eq!(range(&a, 1, 3), ints(&[1, 2]));
+        assert_eq!(concat(&[a, b]), ints(&[1, 1, 2, 4, 1, 2, 2, 3]));
     }
 }

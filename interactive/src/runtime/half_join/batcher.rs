@@ -10,7 +10,7 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
-use crate::runtime::heap::{gather, gather_lanes, sort_blocks, survey, Run as Survey};
+use crate::runtime::kernels::{gather, gather_lanes, sort_blocks, survey, Run as Survey};
 use corgi::Value as CValue;
 
 use crate::runtime::chunk::concat_blocks;
@@ -103,7 +103,7 @@ impl TimeChunk {
 
     /// Release the rows up to `end`, which no longer count towards `lower`.
     fn release_to(&mut self, end: usize) -> TimeChunk {
-        let released = TimeChunk { rows: crate::runtime::heap::range(&self.rows, self.start, end), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
+        let released = TimeChunk { rows: crate::runtime::kernels::range(&self.rows, self.start, end), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
         self.start = end;
         self.set_lower();
         released

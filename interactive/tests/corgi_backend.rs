@@ -6,6 +6,7 @@
 //! Every evaluation goes through the server (`server::evaluate`): install, feed, tick,
 //! snapshot — the same path a live install takes.
 
+use interactive::runtime::kernels::{to_corgi, to_flat, Heap, V};
 use interactive::server::evaluate;
 use interactive::{lower, parse};
 
@@ -225,11 +226,11 @@ impl corgi::HostKernel for Kernel {
     fn input(&self) -> &corgi::Shape { &self.input }
     fn output(&self) -> &corgi::Shape { &self.output }
     /// The body runs on `corgi::Value`s, through corgi's bridge into and out of the arena.
-    fn eval(&self, h: &mut corgi::flat::heap::Heap<'_>, input: corgi::flat::heap::V) -> corgi::flat::heap::V {
-        let value = corgi::flat::bridge::to_corgi(h, &input);
+    fn eval(&self, h: &mut Heap<'_>, input: V) -> V {
+        let value = to_corgi(h, &input);
         h.release(input);
         let out = (self.body)(value).unwrap_or_else(|e| panic!("{}: {e}", self.name));
-        corgi::flat::bridge::to_flat(h, &out)
+        to_flat(h, &out)
     }
 }
 
