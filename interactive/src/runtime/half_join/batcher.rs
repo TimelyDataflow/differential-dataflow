@@ -10,7 +10,7 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
-use corgi::arrange::{gather, gather_lanes, sort_blocks, survey_groups, GroupRun};
+use crate::runtime::heap::{gather, gather_lanes, sort_blocks, survey, Run as Survey};
 use corgi::Value as CValue;
 
 use crate::runtime::chunk::concat_blocks;
@@ -103,8 +103,7 @@ impl TimeChunk {
 
     /// Release the rows up to `end`, which no longer count towards `lower`.
     fn release_to(&mut self, end: usize) -> TimeChunk {
-        let rows: Vec<usize> = (self.start..end).collect();
-        let released = TimeChunk { rows: gather(&self.rows, &rows), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
+        let released = TimeChunk { rows: crate::runtime::heap::range(&self.rows, self.start, end), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
         self.start = end;
         self.set_lower();
         released
@@ -168,19 +167,19 @@ impl Merger for TimeMerger {
         let (a, ad) = live_rows(&list1);
         let (b, bd) = live_rows(&list2);
         let (mut tags, mut offs, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
-        for run in survey_groups(&a, &b) {
+        for run in survey(&a, &b) {
             match run {
-                GroupRun::A(lo, hi) => {
+                Survey::A(lo, hi) => {
                     tags.resize(tags.len() + (hi - lo), 0);
                     offs.extend(lo..hi);
                     diffs.extend_from_slice(&ad[lo..hi]);
                 }
-                GroupRun::B(lo, hi) => {
+                Survey::B(lo, hi) => {
                     tags.resize(tags.len() + (hi - lo), 1);
                     offs.extend(lo..hi);
                     diffs.extend_from_slice(&bd[lo..hi]);
                 }
-                GroupRun::Both(alo, ahi, blo, bhi) => {
+                Survey::Both(alo, ahi, blo, bhi) => {
                     let d: Diff = ad[alo..ahi].iter().chain(&bd[blo..bhi]).sum();
                     if d != 0 {
                         tags.push(0);

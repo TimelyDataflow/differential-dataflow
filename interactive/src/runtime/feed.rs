@@ -245,7 +245,7 @@ fn write(v: &CValue, row: usize, out: &mut String) {
     use std::fmt::Write;
     match v {
         CValue::Prim(_) => {
-            let one = corgi::arrange::gather(v, &[row]);
+            let one = crate::runtime::heap::gather(v, &[row]);
             match corgi::arrange::leaf_slice(&one) {
                 Some(x) => write!(out, "{}", x[0]).unwrap(),
                 None => write!(out, "{:?}", one.as_f64("print").unwrap()[0]).unwrap(),

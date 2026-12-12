@@ -14,7 +14,7 @@
 //!
 //! So `CorgiDistributor` partitions the way a columnar engine does — a counting sort:
 //!
-//! 1. Hash the key column once, one pass, columnar ([`corgi::hash`]).
+//! 1. Hash the key column once, one pass, columnar ([`heap::hash`](crate::runtime::heap::hash), flat's, identical to corgi's).
 //! 2. Count how many rows each destination takes, then place row indices into one `order` buffer
 //!    so each destination's rows are a contiguous run of it.
 //! 3. Per destination, `gather` the key and value columns through its run.
@@ -25,7 +25,7 @@
 //!
 //! # The hash
 //!
-//! Routing uses [`corgi::hash`] — the same structural content hash that
+//! Routing uses [`heap::hash`](crate::runtime::heap::hash) — the same structural content hash that
 //! `chunk::present_key` prepends as a compound key's identifier
 //! lane. Any deterministic function of the key would be correct here; this one is seed-free and
 //! structural, so it agrees across processes and runs, and its low bits are mixed — a raw key
@@ -39,7 +39,7 @@ use timely::logging::TimelyLogger;
 use timely::progress::{Stamp, Timestamp};
 use timely::worker::Worker;
 
-use corgi::arrange::gather;
+use crate::runtime::heap::gather;
 
 use crate::runtime::container::CorgiContainer;
 
@@ -48,7 +48,7 @@ use crate::runtime::container::CorgiContainer;
 /// The index buffers are fields rather than locals because `partition` runs once per container for
 /// the life of the dataflow; allocating three `Vec`s per batch is the kind of cost that shows up as
 /// a flat tax on every exchange. (The one per-batch allocation left is the hash column itself,
-/// which `corgi::hash` returns owned.)
+/// which the hash returns owned.)
 pub(crate) struct CorgiDistributor<T, R> {
     marker: std::marker::PhantomData<(T, R)>,
     /// Row indices, grouped by destination: destination `p` owns `order[starts[p]..starts[p+1]]`.
@@ -109,7 +109,7 @@ impl<T: Clone + 'static, R: Clone + 'static> Distributor<CorgiContainer<T, R>> f
         }
         let peers = pushers.len();
 
-        let ids = corgi::hash(&container.keys);
+        let ids = crate::runtime::heap::hash(&container.keys);
         self.counting_sort(&ids, peers);
 
         // Whole-container fast path. When every row shares a destination — a batch narrower than
