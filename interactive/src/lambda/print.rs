@@ -86,7 +86,6 @@ impl Printer {
             Shape::Prod(fs) => tuple(fs.iter().map(|s| self.shape(s)).collect::<Result<Vec<_>, _>>()?),
             Shape::List(elem) => format!("List({})", self.shape(elem)?),
             Shape::Sum(lanes) => self.enum_name(&lanes.iter().cloned().map(Some).collect::<Vec<_>>())?,
-            Shape::Ref(_) => return Err("reference shape has no type spelling".into()),
         })
     }
 
@@ -258,7 +257,7 @@ impl Printer {
                     }).collect::<Result<Vec<_>, String>>()?.join(" ")
                 }
                 Op::Unwrap => "unwrap".into(), Op::CapSum => "cap_sum".into(), Op::Enlist => "enlist".into(),
-                Op::CapList => "cap_list".into(), Op::Ref => "ref".into(), Op::Clone => "clone".into(),
+                Op::CapList => "cap_list".into(), Op::Clone => "clone".into(),
                 Op::Transpose => "transpose".into(), Op::Zip => "zip".into(), Op::Flatten => "flatten".into(),
                 Op::Unweave => "unweave".into(), Op::Gather => "gather".into(), Op::Range => "range".into(),
                 Op::Iota => "iota".into(), Op::Filter => "filter".into(), Op::Hash => "hash".into(),
@@ -345,7 +344,7 @@ impl Printer {
                 let list = format!("[{}]", elements.join(", "));
                 if start == end { format!("{list} : List({})", self.shape(&corgi::shape_of_value(values))?) } else { list }
             }
-            Value::Sum(_, _) | Value::Ref(_, _) => return Err("sum or reference literal has no constant spelling".into()),
+            Value::Sum(_, _) => return Err("sum literal has no constant spelling".into()),
         })
     }
 }
@@ -448,7 +447,6 @@ fn value_text(value: &Value) -> String {
                 format!("[{}]", (start..ends[i]).map(|j| row(values, j)).collect::<Vec<_>>().join(", "))
             }
             Value::Sum(tags, lanes) => format!("lane {} ({})", tags.tag_at(i), row(&lanes[tags.tag_at(i)], tags.offset_at(i))),
-            Value::Ref(arena, rows) => format!("reference row {} in {}", rows[i], value_text(arena)),
         }
     }
     format!("{} [{}]", corgi::shape_of_value(value), (0..value.len()).map(|i| row(value, i)).collect::<Vec<_>>().join(", "))
@@ -511,7 +509,6 @@ pub(crate) fn generated(shape: &Shape, rows: usize, seed: &mut u64) -> Value {
             let values = lanes.iter().enumerate().map(|(t, s)| generated(s, tags.iter().filter(|&&i| i == t).count(), seed)).collect();
             Value::sum(tags, values)
         }
-        Shape::Ref(inner) => Value::Ref(std::sync::Arc::new(generated(inner, rows, seed)), std::sync::Arc::new((0..rows).collect())),
     }
 }
 
