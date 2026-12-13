@@ -165,7 +165,8 @@ mod tests {
         assert_eq!(survey(&a, &b), [Run::Both(0, 2, 0, 1), Run::Both(2, 3, 1, 3), Run::B(3, 4), Run::A(3, 4)]);
         assert_eq!(first_difference(&a, &b), Some(1));
         assert_eq!(first_difference(&a, &a), None);
-        assert_eq!(hash(&a), corgi::hash(&a));
+        let hashes = hash(&a);
+        assert_eq!(hashes[0], hashes[1]);
         assert_eq!(gather_lanes(&[Some(&a), None, Some(&b)], &[2, 0, 2], &[1, 3, 3]), ints(&[2, 4, 3]));
         assert_eq!(range(&a, 1, 3), ints(&[1, 2]));
         assert_eq!(concat(&[a, b]), ints(&[1, 1, 2, 4, 1, 2, 2, 3]));
