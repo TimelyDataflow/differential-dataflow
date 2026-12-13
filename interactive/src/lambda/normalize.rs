@@ -1,6 +1,6 @@
 //! Shape-checked graph preparation shared by rewrites and printing.
 
-use corgi::{Builder, Graph, NodeRef, NumOp, Op, OpLike, Shape, Value};
+use corgi::{Builder, Graph, NodeRef, NumOp, Op, Shape};
 
 type G = Graph<NumOp>;
 
@@ -20,47 +20,42 @@ fn prepare_inner(graph: &G, input: &Shape, rewrite: bool) -> Result<G, String> {
     let mut builder = Builder::default();
     let root = builder.input();
     let mut ids = Vec::new();
-    let mut shapes: Vec<Shape> = Vec::new();
-    for node in graph.nodes() {
-        let (id, shape) = match node {
-            NodeRef::Input => (root, input.clone()),
-            NodeRef::Tuple(fields) => (builder.tuple(fields.iter().map(|&i| ids[i]).collect()), Shape::Prod(fields.iter().map(|&i| shapes[i].clone()).collect())),
-            NodeRef::Op(op, i) => {
-                let shape = corgi::shape_of_value(&op.eval(Value::empty(&shapes[i]))?);
-                let id = match op {
-                    NumOp::Core(Op::Pattern(_)) => ids[i],
-                    // A unit field and a written `()` carry the same row count.
-                    NumOp::Core(Op::Field(_)) if rewrite && shape == Shape::Unit => builder.add(Op::Unit, vec![root]),
-                    // Every node in a scalar stratum preserves its row count. Constants
-                    // and unit need only that count, not the computed payload. Corgi's
-                    // DCE otherwise keeps dead arithmetic through these anchor edges.
-                    NumOp::Core(Op::Unit | Op::Lit(_)) if rewrite => builder.add(op.clone(), vec![root]),
-                    _ => {
-                        let op = match op {
-                            NumOp::Core(Op::MapList(body)) => {
-                                let Shape::List(elem) = &shapes[i] else { return Err("map input is not a list".into()) };
-                                Op::MapList(Box::new(prepare_inner(body, elem, rewrite)?)).into()
-                            }
-                            NumOp::Core(Op::Fold(body) | Op::FoldScan(body)) => {
-                                let Shape::Prod(pair) = &shapes[i] else { return Err("fold input is not a pair".into()) };
-                                let Shape::List(elem) = &pair[1] else { return Err("fold input has no list".into()) };
-                                let body = Box::new(prepare_inner(body, &Shape::Prod(vec![pair[0].clone(), *elem.clone()]), rewrite)?);
-                                if matches!(op, NumOp::Core(Op::Fold(_))) { Op::Fold(body).into() } else { Op::FoldScan(body).into() }
-                            }
-                            NumOp::Core(Op::MapSum(arms)) => {
-                                let Shape::Sum(lanes) = &shapes[i] else { return Err("match input is not a sum".into()) };
-                                Op::MapSum(arms.iter().map(|(tag, body)| Ok((*tag, prepare_inner(body, &lanes[*tag], rewrite)?))).collect::<Result<_, String>>()?).into()
-                            }
-                            other => other.clone(),
-                        };
-                        builder.add(op, vec![ids[i]])
-                    }
-                };
-                (id, shape)
-            }
+    let shapes = corgi::node_shapes(graph, input)?;
+    for (index, node) in graph.nodes().enumerate() {
+        let id = match node {
+            NodeRef::Input => root,
+            NodeRef::Tuple(fields) => builder.tuple(fields.iter().map(|&i| ids[i]).collect()),
+            NodeRef::Op(op, i) => match op {
+                NumOp::Core(Op::Pattern(_)) => ids[i],
+                // A unit field and a written `()` carry the same row count.
+                NumOp::Core(Op::Field(_)) if rewrite && shapes[index] == Shape::Unit => builder.add(Op::Unit, vec![root]),
+                // Every node in a scalar stratum preserves its row count. Constants
+                // and unit need only that count, not the computed payload. Corgi's
+                // DCE otherwise keeps dead arithmetic through these anchor edges.
+                NumOp::Core(Op::Unit | Op::Lit(_)) if rewrite => builder.add(op.clone(), vec![root]),
+                _ => {
+                    let op = match op {
+                        NumOp::Core(Op::MapList(body)) => {
+                            let Shape::List(elem) = &shapes[i] else { return Err("map input is not a list".into()) };
+                            Op::MapList(Box::new(prepare_inner(body, elem, rewrite)?)).into()
+                        }
+                        NumOp::Core(Op::Fold(body) | Op::FoldScan(body)) => {
+                            let Shape::Prod(pair) = &shapes[i] else { return Err("fold input is not a pair".into()) };
+                            let Shape::List(elem) = &pair[1] else { return Err("fold input has no list".into()) };
+                            let body = Box::new(prepare_inner(body, &Shape::Prod(vec![pair[0].clone(), *elem.clone()]), rewrite)?);
+                            if matches!(op, NumOp::Core(Op::Fold(_))) { Op::Fold(body).into() } else { Op::FoldScan(body).into() }
+                        }
+                        NumOp::Core(Op::MapSum(arms)) => {
+                            let Shape::Sum(lanes) = &shapes[i] else { return Err("match input is not a sum".into()) };
+                            Op::MapSum(arms.iter().map(|(tag, body)| Ok((*tag, prepare_inner(body, &lanes[*tag], rewrite)?))).collect::<Result<_, String>>()?).into()
+                        }
+                        other => other.clone(),
+                    };
+                    builder.add(op, vec![ids[i]])
+                }
+            },
         };
         ids.push(id);
-        shapes.push(shape);
     }
     let graph = corgi::optimize(&builder.finish(ids[graph.output()]));
     Ok(if rewrite { ordered(&graph) } else { graph })

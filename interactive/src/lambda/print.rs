@@ -5,7 +5,7 @@
 //! A check reparses that text at the same shape, then compares compiled graphs or sampled rows.
 
 use std::collections::{BTreeMap, BTreeSet};
-use corgi::{ArithOp, BinOp, BitOp, Builder, CmpOp, Graph, NodeRef, NumOp, Op, OpLike, Pred, Red, Scalar, Shape, ShiftOp, TextOp, Value};
+use corgi::{ArithOp, BinOp, BitOp, Builder, CmpOp, Graph, NodeRef, NumOp, Op, Pred, Red, Scalar, Shape, ShiftOp, TextOp, Value};
 use super::{Lambda, normalize::prepare};
 
 type G = Graph<NumOp>;
@@ -109,16 +109,16 @@ impl Printer {
     fn lambda(&mut self, graph: &G, input: &Shape) -> Result<(String, String), String> {
         let max_depth = if graph.node_count() > 4096 { 512 } else { 2048 };
         let nodes: Vec<_> = graph.nodes().collect();
-        let mut shapes: Vec<Shape> = Vec::new();
+        let shapes = corgi::node_shapes(graph, input)?;
         let mut paths: Vec<Option<Vec<usize>>> = Vec::new();
         let mut uses = vec![0usize; nodes.len()];
         let mut read = BTreeSet::new();
         for node in &nodes {
-            let (shape, path) = match node {
-                NodeRef::Input => (input.clone(), Some(Vec::new())),
+            let path = match node {
+                NodeRef::Input => Some(Vec::new()),
                 NodeRef::Tuple(fields) => {
                     for &i in *fields { uses[i] += 1; if let Some(p) = &paths[i] { read.insert(p.clone()); } }
-                    (Shape::Prod(fields.iter().map(|&i| shapes[i].clone()).collect()), None)
+                    None
                 }
                 NodeRef::Op(op, i) => {
                     uses[*i] += 1;
@@ -128,10 +128,9 @@ impl Printer {
                     if path.is_none() && !matches!(op, NumOp::Core(Op::Lit(_) | Op::Unit)) {
                         if let Some(p) = &paths[*i] { read.insert(p.clone()); }
                     }
-                    (corgi::shape_of_value(&op.eval(Value::empty(&shapes[*i]))?), path)
+                    path
                 }
             };
-            shapes.push(shape);
             paths.push(path);
         }
         uses[graph.output()] += 1;
