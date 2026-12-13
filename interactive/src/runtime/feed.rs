@@ -243,15 +243,15 @@ pub(crate) fn print(v: &CValue, row: usize) -> String {
 
 fn write(v: &CValue, row: usize, out: &mut String) {
     use std::fmt::Write;
-    use corgi::arrange::Leaf;
+    use corgi::Leaf;
     match v {
         // The leaf read where it is stored, decoding only this row: a gather or a view per row
         // would copy (for floats, decode) the whole column each time, quadratic over a print of
         // every row.
-        CValue::Prim(_) => match corgi::arrange::borrowed_leaf(v).expect("a leaf") {
+        CValue::Prim(_) => match v.borrowed_leaf().expect("a leaf") {
             Leaf::I64(xs) => write!(out, "{}", xs[row]).unwrap(),
             Leaf::U8(xs) => write!(out, "{}", xs[row]).unwrap(),
-            Leaf::F64Keys(ks) => write!(out, "{:?}", corgi::arrange::f64_of_key(ks[row])).unwrap(),
+            Leaf::F64Keys(ks) => write!(out, "{:?}", corgi::f64_of_key(ks[row])).unwrap(),
         },
         CValue::Unit(_) => out.push_str("tuple()"),
         CValue::Prod(fields) => wrapped(out, "tuple(", fields.iter().map(|f| (f, row))),

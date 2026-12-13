@@ -173,9 +173,8 @@ fn check_maps(before: &[&Lambda], after: Option<&Lambda>, shape: &Shape) {
         for lambda in before { a = corgi::eval_graph(lambda.graph().unwrap(), a); }
         let b = after.map(|lambda| corgi::eval_graph(lambda.graph().unwrap(), input.clone())).unwrap_or(input);
         assert_eq!(a.len(), b.len());
-        for row in 0..a.len() {
-            assert_eq!(corgi::arrange::compare_at(&a, row, &b, row), std::cmp::Ordering::Equal,
-                "map rewrite differs at row {row} in a {rows}-row batch: {before:?} -> {after:?}");
+        if let Some(row) = crate::runtime::kernels::first_difference(&a, &b) {
+            panic!("map rewrite differs at row {row} in a {rows}-row batch: {before:?} -> {after:?}");
         }
     }
 }

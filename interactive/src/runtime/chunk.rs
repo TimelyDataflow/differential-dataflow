@@ -4,7 +4,7 @@
 //! It is a **`Chunk` but NOT `NavigableChunk`**:
 //! it exposes no `Ord` key, no cursor, no sorted-trie layout — the merge/advance/settle transducers
 //! drive everything through corgi's structural order and gather primitives, run on corgi's flat
-//! heap ([`heap`](crate::runtime::heap): `sort_blocks`, `survey`, `group_bounds`, `gather`,
+//! heap ([`kernels`](crate::runtime::kernels): `sort_blocks`, `survey`, `group_bounds`, `gather`,
 //! `gather_lanes`). Consumption is the tactics' job (they read the columns in bulk), which
 //! is exactly why cursor-less `Chunk` suffices here.
 //!
@@ -29,7 +29,7 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::difference::Semigroup;
 use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 
-use crate::runtime::heap::{self, equal_idx, gather, gather_lanes, group_bounds, sort_blocks, survey, Run};
+use crate::runtime::kernels::{self, equal_idx, gather, gather_lanes, group_bounds, sort_blocks, survey, Run};
 use corgi::Value as CValue;
 
 use crate::runtime::col_times::{ColTime, ColTimes};
@@ -166,7 +166,7 @@ where
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
-    /// contract). Batched: flat's survey ([`heap::survey`]) reports the interleaving of the two `(key, val)`
+    /// contract). Batched: flat's survey ([`kernels::survey`]) reports the interleaving of the two `(key, val)`
     /// columns as maximal ranges exclusive to one side and equal classes as their ranges on BOTH
     /// sides, so rows only one side holds are copied by range, and only the classes both sides
     /// hold — where consolidation can happen — are merged row by row, on their times, which corgi
@@ -249,12 +249,12 @@ where
         if p1 < n1 {
             let mut t = ColTimes::new();
             t.push_range(t1, p1, n1);
-            in1.push_front(Self::from_kv(heap::range(&kv1, p1, n1), t, d1[p1..].to_vec()));
+            in1.push_front(Self::from_kv(kernels::range(&kv1, p1, n1), t, d1[p1..].to_vec()));
         }
         if p2 < n2 {
             let mut t = ColTimes::new();
             t.push_range(t2, p2, n2);
-            in2.push_front(Self::from_kv(heap::range(&kv2, p2, n2), t, d2[p2..].to_vec()));
+            in2.push_front(Self::from_kv(kernels::range(&kv2, p2, n2), t, d2[p2..].to_vec()));
         }
     }
 
@@ -325,7 +325,7 @@ where
         let n = ctimes.len();
         if n == 0 { return; }
 
-        // Group boundaries in ONE pass (flat's `group_bounds`) instead of a per-row `compare_at` scan.
+        // Flat finds group boundaries in one scan of adjacent pairs.
         let bounds = group_bounds(&ckv); // exclusive group ends, ascending, `bounds.last() == n`
 
         // Giant-key case: a single group spanning the whole buffer → no group provably complete.
@@ -339,7 +339,7 @@ where
         if end < n {
             let mut ct = ColTimes::new();
             ct.push_range(&ctimes, end, n);
-            input.push_front(Self::from_kv(heap::range(&ckv, end, n), ct, cdiffs[end..].to_vec()));
+            input.push_front(Self::from_kv(kernels::range(&ckv, end, n), ct, cdiffs[end..].to_vec()));
         }
 
         // Advance + consolidate each complete group; emit `TARGET`-sized chunks. All rows of a group
@@ -379,8 +379,8 @@ where
         if !rows.is_empty() { Self::emit(&srcs, &tags, &offs, ctimes.gather(&rows), odiffs, out); }
     }
 
-    /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns ([`heap::concat`]),
-    /// split by ranges ([`heap::range`]), seal as a no-op (corgi chunks are never paged here).
+    /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns ([`kernels::concat`]),
+    /// split by ranges ([`kernels::range`]), seal as a no-op (corgi chunks are never paged here).
     fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>) {
         pack(
             input,
@@ -396,8 +396,8 @@ where
                 let (mut lt, mut rt) = (ColTimes::new(), ColTimes::new());
                 lt.push_range(chunk.times(), 0, m);
                 rt.push_range(chunk.times(), m, n);
-                let l = Self::from_kv(heap::range(&kv, 0, m), lt, chunk.diffs()[..m].to_vec());
-                let r = Self::from_kv(heap::range(&kv, m, n), rt, chunk.diffs()[m..].to_vec());
+                let l = Self::from_kv(kernels::range(&kv, 0, m), lt, chunk.diffs()[..m].to_vec());
+                let r = Self::from_kv(kernels::range(&kv, m, n), rt, chunk.diffs()[m..].to_vec());
                 (l, r)
             },
             |chunk| chunk,
@@ -565,7 +565,7 @@ impl<T, R> Default for CorgiChunker<T, R> {
 /// **it leads with an integer, and the chunk is sorted by that integer.**
 ///
 /// A key that is already an integer (an `Int` leaf, or the 1-field `Prod` that
-/// [`corgi::arrange::leaf_slice`] also reads through) is used as it stands — the value IS the
+/// [`CValue::leaf_slice`] also reads through) is used as it stands — the value IS the
 /// identifier, injectively, and a hash lane would cost 8 bytes a row to say the same thing.
 /// Any other key shape — multi-field `Prod`, `List`, `Sum`, `Unit` — is hashed and the hash is
 /// PREPENDED, so the key becomes `Prod([hash, key])`. `CorgiChunk::from_columns` then sorts
@@ -584,10 +584,10 @@ impl<T, R> Default for CorgiChunker<T, R> {
 /// The hash is computed ONCE here, at ingest, and thereafter moves as data: `merge`, `advance`
 /// and `settle` permute key columns with `gather_lanes`, so no transducer recomputes it.
 pub(crate) fn present_key(keys: CValue) -> CValue {
-    match corgi::arrange::leaf_slice(&keys) {
+    match keys.leaf_slice() {
         Some(_) => hold_wide(keys),
         None => {
-            let hashes = heap::hash(&keys).into_iter().map(|h| h as i64).collect();
+            let hashes = kernels::hash(&keys).into_iter().map(|h| h as i64).collect();
             CValue::Prod(vec![CValue::i64(hashes), keys])
         }
     }
@@ -596,7 +596,7 @@ pub(crate) fn present_key(keys: CValue) -> CValue {
 /// An integer column (an `Int` leaf, or a 1-field `Prod` of one) held as `i64`s; any other
 /// column as it is. Corgi chooses how to hold an integer column, and may hold one narrower.
 fn hold_wide(col: CValue) -> CValue {
-    match corgi::arrange::leaf_slice(&col) {
+    match col.leaf_slice() {
         Some(std::borrow::Cow::Owned(ids)) => rewrap(&col, ids),
         _ => col,
     }
@@ -616,7 +616,7 @@ pub(crate) fn rewrap(template: &CValue, ids: Vec<i64>) -> CValue {
 pub(crate) fn int_lane(col: &CValue) -> Option<&[i64]> {
     match col {
         CValue::Prod(fields) if fields.len() == 1 => int_lane(&fields[0]),
-        _ => corgi::arrange::borrowed_i64(col),
+        _ => col.borrowed_i64(),
     }
 }
 
@@ -650,7 +650,7 @@ fn key_lane(keys: &CValue) -> &CValue {
 /// may hold DIFFERENT keys. False for primitive-integer keys, whose identifier is injective, so
 /// readers can skip the checks that guard against collisions entirely.
 pub(crate) fn key_is_hashed(keys: &CValue) -> bool {
-    corgi::arrange::leaf_slice(keys).is_none()
+    keys.leaf_slice().is_none()
 }
 
 /// Undo [`present_key`]: the key as the rest of the system knows it.
@@ -663,7 +663,7 @@ pub(crate) fn recover_key(keys: &CValue) -> CValue {
 /// Use before gathering a projection input to avoid copying a discarded hash column.
 pub(crate) fn recover_key_ref(keys: &CValue) -> &CValue {
     match keys {
-        CValue::Prod(cols) if corgi::arrange::leaf_slice(keys).is_none() => &cols[1],
+        CValue::Prod(cols) if keys.leaf_slice().is_none() => &cols[1],
         _ => keys,
     }
 }
@@ -702,11 +702,11 @@ pub(super) fn colliding_keys(
 
 /// Concatenate column blocks into one column, copying each block a range at a time.
 ///
-/// Each block is one run of rows for flat's `gather_spans` ([`heap::concat`]), which copies a
+/// Each block is one run of rows for flat's `gather_spans` ([`kernels::concat`]), which copies a
 /// run as one range at every level it can; a sum, which names rows one at a time, takes its run
 /// as rows, as a gather of rows would.
 pub(crate) fn concat_blocks(blocks: &[CValue]) -> CValue {
-    heap::concat(blocks)
+    kernels::concat(blocks)
 }
 
 impl<T, R> CorgiChunker<T, R>
@@ -780,7 +780,6 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
-    use corgi::arrange::compare_at;
     use differential_dataflow::trace::chunk::{ChunkBatchMerger, is_graded};
         use differential_dataflow::trace::implementations::spine_fueled::Merger;
     use std::collections::BTreeMap;
@@ -796,9 +795,13 @@ mod test {
     #[test]
     fn ingest_nested_payload_matches_scalar_consolidation() {
         type T = crate::ir::Time;
-        // Lists compare by length before content; their elements are products.
+        // The scalar oracle orders the same lists of pairs lexicographically.
         let ends: Vec<usize> = (0..32).scan(0, |end, i| { *end += i % 5; Some(*end) }).collect();
         let elements = *ends.last().unwrap();
+        let scalar: Vec<_> = ends.iter().enumerate().map(|(r, &end)| {
+            let start = if r == 0 { 0 } else { ends[r - 1] };
+            (r % 4, (start..end).map(|i| (i % 7, i % 3)).collect::<Vec<_>>())
+        }).collect();
         let values = CValue::List(ends.into(), Box::new(CValue::Prod(vec![
             ints((0..elements).map(|i| (i % 7) as u64).collect()),
             ints((0..elements).map(|i| (i % 3) as u64).collect()),
@@ -819,11 +822,12 @@ mod test {
                 let vals = gather(&vals, &input);
                 let times = times.gather(&input);
                 let mut order: Vec<_> = (0..input.len()).collect();
-                order.sort_by(|&a, &b| compare_at(&kv, input[a], &kv, input[b]).then_with(|| times.cmp(a, b)));
+                let key = |i: usize| &scalar[rows[input[i]]];
+                order.sort_by(|&a, &b| key(a).cmp(key(b)).then_with(|| times.cmp(a, b)));
                 let mut expected: Vec<(usize, i64)> = Vec::new();
                 for row in order {
                     if let Some((last, diff)) = expected.last_mut() {
-                        if compare_at(&kv, input[*last], &kv, input[row]) == Ordering::Equal
+                        if key(*last) == key(row)
                             && times.cmp(*last, row) == Ordering::Equal {
                             *diff += diffs[row];
                             continue;
@@ -835,8 +839,12 @@ mod test {
                 let result = CorgiChunk::from_columns(keys, vals, times.clone(), diffs);
                 assert_eq!(result.len_(), expected.len(), "n={n}, cancel={cancel_all}");
                 let actual = result.kv();
+                let actual_rows: Vec<_> = (0..expected.len()).collect();
+                let source_rows: Vec<_> = expected.iter().map(|&(row, _)| input[row]).collect();
+                if let Some(i) = equal_idx(&actual, &kv, &actual_rows, &source_rows).iter().position(|&d| d != 0) {
+                    panic!("row {i} differs from source row {} (n={n}, cancel={cancel_all})", source_rows[i]);
+                }
                 for (i, &(row, diff)) in expected.iter().enumerate() {
-                    assert_eq!(compare_at(&actual, i, &kv, input[row]), Ordering::Equal);
                     assert_eq!(result.times().get(i), times.get(row));
                     assert_eq!(result.diffs()[i], diff);
                 }
@@ -1038,8 +1046,11 @@ mod test {
                     assert_eq!(output.len(), usize::from(!selected.is_empty()));
                     if let Some(chunk) = output.front() {
                         assert_eq!(chunk.len_(), selected.len());
+                        let rows: Vec<_> = (0..chunk.len_()).collect();
+                        if let Some(i) = equal_idx(&chunk.kv(), &source.kv(), &rows, &selected).iter().position(|&d| d != 0) {
+                            panic!("extracted row {i} differs from source row {}", selected[i]);
+                        }
                         for (row, &original) in selected.iter().enumerate() {
-                            assert_eq!(compare_at(&chunk.kv(), row, &source.kv(), original), Ordering::Equal);
                             assert_eq!(chunk.times().get(row), source.times().get(original));
                             assert_eq!(chunk.diffs()[row], source.diffs()[original]);
                         }

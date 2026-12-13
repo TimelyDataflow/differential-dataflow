@@ -476,10 +476,8 @@ fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
             let a = corgi::eval_graph(original, input.clone());
             let b = corgi::eval_graph(&parsed, input);
             if a.len() != b.len() { return Err(format!("row count differs on the {rows}-row batch")); }
-            for row in 0..a.len() {
-                if corgi::arrange::compare_at(&a, row, &b, row) != std::cmp::Ordering::Equal {
-                    return Err(format!("output differs at row {row} of the {rows}-row batch (seed 0x5eedd1ffc0de2026)"));
-                }
+            if let Some(row) = crate::runtime::kernels::first_difference(&a, &b) {
+                return Err(format!("output differs at row {row} of the {rows}-row batch (seed 0x5eedd1ffc0de2026)"));
             }
         }
         Ok(Check::Sampled)
@@ -592,12 +590,14 @@ mod tests {
         assert!(checked(&long, Shape::Int).contains(&long));
     }
 
+    use crate::runtime::kernels::{Heap, V};
+
     struct Host { shape: Shape, name: &'static str }
     impl corgi::HostKernel for Host {
         fn name(&self) -> &str { self.name }
         fn input(&self) -> &Shape { &self.shape }
         fn output(&self) -> &Shape { &self.shape }
-        fn eval(&self, _: &mut corgi::flat::heap::Heap<'_>, input: corgi::flat::heap::V) -> corgi::flat::heap::V { input }
+        fn eval(&self, _: &mut Heap<'_>, input: V) -> V { input }
     }
 
     #[test]

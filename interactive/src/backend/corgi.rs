@@ -23,7 +23,7 @@ use differential_dataflow::operators::arrange::arrangement::arrange_core;
 use differential_dataflow::operators::arrange::{Arranged, TraceAgent};
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
-use crate::runtime::heap::gather;
+use crate::runtime::kernels::gather;
 use corgi::Value as CValue;
 
 use crate::backend::Backend;
