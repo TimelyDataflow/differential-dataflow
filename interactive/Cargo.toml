@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 columnar = { workspace = true }
 # The columnar kernels for the interpreted backend, pinned by git rev.
-corgi = { git = "https://github.com/frankmcsherry/WIP", rev = "5e35c6febe79c30d9af5d3b08c12f4349b249063", features = ["serde"] }
+corgi = { git = "https://github.com/frankmcsherry/WIP", rev = "2c37f86ee2629b476c6ab83a8224bde1f793f7ae", features = ["serde"] }
 differential-dataflow = { workspace = true }
 differential-dogs3 = { path = "../dogsdogsdogs", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
