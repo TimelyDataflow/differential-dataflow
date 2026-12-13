@@ -270,7 +270,6 @@ impl Printer<'_> {
                 self.types.push((name.clone(), lanes.iter().enumerate().map(|(i, s)| (format!("V{i}"), s.clone())).collect()));
                 name
             }
-            Shape::Ref(_) => return Err("reference shapes have no DDP spelling".into()),
         })
     }
 

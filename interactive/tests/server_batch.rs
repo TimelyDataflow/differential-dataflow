@@ -162,13 +162,13 @@ fn fed_sums_arrive_at_their_time() {
     });
 }
 
-/// A peek by key reads the key at its export's key shape, a reference to a list row included, and
-/// a key not of that shape is an error rather than a crash.
+/// A peek by key reads the key at its export's key shape, a list included, and a key not of that
+/// shape is an error rather than a crash.
 #[test]
-fn peek_by_key_reads_reference_keys() {
+fn peek_by_key_reads_list_keys() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
-        install(&mut server, worker, r#"output "rows" = input 0 : (List(int), ()) | map((k, ()) -> (k ref, ()));"#);
+        install(&mut server, worker, r#"output "rows" = input 0 : (List(int), ()) | map((k, ()) -> (k, ()));"#);
         let list = corgi::Shape::List(Box::new(corgi::Shape::Int));
         server.feed_columns("world", &0.into(), decoded(&list, &["list(1,2)", "list(3)", "list()"]), 0).unwrap();
         server.seal("world", &0.into(), &Antichain::from_elem(host_time(1))).unwrap();

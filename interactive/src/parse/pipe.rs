@@ -885,7 +885,6 @@ fn declare_enum(scope: &mut corgi::Scope, name: &str, variants: &[(String, corgi
                 scope.declare(&format!("enum {fresh} = {}", body.join(" | "))).unwrap_or_else(|e| panic!("{e}"));
                 fresh
             }
-            Shape::Ref(_) => panic!("a type cannot hold a reference"),
         }
     }
     let body: Vec<String> = variants.iter().map(|(v, s)| format!("{v} {}", render(s, scope, types))).collect();
