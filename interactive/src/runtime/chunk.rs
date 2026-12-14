@@ -3,10 +3,8 @@
 //! per-row `PointStamp`); diffs stay a `Vec`.
 //! It is a **`Chunk` but NOT `NavigableChunk`**:
 //! it exposes no `Ord` key, no cursor, no sorted-trie layout — the merge/advance/settle transducers
-//! drive everything through corgi's structural order and gather primitives, run on corgi's flat
-//! heap ([`kernels`](crate::runtime::kernels): `sort_blocks`, `survey`, `group_bounds`, `gather`,
-//! `gather_lanes`). Consumption is the tactics' job (they read the columns in bulk), which
-//! is exactly why cursor-less `Chunk` suffices here.
+//! drive everything through corgi's structural order and gather primitives ([`corgi::rows`]).
+//! A cursor-less `Chunk` suffices because the tactics consume the columns in bulk.
 //!
 //! This is a faithful port of the reference [`VecChunk`](differential_dataflow::trace::chunk::vec):
 //! same resumable merge→advance→settle pipeline and grade-at-yield invariant, with the flat
@@ -29,7 +27,8 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::difference::Semigroup;
 use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 
-use crate::runtime::kernels::{self, equal_idx, gather, gather_lanes, group_bounds, sort_blocks, survey, Run};
+use crate::runtime::kernels::{self, sort_blocks};
+use corgi::{rows::{equal_idx, gather, gather_lanes, group_bounds, survey}, Run};
 use corgi::Value as CValue;
 
 use crate::runtime::col_times::{ColTime, ColTimes};
@@ -166,7 +165,7 @@ where
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
-    /// contract). Batched: flat's survey ([`kernels::survey`]) reports the interleaving of the two `(key, val)`
+    /// contract). Batched: [`corgi::rows::survey`] reports the interleaving of the two `(key, val)`
     /// columns as maximal ranges exclusive to one side and equal classes as their ranges on BOTH
     /// sides, so rows only one side holds are copied by range, and only the classes both sides
     /// hold — where consolidation can happen — are merged row by row, on their times, which corgi
@@ -379,7 +378,7 @@ where
         if !rows.is_empty() { Self::emit(&srcs, &tags, &offs, ctimes.gather(&rows), odiffs, out); }
     }
 
-    /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns ([`kernels::concat`]),
+    /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns ([`concat_blocks`]),
     /// split by ranges ([`kernels::range`]), seal as a no-op (corgi chunks are never paged here).
     fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>) {
         pack(
@@ -587,7 +586,7 @@ pub(crate) fn present_key(keys: CValue) -> CValue {
     match keys.leaf_slice() {
         Some(_) => hold_wide(keys),
         None => {
-            let hashes = kernels::hash(&keys).into_iter().map(|h| h as i64).collect();
+            let hashes = corgi::rows::hash(&keys).into_iter().map(|h| h as i64).collect();
             CValue::prod(vec![CValue::i64(hashes), keys])
         }
     }
@@ -702,11 +701,16 @@ pub(super) fn colliding_keys(
 
 /// Concatenate column blocks into one column, copying each block a range at a time.
 ///
-/// Each block is one run of rows for flat's `gather_spans` ([`kernels::concat`]), which copies a
+/// Each block is one run of rows for [`corgi::rows::gather_spans`], which copies a
 /// run as one range at every level it can; a sum, which names rows one at a time, takes its run
 /// as rows, as a gather of rows would.
 pub(crate) fn concat_blocks(blocks: &[CValue]) -> CValue {
-    kernels::concat(blocks)
+    if let [block] = blocks {
+        return block.clone();
+    }
+    let tags: Vec<_> = (0..blocks.len()).collect();
+    let lengths: Vec<_> = blocks.iter().map(CValue::len).collect();
+    corgi::rows::gather_spans(blocks, &tags, &vec![0; blocks.len()], &lengths)
 }
 
 impl<T, R> CorgiChunker<T, R>

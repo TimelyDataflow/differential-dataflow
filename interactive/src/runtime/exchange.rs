@@ -14,7 +14,7 @@
 //!
 //! So `CorgiDistributor` partitions the way a columnar engine does — a counting sort:
 //!
-//! 1. Hash the key column once, one pass, columnar ([`kernels::hash`](crate::runtime::kernels::hash), flat's, identical to corgi's).
+//! 1. Hash the key column once, one pass, columnar ([`corgi::rows::hash`]).
 //! 2. Count how many rows each destination takes, then place row indices into one `order` buffer
 //!    so each destination's rows are a contiguous run of it.
 //! 3. Per destination, `gather` the key and value columns through its run.
@@ -25,11 +25,9 @@
 //!
 //! # The hash
 //!
-//! Routing uses [`kernels::hash`](crate::runtime::kernels::hash) — the same structural content hash that
-//! `chunk::present_key` prepends as a compound key's identifier
-//! lane. Any deterministic function of the key would be correct here; this one is seed-free and
-//! structural, so it agrees across processes and runs, and its low bits are mixed — a raw key
-//! column would route a strided identifier space onto a fraction of the workers.
+//! Routing and `chunk::present_key` both use [`corgi::rows::hash`].
+//! Equal keys must hash alike across workers so they reach the same destination.
+//! Mixing the low bits matters because a raw strided key could reach only a fraction of the workers.
 
 use timely::communication::Push;
 use timely::dataflow::channels::Message;
@@ -39,7 +37,7 @@ use timely::logging::TimelyLogger;
 use timely::progress::{Stamp, Timestamp};
 use timely::worker::Worker;
 
-use crate::runtime::kernels::gather;
+use corgi::rows::gather;
 
 use crate::runtime::container::CorgiContainer;
 
@@ -109,7 +107,7 @@ impl<T: Clone + 'static, R: Clone + 'static> Distributor<CorgiContainer<T, R>> f
         }
         let peers = pushers.len();
 
-        let ids = crate::runtime::kernels::hash(&container.keys);
+        let ids = corgi::rows::hash(&container.keys);
         self.counting_sort(&ids, peers);
 
         // Whole-container fast path. When every row shares a destination — a batch narrower than

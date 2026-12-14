@@ -10,7 +10,8 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
-use crate::runtime::kernels::{gather, gather_lanes, sort_blocks, survey, Run as Survey};
+use crate::runtime::kernels::sort_blocks;
+use corgi::{rows::{gather, gather_lanes, survey}, Run as Survey};
 use corgi::Value as CValue;
 
 use crate::runtime::chunk::concat_blocks;

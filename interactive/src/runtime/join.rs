@@ -74,7 +74,8 @@ use differential_dataflow::operators::join::{Fresh, JoinTactic};
 use differential_dataflow::operators::ValueHistory;
 use differential_dataflow::trace::chunk::ChunkBatch;
 
-use crate::runtime::kernels::{equal_idx, gather_lanes, sort_blocks};
+use crate::runtime::kernels::sort_blocks;
+use corgi::rows::{equal_idx, gather_lanes};
 use corgi::{shape_of_value, Demand, Graph, NumOp, Shape, Value as CValue};
 
 use crate::ir::{Diff, Lambda};
