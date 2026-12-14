@@ -250,7 +250,7 @@ mod mem {
 
     /// A lambda on one row of its slot.
     fn eval(p: &Lambda, rows: Vec<Value>) -> Value {
-        corgi::eval_graph(p.graph().unwrap_or_else(|e| panic!("{e}")), Value::Prod(rows))
+        corgi::eval_graph(p.graph().unwrap_or_else(|e| panic!("{e}")), Value::prod(rows))
     }
 
     /// A projection's `(key, val)` on one row of its slot.
@@ -275,7 +275,7 @@ mod mem {
             for (lk, lv) in l {
                 for (rk, rv) in r {
                     if lk == rk {
-                        out.push(pair(&p, vec![lk.clone(), Value::Prod(vec![lv.clone(), rv.clone()])]));
+                        out.push(pair(&p, vec![lk.clone(), Value::prod(vec![lv.clone(), rv.clone()])]));
                     }
                 }
             }
@@ -299,12 +299,12 @@ mod value_contract {
     type Row = Value;
 
     /// A one-field tuple `(n)`: the keys and values below.
-    fn one(n: i64) -> Row { Value::Prod(vec![Value::int([n])]) }
+    fn one(n: i64) -> Row { Value::prod(vec![Value::int([n])]) }
     /// An envelope value: `V`, then the chain and `q` (or the chain alone).
     fn env(v: i64, rest: &[i64]) -> Row {
         let mut fields = vec![one(v)];
         fields.extend(rest.iter().map(|&n| Value::int([n])));
-        Value::Prod(fields)
+        Value::prod(fields)
     }
     fn side(witness: Coll, user_len: usize) -> SideInfo<Mem> {
         SideInfo { witness, forward: vec![], user_len }

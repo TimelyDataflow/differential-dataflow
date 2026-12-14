@@ -36,7 +36,7 @@ pub struct CorgiContainer<T, R> {
 impl<T, R> Default for CorgiContainer<T, R> {
     fn default() -> Self {
         // Empty sentinel columns (shape-agnostic length-0 unit columns).
-        CorgiContainer { keys: corgi::Value::Unit(0), vals: corgi::Value::Unit(0), times: ColTimes::default(), diffs: Vec::new() }
+        CorgiContainer { keys: corgi::Value::unit(0), vals: corgi::Value::unit(0), times: ColTimes::default(), diffs: Vec::new() }
     }
 }
 
@@ -120,7 +120,7 @@ impl Updates {
         }
         // The parts end to end, as one key-and-value column, then sorted.
         let (tags, offs): (Vec<usize>, Vec<usize>) = parts.iter().enumerate().flat_map(|(p, part)| (0..part.len()).map(move |i| (p, i))).unzip();
-        let rows: Vec<corgi::Value> = parts.iter().map(|p| corgi::Value::Prod(vec![p.keys.clone(), p.vals.clone()])).collect();
+        let rows: Vec<corgi::Value> = parts.iter().map(|p| corgi::Value::prod(vec![p.keys.clone(), p.vals.clone()])).collect();
         let rows = crate::runtime::kernels::gather_lanes(&rows.iter().map(Some).collect::<Vec<_>>(), &tags, &offs);
         let diffs: Vec<crate::ir::Diff> = parts.iter().flat_map(|p| p.diffs.iter().copied()).collect();
         // The sort labels runs of equal rows as it orders them; one sum per run.

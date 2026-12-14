@@ -23,7 +23,7 @@ use crate::ir::Diff;
 /// request id and `data` prefix.
 pub fn render_row(updates: &Updates, row: usize, time: Option<u64>) -> String {
     let mut line = print(&updates.keys, row);
-    if !matches!(updates.vals, CValue::Unit(_)) {
+    if !matches!(updates.vals.view(), corgi::View::Unit) {
         line.push_str(" val=");
         line.push_str(&print(&updates.vals, row));
     }
@@ -214,9 +214,9 @@ impl Col {
         match self {
             Col::Int(xs) => CValue::int(xs),
             Col::Float(xs) => CValue::f64(xs),
-            Col::Unit(n) => CValue::Unit(n),
-            Col::Prod(fields) => CValue::Prod(fields.into_iter().map(Col::finish).collect()),
-            Col::List(ends, elems) => CValue::List(ends.into(), Box::new(elems.finish())),
+            Col::Unit(n) => CValue::unit(n),
+            Col::Prod(fields) => CValue::prod(fields.into_iter().map(Col::finish).collect()),
+            Col::List(ends, elems) => CValue::list(ends.into(), elems.finish()),
             Col::Sum(tags, lanes) => CValue::sum(tags, lanes.into_iter().map(Col::finish).collect()),
         }
     }
@@ -232,24 +232,20 @@ pub(crate) fn print(v: &CValue, row: usize) -> String {
 
 fn write(v: &CValue, row: usize, out: &mut String) {
     use std::fmt::Write;
-    use corgi::Leaf;
-    match v {
+    use corgi::View;
+    match v.view() {
         // The leaf read where it is stored, decoding only this row: a gather or a view per row
         // would copy (for floats, decode) the whole column each time, quadratic over a print of
         // every row.
-        CValue::Prim(_) => match v.borrowed_leaf().expect("a leaf") {
-            Leaf::I64(xs) => write!(out, "{}", xs[row]).unwrap(),
-            Leaf::U8(xs) => write!(out, "{}", xs[row]).unwrap(),
-            Leaf::F64Keys(ks) => write!(out, "{:?}", corgi::f64_of_key(ks[row])).unwrap(),
-        },
-        CValue::Unit(_) => out.push_str("tuple()"),
-        CValue::Prod(fields) => wrapped(out, "tuple(", fields.iter().map(|f| (f, row))),
-        CValue::List(bounds, elems) => {
-            let end = |i: usize| match bounds { corgi::Bounds::Offsets(ends) => ends[i], corgi::Bounds::Stride(k, _) => (i + 1) * k };
-            let start = if row == 0 { 0 } else { end(row - 1) };
-            wrapped(out, "list(", (start..end(row)).map(|i| (&**elems, i)))
+        View::Int => write!(out, "{}", v.int_at(row)).unwrap(),
+        View::Float => write!(out, "{:?}", v.float_at(row)).unwrap(),
+        View::Unit => out.push_str("tuple()"),
+        View::Prod(fields) => wrapped(out, "tuple(", fields.iter().map(|f| (f, row))),
+        View::List(bounds, elems) => {
+            let (start, end) = bounds.span(row);
+            wrapped(out, "list(", (start..end).map(|i| (elems, i)))
         }
-        CValue::Sum(tags, lanes) => {
+        View::Sum(tags, lanes) => {
             write!(out, "inject({},", tags.tag_at(row)).unwrap();
             write(&lanes[tags.tag_at(row)], tags.offset_at(row), out);
             out.push(')');
@@ -379,7 +375,7 @@ mod tests {
     fn byte_leaves_print_as_integers() {
         let bytes = CValue::u8(vec![0, 7, 255]);
         assert_eq!((0..3).map(|row| print(&bytes, row)).collect::<Vec<_>>(), ["0", "7", "255"]);
-        let pair = CValue::Prod(vec![bytes, CValue::f64(vec![0.5, -2.0, 1e300])]);
+        let pair = CValue::prod(vec![bytes, CValue::f64(vec![0.5, -2.0, 1e300])]);
         assert_eq!(print(&pair, 1), "tuple(7,-2.0)");
     }
 

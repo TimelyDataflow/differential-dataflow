@@ -622,7 +622,7 @@ mod tests {
     fn floats(body: &str, pairs: &[(f64, f64)]) -> CValue {
         let lambda = Lambda::new(format!("let (a, b) = input in {body}"), &base_scope());
         let (a, b) = pairs.iter().copied().unzip();
-        corgi::eval_graph(lambda.graph().unwrap(), CValue::Prod(vec![CValue::f64(a), CValue::f64(b)]))
+        corgi::eval_graph(lambda.graph().unwrap(), CValue::prod(vec![CValue::f64(a), CValue::f64(b)]))
     }
 
     /// Every pair of these floats: signed zeros, infinities, and both signs of NaN.
@@ -679,7 +679,7 @@ mod tests {
         let canonical = |f: f64| if f.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { f };
         let finite: Vec<_> = pairs.into_iter().filter(|(x, y)| !x.is_nan() && !y.is_nan()).collect();
         let body = "((a call fexp, b) add, (a call fln, b) call flt, (a call fsqrt, b call fint) call fpowi)";
-        let expected = CValue::Prod(vec![
+        let expected = CValue::prod(vec![
             CValue::f64(finite.iter().map(|&(x, y)| canonical(x.exp() + y)).collect()),
             CValue::int(finite.iter().map(|&(x, y)| (x.ln() < y) as i64)),
             CValue::f64(finite.iter().map(|&(x, y)| powi(x.sqrt(), y)).collect()),

@@ -255,7 +255,7 @@ fn register_test_functions() {
             if (1..20).contains(&n) { kids.extend([2 * n, 2 * n + 1]); parents.extend([n, n]) }
             ends.push(kids.len());
         }
-        Ok(Value::List(ends.into(), Box::new(Value::Prod(vec![Value::int(kids), Value::int(parents)]))))
+        Ok(Value::list(ends.into(), Value::prod(vec![Value::int(kids), Value::int(parents)])))
     });
     // A float from a pair of ints.
     register("blend", vec![Shape::Prod(vec![int(), int()])], Shape::Float, |input| {
@@ -271,8 +271,8 @@ fn register_test_functions() {
             divisors.extend((1..5).filter(|d| n % d == 0));
             ends.push(divisors.len());
         }
-        let tripled = Value::Prod(vec![Value::int(ns.iter().map(|n| 3 * n))]);
-        Ok(Value::Prod(vec![tripled, Value::List(ends.into(), Box::new(Value::int(divisors)))]))
+        let tripled = Value::prod(vec![Value::int(ns.iter().map(|n| 3 * n))]);
+        Ok(Value::prod(vec![tripled, Value::list(ends.into(), Value::int(divisors))]))
     });
     // No arguments: the call passes a `Unit` column, so it still runs once per row.
     register("seven", vec![], int(), |input| Ok(Value::int(std::iter::repeat_n(7, input.len()))));

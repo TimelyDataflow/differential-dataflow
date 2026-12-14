@@ -512,19 +512,19 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     /// diffs, and the lists with their ends among the output.
     fn apply(&self, retire: &Retire<T>, vals: impl ExactSizeIterator<Item = At>, diffs: Vec<Diff>, mut blocks: Vec<(usize, usize, At)>) -> (CValue, Vec<Diff>, Vec<(usize, usize, At)>) {
         let vals = match self.reads.value {
-            Demand::None => CValue::Unit(vals.len()),
+            Demand::None => CValue::unit(vals.len()),
             _ => gather_refs(retire.read_cols.as_ref().unwrap_or(&retire.sort_cols), vals),
         };
-        let keys = if self.reads.key { recover_key(&gather_refs(&retire.key_cols, blocks.iter().map(|block| block.2))) } else { CValue::Unit(blocks.len()) };
-        let lists = CValue::List(Bounds::offsets(blocks.iter().map(|block| block.1).collect()), Box::new(CValue::Prod(vec![vals, CValue::i64(diffs)])));
-        let argument = self.reads.argument.project(CValue::Prod(vec![keys, lists])).expect("the reduce's input has the shape its demand is on");
+        let keys = if self.reads.key { recover_key(&gather_refs(&retire.key_cols, blocks.iter().map(|block| block.2))) } else { CValue::unit(blocks.len()) };
+        let lists = CValue::list(Bounds::offsets(blocks.iter().map(|block| block.1).collect()), CValue::prod(vec![vals, CValue::i64(diffs)]));
+        let argument = self.reads.argument.project(CValue::prod(vec![keys, lists])).expect("the reduce's input has the shape its demand is on");
         let shape = corgi::shape_of_value(&argument);
         assert!(shape == self.reads.shape, "reduce: input read as {shape} reached an operator narrowed to {}", self.reads.shape);
         let (bounds, elems) = corgi::eval_graph(&self.graph, argument).into_list("reduce output").unwrap();
         let mut fields = elems.into_prod("reduce output").unwrap();
         let out_diffs = fields.pop().unwrap().into_i64("reduce output diffs").unwrap().to_vec();
         let out_vals = fields.pop().unwrap();
-        for (block, end) in blocks.iter_mut().zip(bounds.to_vec()) { block.1 = end; }
+        for (block, end) in blocks.iter_mut().zip(bounds.ends()) { block.1 = end; }
         (out_vals, out_diffs, blocks)
     }
 
@@ -938,9 +938,9 @@ mod tests {
         }
         rows.reverse();
         let ends: Vec<usize> = rows.iter().scan(0, |end, (_, list)| { *end += list.len(); Some(*end) }).collect();
-        let columns = CValue::Prod(vec![
+        let columns = CValue::prod(vec![
             CValue::int(rows.iter().map(|r| r.0)),
-            CValue::List(ends.into(), Box::new(CValue::int(rows.iter().flat_map(|r| r.1.iter().copied())))),
+            CValue::list(ends.into(), CValue::int(rows.iter().flat_map(|r| r.1.iter().copied()))),
         ]);
         let (perm, _) = sort_blocks(&vec![0; rows.len()], &columns);
         let actual: Vec<_> = perm.into_iter().map(|i| rows[i].clone()).collect();
@@ -952,10 +952,10 @@ mod tests {
 
     /// The rows of a column of `Int` leaves, products of them, or units, as vectors.
     fn rows_of(col: &CValue) -> Vec<Vec<u64>> {
-        let fields: Vec<Vec<i64>> = match col {
-            CValue::Unit(_) => Vec::new(),
-            CValue::Prod(fields) => fields.iter().map(|field| field.as_i64("rows_of").unwrap().into_owned()).collect(),
-            leaf => vec![leaf.as_i64("rows_of").unwrap().into_owned()],
+        let fields: Vec<Vec<i64>> = match col.view() {
+            corgi::View::Unit => Vec::new(),
+            corgi::View::Prod(fields) => fields.iter().map(|field| field.as_i64("rows_of").unwrap().into_owned()).collect(),
+            _ => vec![col.as_i64("rows_of").unwrap().into_owned()],
         };
         (0..col.len()).map(|i| fields.iter().map(|field| field[i] as u64).collect()).collect()
     }
@@ -973,9 +973,9 @@ mod tests {
     /// One batch of the rows, with keys `(k, 7k)` identified by their hash, or forged to `k % 2`.
     fn batch(rows: &[&Row], forged: bool) -> Option<CBatch<Time>> {
         if rows.is_empty() { return None; }
-        let pairs = |pair: fn(&Row) -> (u64, u64)| CValue::Prod(vec![ints(rows.iter().map(|r| pair(r).0)), ints(rows.iter().map(|r| pair(r).1))]);
+        let pairs = |pair: fn(&Row) -> (u64, u64)| CValue::prod(vec![ints(rows.iter().map(|r| pair(r).0)), ints(rows.iter().map(|r| pair(r).1))]);
         let keys = pairs(|r| (r.0, r.0 * 7));
-        let keys = if forged { CValue::Prod(vec![ints(rows.iter().map(|r| r.0 % 2)), keys]) } else { present_key(keys) };
+        let keys = if forged { CValue::prod(vec![ints(rows.iter().map(|r| r.0 % 2)), keys]) } else { present_key(keys) };
         let chunk = CorgiChunk::from_columns(keys, pairs(|r| r.1), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
         Some(Rc::new(ChunkBatch::new(vec![chunk])))
     }

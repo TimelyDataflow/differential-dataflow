@@ -40,7 +40,7 @@ pub(super) struct TimeChunk {
 }
 
 impl Default for TimeChunk {
-    fn default() -> Self { TimeChunk { rows: CValue::Unit(0), diffs: Vec::new(), start: 0, lower: Antichain::new() } }
+    fn default() -> Self { TimeChunk { rows: CValue::unit(0), diffs: Vec::new(), start: 0, lower: Antichain::new() } }
 }
 
 impl TimeChunk {
@@ -118,13 +118,13 @@ fn stage_rows(stage: Vec<CC>, width: usize) -> Option<(CValue, Vec<Diff>)> {
     let vals = concat_blocks(&stage.iter().map(|c| c.vals.clone()).collect::<Vec<_>>());
     let lanes = (0..width).map(|k| CValue::i64(stage.iter().flat_map(|c| c.times.lane(k)).map(|x| x as i64).collect())).collect();
     let diffs: Vec<Diff> = stage.iter().flat_map(|c| c.diffs.iter().copied()).collect();
-    Some((CValue::Prod(vec![CValue::Prod(lanes), keys, vals]), diffs))
+    Some((CValue::prod(vec![CValue::prod(lanes), keys, vals]), diffs))
 }
 
 /// The time lanes of rows `(t, key, val)`, as integers.
 fn time_lanes(rows: &CValue) -> Vec<Cow<'_, [i64]>> {
-    let CValue::Prod(fields) = rows else { panic!("half_join: rows that are not (t, key, val)") };
-    let CValue::Prod(lanes) = &fields[0] else { panic!("half_join: a time that is not a tuple") };
+    let Some(fields) = rows.fields() else { panic!("half_join: rows that are not (t, key, val)") };
+    let Some(lanes) = fields[0].fields() else { panic!("half_join: a time that is not a tuple") };
     lanes.iter().map(|lane| lane.as_i64("half_join time lane").unwrap()).collect()
 }
 
@@ -295,7 +295,7 @@ impl Extract for HalfJoinBatcher {
 fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize) -> Vec<Run> {
     let mut runs = Vec::new();
     for chunk in released {
-        let CValue::Prod(fields) = &chunk.rows else { panic!("half_join: a time chunk that is not (t, key, val)") };
+        let Some(fields) = chunk.rows.fields() else { panic!("half_join: a time chunk that is not (t, key, val)") };
         Part { keys: fields[1].clone(), vals: &fields[2], times: chunk.lanes(), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, width, &mut runs);
     }
     for c in staged {

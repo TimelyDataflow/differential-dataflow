@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(decode_feed(&encode(&updates, &[]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![]));
         assert_eq!(decode_feed(&encode(&updates, &[vec![4, 9]]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![vec![4, 9]]), "a frame with times");
         assert!(decode_feed(&encode(&updates, &[]), &(Shape::Int, Shape::Unit), 1 << 20).is_err(), "another shape");
-        let units = Updates { keys: corgi::Value::Unit(5), vals: corgi::Value::Unit(5), diffs: vec![1; 5] };
+        let units = Updates { keys: corgi::Value::unit(5), vals: corgi::Value::unit(5), diffs: vec![1; 5] };
         let unit = (Shape::Unit, Shape::Unit);
         assert!(decode_feed(&encode(&units, &[]), &unit, 5).is_ok());
         assert!(decode_feed(&encode(&units, &[]), &unit, 4).is_err(), "more rows than a feed may");

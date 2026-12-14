@@ -278,8 +278,8 @@ impl Printer {
                 CmpOp::Rel(p) => pred(*p).into(),
                 CmpOp::RelImm(p, c) => return Ok(pair(scalar(*c)?, pred(*p), false)),
                 CmpOp::ListImm(ne, c) => {
-                    let v = Value::Prim(c.clone());
-                    let list = Value::List(vec![v.len()].into(), Box::new(v));
+                    let v = Value::from_primitive(c.clone());
+                    let list = Value::list(vec![v.len()].into(), v);
                     return Ok(pair(self.constant(&list, 0)?, if *ne { "ne" } else { "eq" }, false));
                 }
                 CmpOp::Min => "min".into(), CmpOp::Max => "max".into(),
@@ -318,20 +318,15 @@ impl Printer {
     }
 
     fn constant(&mut self, value: &Value, row: usize) -> Result<String, String> {
-        Ok(match value {
-            Value::Prim(_) => match corgi::shape_of_value(value) {
-                Shape::Int => value.as_i64("print constant")?[row].to_string(),
-                Shape::Float => float(value.as_f64("print constant")?[row])?,
-                _ => unreachable!(),
-            },
-            Value::Unit(_) => "()".into(),
-            Value::Prod(fs) => tuple(fs.iter().map(|v| self.constant(v, row)).collect::<Result<Vec<_>, _>>()?),
-            Value::List(bounds, values) => {
-                let ends = bounds.to_vec();
-                let start = if row == 0 { 0 } else { ends[row - 1] };
-                let end = ends[row];
-                if let Ok(bytes) = values.as_i64("string") {
-                    let bytes: Option<Vec<u8>> = bytes[start..end].iter().map(|&b| u8::try_from(b).ok()).collect();
+        Ok(match value.view() {
+            corgi::View::Int => value.int_at(row).to_string(),
+            corgi::View::Float => float(value.float_at(row))?,
+            corgi::View::Unit => "()".into(),
+            corgi::View::Prod(fs) => tuple(fs.iter().map(|v| self.constant(v, row)).collect::<Result<Vec<_>, _>>()?),
+            corgi::View::List(bounds, values) => {
+                let (start, end) = bounds.span(row);
+                if matches!(values.view(), corgi::View::Int) {
+                    let bytes: Option<Vec<u8>> = (start..end).map(|i| u8::try_from(values.int_at(i)).ok()).collect();
                     if let Some(bytes) = bytes {
                         if let Ok(text) = std::str::from_utf8(&bytes) {
                             // Corgi has no escapes, but DDP scans backslashes as escapes. Lists
@@ -344,7 +339,7 @@ impl Printer {
                 let list = format!("[{}]", elements.join(", "));
                 if start == end { format!("{list} : List({})", self.shape(&corgi::shape_of_value(values))?) } else { list }
             }
-            Value::Sum(_, _) => return Err("sum literal has no constant spelling".into()),
+            corgi::View::Sum(_, _) => return Err("sum literal has no constant spelling".into()),
         })
     }
 }
@@ -416,7 +411,7 @@ fn graph_text(graph: &G) -> String {
                     NumOp::Cmp(CmpOp::RelImm(p, c)) => format!("({x}, {}) {}", graph_scalar(*c), pred(*p)),
                     NumOp::Cmp(CmpOp::MinImm(c)) => format!("({x}, {}) min", graph_scalar(*c)),
                     NumOp::Cmp(CmpOp::MaxImm(c)) => format!("({x}, {}) max", graph_scalar(*c)),
-                    NumOp::Cmp(CmpOp::ListImm(ne, c)) => format!("({x}, constant list {}) {}", value_text(&Value::Prim(c.clone())), if *ne { "ne" } else { "eq" }),
+                    NumOp::Cmp(CmpOp::ListImm(ne, c)) => format!("({x}, constant list {}) {}", value_text(&Value::from_primitive(c.clone())), if *ne { "ne" } else { "eq" }),
                     NumOp::Text(TextOp::Split(byte)) => format!("{x} split byte {byte}"),
                     _ => Printer::default().op(op, &x, &Shape::Unit).expect("all remaining kernels have a shape-independent surface spelling"),
                 }
@@ -434,19 +429,19 @@ fn indent(text: &str) -> String { text.lines().map(|s| format!("  {s}")).collect
 
 fn value_text(value: &Value) -> String {
     fn row(v: &Value, i: usize) -> String {
-        match v {
-            Value::Prim(_) => match corgi::shape_of_value(v) {
-                Shape::Int => v.as_i64("constant").unwrap()[i].to_string(),
-                _ => { let f = v.as_f64("constant").unwrap()[i]; float(f).unwrap_or_else(|_| format!("float_bits(0x{:016x})", f.to_bits())) }
-            },
-            Value::Unit(_) => "()".into(),
-            Value::Prod(fs) => tuple(fs.iter().map(|v| row(v, i)).collect()),
-            Value::List(bounds, values) => {
-                let ends = bounds.to_vec();
-                let start = if i == 0 { 0 } else { ends[i - 1] };
-                format!("[{}]", (start..ends[i]).map(|j| row(values, j)).collect::<Vec<_>>().join(", "))
+        match v.view() {
+            corgi::View::Int => v.int_at(i).to_string(),
+            corgi::View::Float => {
+                let f = v.float_at(i);
+                float(f).unwrap_or_else(|_| format!("float_bits(0x{:016x})", f.to_bits()))
             }
-            Value::Sum(tags, lanes) => format!("lane {} ({})", tags.tag_at(i), row(&lanes[tags.tag_at(i)], tags.offset_at(i))),
+            corgi::View::Unit => "()".into(),
+            corgi::View::Prod(fs) => tuple(fs.iter().map(|v| row(v, i)).collect()),
+            corgi::View::List(bounds, values) => {
+                let (start, end) = bounds.span(i);
+                format!("[{}]", (start..end).map(|j| row(values, j)).collect::<Vec<_>>().join(", "))
+            }
+            corgi::View::Sum(tags, lanes) => format!("lane {} ({})", tags.tag_at(i), row(&lanes[tags.tag_at(i)], tags.offset_at(i))),
         }
     }
     format!("{} [{}]", corgi::shape_of_value(value), (0..value.len()).map(|i| row(value, i)).collect::<Vec<_>>().join(", "))
@@ -497,12 +492,12 @@ pub(crate) fn generated(shape: &Shape, rows: usize, seed: &mut u64) -> Value {
     match shape {
         Shape::Int => Value::int((0..rows).map(|_| (next(seed) % 12) as i64 - 3)),
         Shape::Float => Value::f64((0..rows).map(|_| ((next(seed) % 25) as f64 - 12.0) / 4.0).collect()),
-        Shape::Unit => Value::Unit(rows),
-        Shape::Prod(fs) => Value::Prod(fs.iter().map(|s| generated(s, rows, seed)).collect()),
+        Shape::Unit => Value::unit(rows),
+        Shape::Prod(fs) => Value::product(rows, fs.iter().map(|s| generated(s, rows, seed)).collect()),
         Shape::List(elem) => {
             let mut total = 0;
             let ends = (0..rows).map(|_| { total += (next(seed) % 5) as usize; total }).collect::<Vec<_>>();
-            Value::List(ends.into(), Box::new(generated(elem, total, seed)))
+            Value::list(ends.into(), generated(elem, total, seed))
         }
         Shape::Sum(lanes) => {
             let tags: Vec<_> = (0..rows).map(|_| (next(seed) % lanes.len() as u64) as usize).collect();

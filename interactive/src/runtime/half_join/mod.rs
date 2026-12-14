@@ -107,9 +107,9 @@ mod test_util {
     /// The time `[outer, inner]`, at scope depth one.
     pub(super) fn t(outer: u64, inner: u64) -> Time { Time::new(smallvec::smallvec![outer, inner]) }
     pub(super) fn ints(xs: &[i64]) -> CValue { CValue::i64(xs.to_vec()) }
-    pub(super) fn lifted(s: &[(i64, i64)]) -> CValue { CValue::Prod(vec![ints(&s.iter().map(|p| p.0).collect::<Vec<_>>()), ints(&s.iter().map(|p| p.1).collect::<Vec<_>>())]) }
+    pub(super) fn lifted(s: &[(i64, i64)]) -> CValue { CValue::prod(vec![ints(&s.iter().map(|p| p.0).collect::<Vec<_>>()), ints(&s.iter().map(|p| p.1).collect::<Vec<_>>())]) }
     pub(super) fn container(keys: &[i64], vals: &[i64], s: &[(i64, i64)], times: &[Time], diffs: &[Diff]) -> CC {
-        CorgiContainer { keys: ints(keys), vals: CValue::Prod(vec![ints(vals), lifted(s)]), times: times.iter().cloned().collect(), diffs: diffs.to_vec() }
+        CorgiContainer { keys: ints(keys), vals: CValue::prod(vec![ints(vals), lifted(s)]), times: times.iter().cloned().collect(), diffs: diffs.to_vec() }
     }
     /// A row's key or value as a feed writes it: an integer, or a tuple of them.
     pub(super) fn int(n: i64) -> String { n.to_string() }

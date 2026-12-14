@@ -234,12 +234,12 @@ mod tests {
         }
         // Nonempty input with zero total count emits nothing; a negative total is retained.
         let lambda = crate::lambda::compile_reduce(&Sugar::Count.lambda(), &Shape::Int, &Shape::Int).unwrap().graph().clone();
-        let input = Value::Prod(vec![Value::i64(vec![1, 2]), Value::List(Bounds::offsets(vec![2, 3]), Box::new(Value::Prod(vec![
+        let input = Value::prod(vec![Value::i64(vec![1, 2]), Value::list(Bounds::offsets(vec![2, 3]), Value::prod(vec![
             Value::i64(vec![10, 20, 30]), Value::i64(vec![1, -1, -2]),
-        ])))]);
+        ]))]);
         let (bounds, values) = corgi::eval_graph(&lambda, input).into_list("count").unwrap();
         assert_eq!(bounds.to_vec(), vec![0, 1]);
-        assert_eq!(values, Value::Prod(vec![Value::i64(vec![-2]), Value::i64(vec![1])]));
+        assert_eq!(values, Value::prod(vec![Value::i64(vec![-2]), Value::i64(vec![1])]));
     }
 
 }
