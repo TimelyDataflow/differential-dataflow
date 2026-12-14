@@ -581,14 +581,12 @@ mod tests {
         assert!(checked(&long, Shape::Int).contains(&long));
     }
 
-    use crate::runtime::kernels::{Heap, V};
-
     struct Host { shape: Shape, name: &'static str }
     impl corgi::HostKernel for Host {
         fn name(&self) -> &str { self.name }
         fn input(&self) -> &Shape { &self.shape }
         fn output(&self) -> &Shape { &self.shape }
-        fn eval(&self, _: &mut Heap<'_>, input: V) -> V { input }
+        fn eval(&self, input: corgi::Value) -> corgi::Value { input }
     }
 
     #[test]

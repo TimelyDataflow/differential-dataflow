@@ -1,6 +1,5 @@
 //! Reviewed whole DDP programs and stage diffs. UPDATE_PLAN_PAIRS=1 accepts snapshots, never invalid IR.
 
-use interactive::runtime::kernels::{Heap, V};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::fs;
@@ -67,8 +66,8 @@ impl corgi::HostKernel for Identity {
     fn name(&self) -> &str { "plan_pair_identity" }
     fn input(&self) -> &corgi::Shape { &self.0 }
     fn output(&self) -> &corgi::Shape { &corgi::Shape::Int }
-    fn eval(&self, h: &mut Heap<'_>, input: V) -> V {
-        h.field(input, 0)
+    fn eval(&self, input: corgi::Value) -> corgi::Value {
+        input.into_prod("plan_pair_identity").unwrap().remove(0)
     }
 }
 
