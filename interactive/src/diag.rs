@@ -345,7 +345,7 @@ fn text_column<'a>(strings: impl Iterator<Item = &'a str>) -> CValue {
         bytes.extend_from_slice(s.as_bytes());
         ends.push(bytes.len());
     }
-    CValue::List(ends.into(), Box::new(CValue::u8(bytes)))
+    CValue::list(ends.into(), CValue::u8(bytes))
 }
 
 /// A column of lists of integers.
@@ -355,17 +355,17 @@ fn int_lists_column<'a>(lists: impl Iterator<Item = &'a [usize]>) -> CValue {
         values.extend(list.iter().map(|&x| x as i64));
         ends.push(values.len());
     }
-    CValue::List(ends.into(), Box::new(CValue::int(values)))
+    CValue::list(ends.into(), CValue::int(values))
 }
 
 fn worker_op_keys(worker: i64, ids: &[usize]) -> CValue {
-    CValue::Prod(vec![CValue::int(ids.iter().map(|_| worker)), CValue::int(ids.iter().map(|&id| id as i64))])
+    CValue::prod(vec![CValue::int(ids.iter().map(|_| worker)), CValue::int(ids.iter().map(|&id| id as i64))])
 }
 
 fn operator_rows(worker: i64, rows: Vec<(usize, (String, String, String, Vec<usize>), Diff)>) -> Option<Updates> {
     if rows.is_empty() { return None; }
     let ids: Vec<usize> = rows.iter().map(|(id, _, _)| *id).collect();
-    let vals = CValue::Prod(vec![
+    let vals = CValue::prod(vec![
         text_column(rows.iter().map(|(_, d, _)| d.0.as_str())),
         text_column(rows.iter().map(|(_, d, _)| d.1.as_str())),
         text_column(rows.iter().map(|(_, d, _)| d.2.as_str())),
@@ -378,18 +378,18 @@ fn keyed_rows(worker: i64, rows: HashMap<usize, i64>) -> Option<Updates> {
     let rows: Vec<(usize, i64)> = rows.into_iter().filter(|(_, n)| *n != 0).collect();
     if rows.is_empty() { return None; }
     let ids: Vec<usize> = rows.iter().map(|(id, _)| *id).collect();
-    Some(Updates { keys: worker_op_keys(worker, &ids), vals: CValue::Unit(rows.len()), diffs: rows.iter().map(|(_, n)| *n).collect() })
+    Some(Updates { keys: worker_op_keys(worker, &ids), vals: CValue::unit(rows.len()), diffs: rows.iter().map(|(_, n)| *n).collect() })
 }
 
 fn retired_rows(worker: i64, rows: HashMap<(String, String, String), i64>) -> Option<Updates> {
     let rows: Vec<((String, String, String), i64)> = rows.into_iter().filter(|(_, n)| *n != 0).collect();
     if rows.is_empty() { return None; }
-    let keys = CValue::Prod(vec![
+    let keys = CValue::prod(vec![
         CValue::int(rows.iter().map(|_| worker)),
         text_column(rows.iter().map(|((p, _, _), _)| p.as_str())),
         text_column(rows.iter().map(|((_, s, _), _)| s.as_str())),
         text_column(rows.iter().map(|((_, _, n), _)| n.as_str())),
     ]);
-    Some(Updates { keys, vals: CValue::Unit(rows.len()), diffs: rows.iter().map(|(_, n)| *n).collect() })
+    Some(Updates { keys, vals: CValue::unit(rows.len()), diffs: rows.iter().map(|(_, n)| *n).collect() })
 }
 

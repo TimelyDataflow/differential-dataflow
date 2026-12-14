@@ -348,7 +348,7 @@ impl Side {
                 chunks[chunk].times().raw_lanes().get(j).map_or(0, |lane| lane[row]).max(floor) as i64
             }).collect()));
         }
-        let (perm, groups) = sort_blocks(&labels, &CValue::Prod(columns));
+        let (perm, groups) = sort_blocks(&labels, &CValue::product(labels.len(), columns));
         // Rebuild the side, key by key: a netted key's surviving rows, or the key's pieces.
         let mut netted = Side { starts: vec![0], pieces: Vec::new() };
         let mut q = 0;
@@ -565,14 +565,14 @@ impl<T: ColTime> Unit<T> {
         let (graph, reads) = &*self.projection;
         let [dk, d0, d1] = &reads.columns;
         let gather = |demand: &Demand, columns: Vec<&CValue>, tags: &[usize], offsets: &[usize]| {
-            if *demand == Demand::None { return CValue::Unit(tags.len()); }
+            if *demand == Demand::None { return CValue::unit(tags.len()); }
             let columns = demanded(demand, columns.into_iter());
             gather_lanes(&columns.iter().map(|column| Some(&**column)).collect::<Vec<_>>(), tags, offsets)
         };
         let keys = gather(dk, chunks[0].iter().map(|chunk| recover_key_ref(chunk.keys())).collect(), &tags0, &offsets0);
         let vals0 = gather(d0, chunks[0].iter().map(|chunk| chunk.vals()).collect(), &tags0, &offsets0);
         let vals1 = gather(d1, chunks[1].iter().map(|chunk| chunk.vals()).collect(), &tags1, &offsets1);
-        let argument = reads.argument.project(CValue::Prod(vec![keys, vals0, vals1])).expect("the join's input has the shape its demand is on");
+        let argument = reads.argument.project(CValue::prod(vec![keys, vals0, vals1])).expect("the join's input has the shape its demand is on");
         let shape = shape_of_value(&argument);
         assert!(shape == reads.shape, "join projection: input read as {shape} reached an operator narrowed to {}", reads.shape);
         let mut columns = corgi::eval_graph(graph, argument).into_prod("corgi join projection").unwrap();
@@ -626,11 +626,11 @@ mod tests {
                 let time = Time::new([rng.below(3), rng.below(3)].into_iter().collect());
                 (rng.below(keys) as i64 - 1, rng.below(4) as i64, time, if rng.below(3) == 0 { -1 } else { 1 })
             }).collect();
-            let pairs = CValue::Prod(vec![ints(rows.iter().map(|r| r.0)), ints(rows.iter().map(|r| r.0 * 7))]);
+            let pairs = CValue::prod(vec![ints(rows.iter().map(|r| r.0)), ints(rows.iter().map(|r| r.0 * 7))]);
             let keys = match identifiers {
                 "integer" => present_key(ints(rows.iter().map(|r| r.0))),
                 "hashed" => present_key(pairs),
-                _ => CValue::Prod(vec![ints(rows.iter().map(|r| r.0.rem_euclid(2))), pairs]),
+                _ => CValue::prod(vec![ints(rows.iter().map(|r| r.0.rem_euclid(2))), pairs]),
             };
             let batch = columns_to_batch(keys, ints(rows.iter().map(|r| r.1)), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
             all.extend(rows);

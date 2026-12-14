@@ -87,12 +87,12 @@ pub(crate) fn projection(compiled: &corgi::Compiled) -> Option<Demand> {
 
     // A projected group can disappear when all its values cancel. The reducer must
     // emit nothing for an empty list, or coalescing would change key presence.
-    let empty = Value::List(Bounds::offsets(vec![0]), Box::new(Value::empty(&Shape::Prod(vec![val.clone(), Shape::Int]))));
-    let argument = Value::Prod(vec![zero_row(key)?, empty]);
+    let empty = Value::list(Bounds::offsets(vec![0]), Value::empty(&Shape::Prod(vec![val.clone(), Shape::Int])));
+    let argument = Value::prod(vec![Value::default_row(key), empty]);
     // The argument has the compiled input's shape and corgi's ops are total on data, so this
     // evaluation cannot fail; a panic here would be a corgi bug, and should not be hidden.
-    let empty_result = corgi::eval_graph(graph, argument).into_list("empty reduce").ok().map(|(bounds, _)| bounds.to_vec())?;
-    if empty_result != [0] { return None; }
+    let empty_result = corgi::eval_graph(graph, argument).into_list("empty reduce").ok().map(|(bounds, _)| bounds.ends().eq([0]))?;
+    if !empty_result { return None; }
 
     let analysis = corgi::analyze_demand(graph, input, &Demand::All).ok()?;
     let Demand::Prod(root) = analysis.input_demand() else { return None };
@@ -102,19 +102,4 @@ pub(crate) fn projection(compiled: &corgi::Compiled) -> Option<Demand> {
     let Demand::List(element) = &root[1] else { return None };
     let Demand::Prod(pair) = &**element else { return None };
     Some(pair[0].clone())
-}
-
-fn zero_row(shape: &Shape) -> Option<Value> {
-    Some(match shape {
-        Shape::Unit => Value::Unit(1),
-        Shape::Int => Value::i64(vec![0]),
-        Shape::Float => Value::f64(vec![0.0]),
-        Shape::Prod(parts) => Value::Prod(parts.iter().map(zero_row).collect::<Option<_>>()?),
-        Shape::List(element) => Value::List(Bounds::offsets(vec![0]), Box::new(Value::empty(element))),
-        Shape::Sum(parts) if !parts.is_empty() => {
-            let lanes = parts.iter().enumerate().map(|(i, p)| if i == 0 { zero_row(p) } else { Some(Value::empty(p)) }).collect::<Option<_>>()?;
-            Value::sum(vec![0], lanes)
-        }
-        _ => return None,
-    })
 }

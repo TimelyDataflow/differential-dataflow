@@ -102,14 +102,14 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
         c = match op {
             LinearOp::Project(_) => {
                 let g = plan.graph(&kshape, &vshape);
-                let mut cols = corgi::eval_graph(g, CValue::Prod(vec![c.keys, c.vals])).into_prod("linear project").unwrap();
+                let mut cols = corgi::eval_graph(g, CValue::prod(vec![c.keys, c.vals])).into_prod("linear project").unwrap();
                 let vals = cols.pop().unwrap();
                 let keys = cols.pop().unwrap();
                 CorgiContainer { keys, vals, times: c.times, diffs: c.diffs }
             }
             LinearOp::Filter(_) => {
                 let g = plan.graph(&kshape, &vshape);
-                let mask = corgi::eval_graph(g, CValue::Prod(vec![c.keys.clone(), c.vals.clone()]));
+                let mask = corgi::eval_graph(g, CValue::prod(vec![c.keys.clone(), c.vals.clone()]));
                 let mask = mask.as_i64("filter mask").unwrap();
                 let keep: Vec<usize> = (0..mask.len()).filter(|&i| mask[i] != 0).collect();
                 let keys = gather(&c.keys, &keep);
@@ -128,7 +128,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             // where the column is narrower. Keys, times and diffs are untouched.
             LinearOp::Lift => {
                 let lanes = (0..level.width()).map(|j| CValue::i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
-                let vals = CValue::Prod(vec![c.vals, CValue::Prod(lanes)]);
+                let vals = CValue::prod(vec![c.vals, CValue::prod(lanes)]);
                 CorgiContainer { keys: c.keys, vals, times: c.times, diffs: c.diffs }
             }
             LinearOp::JoinFunction(_) => {
@@ -138,20 +138,20 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 // carrying its time and diff across. Each time lane then joins in by `lane_max`,
                 // a negative coordinate clamping to zero, the minimum, which the max leaves alone.
                 let (bounds, elems) =
-                    corgi::eval_graph(g, CValue::Prod(vec![c.keys, c.vals])).into_list("join_function list").unwrap();
+                    corgi::eval_graph(g, CValue::prod(vec![c.keys, c.vals])).into_list("join_function list").unwrap();
                 let mut elem = elems.into_prod("join_function element").unwrap();
                 let d2 = elem.pop().unwrap().into_i64("join_function diff").unwrap();
                 // A time of one coordinate may be written bare, an integer rather than a tuple.
-                let lanes = match elem.pop().unwrap() {
-                    CValue::Prod(lanes) => lanes,
-                    lane => vec![lane],
-                };
+                let time = elem.pop().unwrap();
+                let lanes = if time.fields().is_some() {
+                    time.into_prod("join_function time").unwrap()
+                } else { vec![time] };
                 let mut row = elem.pop().unwrap().into_prod("join_function row").unwrap();
                 let vals = row.pop().unwrap();
                 let keys = row.pop().unwrap();
                 let mut reps = Vec::with_capacity(d2.len());
                 let mut start = 0usize;
-                for (r, &end) in bounds.to_vec().iter().enumerate() {
+                for (r, end) in bounds.ends().enumerate() {
                     reps.extend(std::iter::repeat_n(r, end - start));
                     start = end;
                 }
@@ -167,7 +167,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 let g = plan.graph(&kshape, &vshape);
                 // The flat element storage is already the output rows. Repeat only time/diff.
                 let (bounds, elems) =
-                    corgi::eval_graph(g, CValue::Prod(vec![c.keys, c.vals])).into_list("flatmap list").unwrap();
+                    corgi::eval_graph(g, CValue::prod(vec![c.keys, c.vals])).into_list("flatmap list").unwrap();
                 let mut row = elems.into_prod("flatmap row").unwrap();
                 let vals = row.pop().unwrap();
                 let keys = row.pop().unwrap();
@@ -176,16 +176,15 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                     c = CorgiContainer { keys, vals, times: c.times, diffs: c.diffs };
                     continue;
                 }
-                let ends = bounds.to_vec();
                 let mut start = 0;
-                let zero_or_one = ends.iter().all(|&end| {
+                let zero_or_one = bounds.ends().all(|end| {
                     let len = end - start;
                     start = end;
                     len <= 1
                 });
-                let mut reps = Vec::with_capacity(ends.last().copied().unwrap_or(0));
+                let mut reps = Vec::with_capacity(keys.len());
                 start = 0;
-                for (r, end) in ends.into_iter().enumerate() {
+                for (r, end) in bounds.ends().enumerate() {
                     if zero_or_one {
                         if end != start { reps.push(r); }
                     } else {

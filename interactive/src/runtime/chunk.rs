@@ -75,7 +75,7 @@ impl<T, R> Clone for CorgiChunk<T, R> {
 
 impl<T, R> Default for CorgiChunk<T, R> {
     fn default() -> Self {
-        CorgiChunk(Rc::new(Inner { keys: CValue::Unit(0), vals: CValue::Unit(0), times: ColTimes::default(), diffs: Vec::new() }))
+        CorgiChunk(Rc::new(Inner { keys: CValue::unit(0), vals: CValue::unit(0), times: ColTimes::default(), diffs: Vec::new() }))
     }
 }
 
@@ -92,7 +92,7 @@ impl<T, R> CorgiChunk<T, R> {
         CorgiChunk(Rc::new(Inner { keys, vals, times, diffs }))
     }
     /// The `(key, val)` sort payload as one corgi `Prod` column (cheap `Arc` bumps).
-    fn kv(&self) -> CValue { CValue::Prod(vec![self.0.keys.clone(), self.0.vals.clone()]) }
+    fn kv(&self) -> CValue { CValue::prod(vec![self.0.keys.clone(), self.0.vals.clone()]) }
     fn from_kv(kv: CValue, times: ColTimes<T>, diffs: Vec<R>) -> Self {
         let (keys, vals) = split_kv(kv);
         Self::from_parts(keys, vals, times, diffs)
@@ -147,7 +147,7 @@ where
             times.push_range(ch.times(), 0, ch.len_());
             diffs.extend_from_slice(ch.diffs());
         }
-        let kv = if total == 0 { CValue::Unit(0) } else { concat_blocks(&kvs) };
+        let kv = if total == 0 { CValue::unit(0) } else { concat_blocks(&kvs) };
         (kv, times, diffs)
     }
 
@@ -316,7 +316,7 @@ where
             // into advancement instead of copying the whole chunk first.
             let chunk = input.pop_front().unwrap();
             match Rc::try_unwrap(chunk.0) {
-                Ok(inner) => (CValue::Prod(vec![inner.keys, inner.vals]), inner.times, inner.diffs),
+                Ok(inner) => (CValue::prod(vec![inner.keys, inner.vals]), inner.times, inner.diffs),
                 Err(inner) => Self::concat(&[Self(inner)]),
             }
         } else {
@@ -423,12 +423,12 @@ where
     }
     let mut fields = vec![keys, vals];
     fields.extend(time_words(&times));
-    let sortable = CValue::Prod(fields);
+    let sortable = CValue::prod(fields);
     // Order the rows; retain time/diff source coordinates until final consolidation.
     let (perm, labels) = sort_blocks(&[], &sortable);
     let mut fields = sortable.into_prod("corgi chunk ingest").unwrap();
     fields.truncate(2);
-    let kv = CValue::Prod(fields);
+    let kv = CValue::prod(fields);
     // Each run of equal labels is one `(key, val, time)`: sum its diffs, keep it if nonzero. The
     // labels number the runs densely, so the last one bounds the survivors.
     let runs = labels.last().map_or(0, |&l| l as usize + 1);
@@ -588,7 +588,7 @@ pub(crate) fn present_key(keys: CValue) -> CValue {
         Some(_) => hold_wide(keys),
         None => {
             let hashes = kernels::hash(&keys).into_iter().map(|h| h as i64).collect();
-            CValue::Prod(vec![CValue::i64(hashes), keys])
+            CValue::prod(vec![CValue::i64(hashes), keys])
         }
     }
 }
@@ -604,8 +604,8 @@ fn hold_wide(col: CValue) -> CValue {
 
 /// An integer column's values held as `i64`s, wrapped in `template`'s single-field products.
 pub(crate) fn rewrap(template: &CValue, ids: Vec<i64>) -> CValue {
-    match template {
-        CValue::Prod(fields) => CValue::Prod(vec![rewrap(&fields[0], ids)]),
+    match template.fields() {
+        Some(fields) => CValue::prod(vec![rewrap(&fields[0], ids)]),
         _ => CValue::i64(ids),
     }
 }
@@ -614,8 +614,8 @@ pub(crate) fn rewrap(template: &CValue, ids: Vec<i64>) -> CValue {
 /// 1-field `Prod` of one) held as `i64`s. An integer column held narrower is `None`, and a
 /// reader that can take one falls back to its structural path.
 pub(crate) fn int_lane(col: &CValue) -> Option<&[i64]> {
-    match col {
-        CValue::Prod(fields) if fields.len() == 1 => int_lane(&fields[0]),
+    match col.fields() {
+        Some(fields) if fields.len() == 1 => int_lane(&fields[0]),
         _ => col.borrowed_i64(),
     }
 }
@@ -640,8 +640,8 @@ pub(crate) fn key_ids(keys: &CValue) -> Vec<i64> {
 /// `Int`, the 1-field `Prod` that also counts as an integer, or a prepended `Prod([hash, key])`.
 /// The leading field is the identifier in all three.
 fn key_lane(keys: &CValue) -> &CValue {
-    match keys {
-        CValue::Prod(cols) => &cols[0],
+    match keys.fields() {
+        Some(cols) => &cols[0],
         _ => keys,
     }
 }
@@ -662,8 +662,8 @@ pub(crate) fn recover_key(keys: &CValue) -> CValue {
 /// Borrow the declared key without its arrangement-only identifier lane.
 /// Use before gathering a projection input to avoid copying a discarded hash column.
 pub(crate) fn recover_key_ref(keys: &CValue) -> &CValue {
-    match keys {
-        CValue::Prod(cols) if keys.leaf_slice().is_none() => &cols[1],
+    match keys.fields() {
+        Some(cols) if keys.leaf_slice().is_none() => &cols[1],
         _ => keys,
     }
 }
@@ -741,8 +741,8 @@ where
         if c.times.is_empty() {
             return;
         }
-        self.k_blocks.push(std::mem::replace(&mut c.keys, CValue::Unit(0)));
-        self.v_blocks.push(std::mem::replace(&mut c.vals, CValue::Unit(0)));
+        self.k_blocks.push(std::mem::replace(&mut c.keys, CValue::unit(0)));
+        self.v_blocks.push(std::mem::replace(&mut c.vals, CValue::unit(0)));
         if self.times.is_empty() {
             // The first block can donate its owned lanes. Return our empty
             // buffers to the sender; later blocks append to the donated ones.
@@ -802,17 +802,17 @@ mod test {
             let start = if r == 0 { 0 } else { ends[r - 1] };
             (r % 4, (start..end).map(|i| (i % 7, i % 3)).collect::<Vec<_>>())
         }).collect();
-        let values = CValue::List(ends.into(), Box::new(CValue::Prod(vec![
+        let values = CValue::list(ends.into(), CValue::prod(vec![
             ints((0..elements).map(|i| (i % 7) as u64).collect()),
             ints((0..elements).map(|i| (i % 3) as u64).collect()),
-        ])));
+        ]));
         for n in [0, 1, 64, 1024] {
             for cancel_all in [false, true] {
                 let mut seed = 719;
                 let rows: Vec<_> = (0..n).map(|_| xorshift(&mut seed) as usize % 32).collect();
                 let keys = ints(rows.iter().map(|&r| (r % 4) as u64).collect());
                 let vals = gather(&values, &rows);
-                let kv = CValue::Prod(vec![keys.clone(), vals.clone()]);
+                let kv = CValue::prod(vec![keys.clone(), vals.clone()]);
                 let times: ColTimes<T> = rows.iter().map(|&r| T::new([(r % 2) as u64, (r % 3) as u64, (r % 5) as u64].into_iter().collect())).collect();
                 let diffs: Vec<i64> = (0..n).map(|_| (xorshift(&mut seed) % 5) as i64 - 2).collect();
                 // The paired case cancels every triple, including on unordered input.
@@ -866,7 +866,7 @@ mod test {
             (0..n).map(|_| xorshift(&mut seed) % 3).collect(),
         ];
         let times = ColTimes::<crate::ir::Time>::from_raw_lanes(lanes, n);
-        let (order, labels) = sort_blocks(&[], &CValue::Prod(time_words(&times)));
+        let (order, labels) = sort_blocks(&[], &CValue::prod(time_words(&times)));
         for k in 1..n {
             let (a, b) = (order[k - 1], order[k]);
             assert_ne!(times.cmp(a, b), Ordering::Greater);
@@ -898,7 +898,7 @@ mod test {
                     *expected.entry((key, time)).or_insert(0i64) += diff;
                 }
                 source.keys = ints(keys);
-                source.vals = CValue::Unit(64);
+                source.vals = CValue::unit(64);
                 let donated = source.diffs.as_ptr();
                 builder.push_into(&mut source);
                 if block == 0 { assert_eq!(builder.diffs.as_ptr(), donated); }
@@ -919,8 +919,8 @@ mod test {
     fn int_lane_borrows_through_single_field_products() {
         let leaf = CValue::i64(vec![-3, 0, 5, 9]);
         let pointer = int_lane(&leaf).unwrap().as_ptr();
-        for col in [leaf.clone(), CValue::Prod(vec![leaf.clone()]),
-                    CValue::Prod(vec![CValue::Prod(vec![leaf])])] {
+        for col in [leaf.clone(), CValue::prod(vec![leaf.clone()]),
+                    CValue::prod(vec![CValue::prod(vec![leaf])])] {
             let lane = int_lane(&col).unwrap();
             assert_eq!(lane, &[-3, 0, 5, 9]);
             assert_eq!(lane.as_ptr(), pointer);
@@ -939,7 +939,7 @@ mod test {
             b.finish(out)
         }, xs);
         assert_eq!(int_lane(&mask), None, "corgi holds a mask as bytes");
-        for keys in [mask.clone(), CValue::Prod(vec![mask])] {
+        for keys in [mask.clone(), CValue::prod(vec![mask])] {
             let presented = present_key(keys);
             assert!(!key_is_hashed(&presented));
             assert_eq!(ident(&presented), &[0, 0, 1, 1]);
@@ -951,7 +951,7 @@ mod test {
         let mut retained_capacity = None;
         for rows in [16, 256, 4096] {
             let make = |diffs| CorgiChunk::from_columns(
-                ints((0..rows).collect()), CValue::Unit(rows as usize),
+                ints((0..rows).collect()), CValue::unit(rows as usize),
                 (0..rows).map(|_| 0u64).collect(), diffs,
             );
             let mut retractions = vec![-1i64; rows as usize];
@@ -1025,7 +1025,7 @@ mod test {
     #[test]
     fn extract_moves_whole_structured_chunks() {
         let source = CorgiChunk::from_columns(ints(vec![0, 0, 1, 1]),
-            CValue::List(corgi::Bounds::Stride(1, 4), Box::new(ints(vec![7, 7, 8, 8]))),
+            CValue::list(corgi::Bounds::uniform_rows(1, 4), ints(vec![7, 7, 8, 8])),
             vec![0u64, 1, 2, 3].into_iter().collect(), vec![1i64, -1, 2, -3]);
         for frontier in [0, 2, 4] {
             for initial in [0, 5] {
