@@ -43,7 +43,7 @@ pub mod backend;
 // The columnar runtime. Its public data formats include `container`'s `Updates` and
 // `CorgiContainer`, `chunk::CorgiChunk`, their time columns (`col_times::ColTimes`),
 // `feed::FeedDecoder`, `frame`'s encoders and decoders, and `exchange::GatherPact`.
-// External host kernels use the arena types exported by `runtime::kernels`.
+// External host kernels implement `corgi::HostKernel` over `corgi::Value` and register with `lambda::register`.
 pub mod runtime;
 
 // The host: installing, feeding and reading programs.
