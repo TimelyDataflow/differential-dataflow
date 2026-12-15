@@ -730,6 +730,75 @@ mod tests {
     use interactive::runtime::feed::FeedDecoder;
     use interactive::server::{host_time, InputId};
 
+    // Local workers exchange typed values. Only a remote worker decodes the
+    // install command from bytes, including empty labels and absent shapes.
+    #[test]
+    fn install_across_processes() {
+        use std::net::TcpListener;
+        use std::process::Command;
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+
+        const NODE: &str = "DDIR_TEST_INSTALL_NODE";
+        if let Ok(node) = std::env::var(NODE) {
+            let (index, address) = node.split_once(' ').unwrap();
+            let mut config = timely::Config::process(1);
+            config.communication = timely::CommunicationConfig::Cluster {
+                threads: 1, process: index.parse().unwrap(),
+                addresses: vec![address.into(), "127.0.0.1:0".into()],
+                report: false, zerocopy: false,
+            };
+            let guards = timely::execute(config, |worker| {
+                let (tx, rx) = channel();
+                let (resp, replies) = channel();
+                if worker.index() == 0 {
+                    for (name, program) in [
+                        ("tiny", r#"output "out" = input 0 : (int, ());"#),
+                        ("scc", include_str!("../../examples/programs/scc.ddp")),
+                    ] {
+                        let load = Cmd::Load {
+                            id_hint: name.into(), width: 1,
+                            bindings: Default::default(), program: program.into(), explain: None,
+                        };
+                        tx.send(ControlEvent::Request(Request {
+                            reqid: "load".into(), connection_id: 0, resp: resp.clone(),
+                            kind: prepare(load, &Catalog::default()),
+                        })).unwrap();
+                    }
+                }
+                drop(tx);
+                run_worker(worker, (worker.index() == 0).then_some(rx));
+                assert!(worker.next_dataflow_index() > 1, "only the control flow ran");
+                if worker.index() == 0 {
+                    for _ in 0..2 {
+                        let Out::Line(line) = replies.try_recv().unwrap() else { panic!() };
+                        assert!(line.contains("ok installed"), "{line}");
+                    }
+                }
+                for id in worker.installed_dataflows() { worker.drop_dataflow(id); }
+            }).unwrap();
+            for result in guards.join() { result.unwrap(); }
+            return;
+        }
+
+        let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let mut children = [0, 1].map(|index| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(NODE, format!("{index} {address}")).spawn().unwrap()
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if children.iter_mut().all(|p| p.try_wait().unwrap().is_some()) { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let statuses = children.each_mut().map(|p| {
+            if p.try_wait().unwrap().is_none() { let _ = p.kill(); }
+            p.wait().unwrap()
+        });
+        assert!(statuses.iter().all(|s| s.success()), "{statuses:?}");
+    }
+
     #[test]
     fn timed_batch_distributes_rows_and_replicates_its_bounds() {
         let program = interactive::parse::pipe::parse(r#"output "x" = input 0 : (int, ());"#);
