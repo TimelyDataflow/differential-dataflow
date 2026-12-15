@@ -11,8 +11,8 @@ use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
 use crate::runtime::kernels::sort_blocks;
-use corgi::{rows::{gather, gather_lanes, survey}, Run as Survey};
-use corgi::Value as CValue;
+use corgi::{Heap, Handle, Lens, Run as Survey};
+use crate::runtime::publication::{Root, empty, publish};
 
 use crate::runtime::chunk::concat_blocks;
 use crate::runtime::col_times::{ColTimes, Lanes};
@@ -32,7 +32,7 @@ const TIME_TARGET: usize = if cfg!(test) { 5 } else { 1 << 16 };
 /// structural order on the lanes is lexicographic, which is the total order on times.
 pub(super) struct TimeChunk {
     /// `Prod([t, key, val])`.
-    rows: CValue,
+    rows: Root,
     diffs: Vec<Diff>,
     /// Rows before `start` have been released.
     start: usize,
@@ -41,19 +41,19 @@ pub(super) struct TimeChunk {
 }
 
 impl Default for TimeChunk {
-    fn default() -> Self { TimeChunk { rows: CValue::unit(0), diffs: Vec::new(), start: 0, lower: Antichain::new() } }
+    fn default() -> Self { TimeChunk { rows: empty(), diffs: Vec::new(), start: 0, lower: Antichain::new() } }
 }
 
 impl TimeChunk {
-    fn new(rows: CValue, diffs: Vec<Diff>) -> Self {
+    fn new(rows: Root, diffs: Vec<Diff>) -> Self {
         let mut chunk = TimeChunk { rows, diffs, start: 0, lower: Antichain::new() };
         chunk.set_lower();
         chunk
     }
 
     /// Sorts and consolidates rows `(t, key, val)`.
-    fn form(rows: CValue, diffs: Vec<Diff>) -> Option<Self> {
-        let (perm, labels) = sort_blocks(&[], &rows);
+    fn form(h: &mut Heap, rows: Handle, diffs: Vec<Diff>) -> Option<Self> {
+        let (perm, labels) = sort_blocks(h, &[], &rows);
         let (mut keep, mut kept) = (Vec::new(), Vec::new());
         let mut i = 0;
         while i < perm.len() {
@@ -67,7 +67,8 @@ impl TimeChunk {
             i = j;
         }
         if kept.is_empty() { return None; }
-        Some(TimeChunk::new(gather(&rows, &keep), kept))
+        let kept_rows = h.gather_rows(&rows, &keep);
+        Some(TimeChunk::new(publish(h, kept_rows), kept))
     }
 
     /// The number of rows not yet released.
@@ -104,7 +105,10 @@ impl TimeChunk {
 
     /// Release the rows up to `end`, which no longer count towards `lower`.
     fn release_to(&mut self, end: usize) -> TimeChunk {
-        let released = TimeChunk { rows: crate::runtime::kernels::range(&self.rows, self.start, end), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
+        let mut h = Heap::new();
+        let full = self.rows.import(&mut h);
+        let part = crate::runtime::kernels::range(&mut h, &full, self.start, end);
+        let released = TimeChunk { rows: publish(&mut h, part), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
         self.start = end;
         self.set_lower();
         released
@@ -112,21 +116,25 @@ impl TimeChunk {
 }
 
 /// Staged updates as rows `(t, key, val)`, their times written as `width` lanes, and their diffs.
-fn stage_rows(stage: Vec<CC>, width: usize) -> Option<(CValue, Vec<Diff>)> {
+fn stage_rows(stage: Vec<CC>, width: usize) -> Option<TimeChunk> {
     if stage.is_empty() { return None; }
     assert!(stage.iter().all(|c| c.times.width() <= width), "half_join: a time wider than its scope");
-    let keys = concat_blocks(&stage.iter().map(|c| c.keys.clone()).collect::<Vec<_>>());
-    let vals = concat_blocks(&stage.iter().map(|c| c.vals.clone()).collect::<Vec<_>>());
-    let lanes = (0..width).map(|k| CValue::i64(stage.iter().flat_map(|c| c.times.lane(k)).map(|x| x as i64).collect())).collect();
+    let mut h = Heap::new();
+    let keys: Vec<_> = stage.iter().map(|c| c.keys.import(&mut h)).collect();
+    let vals: Vec<_> = stage.iter().map(|c| c.vals.import(&mut h)).collect();
+    let keys = concat_blocks(&mut h, &keys);
+    let vals = concat_blocks(&mut h, &vals);
+    let lanes: Vec<_> = (0..width).map(|k| h.i64(stage.iter().flat_map(|c| c.times.lane(k)).map(|x| x as i64).collect())).collect();
     let diffs: Vec<Diff> = stage.iter().flat_map(|c| c.diffs.iter().copied()).collect();
-    Some((CValue::prod(vec![CValue::prod(lanes), keys, vals]), diffs))
+    let time = h.prod(lanes);
+    let rows = h.prod([time, keys, vals]);
+    TimeChunk::form(&mut h, rows, diffs)
 }
 
 /// The time lanes of rows `(t, key, val)`, as integers.
-fn time_lanes(rows: &CValue) -> Vec<Cow<'_, [i64]>> {
-    let Some(fields) = rows.fields() else { panic!("half_join: rows that are not (t, key, val)") };
-    let Some(lanes) = fields[0].fields() else { panic!("half_join: a time that is not a tuple") };
-    lanes.iter().map(|lane| lane.as_i64("half_join time lane").unwrap()).collect()
+fn time_lanes(rows: &Root) -> Vec<Cow<'_, [i64]>> {
+    let time = rows.root().child(0).unwrap();
+    (0..).map_while(|i| time.child(i)).map(|v| v.integers()).collect()
 }
 
 /// Whether row `i`'s time, as `lanes`, is unblocked by `bound`: before it in the total order, or
@@ -140,24 +148,18 @@ fn unblocked_at(lanes: &[Cow<'_, [i64]>], i: usize, bound: &[i64], strict: bool)
 }
 
 /// Rows `start..` of each part `(rows, start, diffs)`, in order, as one column and their diffs.
-fn concat_parts(parts: &[(&CValue, usize, &[Diff])]) -> (CValue, Vec<Diff>) {
-    if let [(rows, 0, diffs)] = parts { return ((*rows).clone(), diffs.to_vec()); }
-    let sources: Vec<Option<&CValue>> = parts.iter().map(|p| Some(p.0)).collect();
-    let (mut tags, mut offs, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
-    for (tag, (_, start, part)) in parts.iter().enumerate() {
-        tags.resize(tags.len() + (part.len() - start), tag);
-        offs.extend(*start..part.len());
-        diffs.extend_from_slice(&part[*start..]);
+fn live_rows<'h>(h: &mut Heap<'h>, chunks: &'h [TimeChunk]) -> (Handle, Vec<Diff>) {
+    let diffs = chunks.iter().flat_map(|c| c.diffs[c.start..].iter().copied()).collect();
+    if let [c] = chunks {
+        if c.start == 0 { return (c.rows.import(h), diffs); }
     }
-    (gather_lanes(&sources, &tags, &offs), diffs)
+    let sources: Vec<_> = chunks.iter().map(|c| c.rows.import(h)).collect();
+    let tags: Vec<_> = (0..chunks.len()).collect();
+    let starts: Vec<_> = chunks.iter().map(|c| c.start).collect();
+    let lens: Vec<_> = chunks.iter().map(TimeChunk::len).collect();
+    (h.gather_spans(&sources.iter().collect::<Vec<_>>(), &tags, &starts, Lens::Each(&lens)), diffs)
 }
 
-/// The unreleased rows of `chunks`, in order, as one column and their diffs.
-fn live_rows(chunks: &[TimeChunk]) -> (CValue, Vec<Diff>) {
-    concat_parts(&chunks.iter().map(|c| (&c.rows, c.start, &c.diffs[..])).collect::<Vec<_>>())
-}
-
-/// Merges chains of [`TimeChunk`]s, consolidating equal rows.
 #[derive(Default)]
 pub(super) struct TimeMerger;
 
@@ -165,10 +167,11 @@ impl Merger for TimeMerger {
     type Chunk = TimeChunk;
 
     fn merge(&mut self, list1: Vec<TimeChunk>, list2: Vec<TimeChunk>, output: &mut Vec<TimeChunk>, _stash: &mut Vec<TimeChunk>) {
-        let (a, ad) = live_rows(&list1);
-        let (b, bd) = live_rows(&list2);
+        let mut h = Heap::new();
+        let (a, ad) = live_rows(&mut h, &list1);
+        let (b, bd) = live_rows(&mut h, &list2);
         let (mut tags, mut offs, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
-        for run in survey(&a, &b) {
+        for run in h.survey(&a, &b) {
             match run {
                 Survey::A(lo, hi) => {
                     tags.resize(tags.len() + (hi - lo), 0);
@@ -192,7 +195,8 @@ impl Merger for TimeMerger {
         }
         for lo in (0..diffs.len()).step_by(TIME_TARGET) {
             let hi = (lo + TIME_TARGET).min(diffs.len());
-            output.push(TimeChunk::new(gather_lanes(&[Some(&a), Some(&b)], &tags[lo..hi], &offs[lo..hi]), diffs[lo..hi].to_vec()));
+            let rows = h.gather(&[&a, &b], &tags[lo..hi], &offs[lo..hi]);
+            output.push(TimeChunk::new(publish(&mut h, rows), diffs[lo..hi].to_vec()));
         }
     }
 
@@ -269,7 +273,7 @@ impl Extract for HalfJoinBatcher {
                 blocked.push(gather_rows(&c, &later));
             }
         }
-        if let Some(chunk) = stage_rows(blocked, width).and_then(|(rows, diffs)| TimeChunk::form(rows, diffs)) {
+        if let Some(chunk) = stage_rows(blocked, width) {
             self.ladder.insert_chain(vec![chunk]);
         }
 
@@ -296,11 +300,11 @@ impl Extract for HalfJoinBatcher {
 fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize) -> Vec<Run> {
     let mut runs = Vec::new();
     for chunk in released {
-        let Some(fields) = chunk.rows.fields() else { panic!("half_join: a time chunk that is not (t, key, val)") };
-        Part { keys: fields[1].clone(), vals: &fields[2], times: chunk.lanes(), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, width, &mut runs);
+        let row = chunk.rows.root();
+        Part { keys: row.child(1).unwrap(), vals: row.child(2).unwrap(), times: chunk.lanes(), diffs: &chunk.diffs, rows: chunk.start..chunk.diffs.len() }.runs(RUN, width, &mut runs);
     }
     for c in staged {
-        runs.push(Run { keys: crate::runtime::chunk::present_key(c.keys), vals: c.vals, times: c.times, diffs: c.diffs });
+        runs.push(Run::new(c.keys, c.vals, c.times, c.diffs));
     }
     runs
 }
@@ -309,7 +313,6 @@ fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize) -> Vec<Run
 mod tests {
     use super::*;
     use super::super::test_util::*;
-    use crate::runtime::chunk::recover_key;
     use crate::runtime::container::CorgiContainer;
 
     /// The batcher releases what the frontier's least element unblocks, and bounds what it keeps.
@@ -364,7 +367,7 @@ mod tests {
                     let lower = lower.to_owned();
                     let mut got = Vec::new();
                     for chunk in out.unwrap_or_default() {
-                        let c = CorgiContainer { keys: recover_key(chunk.keys()), vals: chunk.vals().clone(), times: chunk.times().clone(), diffs: chunk.diffs().to_vec() };
+                        let c = CorgiContainer { keys: chunk.keys().clone(), vals: chunk.vals().clone(), times: chunk.times().clone(), diffs: chunk.diffs().to_vec() };
                         got.extend(c.into_updates());
                     }
                     let released: Vec<_> = pending.keys().filter(|(time, _, _)| unblocked(time)).cloned().collect();

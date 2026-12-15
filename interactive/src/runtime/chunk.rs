@@ -529,6 +529,19 @@ where
 }
 
 /// Grade one chunk into a `ChunkBatch`.
+#[cfg(test)]
+pub(super) fn batch<T: ColTime, R: Semigroup + Clone + 'static>(keys: Root, vals: Root, times: ColTimes<T>, diffs: Vec<R>) -> ChunkBatch<CorgiChunk<T,R>> {
+    settle_one(CorgiChunk::from_columns(keys, vals, times, diffs))
+}
+
+#[cfg(test)]
+pub(super) fn forced<T: ColTime>(keys: Key, vals: Root, times: ColTimes<T>, diffs: Vec<i64>) -> CorgiChunk<T,i64> {
+    let mut h = Heap::new();
+    let k = keys.present(&mut h);
+    let v = vals.import(&mut h);
+    sort_consolidate(&mut h, k, v, times, diffs)
+}
+
 fn settle_one<T, R>(chunk: CorgiChunk<T, R>) -> ChunkBatch<CorgiChunk<T, R>>
 where
     T: ColTime,
@@ -568,6 +581,7 @@ impl<T, R> Default for CorgiChunker<T, R> {
 /// The frame only holds the declared key. For non-integer keys a resident
 /// hash vector leads the temporary comparison product, with real keys breaking
 /// ties. Merge, advance and settle permute both together without rehashing.
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Key {
     pub data: Root,
     pub hashes: Option<Vec<i64>>,
@@ -582,6 +596,18 @@ fn integer(s: &Shape) -> bool {
 }
 
 impl Key {
+    pub fn admit(data: Root) -> Self {
+        if data.root().dense_i64().is_some() { return Self { data, hashes: None }; }
+        if integer(&data.root().shape()) {
+            let mut h = Heap::new();
+            let v = data.import(&mut h);
+            let wide = present_key(&mut h, v);
+            return Self::split(&mut h, wide);
+        }
+        let hashes = super::publication::hashes(&data).into_iter().map(|x| x as i64).collect();
+        Self { data, hashes: Some(hashes) }
+    }
+
     pub fn ids(&self) -> &[i64] {
         self.hashes.as_deref().unwrap_or_else(|| self.data.root().dense_i64().expect("dense integer key"))
     }
