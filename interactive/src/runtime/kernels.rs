@@ -1,14 +1,8 @@
 //! DDIR adapts block labels, row ranges and column diagnostics to [`corgi::rows`].
 //! Sorting and surveying use the same structural order, so a chunk merges in the order it was sorted.
 //! Times and diffs stay host-side in `ColTimes` and `Vec<R>`.
-//!
-//! Only host kernels need the flat types and conversions below, because corgi's
-//! [`HostKernel::eval`](corgi::HostKernel::eval) takes an arena and a value in it.
 
 use corgi::{rows, Value as CValue};
-
-/// Types and conversions used by DDIR host kernels.
-pub use corgi::flat::{bridge::{to_corgi, to_flat}, col::ColData, heap::{Heap, V}};
 
 /// The rows of `v` sorted within the blocks `labels` marks: `labels` is non-decreasing, one
 /// label per row, a block the maximal run of one label, or empty for one block. Returns
