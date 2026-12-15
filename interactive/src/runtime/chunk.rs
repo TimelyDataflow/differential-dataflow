@@ -79,6 +79,8 @@ impl<T, R> Default for CorgiChunk<T, R> {
 }
 
 impl<T, R> CorgiChunk<T, R> {
+    pub(super) fn presented<'h>(&'h self, h: &mut Heap<'h>) -> Handle { self.0.keys.present(h) }
+
     fn kv<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
         let k = self.0.keys.present(h);
         let v = self.0.vals.import(h);
@@ -596,7 +598,7 @@ fn integer(s: &Shape) -> bool {
 }
 
 impl Key {
-    pub fn admit(data: Root) -> Self {
+    pub(super) fn admit(data: Root) -> Self {
         if data.root().dense_i64().is_some() { return Self { data, hashes: None }; }
         if integer(&data.root().shape()) {
             let mut h = Heap::new();
@@ -608,11 +610,11 @@ impl Key {
         Self { data, hashes: Some(hashes) }
     }
 
-    pub fn ids(&self) -> &[i64] {
+    pub(super) fn ids(&self) -> &[i64] {
         self.hashes.as_deref().unwrap_or_else(|| self.data.root().dense_i64().expect("dense integer key"))
     }
 
-    pub fn present<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
+    pub(super) fn present<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
         let key = self.data.import(h);
         if let Some(ids) = &self.hashes {
             let hashes = h.borrow_i64(ids);
@@ -620,7 +622,7 @@ impl Key {
         } else { key }
     }
 
-    pub fn split(h: &mut Heap, presented: Handle) -> Self {
+    pub(super) fn split(h: &mut Heap, presented: Handle) -> Self {
         if integer(&h.logical_shape(&presented)) {
             Self { data: publish(h, presented), hashes: None }
         } else {
@@ -689,7 +691,7 @@ pub(super) fn colliding_keys(
 
 /// Concatenate column blocks into one column, copying each block a range at a time.
 ///
-/// Each block is one run of rows for [`corgi::rows::gather_spans`], which copies a
+/// Each block is one run of rows for [`corgi::Heap::gather_spans`], which copies a
 /// run as one range at every level it can; a sum, which names rows one at a time, takes its run
 /// as rows, as a gather of rows would.
 pub(crate) fn concat_blocks(h: &mut Heap, blocks: &[Handle]) -> Handle {
