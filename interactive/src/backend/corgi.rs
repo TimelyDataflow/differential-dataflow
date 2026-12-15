@@ -25,6 +25,7 @@ use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
 use corgi::{Heap, Partition};
 use crate::runtime::publication::publish;
+use crate::runtime::feed::Column;
 
 use crate::backend::Backend;
 use crate::runtime::chunk::{CorgiChunk, CorgiChunker};
@@ -367,11 +368,11 @@ impl Backend for CorgiBackend {
                     input.for_each(|cap, data| {
                         let mut cont = std::mem::take(data);
                         if !cont.times.is_empty() {
-                            // The batch's columns, as corgi shows them. Formatted before taking
+                            // The batch's logical columns. Formatted before taking
                             // stderr's lock: nested Debug output otherwise writes many small
                             // fragments while holding it.
                             line.clear();
-                            writeln!(&mut line, "  [{label}] keys={:?} vals={:?} times={:?} diffs={:?}", cont.keys, cont.vals, cont.times.to_vec(), cont.diffs).unwrap();
+                            writeln!(&mut line, "  [{label}] keys={:?} vals={:?} times={:?} diffs={:?}", Column(cont.keys.root()), Column(cont.vals.root()), cont.times.to_vec(), cont.diffs).unwrap();
                             eprint!("{line}");
                         }
                         output.session(&cap).give_container(&mut cont);

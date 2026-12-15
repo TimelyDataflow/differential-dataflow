@@ -646,7 +646,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         // Output values are named as they are met: here the output rows of every label at once.
         let held: Vec<(usize, usize, At)> = loads.iter().enumerate()
             .flat_map(|(index, load)| output.of(load.0).map(move |row| (index, row, (output.src[row].0 - retire.ins.len(), output.src[row].1)))).collect();
-        let hashes = if held.is_empty() { Vec::new() } else { 
+        let hashes = if held.is_empty() { Vec::new() } else {
             let values = gather_refs(h, pool, held.iter().map(|held| held.2));
             let hashes = h.row_hashes(&values);
             h.release(values);

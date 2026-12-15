@@ -150,11 +150,10 @@ copied into `feed <prog> <in> tuple(inject(0,3),100) val=inject(1,tuple()) time=
 when the input has the same shape and accepts time 7. Text tail rows already carry
 their time. For a batch with one shared time, put `time=T` on the batch header.
 
-`peek <trace> [key] as columns` and `tail <trace> as columns` keep the earlier
-text dump: one `data` line of Corgi `Debug` columns for a peek
+`peek <trace> [key] as columns` and `tail <trace> as columns` print
+one `data` line of logical columns for a peek
 (`keys=… vals=… diffs=[…]`) or each tail batch
-(`times=… diffs=… keys=… vals=…`). Column storage can differ between runs and
-worker counts for the same answer.
+(`times=… diffs=… keys=… vals=…`). Integers print at a common width. Floats show their raw bits. Lists show exclusive ends and sums show tags followed by payloads in occurrence order.
 
 With `as corgi` (`peek <trace> [key] as corgi`, `tail <trace> as corgi`), they
 answer with binary frames instead. A frame is a header line

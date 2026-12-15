@@ -922,6 +922,24 @@ mod test {
     }
 
     #[test]
+    fn formula_ids_widen_once_and_keep_the_singleton() {
+        // A singleton product around the affine integer lane 9, 6, 3, 0.
+        let bytes: Vec<_> = [u64::from_le_bytes(*b"CORGIAR1"), 4, 1, 1, 0, 4, 9, (-3i64) as u64]
+            .into_iter().flat_map(u64::to_le_bytes).collect();
+        let root = crate::runtime::publication::internal(&bytes).unwrap();
+        assert!(root.root().dense_i64().is_none());
+        let key = Key::admit(root.clone());
+        assert_eq!(key.data, root);
+        assert!(key.hashes.is_none());
+        assert_eq!(key.ids(), &[9, 6, 3, 0]);
+        assert_eq!(key.ids().as_ptr(), key.data.root().dense_i64().unwrap().as_ptr());
+        let ch = CorgiChunk::from_columns(root, f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
+        assert_eq!(ch.ids(), &[0, 3, 6, 9]);
+        assert!(!ch.hashed());
+        assert_eq!(ch.keys().root().shape(), Shape::Prod(vec![Shape::Int]));
+    }
+
+    #[test]
     fn int_lane_borrows_through_single_field_products() {
         let leaf = f::ints([-3, 0, 5, 9]);
         for col in [leaf.clone(), f::product(vec![leaf.clone()]),

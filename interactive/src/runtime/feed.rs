@@ -19,6 +19,25 @@ use super::publication::{Root, build};
 use crate::runtime::container::Updates;
 use crate::ir::Diff;
 
+/// A diagnostic column in logical order, independent of frame layout and
+/// integer storage. Float bits distinguish signed zeros and NaN payloads.
+pub struct Column<'a>(pub Field<'a>);
+
+impl std::fmt::Debug for Column<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let v = self.0;
+        let children = |n: usize| (0..n).map(|i| Column(v.child(i).unwrap())).collect::<Vec<_>>();
+        match v.shape() {
+            Shape::Int => write!(f, "Int({:?})", v.integers()),
+            Shape::Float => write!(f, "FloatBits({:?})", v.floats().iter().map(|x| x.to_bits()).collect::<Vec<_>>()),
+            Shape::Unit => write!(f, "Unit({})", v.len()),
+            Shape::Prod(fs) => write!(f, "Prod({:?})", children(fs.len())),
+            Shape::List(_) => write!(f, "List({:?}, {:?})", v.ends(), Column(v.child(0).unwrap())),
+            Shape::Sum(ss) => write!(f, "Sum({:?}, {:?})", v.tags(), children(ss.len())),
+        }
+    }
+}
+
 /// Render a batch in the spelling accepted by single-row feed commands.
 /// A tail supplies epochs. The caller adds request ids and the data prefix.
 pub fn render_rows(updates: &Updates, times: Option<&[u64]>) -> Vec<String> {
