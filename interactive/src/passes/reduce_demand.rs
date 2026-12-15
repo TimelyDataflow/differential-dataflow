@@ -1,7 +1,7 @@
 //! Prove when coalescing equal projected values preserves a reducer's answer.
 //! This is an analysis only: it never changes a graph or a scope.
 
-use corgi::{ArithOp, BinOp, Bounds, Demand, Graph, NodeRef, NumOp, Op, Red, Shape, Value};
+use corgi::{ArithOp, BinOp, Heap, Demand, Graph, NodeRef, NumOp, Op, Red, Shape};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Term { Neutral, Diff, Linear, Bad }
@@ -87,12 +87,16 @@ pub(crate) fn projection(compiled: &corgi::Compiled) -> Option<Demand> {
 
     // A projected group can disappear when all its values cancel. The reducer must
     // emit nothing for an empty list, or coalescing would change key presence.
-    let empty = Value::list(Bounds::offsets(vec![0]), Value::empty(&Shape::Prod(vec![val.clone(), Shape::Int])));
-    let argument = Value::prod(vec![Value::default_row(key), empty]);
+    let mut h = Heap::new();
+    let elems = h.empty_for(&Shape::Prod(vec![val.clone(), Shape::Int]));
+    let empty = h.list_stride(0, 1, elems).unwrap();
+    let key = h.default_row(key);
+    let argument = h.prod([key, empty]);
     // The argument has the compiled input's shape and corgi's ops are total on data, so this
     // evaluation cannot fail; a panic here would be a corgi bug, and should not be hidden.
-    let empty_result = corgi::eval_graph(graph, argument).into_list("empty reduce").ok().map(|(bounds, _)| bounds.ends().eq([0]))?;
-    if !empty_result { return None; }
+    let output = h.eval(graph, argument).unwrap();
+    let (_, elems) = h.split_list(output);
+    if h.rows(&elems) != 0 { return None; }
 
     let analysis = corgi::analyze_demand(graph, input, &Demand::All).ok()?;
     let Demand::Prod(root) = analysis.input_demand() else { return None };

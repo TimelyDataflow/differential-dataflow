@@ -48,7 +48,7 @@ impl ServerInput {
     }
 
     pub(super) fn give_columns_at(&mut self, columns: Updates, time: &HostTime) -> Result<(), String> {
-        let shape = (corgi::shape_of_value(&columns.keys), corgi::shape_of_value(&columns.vals));
+        let shape = (columns.keys.root().shape(), columns.vals.root().shape());
         if shape != self.shape {
             return Err(format!("a feed of shape {} reached an input of shape {}", fmt_shape(&shape), fmt_shape(&self.shape)));
         }
@@ -63,7 +63,7 @@ impl ServerInput {
     pub(super) fn give(&mut self, mut container: InputContainer) {
         if !container.times.is_empty() {
             assert!(!self.capabilities.0.is_empty(), "a finished input cannot send rows");
-            let shape = (corgi::shape_of_value(&container.keys), corgi::shape_of_value(&container.vals));
+            let shape = (container.keys.root().shape(), container.vals.root().shape());
             assert!(shape == self.shape, "a container of shape {} reached an input of shape {}", fmt_shape(&shape), fmt_shape(&self.shape));
             self.handle.activate().session(&self.capabilities).give_container(&mut container);
         }

@@ -26,7 +26,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use corgi::{Shape, Value as CValue};
+use corgi::{Shape, Heap, Handle};
+use crate::runtime::publication::{Root, build};
 use differential_dataflow::logging::{DifferentialEvent, DifferentialEventBuilder};
 use timely::logging::{StartStop, TimelyEvent, TimelyEventBuilder};
 use timely::worker::Worker;
@@ -339,38 +340,47 @@ impl Diagnostics {
 }
 
 /// A column of strings, each as a list of its bytes.
-fn text_column<'a>(strings: impl Iterator<Item = &'a str>) -> CValue {
+fn text_column<'a>(h: &mut Heap, strings: impl Iterator<Item = &'a str>) -> Handle {
     let (mut ends, mut bytes) = (Vec::new(), Vec::new());
     for s in strings {
         bytes.extend_from_slice(s.as_bytes());
         ends.push(bytes.len());
     }
-    CValue::list(ends.into(), CValue::u8(bytes))
+    let elems = h.u8(bytes);
+    h.list_from_ends(ends, elems).unwrap()
 }
 
 /// A column of lists of integers.
-fn int_lists_column<'a>(lists: impl Iterator<Item = &'a [usize]>) -> CValue {
+fn int_lists_column<'a>(h: &mut Heap, lists: impl Iterator<Item = &'a [usize]>) -> Handle {
     let (mut ends, mut values) = (Vec::new(), Vec::new());
     for list in lists {
         values.extend(list.iter().map(|&x| x as i64));
         ends.push(values.len());
     }
-    CValue::list(ends.into(), CValue::int(values))
+    let elems = h.i64(values);
+    h.list_from_ends(ends, elems).unwrap()
 }
 
-fn worker_op_keys(worker: i64, ids: &[usize]) -> CValue {
-    CValue::prod(vec![CValue::int(ids.iter().map(|_| worker)), CValue::int(ids.iter().map(|&id| id as i64))])
+fn worker_op_keys(worker: i64, ids: &[usize]) -> Root {
+    build(|h| {
+        let a = h.i64(vec![worker; ids.len()]);
+        let b = h.i64(ids.iter().map(|&id| id as i64).collect());
+        h.prod([a, b])
+    })
 }
 
 fn operator_rows(worker: i64, rows: Vec<(usize, (String, String, String, Vec<usize>), Diff)>) -> Option<Updates> {
     if rows.is_empty() { return None; }
     let ids: Vec<usize> = rows.iter().map(|(id, _, _)| *id).collect();
-    let vals = CValue::prod(vec![
-        text_column(rows.iter().map(|(_, d, _)| d.0.as_str())),
-        text_column(rows.iter().map(|(_, d, _)| d.1.as_str())),
-        text_column(rows.iter().map(|(_, d, _)| d.2.as_str())),
-        int_lists_column(rows.iter().map(|(_, d, _)| d.3.as_slice())),
-    ]);
+    let vals = build(|h| {
+        let fields = [
+            text_column(h, rows.iter().map(|(_, d, _)| d.0.as_str())),
+            text_column(h, rows.iter().map(|(_, d, _)| d.1.as_str())),
+            text_column(h, rows.iter().map(|(_, d, _)| d.2.as_str())),
+            int_lists_column(h, rows.iter().map(|(_, d, _)| d.3.as_slice())),
+        ];
+        h.prod(fields)
+    });
     Some(Updates { keys: worker_op_keys(worker, &ids), vals, diffs: rows.iter().map(|(_, _, diff)| *diff).collect() })
 }
 
@@ -378,18 +388,21 @@ fn keyed_rows(worker: i64, rows: HashMap<usize, i64>) -> Option<Updates> {
     let rows: Vec<(usize, i64)> = rows.into_iter().filter(|(_, n)| *n != 0).collect();
     if rows.is_empty() { return None; }
     let ids: Vec<usize> = rows.iter().map(|(id, _)| *id).collect();
-    Some(Updates { keys: worker_op_keys(worker, &ids), vals: CValue::unit(rows.len()), diffs: rows.iter().map(|(_, n)| *n).collect() })
+    Some(Updates { keys: worker_op_keys(worker, &ids), vals: build(|h| h.unit(rows.len())), diffs: rows.iter().map(|(_, n)| *n).collect() })
 }
 
 fn retired_rows(worker: i64, rows: HashMap<(String, String, String), i64>) -> Option<Updates> {
     let rows: Vec<((String, String, String), i64)> = rows.into_iter().filter(|(_, n)| *n != 0).collect();
     if rows.is_empty() { return None; }
-    let keys = CValue::prod(vec![
-        CValue::int(rows.iter().map(|_| worker)),
-        text_column(rows.iter().map(|((p, _, _), _)| p.as_str())),
-        text_column(rows.iter().map(|((_, s, _), _)| s.as_str())),
-        text_column(rows.iter().map(|((_, _, n), _)| n.as_str())),
-    ]);
-    Some(Updates { keys, vals: CValue::unit(rows.len()), diffs: rows.iter().map(|(_, n)| *n).collect() })
+    let keys = build(|h| {
+        let fields = [
+            h.i64(vec![worker; rows.len()]),
+            text_column(h, rows.iter().map(|((p, _, _), _)| p.as_str())),
+            text_column(h, rows.iter().map(|((_, s, _), _)| s.as_str())),
+            text_column(h, rows.iter().map(|((_, _, n), _)| n.as_str())),
+        ];
+        h.prod(fields)
+    });
+    Some(Updates { keys, vals: build(|h| h.unit(rows.len())), diffs: rows.iter().map(|(_, n)| *n).collect() })
 }
 

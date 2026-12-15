@@ -1,6 +1,6 @@
 //! The corgi rendering substrate: corgi columns are the native representation on dataflow edges,
 //! arrangements are chains of sorted columnar chunks (`ChunkSpine<CorgiChunk>`, cursor-less), and
-//! scalar logic runs columnar via `eval_graph`.
+//! scalar logic runs columnar via `Heap::eval`.
 //!
 //! All `Backend` methods are corgi-native: `linear` folds a `LinearOp` chain over each container
 //! ([`apply_ops`]); `arrange` ingests columns without
@@ -23,8 +23,8 @@ use differential_dataflow::operators::arrange::arrangement::arrange_core;
 use differential_dataflow::operators::arrange::{Arranged, TraceAgent};
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
-use corgi::rows::gather;
-use corgi::Value as CValue;
+use corgi::{Heap, Partition};
+use crate::runtime::publication::publish;
 
 use crate::backend::Backend;
 use crate::runtime::chunk::{recover_key, CorgiChunk, CorgiChunker};
@@ -80,7 +80,7 @@ impl Plan {
 }
 
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
-/// Project = corgi `eval_graph`; Filter = corgi mask + `gather`; FlatMap = `eval_graph` to a list
+/// Project = corgi `Heap::eval`; Filter = corgi mask + `gather`; FlatMap = `Heap::eval` to a list
 /// column + a structural explode; Negate = Rust. Every slot is columnar — there is no row-wise
 /// path inside the dataflow — and each op's graph was compiled when the operator was built
 /// (`plans`). An empty batch passes through untouched: it has no rows to compute.
@@ -94,110 +94,99 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // containers before they reach `concat_blocks`, the one place shapes must agree. The check
     // belongs at the top of the LOOP, not before it: a filter can empty a batch mid-chain, and
     // the next op in the same `ops` slice must not check the erased container.
+    if c.times.is_empty() { return c; }
+    if ops.iter().all(|op| matches!(op, LinearOp::Negate)) {
+        if ops.len() % 2 != 0 { for d in &mut c.diffs { *d = -*d; } }
+        return c;
+    }
+    let mut h = Heap::new();
+    let (mut keys, mut vals) = (c.keys.import(&mut h), c.vals.import(&mut h));
     for (op, plan) in ops.iter().zip(plans) {
-        if c.times.is_empty() {
-            return c;
-        }
-        let (kshape, vshape) = (corgi::shape_of_value(&c.keys), corgi::shape_of_value(&c.vals));
-        c = match op {
+        if c.times.is_empty() { return CC::default(); }
+        let (kshape, vshape) = (h.logical_shape(&keys), h.logical_shape(&vals));
+        match op {
             LinearOp::Project(_) => {
-                let g = plan.graph(&kshape, &vshape);
-                let mut cols = corgi::eval_graph(g, CValue::prod(vec![c.keys, c.vals])).into_prod("linear project").unwrap();
-                let vals = cols.pop().unwrap();
-                let keys = cols.pop().unwrap();
-                CorgiContainer { keys, vals, times: c.times, diffs: c.diffs }
+                let input = h.prod([keys, vals]);
+                let out = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
+                (keys, vals) = h.unpair(out);
             }
             LinearOp::Filter(_) => {
-                let g = plan.graph(&kshape, &vshape);
-                let mask = corgi::eval_graph(g, CValue::prod(vec![c.keys.clone(), c.vals.clone()]));
-                let mask = mask.as_i64("filter mask").unwrap();
-                let keep: Vec<usize> = (0..mask.len()).filter(|&i| mask[i] != 0).collect();
-                let keys = gather(&c.keys, &keep);
-                let vals = gather(&c.vals, &keep);
-                let times = c.times.gather(&keep);
-                let diffs = keep.iter().map(|&i| c.diffs[i]).collect();
-                CorgiContainer { keys, vals, times, diffs }
+                let k = h.share(&keys);
+                let v = h.share(&vals);
+                let input = h.prod([k, v]);
+                let mask = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
+                let keep: Vec<_> = h.mask(&mask).iter().enumerate().filter_map(|(i,&m)| (m != 0).then_some(i)).collect();
+                h.release(mask);
+                if keep.len() == c.times.len() { continue; }
+                let selected = (h.gather_rows(&keys, &keep), h.gather_rows(&vals, &keep));
+                h.release(keys);
+                h.release(vals);
+                (keys, vals) = selected;
+                c.times = c.times.gather(&keep);
+                c.diffs = keep.iter().map(|&i| c.diffs[i]).collect();
             }
-            LinearOp::Negate => {
-                for d in c.diffs.iter_mut() {
-                    *d = -*d;
-                }
-                c
-            }
-            // A time as data is the root coordinates and one per scope: `level.width()` lanes, zero
-            // where the column is narrower. Keys, times and diffs are untouched.
+            LinearOp::Negate => for d in &mut c.diffs { *d = -*d; },
+            // A time as data is the root coordinates and one per scope: level.width()
+            // lanes, zero where the column is narrower.
             LinearOp::Lift => {
-                let lanes = (0..level.width()).map(|j| CValue::i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
-                let vals = CValue::prod(vec![c.vals, CValue::prod(lanes)]);
-                CorgiContainer { keys: c.keys, vals, times: c.times, diffs: c.diffs }
+                let lanes: Vec<_> = (0..level.width()).map(|j| h.i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
+                let time = h.prod(lanes);
+                vals = h.prod([vals, time]);
             }
-            LinearOp::JoinFunction(_) => {
-                let g = plan.graph(&kshape, &vshape);
-                // The explode is FlatMap's: the list's flat element storage holds the new key,
-                // val, time and diff columns, and each row's span in the bounds is a repeat map
-                // carrying its time and diff across. Each time lane then joins in by `lane_max`,
-                // a negative coordinate clamping to zero, the minimum, which the max leaves alone.
-                let (bounds, elems) =
-                    corgi::eval_graph(g, CValue::prod(vec![c.keys, c.vals])).into_list("join_function list").unwrap();
-                let mut elem = elems.into_prod("join_function element").unwrap();
-                let d2 = elem.pop().unwrap().into_i64("join_function diff").unwrap();
-                // A time of one coordinate may be written bare, an integer rather than a tuple.
-                let time = elem.pop().unwrap();
-                let lanes = if time.fields().is_some() {
-                    time.into_prod("join_function time").unwrap()
-                } else { vec![time] };
-                let mut row = elem.pop().unwrap().into_prod("join_function row").unwrap();
-                let vals = row.pop().unwrap();
-                let keys = row.pop().unwrap();
-                let mut reps = Vec::with_capacity(d2.len());
-                let mut start = 0usize;
-                for (r, end) in bounds.ends().enumerate() {
-                    reps.extend(std::iter::repeat_n(r, end - start));
-                    start = end;
-                }
-                let mut times = c.times.gather(&reps);
-                for (j, lane) in lanes.into_iter().enumerate() {
-                    let lane: Vec<u64> = lane.into_i64("join_function time lane").unwrap().into_iter().map(|x| x.max(0) as u64).collect();
-                    times.lane_max(j, &lane);
-                }
-                let diffs = reps.iter().zip(d2).map(|(&r, d)| c.diffs[r] * d).collect();
-                CorgiContainer { keys, vals, times, diffs }
-            }
-            LinearOp::FlatMap(_) => {
-                let g = plan.graph(&kshape, &vshape);
-                // The flat element storage is already the output rows. Repeat only time/diff.
-                let (bounds, elems) =
-                    corgi::eval_graph(g, CValue::prod(vec![c.keys, c.vals])).into_list("flatmap list").unwrap();
-                let mut row = elems.into_prod("flatmap row").unwrap();
-                let vals = row.pop().unwrap();
-                let keys = row.pop().unwrap();
+            LinearOp::JoinFunction(_) | LinearOp::FlatMap(_) => {
+                let input = h.prod([keys, vals]);
+                let list = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
+                let (bounds, elems) = h.split_list(list);
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
-                if bounds.strided() == Some(1) {
-                    c = CorgiContainer { keys, vals, times: c.times, diffs: c.diffs };
-                    continue;
+                if !matches!(bounds, Partition::Stride(1, _)) {
+                    let reps = repeats(bounds, h.rows(&elems));
+                    c.times = c.times.gather(&reps);
+                    c.diffs = reps.iter().map(|&r| c.diffs[r]).collect();
                 }
-                let mut start = 0;
-                let zero_or_one = bounds.ends().all(|end| {
-                    let len = end - start;
-                    start = end;
-                    len <= 1
-                });
-                let mut reps = Vec::with_capacity(keys.len());
-                start = 0;
-                for (r, end) in bounds.ends().enumerate() {
-                    if zero_or_one {
-                        if end != start { reps.push(r); }
-                    } else {
-                        reps.extend(std::iter::repeat_n(r, end - start));
+                let row = if matches!(op, LinearOp::JoinFunction(_)) {
+                    let row = h.field_of(&elems, 0);
+                    let time = h.field_of(&elems, 1);
+                    let diff = h.field_of(&elems, 2);
+                    h.release(elems);
+                    for (d, factor) in c.diffs.iter_mut().zip(h.ints(&diff).iter()) { *d *= factor; }
+                    h.release(diff);
+                    // A single coordinate can be bare. Negative coordinates clamp to
+                    // zero, the minimum, which lane_max leaves alone.
+                    let lanes = match h.logical_shape(&time) {
+                        Shape::Prod(fs) => {
+                            let lanes = (0..fs.len()).map(|i| h.field_of(&time, i)).collect();
+                            h.release(time);
+                            lanes
+                        }
+                        _ => vec![time],
+                    };
+                    for (j, lane) in lanes.into_iter().enumerate() {
+                        let values: Vec<_> = h.ints(&lane).iter().map(|&x| x.max(0) as u64).collect();
+                        c.times.lane_max(j, &values);
+                        h.release(lane);
                     }
-                    start = end;
-                }
-                CorgiContainer { keys, vals, times: c.times.gather(&reps),
-                    diffs: reps.iter().map(|&r| c.diffs[r]).collect() }
+                    row
+                } else { elems };
+                (keys, vals) = h.unpair(row);
             }
-        };
+        }
     }
-    c
+    CorgiContainer { keys: publish(&mut h, keys), vals: publish(&mut h, vals), times: c.times, diffs: c.diffs }
+}
+
+fn repeats(bounds: Partition, len: usize) -> Vec<usize> {
+    let mut reps = Vec::with_capacity(len);
+    match bounds {
+        Partition::Stride(k, n) => for r in 0..n { reps.extend(std::iter::repeat_n(r, k)); },
+        Partition::Ends(ends) => {
+            let mut start = 0;
+            for (r, end) in ends.into_iter().enumerate() {
+                reps.extend(std::iter::repeat_n(r, end - start));
+                start = end;
+            }
+        }
+    }
+    reps
 }
 
 /// The corgi backend's arrangement: one a program built, or a published export it imported.

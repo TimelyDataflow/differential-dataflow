@@ -39,3 +39,27 @@ pub(crate) fn build(f: impl FnOnce(&mut Heap) -> Handle) -> Root {
     let v = f(&mut h);
     publish(&mut h, v)
 }
+
+pub(crate) fn empty() -> Root {
+    static EMPTY: std::sync::LazyLock<Root> = std::sync::LazyLock::new(|| build(|h| h.unit(0)));
+    EMPTY.clone()
+}
+
+pub(crate) fn gather(root: &Root, rows: &[usize]) -> Root {
+    let mut h = Heap::new();
+    let v = root.import(&mut h);
+    let selected = h.gather_rows(&v, rows);
+    publish(&mut h, selected)
+}
+
+pub(crate) fn hashes(root: &Root) -> Vec<u64> {
+    let mut h = Heap::new();
+    let v = root.import(&mut h);
+    h.row_hashes(&v)
+}
+
+pub(crate) fn pair<'h>(h: &mut Heap<'h>, keys: &'h Root, vals: &'h Root) -> Handle {
+    let k = keys.import(h);
+    let v = vals.import(h);
+    h.prod([k, v])
+}
