@@ -14,6 +14,9 @@ mod parsed;
 
 pub(crate) struct Context {
     types: Vec<(String, Vec<(String, Shape)>)>,
+    /// The declared structs, which lambda source may name: each field's shape, and the struct
+    /// it is declared as, if one.
+    structs: Vec<(String, Vec<(String, Shape, Option<String>)>)>,
     scope: corgi::Scope,
     parsed: Option<Vec<Stmt>>,
 }
@@ -26,8 +29,8 @@ impl Context {
     }
 
     pub(super) fn new(text: &str) -> Self {
-        let (types, scope, _) = crate::parse::pipe::print_context(text);
-        Self { types, scope, parsed: Some(crate::parse::pipe::parse(text)) }
+        let (types, scope, structs) = crate::parse::pipe::print_context(text);
+        Self { types, structs, scope, parsed: Some(crate::parse::pipe::parse(text)) }
     }
 }
 
@@ -92,8 +95,15 @@ impl Report {
         } else {
             printer.statements(self.context.parsed.as_deref().ok_or("parsed syntax unavailable for a program supplied as IR")?, 0, &mut body)?;
         }
+        // Lambda source kept as written may name structs, so the program declares them all.
+        let mut structs = String::new();
+        for (name, fields) in &self.context.structs {
+            let fields = fields.iter().map(|(f, s, named)| Ok(format!("{f}: {}", match named { Some(n) => n.clone(), None => printer.shape(s)? })));
+            writeln!(structs, "struct {name} = {{ {} }};", fields.collect::<Result<Vec<_>, String>>()?.join(", ")).unwrap();
+        }
         let mut text = String::new();
         for i in 0..printer.types.len() { printer.declare_type(i, &mut text)?; }
+        text.push_str(&structs);
         text.push_str(&body);
         Ok(Emitted { text, lambdas: printer.counts })
     }
