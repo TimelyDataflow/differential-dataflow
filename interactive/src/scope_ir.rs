@@ -119,6 +119,8 @@ pub enum Source {
 /// The shape of a collection's rows: its key's and its value's.
 pub type RowShape = (corgi::Shape, corgi::Shape);
 
+// Install commands cross workers in bincode's positional format. Keep
+// absent shapes and empty labels on the wire so later fields stay aligned.
 /// A value brought into a scope — `enter_region` (+ `enter_dynamic` if iterating).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Import {
@@ -126,7 +128,7 @@ pub struct Import {
     pub from: Source,
     /// Optional external encoding contract; unlike derived intermediate shapes,
     /// this can describe empty lists and sum lanes absent from the input rows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub shape: Option<RowShape>,
 }
 
@@ -136,7 +138,7 @@ pub struct Export {
     pub name: String,
     pub value: Ref,
     /// A declared shape, checked against the shape inferred for `value` (see `shapes`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub shape: Option<RowShape>,
 }
 
@@ -147,7 +149,7 @@ pub struct Export {
 pub struct Var {
     pub name: String,
     /// A declared shape, checked against the shape of what is bound to it (see `shapes`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub shape: Option<RowShape>,
 }
 
@@ -264,7 +266,7 @@ pub struct Scope {
     /// For each item, the name of the statement it was lowered from: the `let`, `set`, or
     /// `output` whose expression built it, or a child scope's name. Diagnostics only. Empty
     /// for a scope built without them; a reader uses it only when it has one entry per item.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub labels: Vec<String>,
     /// Source bindings for printing. These are not dataflow uses: fusion may erase a binding.
     #[serde(skip)]
