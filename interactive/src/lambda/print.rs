@@ -5,7 +5,7 @@
 //! A check reparses that text at the same shape, then compares compiled graphs or sampled rows.
 
 use std::collections::{BTreeMap, BTreeSet};
-use corgi::{ArithOp, BinOp, BitOp, Builder, CmpOp, Graph, NodeRef, NumOp, Op, Pred, Red, Scalar, Shape, ShiftOp, TextOp, Value};
+use corgi::{ArithOp, BinOp, BitOp, Builder, CmpOp, Field, Graph, NodeRef, NumOp, Op, Pred, Red, Scalar, Shape, ShiftOp, TextOp, Value};
 use super::{Lambda, normalize::prepare};
 
 type G = Graph<NumOp>;
@@ -174,7 +174,7 @@ impl Printer {
                     }
                     NodeRef::Op(NumOp::Core(Op::Gather), i) if self.shallow && matches!(&nodes[*i], NodeRef::Tuple(fields)
                         if fields.len() == 2 && matches!(&nodes[fields[0]], NodeRef::Op(NumOp::Core(Op::Lit(zero)), _)
-                            if self.constant(zero, 0).ok().as_deref() == Some("0"))) => {
+                            if zero.root().shape() == Shape::Int && &*zero.root().integers() == [0])) => {
                         let NodeRef::Tuple(fields) = &nodes[*i] else { unreachable!() };
                         format!("{} head", expressions[fields[1]])
                     }
@@ -222,7 +222,7 @@ impl Printer {
         let suffix = match op {
             NumOp::Core(core) => match core {
                 Op::Field(i) => return Ok(format!("{x}.{i}")),
-                Op::Lit(v) => return self.constant(v, 0),
+                Op::Lit(v) => return self.constant(v.root()),
                 Op::Unit => return Ok("()".into()),
                 Op::Pattern(_) => return Ok(x.into()),
                 Op::Weave => return Err("weave has no surface spelling".into()),
@@ -277,11 +277,6 @@ impl Printer {
             NumOp::Cmp(c) => match c {
                 CmpOp::Rel(p) => pred(*p).into(),
                 CmpOp::RelImm(p, c) => return Ok(pair(scalar(*c)?, pred(*p), false)),
-                CmpOp::ListImm(ne, c) => {
-                    let v = Value::from_primitive(c.clone());
-                    let list = Value::list(vec![v.len()].into(), v);
-                    return Ok(pair(self.constant(&list, 0)?, if *ne { "ne" } else { "eq" }, false));
-                }
                 CmpOp::Min => "min".into(), CmpOp::Max => "max".into(),
                 CmpOp::MinImm(c) => return Ok(pair(scalar(*c)?, "min", false)),
                 CmpOp::MaxImm(c) => return Ok(pair(scalar(*c)?, "max", false)),
@@ -317,31 +312,78 @@ impl Printer {
         Ok(format!("{x} {suffix}"))
     }
 
-    fn constant(&mut self, value: &Value, row: usize) -> Result<String, String> {
-        Ok(match value.view() {
-            corgi::View::Int => value.int_at(row).to_string(),
-            corgi::View::Float => float(value.float_at(row))?,
-            corgi::View::Unit => "()".into(),
-            corgi::View::Prod(fs) => tuple(fs.iter().map(|v| self.constant(v, row)).collect::<Result<Vec<_>, _>>()?),
-            corgi::View::List(bounds, values) => {
-                let (start, end) = bounds.span(row);
-                if matches!(values.view(), corgi::View::Int) {
-                    let bytes: Option<Vec<u8>> = (start..end).map(|i| u8::try_from(values.int_at(i)).ok()).collect();
-                    if let Some(bytes) = bytes {
-                        if let Ok(text) = std::str::from_utf8(&bytes) {
-                            // Corgi has no escapes, but DDP scans backslashes as escapes. Lists
-                            // spell quotes, backslashes and control bytes without that ambiguity.
-                            if text.chars().all(|c| !c.is_control() && c != '"' && c != '\\') { return Ok(format!("\"{text}\"")); }
+    fn constant(&mut self, field: Field<'_>) -> Result<String, String> {
+        let shape = field.shape();
+        if shape == Shape::Unit { return Ok("()".into()); }
+        let mut rows = self.literal_rows(field, &shape, false)?;
+        if rows.len() != 1 { return Err("expected one literal row".into()); }
+        Ok(rows.pop().unwrap())
+    }
+
+    /// Format a column at a time. The diagnostic graph can also show raw float bits and sum lanes.
+    fn literal_rows(&mut self, field: Field<'_>, shape: &Shape, graph: bool) -> Result<Vec<String>, String> {
+        if field.len() == 0 { return Ok(Vec::new()); }
+        let child = |i| field.child(i).expect("field matches its shape");
+        Ok(match shape {
+            Shape::Int => field.integers().iter().map(i64::to_string).collect(),
+            Shape::Float => field.floats().iter().map(|&x| {
+                if graph && !x.is_finite() { Ok(format!("float_bits(0x{:016x})", x.to_bits())) }
+                else { float(x) }
+            }).collect::<Result<_, _>>()?,
+            Shape::Unit => vec!["()".into(); field.len()],
+            Shape::Prod(fields) => {
+                let mut rows = vec![Vec::new(); field.len()];
+                for (i, s) in fields.iter().enumerate() {
+                    let column = self.literal_rows(child(i), s, graph)?;
+                    for (row, item) in rows.iter_mut().zip(column) { row.push(item); }
+                }
+                rows.into_iter().map(tuple).collect()
+            }
+            Shape::List(elem) => {
+                let ends = field.ends();
+                let starts = std::iter::once(0).chain(ends.iter().copied());
+                let spans = starts.zip(ends.iter()).map(|(a, &b)| a as usize..b as usize);
+                if !graph && **elem == Shape::Int {
+                    let ints = child(0).integers();
+                    spans.map(|span| int_list(&ints[span])).collect()
+                } else {
+                    let items = self.literal_rows(child(0), elem, graph)?;
+                    let mut rows = Vec::with_capacity(field.len());
+                    for span in spans {
+                        if !graph && span.is_empty() {
+                            rows.push(format!("[] : List({})", self.shape(elem)?));
+                        } else {
+                            rows.push(format!("[{}]", items[span].join(", ")));
                         }
                     }
+                    rows
                 }
-                let elements = (start..end).map(|i| self.constant(values, i)).collect::<Result<Vec<_>, _>>()?;
-                let list = format!("[{}]", elements.join(", "));
-                if start == end { format!("{list} : List({})", self.shape(&corgi::shape_of_value(values))?) } else { list }
             }
-            corgi::View::Sum(_, _) => return Err("sum literal has no constant spelling".into()),
+            Shape::Sum(_) if !graph => return Err("sum literal has no constant spelling".into()),
+            Shape::Sum(shapes) => {
+                let mut lanes = Vec::with_capacity(shapes.len());
+                for (i, s) in shapes.iter().enumerate() {
+                    lanes.push(self.literal_rows(child(i), s, graph)?.into_iter());
+                }
+                field.tags().iter().map(|&tag| {
+                    let item = lanes[tag as usize].next().expect("validated lane coverage");
+                    format!("lane {tag} ({item})")
+                }).collect()
+            }
         })
     }
+}
+
+// Corgi has no escapes, but DDP scans backslashes as escapes. Lists spell
+// quotes, backslashes and control bytes without that ambiguity.
+fn int_list(ints: &[i64]) -> String {
+    let bytes: Result<Vec<_>, _> = ints.iter().copied().map(u8::try_from).collect();
+    if let Ok(bytes) = bytes {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            if text.chars().all(|c| !c.is_control() && c != '"' && c != '\\') { return format!("\"{text}\""); }
+        }
+    }
+    format!("[{}]", ints.iter().map(i64::to_string).collect::<Vec<_>>().join(", "))
 }
 
 fn tuple(fields: Vec<String>) -> String { format!("({})", fields.join(", ")) }
@@ -396,7 +438,7 @@ fn graph_text(graph: &G) -> String {
             NodeRef::Op(op, input) => {
                 let x = format!("%{input}");
                 match op {
-                    NumOp::Core(Op::Lit(value)) => format!("constant {}", value_text(value)),
+                    NumOp::Core(Op::Lit(value)) => format!("constant {}", value_text(value.root())),
                     NumOp::Core(Op::Pattern(p)) => format!("{x} check {p}"),
                     NumOp::Core(Op::Weave) => format!("{x} weave"),
                     NumOp::Core(Op::Inject(tag, lanes)) => format!("{x} inject lane {tag} of [{}]", lanes.iter().map(|s| s.as_ref().map(ToString::to_string).unwrap_or_else(|| "payload shape".into())).collect::<Vec<_>>().join(", ")),
@@ -411,7 +453,6 @@ fn graph_text(graph: &G) -> String {
                     NumOp::Cmp(CmpOp::RelImm(p, c)) => format!("({x}, {}) {}", graph_scalar(*c), pred(*p)),
                     NumOp::Cmp(CmpOp::MinImm(c)) => format!("({x}, {}) min", graph_scalar(*c)),
                     NumOp::Cmp(CmpOp::MaxImm(c)) => format!("({x}, {}) max", graph_scalar(*c)),
-                    NumOp::Cmp(CmpOp::ListImm(ne, c)) => format!("({x}, constant list {}) {}", value_text(&Value::from_primitive(c.clone())), if *ne { "ne" } else { "eq" }),
                     NumOp::Text(TextOp::Split(byte)) => format!("{x} split byte {byte}"),
                     _ => Printer::default().op(op, &x, &Shape::Unit).expect("all remaining kernels have a shape-independent surface spelling"),
                 }
@@ -427,24 +468,10 @@ fn graph_scalar(s: Scalar) -> String { scalar(s).unwrap_or_else(|bits| bits) }
 
 fn indent(text: &str) -> String { text.lines().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n") }
 
-fn value_text(value: &Value) -> String {
-    fn row(v: &Value, i: usize) -> String {
-        match v.view() {
-            corgi::View::Int => v.int_at(i).to_string(),
-            corgi::View::Float => {
-                let f = v.float_at(i);
-                float(f).unwrap_or_else(|_| format!("float_bits(0x{:016x})", f.to_bits()))
-            }
-            corgi::View::Unit => "()".into(),
-            corgi::View::Prod(fs) => tuple(fs.iter().map(|v| row(v, i)).collect()),
-            corgi::View::List(bounds, values) => {
-                let (start, end) = bounds.span(i);
-                format!("[{}]", (start..end).map(|j| row(values, j)).collect::<Vec<_>>().join(", "))
-            }
-            corgi::View::Sum(tags, lanes) => format!("lane {} ({})", tags.tag_at(i), row(&lanes[tags.tag_at(i)], tags.offset_at(i))),
-        }
-    }
-    format!("{} [{}]", corgi::shape_of_value(value), (0..value.len()).map(|i| row(value, i)).collect::<Vec<_>>().join(", "))
+fn value_text(field: Field<'_>) -> String {
+    let shape = field.shape();
+    let rows = Printer::default().literal_rows(field, &shape, true).expect("graph text covers all shapes");
+    format!("{shape} [{}]", rows.join(", "))
 }
 
 fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
@@ -562,13 +589,22 @@ mod tests {
     fn operators_and_immediates_keep_operand_order() {
         checked("(3, input) sub", Shape::Int);
         checked("(1.25, input) div", Shape::Float);
-        for (word, ne) in [("eq", false), ("ne", true)] {
-            let graph = corgi::optimize(&corgi::parse_ml(&format!("(input, [1, 2, 3]) {word}")).unwrap());
-            assert!(graph.nodes().any(|node| matches!(node,
-                NodeRef::Op(NumOp::Cmp(CmpOp::ListImm(flag, _)), _) if *flag == ne)));
-            assert!(graph_text(&graph).contains(&format!(") {word}")));
-            let text = checked_lambda(&graph_lambda(graph), list(Shape::Int));
-            assert!(text.ends_with(word), "{text}");
+        let input = Value::list(vec![3, 3, 6].into(), Value::i64(vec![1, 2, 3, 3, 2, 1]));
+        for word in ["eq", "ne"] {
+            for literal in ["[1, 2, 3]", "[] : List(int)"] {
+                for src in [format!("(input, {literal}) {word}"), format!("({literal}, input) {word}")] {
+                    let source = corgi::parse_ml(&src).unwrap();
+                    let graph = corgi::optimize(&source);
+                    assert!(graph_text(&graph).lines().any(|line| line.ends_with(&format!(" {word}"))));
+                    let text = checked_lambda(&graph_lambda(graph), list(Shape::Int));
+                    let statements = crate::parse::pipe::parse(&format!("let printed = input 0 | map({text});"));
+                    let [crate::parse::Stmt::Let(_, crate::parse::Expr::Map(_, lambda))] = statements.as_slice() else {
+                        panic!("expected a map with one lambda for {text}");
+                    };
+                    let actual = corgi::eval_graph(lambda.graph().unwrap(), input.clone());
+                    assert_eq!(actual, corgi::eval_graph(&source, input.clone()), "{src} printed as {text}");
+                }
+            }
         }
     }
 
@@ -581,12 +617,26 @@ mod tests {
         assert!(checked(&long, Shape::Int).contains(&long));
     }
 
+    #[test]
+    fn diagnostic_literal_consumes_sum_lanes_in_order() {
+        let mut h = corgi::Heap::new();
+        let lanes = vec![h.u8(vec![42, 7]), h.f64(vec![-0.0, f64::INFINITY]), h.unit(0)];
+        let sum = h.sum_from_tags(vec![1, 0, 0, 1], lanes).unwrap();
+        let list = h.list_stride(4, 1, sum).unwrap();
+        let limits = corgi::Limits { input_bytes: 1024, loaded_bytes: 4096, nodes: 5, rows: 9, depth: 2 };
+        let words = corgi::write(&mut h, &list, limits).unwrap();
+        let literal = corgi::ValidatedValue::from_words(words, limits).unwrap();
+        assert!(Printer::default().constant(literal.root()).is_err());
+        assert!(value_text(literal.root()).ends_with(
+            "[[lane 1 (-0.0), lane 0 (42), lane 0 (7), lane 1 (float_bits(0x7ff0000000000000))]]"));
+    }
+
     struct Host { shape: Shape, name: &'static str }
     impl corgi::HostKernel for Host {
         fn name(&self) -> &str { self.name }
         fn input(&self) -> &Shape { &self.shape }
         fn output(&self) -> &Shape { &self.shape }
-        fn eval(&self, input: corgi::Value) -> corgi::Value { input }
+        fn eval(&self, _: &mut corgi::Heap<'_>, input: corgi::Handle) -> corgi::Handle { input }
     }
 
     #[test]
