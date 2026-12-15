@@ -71,7 +71,7 @@ impl Server {
         if container.times.len() != n || container.keys.len() != n || container.vals.len() != n {
             return Err("feed: key, value, time and diff columns must have equal lengths".into());
         }
-        if (corgi::shape_of_value(&container.keys), corgi::shape_of_value(&container.vals)) != handle.shape {
+        if (container.keys.root().shape(), container.vals.root().shape()) != handle.shape {
             return Err("feed: container has the wrong shape for the input".into());
         }
         if handle.frontier().next().is_none() { return Err(format!("input {prog:?}/{input} is sealed to []")); }

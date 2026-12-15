@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use differential_dataflow::operators::arrange::ShutdownButton;
 use interactive::runtime::container::Updates;
 use interactive::runtime::exchange::GatherPact;
-use interactive::runtime::feed::render_row;
+use interactive::runtime::feed::{Column, render_rows};
 use interactive::runtime::frame;
 use interactive::server::{Command as ServerCommand, FeedTimes, HostContainer, HostTime, OuterTime, Server};
 use timely::dataflow::channels::pact::Pipeline;
@@ -514,11 +514,11 @@ fn execute(
                         send_frame(response, reqid, "data", frame::encode(&updates, &[]), None);
                     }
                     ReadFormat::Columns if !updates.is_empty() => {
-                        send(response, reqid, "data", format!("keys={:?} vals={:?} diffs={:?}", updates.keys, updates.vals, updates.diffs));
+                        send(response, reqid, "data", format!("keys={:?} vals={:?} diffs={:?}", Column(updates.keys.root()), Column(updates.vals.root()), updates.diffs));
                     }
                     ReadFormat::Rows => {
-                        for row in 0..updates.len() {
-                            send(response, reqid, "data", render_row(&updates, row, None));
+                        for line in render_rows(&updates, None) {
+                            send(response, reqid, "data", line);
                         }
                     }
                     ReadFormat::Columns => {}
@@ -634,11 +634,11 @@ fn start_tail(
                             ReadFormat::Corgi => out("data", frame::encode(&updates, epochs)),
                             ReadFormat::Columns => {
                                 let epochs: Vec<OuterTime> = (0..times.len()).map(|i| times.get(i).first().copied().unwrap_or(0)).collect();
-                                send(response, &tag, "data", format!("times={:?} diffs={:?} keys={:?} vals={:?}", epochs, updates.diffs, updates.keys, updates.vals));
+                                send(response, &tag, "data", format!("times={:?} diffs={:?} keys={:?} vals={:?}", epochs, updates.diffs, Column(updates.keys.root()), Column(updates.vals.root())));
                             }
                             ReadFormat::Rows => {
-                                for row in 0..updates.len() {
-                                    send(response, &tag, "data", render_row(&updates, row, Some(times.get(row).first().copied().unwrap_or(0))));
+                                for line in render_rows(&updates, Some(&epochs[0])) {
+                                    send(response, &tag, "data", line);
                                 }
                             }
                         }

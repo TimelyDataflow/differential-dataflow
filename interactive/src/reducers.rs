@@ -185,7 +185,7 @@ impl Reducer {
 mod tests {
     use super::*;
     use crate::parse::Reducer as Sugar;
-    use corgi::{Bounds, Shape, Value};
+    use corgi::{Heap, Partition, Shape};
 
     #[test]
     fn composed_spelling_is_its_own_graph() {
@@ -234,12 +234,19 @@ mod tests {
         }
         // Nonempty input with zero total count emits nothing; a negative total is retained.
         let lambda = crate::lambda::compile_reduce(&Sugar::Count.lambda(), &Shape::Int, &Shape::Int).unwrap().graph().clone();
-        let input = Value::prod(vec![Value::i64(vec![1, 2]), Value::list(Bounds::offsets(vec![2, 3]), Value::prod(vec![
-            Value::i64(vec![10, 20, 30]), Value::i64(vec![1, -1, -2]),
-        ]))]);
-        let (bounds, values) = corgi::eval_graph(&lambda, input).into_list("count").unwrap();
-        assert_eq!(bounds.to_vec(), vec![0, 1]);
-        assert_eq!(values, Value::prod(vec![Value::i64(vec![-2]), Value::i64(vec![1])]));
+        let mut h = Heap::new();
+        let k = h.i64(vec![1,2]);
+        let v = h.i64(vec![10,20,30]);
+        let d = h.i64(vec![1,-1,-2]);
+        let pairs = h.prod([v,d]);
+        let lists = h.list_from_ends(vec![2,3], pairs).unwrap();
+        let input = h.prod([k, lists]);
+        let output = h.eval(&lambda, input).unwrap();
+        let (bounds, values) = h.split_list(output);
+        assert_eq!(bounds, Partition::Ends(vec![0, 1]));
+        let (v,d) = h.unpair(values);
+        assert_eq!(&*h.ints(&v), &[-2]);
+        assert_eq!(&*h.ints(&d), &[1]);
     }
 
 }

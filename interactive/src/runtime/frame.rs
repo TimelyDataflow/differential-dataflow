@@ -1,16 +1,17 @@
 //! The payload of a binary `data` frame: a batch of updates as columns, for a client to decode.
 //!
 //! ```text
-//! u64 rows | u64 lanes | keys | vals | i64 * rows diffs | u64 * rows * lanes times
+//! u64 rows | u64 lanes | u64 key_bytes | u64 val_bytes | keys | vals | i64 * rows diffs | u64 * rows * lanes times
 //! ```
 //!
 //! Every quantity is little-endian. `keys` and `vals` are each one column in corgi's
-//! self-describing encoding ([`corgi::bytes`]), so a decoder reads their shapes from the bytes.
+//! self-describing encoding (`CORGIAR1`), so a decoder reads their shapes from the bytes.
 //! The times are `lanes` columns of `rows` words, one per coordinate. A timestamped feed
 //! supplies one point per row. Scalar tails use one lane. Snapshots and time=now use zero.
 //! Every section is a whole number of 64-bit words.
 
-use corgi::Shape;
+use corgi::{Limits, Shape};
+use super::publication::{image, receive};
 
 use crate::runtime::container::Updates;
 use crate::ir::Diff;
@@ -24,12 +25,14 @@ pub fn encode(updates: &Updates, lanes: &[Vec<u64>]) -> Vec<u8> {
     let rows = updates.len();
     assert!(lanes.len() as u64 <= MAX_LANES, "a frame holds at most {MAX_LANES} time lanes");
     assert!(lanes.iter().all(|lane| lane.len() == rows), "every time lane has a time per update");
-    let length = 16 + corgi::bytes::length_in_bytes(&updates.keys) + corgi::bytes::length_in_bytes(&updates.vals) + 8 * rows * (1 + lanes.len());
-    let mut bytes = Vec::with_capacity(length);
-    bytes.extend_from_slice(&(rows as u64).to_le_bytes());
-    bytes.extend_from_slice(&(lanes.len() as u64).to_le_bytes());
-    corgi::bytes::write_to(&updates.keys, &mut bytes).expect("writing to a vector");
-    corgi::bytes::write_to(&updates.vals, &mut bytes).expect("writing to a vector");
+    assert_eq!((updates.keys.len(), updates.vals.len()), (rows, rows));
+    let (keys, vals) = (image(&updates.keys), image(&updates.vals));
+    let mut bytes = Vec::with_capacity(32 + keys.len() + vals.len() + 8 * rows * (1 + lanes.len()));
+    for count in [rows, lanes.len(), keys.len(), vals.len()] {
+        bytes.extend_from_slice(&(count as u64).to_le_bytes());
+    }
+    bytes.extend_from_slice(&keys);
+    bytes.extend_from_slice(&vals);
     for diff in &updates.diffs {
         bytes.extend_from_slice(&diff.to_le_bytes());
     }
@@ -41,6 +44,10 @@ pub fn encode(updates: &Updates, lanes: &[Vec<u64>]) -> Vec<u8> {
 
 /// A frame's updates, and their time lanes.
 pub fn decode(bytes: &[u8]) -> Result<(Updates, Vec<Vec<u64>>), String> {
+    bounded(bytes, u64::MAX)
+}
+
+fn bounded(bytes: &[u8], max_rows: u64) -> Result<(Updates, Vec<Vec<u64>>), String> {
     let word = |at: usize| -> Result<u64, String> {
         bytes.get(at..at + 8).map(|w| u64::from_le_bytes(w.try_into().unwrap())).ok_or_else(|| format!("frame: no word at byte {at}"))
     };
@@ -48,14 +55,27 @@ pub fn decode(bytes: &[u8]) -> Result<(Updates, Vec<Vec<u64>>), String> {
     if lanes > MAX_LANES {
         return Err(format!("frame: {lanes} time lanes, more than the {MAX_LANES} a frame holds"));
     }
-    let (keys, key_bytes) = corgi::bytes::read_from(&bytes[16..])?;
-    let at = 16 + key_bytes;
-    let (vals, val_bytes) = corgi::bytes::read_from(&bytes[at..])?;
-    let mut at = at + val_bytes;
-    // The diffs and times, as bytes: no more than the frame holds, with no arithmetic that wraps.
-    let tail = rows.checked_mul(8 * (1 + lanes)).and_then(|n| n.checked_add(at as u64));
-    if keys.len() as u64 != rows || vals.len() as u64 != rows || tail != Some(bytes.len() as u64) {
-        return Err(format!("frame: {rows} rows and {lanes} time lanes, but {} keys, {} values and {} bytes", keys.len(), vals.len(), bytes.len()));
+    let (ks, vs) = (word(16)?, word(24)?);
+    let end = 32u64.checked_add(ks).and_then(|n| n.checked_add(vs));
+    let tail = rows.checked_mul(8 * (1 + lanes));
+    if end.zip(tail).and_then(|(a,b)| a.checked_add(b)) != Some(bytes.len() as u64) {
+        return Err("frame: invalid section lengths".into());
+    }
+    let mut at = end.unwrap() as usize;
+    // Budget node metadata and explicit controls relative to the wire size.
+    // Also bound virtual rows independently of the size of a formula.
+    let limits = Limits { input_bytes: bytes.len(), nodes: bytes.len()/16,
+        loaded_bytes: bytes.len().saturating_mul(16), depth: 128,
+        rows: usize::try_from(max_rows).unwrap_or(usize::MAX).saturating_mul(16) };
+    let mid = 32 + ks as usize;
+    let keys = receive(&bytes[32..mid], limits)?;
+    let vals = receive(&bytes[mid..at], limits)?;
+    if keys.len() as u64 != rows || vals.len() as u64 != rows {
+        return Err("frame: inconsistent row counts".into());
+    }
+    let named = keys.max_node_rows().max(vals.max_node_rows()) as u64;
+    if named > max_rows {
+        return Err(format!("frame: a column names {named} rows, more than the {max_rows} a feed may"));
     }
     let (rows, lanes) = (rows as usize, lanes as usize);
     let mut column = || -> Result<Vec<u64>, String> {
@@ -75,12 +95,8 @@ pub fn decode(bytes: &[u8]) -> Result<(Updates, Vec<Vec<u64>>), String> {
 /// it has), so a frame naming more than `max_rows` rows anywhere is refused before any work is
 /// done per row.
 pub fn decode_feed(bytes: &[u8], (key, val): &(Shape, Shape), max_rows: u64) -> Result<(Updates, Vec<Vec<u64>>), String> {
-    let (updates, lanes) = decode(bytes)?;
-    let named = corgi::bytes::declared_rows(&updates.keys).max(corgi::bytes::declared_rows(&updates.vals));
-    if named > max_rows {
-        return Err(format!("frame: a column names {named} rows, more than the {max_rows} a feed may"));
-    }
-    let shapes = (corgi::shape_of_value(&updates.keys), corgi::shape_of_value(&updates.vals));
+    let (updates, lanes) = bounded(bytes, max_rows)?;
+    let shapes = (updates.keys.root().shape(), updates.vals.root().shape());
     if shapes.0 != *key || shapes.1 != *val {
         return Err(format!("frame: rows of shape ({}, {}), but the input's are ({key}, {val})", shapes.0, shapes.1));
     }
@@ -105,6 +121,14 @@ mod tests {
         let lanes = vec![vec![4, 9]];
         assert_eq!(decode(&encode(&updates, &lanes)).unwrap(), (updates.clone(), lanes));
         let mut short = encode(&updates, &[]);
+        let mut odd = vec![0];
+        odd.extend_from_slice(&short);
+        assert_eq!(decode(&odd[1..]).unwrap().0, updates);
+        for at in [16, 24] {
+            let mut bad = short.clone();
+            bad[at..at+8].copy_from_slice(&u64::MAX.to_le_bytes());
+            assert!(decode(&bad).is_err());
+        }
         short.pop();
         assert!(decode(&short).is_err(), "a frame cut short");
     }
@@ -121,7 +145,7 @@ mod tests {
         assert_eq!(decode_feed(&encode(&updates, &[]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![]));
         assert_eq!(decode_feed(&encode(&updates, &[vec![4, 9]]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![vec![4, 9]]), "a frame with times");
         assert!(decode_feed(&encode(&updates, &[]), &(Shape::Int, Shape::Unit), 1 << 20).is_err(), "another shape");
-        let units = Updates { keys: corgi::Value::unit(5), vals: corgi::Value::unit(5), diffs: vec![1; 5] };
+        let units = Updates { keys: super::super::publication::build(|h| h.unit(5)), vals: super::super::publication::build(|h| h.unit(5)), diffs: vec![1; 5] };
         let unit = (Shape::Unit, Shape::Unit);
         assert!(decode_feed(&encode(&units, &[]), &unit, 5).is_ok());
         assert!(decode_feed(&encode(&units, &[]), &unit, 4).is_err(), "more rows than a feed may");

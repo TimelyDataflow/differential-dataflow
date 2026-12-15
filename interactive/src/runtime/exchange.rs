@@ -14,7 +14,7 @@
 //!
 //! So `CorgiDistributor` partitions the way a columnar engine does — a counting sort:
 //!
-//! 1. Hash the key column once, one pass, columnar ([`corgi::rows::hash`]).
+//! 1. Hash the key column once, one pass, columnar ([`corgi::Heap::row_hashes`]).
 //! 2. Count how many rows each destination takes, then place row indices into one `order` buffer
 //!    so each destination's rows are a contiguous run of it.
 //! 3. Per destination, `gather` the key and value columns through its run.
@@ -25,7 +25,7 @@
 //!
 //! # The hash
 //!
-//! Routing and `chunk::present_key` both use [`corgi::rows::hash`].
+//! Routing and `arrangement admission` both use [`corgi::Heap::row_hashes`].
 //! Equal keys must hash alike across workers so they reach the same destination.
 //! Mixing the low bits matters because a raw strided key could reach only a fraction of the workers.
 
@@ -37,7 +37,7 @@ use timely::logging::TimelyLogger;
 use timely::progress::{Stamp, Timestamp};
 use timely::worker::Worker;
 
-use corgi::rows::gather;
+use super::publication::{gather, hashes};
 
 use crate::runtime::container::CorgiContainer;
 
@@ -107,7 +107,7 @@ impl<T: Clone + 'static, R: Clone + 'static> Distributor<CorgiContainer<T, R>> f
         }
         let peers = pushers.len();
 
-        let ids = corgi::rows::hash(&container.keys);
+        let ids = hashes(&container.keys);
         self.counting_sort(&ids, peers);
 
         // Whole-container fast path. When every row shares a destination — a batch narrower than

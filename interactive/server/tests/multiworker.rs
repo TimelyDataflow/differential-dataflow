@@ -307,8 +307,10 @@ fn text_tail_rows_keep_epochs_and_retractions() {
         if let Some(batch) = line.strip_prefix("c data ") { columns.push(batch.to_string()); }
     });
     assert_eq!(changes, ["tuple(7) time=0", "tuple(7) time=1 diff=-1"]);
-    assert!(columns.iter().any(|batch| batch.starts_with("times=[0] diffs=[1] keys=") && batch.contains(" vals=Unit(1)")), "{columns:?}");
-    assert!(columns.iter().any(|batch| batch.starts_with("times=[1] diffs=[-1] keys=") && batch.contains(" vals=Unit(1)")), "{columns:?}");
+    assert_eq!(columns, [
+        "times=[0] diffs=[1] keys=Prod([Int([7])]) vals=Unit(1)",
+        "times=[1] diffs=[-1] keys=Prod([Int([7])]) vals=Unit(1)",
+    ]);
     request(&mut writer, &mut reader, "s", "s stop w\n");
     request(&mut writer, &mut reader, "s", "s stop c\n");
     drop(reader);

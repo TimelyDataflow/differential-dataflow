@@ -7,7 +7,7 @@
 //! u64 keys_len | u64 vals_len | u64 times_len | u64 diffs_len | keys | vals | times | diffs
 //! ```
 //!
-//! * `keys` / `vals` go through [`corgi::bytes`], which writes each leaf column as one contiguous
+//! * `keys` / `vals` go through the shared frame codec, which writes each leaf column as one contiguous
 //!   run of its stored bytes. A batch of a million `(u64, u64)` keys is two headers and two 8 MB
 //!   writes — no per-row framing, no per-row dispatch.
 //! * `times` are a lane column ([`ColTimes`](crate::runtime::col_times::ColTimes)): the section is
@@ -25,7 +25,7 @@
 //!
 //! **Known cost.** `length_in_bytes` and `into_bytes` are separate calls on `&self`, and the
 //! diff column must be built to be measured, so it is built twice. Keys, values and times do not
-//! have this problem: `corgi::bytes` sizes a `Value` by walking its shape, and the time section's
+//! have this problem: a root already knows its frame size, and the time section's
 //! size follows from the lane and row counts.
 
 use columnar::Columnar;
@@ -34,6 +34,7 @@ use columnar::bytes::stash::Stash;
 use timely::bytes::arc::Bytes;
 use timely::dataflow::channels::ContainerBytes;
 
+use super::publication::{image, internal};
 use crate::runtime::col_times::ColTimes;
 use crate::runtime::container::CorgiContainer;
 
@@ -54,8 +55,9 @@ fn write_times<T, W: std::io::Write>(times: &ColTimes<T>, writer: &mut W) {
 }
 
 fn read_times<T>(bytes: &[u8]) -> ColTimes<T> {
+    assert!(bytes.len() >= 16);
     let (width, rows) = (header_word(bytes, 0), header_word(bytes, 1));
-    assert_eq!(bytes.len(), 16 + 8 * width * rows, "time section: {} bytes for {width} lanes of {rows} rows", bytes.len());
+    assert_eq!(Some(bytes.len()), width.checked_mul(rows).and_then(|n| n.checked_mul(8)) .and_then(|n| n.checked_add(16)), "time section: {} bytes for {width} lanes of {rows} rows", bytes.len());
     let words: Vec<u64> = bytes[16..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
     let lanes = if rows == 0 { vec![Vec::new(); width] } else { words.chunks_exact(rows).map(<[u64]>::to_vec).collect() };
     ColTimes::from_raw_lanes(lanes, rows)
@@ -63,7 +65,7 @@ fn read_times<T>(bytes: &[u8]) -> ColTimes<T> {
 
 /// Read a `u64` length word out of the framing header.
 fn header_word(header: &[u8], i: usize) -> usize {
-    u64::from_le_bytes(header[i * 8..i * 8 + 8].try_into().unwrap()) as usize
+    u64::from_le_bytes(header[i * 8..i * 8 + 8].try_into().unwrap()).try_into().expect("length fits usize")
 }
 
 /// Materialize a received column as owned values. This is the one place the decode pays per row:
@@ -76,16 +78,13 @@ fn to_owned_vec<T: Columnar>(stash: &ColStash<T>) -> Vec<T> {
 
 impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
     fn from_bytes(mut bytes: Bytes) -> Self {
+        assert!(bytes.len() >= 32);
         let header = bytes.extract_to(32);
         let (kl, vl, tl, dl) = (header_word(&header, 0), header_word(&header, 1), header_word(&header, 2), header_word(&header, 3));
 
-        let key_bytes = bytes.extract_to(kl);
-        let (keys, read) = corgi::bytes::read_from(&key_bytes).expect("corgi key column decode");
-        assert_eq!(read, kl, "corgi key column decode read {read} of {kl} bytes");
-        let val_bytes = bytes.extract_to(vl);
-        let (vals, vread) = corgi::bytes::read_from(&val_bytes).expect("corgi val column decode");
-        assert_eq!(vread, vl, "corgi val column decode read {vread} of {vl} bytes");
-
+        assert_eq!([kl, vl, tl, dl].into_iter().try_fold(0usize, usize::checked_add), Some(bytes.len()));
+        let keys = internal(&bytes.extract_to(kl)).expect("corgi key column decode");
+        let vals = internal(&bytes.extract_to(vl)).expect("corgi val column decode");
         let times: ColTimes<T> = read_times(&bytes.extract_to(tl));
         let diffs: ColStash<R> = Stash::try_from_bytes(bytes.extract_to(dl)).expect("diff column decode");
         let container = CorgiContainer { keys, vals, times, diffs: to_owned_vec(&diffs) };
@@ -93,16 +92,16 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
         // The four columns are one table, so they must agree on how many rows it has. Checking
         // that here is not ceremony — it is the only layer that knows the answer.
         //
-        // `corgi::bytes` guarantees a structurally sound `Value`, but not a *small* one: the
+        // validation guarantees a structurally sound root, but not a *small* one: the
         // payload-free constructors declare rows without spending bytes, so a `Unit` can name a
-        // trillion rows in sixteen bytes and nothing inside corgi can call that wrong. The time
+        // trillion rows in a short header and nothing inside corgi can call that wrong. The time
         // column can. It is stored per row, so its length is the row count this message actually
         // paid for, and every other column has to match it.
         //
         // What this does not reach is a claim nested *under a `List`*, where flattening
         // legitimately multiplies and the row count no longer bounds the element count. That is
         // the sender's honesty, which is the boundary a cluster-internal exchange accepts anyway;
-        // a caller that wants a hard ceiling has `corgi::bytes::declared_rows`.
+        // a caller that wants a hard ceiling has `ValidatedValue::max_node_rows`.
         let rows = container.times.len();
         assert_eq!(container.diffs.len(), rows, "corgi container: {} diffs for {rows} times", container.diffs.len());
         assert_eq!(container.keys.len(), rows, "corgi container: {} keys for {rows} times", container.keys.len());
@@ -112,8 +111,8 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
 
     fn length_in_bytes(&self) -> usize {
         let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
-        32 + corgi::bytes::length_in_bytes(&self.keys)
-           + corgi::bytes::length_in_bytes(&self.vals)
+        32 + image(&self.keys).len()
+           + image(&self.vals).len()
            + times_len(&self.times)
            + diffs.length_in_bytes()
     }
@@ -121,16 +120,16 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
     fn into_bytes<W: std::io::Write>(&self, writer: &mut W) {
         let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
         let lens = [
-            corgi::bytes::length_in_bytes(&self.keys) as u64,
-            corgi::bytes::length_in_bytes(&self.vals) as u64,
+            image(&self.keys).len() as u64,
+            image(&self.vals).len() as u64,
             times_len(&self.times) as u64,
             diffs.length_in_bytes() as u64,
         ];
         for l in lens {
             writer.write_all(&l.to_le_bytes()).unwrap();
         }
-        corgi::bytes::write_to(&self.keys, writer).unwrap();
-        corgi::bytes::write_to(&self.vals, writer).unwrap();
+        writer.write_all(&image(&self.keys)).unwrap();
+        writer.write_all(&image(&self.vals)).unwrap();
         write_times(&self.times, writer);
         diffs.write_bytes(writer).unwrap();
     }
@@ -243,8 +242,8 @@ mod test {
             let c = container_of(name, updates);
             let (keys, vals) = (c.keys.clone(), c.vals.clone());
             let back = round_trip(&c);
-            assert_eq!(corgi::rows::hash(&back.keys), corgi::rows::hash(&keys), "{name} keys");
-            assert_eq!(corgi::rows::hash(&back.vals), corgi::rows::hash(&vals), "{name} vals");
+            assert_eq!(crate::runtime::publication::hashes(&back.keys), crate::runtime::publication::hashes(&keys), "{name} keys");
+            assert_eq!(crate::runtime::publication::hashes(&back.vals), crate::runtime::publication::hashes(&vals), "{name} vals");
         }
     }
 
@@ -255,7 +254,7 @@ mod test {
     fn key_columns_cost_their_payload() {
         let updates = (0..1000i64).map(|i| ((i.to_string(), (i * 2).to_string()), time(0, &[]), 1)).collect();
         let c = CorgiContainer::<Time, Diff>::from_updates(updates, &corgi::Shape::Int, &corgi::Shape::Int);
-        assert_eq!(corgi::bytes::length_in_bytes(&c.keys), 24 + 8 * 1000);
-        assert_eq!(corgi::bytes::length_in_bytes(&c.vals), 24 + 8 * 1000);
+        assert_eq!(super::image(&c.keys).len(), 32 + 8 * 1000);
+        assert_eq!(super::image(&c.vals).len(), 32 + 8 * 1000);
     }
 }

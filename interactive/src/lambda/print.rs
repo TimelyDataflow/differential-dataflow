@@ -5,7 +5,7 @@
 //! A check reparses that text at the same shape, then compares compiled graphs or sampled rows.
 
 use std::collections::{BTreeMap, BTreeSet};
-use corgi::{ArithOp, BinOp, BitOp, Builder, CmpOp, Field, Graph, NodeRef, NumOp, Op, Pred, Red, Scalar, Shape, ShiftOp, TextOp, Value};
+use corgi::{ArithOp, BinOp, BitOp, Builder, CmpOp, Field, Graph, NodeRef, NumOp, Op, Pred, Red, Scalar, Shape, ShiftOp, TextOp, Heap, Handle};
 use super::{Lambda, normalize::prepare};
 
 type G = Graph<NumOp>;
@@ -491,11 +491,13 @@ fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
         if corgi::compile(original.clone(), shape)?.graph() == parsed { return Ok(Check::Exact); }
         let mut seed = 0x5eed_d1ff_c0de_2026;
         for rows in [0, 1, 17, 64] {
-            let input = generated(shape, rows, &mut seed);
-            let a = corgi::eval_graph(original, input.clone());
-            let b = corgi::eval_graph(&parsed, input);
-            if a.len() != b.len() { return Err(format!("row count differs on the {rows}-row batch")); }
-            if let Some(row) = crate::runtime::kernels::first_difference(&a, &b) {
+            let mut h = Heap::new();
+            let input = generated(&mut h, shape, rows, &mut seed);
+            let copy = h.share(&input);
+            let a = h.eval(original, copy)?;
+            let b = h.eval(parsed, input)?;
+            if h.rows(&a) != h.rows(&b) { return Err(format!("row count differs on the {rows}-row batch")); }
+            if let Some(row) = crate::runtime::kernels::first_difference(&h, &a, &b) {
                 return Err(format!("output differs at row {row} of the {rows}-row batch (seed 0x5eedd1ffc0de2026)"));
             }
         }
@@ -512,24 +514,28 @@ fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
     }
 }
 
-pub(crate) fn generated(shape: &Shape, rows: usize, seed: &mut u64) -> Value {
+pub(crate) fn generated(h: &mut Heap, shape: &Shape, rows: usize, seed: &mut u64) -> Handle {
     fn next(seed: &mut u64) -> u64 {
         *seed ^= *seed << 13; *seed ^= *seed >> 7; *seed ^= *seed << 17; *seed
     }
     match shape {
-        Shape::Int => Value::int((0..rows).map(|_| (next(seed) % 12) as i64 - 3)),
-        Shape::Float => Value::f64((0..rows).map(|_| ((next(seed) % 25) as f64 - 12.0) / 4.0).collect()),
-        Shape::Unit => Value::unit(rows),
-        Shape::Prod(fs) => Value::product(rows, fs.iter().map(|s| generated(s, rows, seed)).collect()),
+        Shape::Int => h.i64((0..rows).map(|_| (next(seed) % 12) as i64 - 3).collect()),
+        Shape::Float => h.f64((0..rows).map(|_| ((next(seed) % 25) as f64 - 12.0) / 4.0).collect()),
+        Shape::Unit => h.unit(rows),
+        Shape::Prod(fs) => {
+            let fields: Vec<_> = fs.iter().map(|s| generated(h, s, rows, seed)).collect();
+            h.prod(fields)
+        },
         Shape::List(elem) => {
             let mut total = 0;
             let ends = (0..rows).map(|_| { total += (next(seed) % 5) as usize; total }).collect::<Vec<_>>();
-            Value::list(ends.into(), generated(elem, total, seed))
+            let elems = generated(h, elem, total, seed);
+            h.list_from_ends(ends, elems).unwrap()
         }
         Shape::Sum(lanes) => {
             let tags: Vec<_> = (0..rows).map(|_| (next(seed) % lanes.len() as u64) as usize).collect();
-            let values = lanes.iter().enumerate().map(|(t, s)| generated(s, tags.iter().filter(|&&i| i == t).count(), seed)).collect();
-            Value::sum(tags, values)
+            let values = lanes.iter().enumerate().map(|(t, s)| generated(h, s, tags.iter().filter(|&&i| i == t).count(), seed)).collect();
+            h.sum_from_tags(tags, values).unwrap()
         }
     }
 }
@@ -589,7 +595,11 @@ mod tests {
     fn operators_and_immediates_keep_operand_order() {
         checked("(3, input) sub", Shape::Int);
         checked("(1.25, input) div", Shape::Float);
-        let input = Value::list(vec![3, 3, 6].into(), Value::i64(vec![1, 2, 3, 3, 2, 1]));
+        use crate::runtime::publication::{build, fixtures::eval};
+        let input = build(|h| {
+            let v = h.i64(vec![1, 2, 3, 3, 2, 1]);
+            h.list_from_ends(vec![3, 3, 6], v).unwrap()
+        });
         for word in ["eq", "ne"] {
             for literal in ["[1, 2, 3]", "[] : List(int)"] {
                 for src in [format!("(input, {literal}) {word}"), format!("({literal}, input) {word}")] {
@@ -601,8 +611,8 @@ mod tests {
                     let [crate::parse::Stmt::Let(_, crate::parse::Expr::Map(_, lambda))] = statements.as_slice() else {
                         panic!("expected a map with one lambda for {text}");
                     };
-                    let actual = corgi::eval_graph(lambda.graph().unwrap(), input.clone());
-                    assert_eq!(actual, corgi::eval_graph(&source, input.clone()), "{src} printed as {text}");
+                    let actual = eval(lambda.graph().unwrap(), input.clone());
+                    assert_eq!(actual, eval(&source, input.clone()), "{src} printed as {text}");
                 }
             }
         }

@@ -1,6 +1,6 @@
 //! The corgi-native container: corgi columns for the (key,val) payload, times as a
 //! lane column, diffs a plain Rust Vec (corgi never touches the lattice). This is what flows on
-//! dataflow edges in the corgi backend; operators transform block→block via `eval_graph` with NO
+//! dataflow edges in the corgi backend; operators transform block→block via `Heap::eval` with NO
 //! per-op transcode.
 //!
 //! Trait surface: `Accountable + Default + Clone` (= `timely::Container`) for dataflow edges,
@@ -8,6 +8,7 @@
 //! `bytes`) for crossing a process boundary. Splitting one of these across
 //! workers is [`exchange`](crate::runtime::exchange)'s job.
 
+use super::publication::{Root, build, empty, gather, image, internal, pair, publish};
 use timely::Accountable;
 use timely::progress::Timestamp;
 
@@ -23,10 +24,10 @@ use crate::runtime::feed::print;
 /// eventually be ONE type — see the note on the chunk's `Inner`. They now share their time
 /// storage, and differ in invariants (sorted+consolidated+shared there, raw+owned here).
 pub struct CorgiContainer<T, R> {
-    /// Key column (corgi columnar `Value`).
-    pub keys: corgi::Value,
-    /// Val column (corgi columnar `Value`).
-    pub vals: corgi::Value,
+    /// Key column (shared frame).
+    pub keys: Root,
+    /// Val column (shared frame).
+    pub vals: Root,
     /// Per-update times as lanes (corgi never reads these; the Rust side keeps the lattice algebra).
     pub times: ColTimes<T>,
     /// Per-update diffs.
@@ -36,13 +37,13 @@ pub struct CorgiContainer<T, R> {
 impl<T, R> Default for CorgiContainer<T, R> {
     fn default() -> Self {
         // Empty sentinel columns (shape-agnostic length-0 unit columns).
-        CorgiContainer { keys: corgi::Value::unit(0), vals: corgi::Value::unit(0), times: ColTimes::default(), diffs: Vec::new() }
+        CorgiContainer { keys: empty(), vals: empty(), times: ColTimes::default(), diffs: Vec::new() }
     }
 }
 
 impl<T, R: Clone> Clone for CorgiContainer<T, R> {
     fn clone(&self) -> Self {
-        // corgi `Value` clone is an Arc bump on the leaf buffers — columns are shared, not copied.
+        // Cloning a root increments its Arc count — columns are shared, not copied.
         CorgiContainer { keys: self.keys.clone(), vals: self.vals.clone(), times: self.times.clone(), diffs: self.diffs.clone() }
     }
 }
@@ -74,7 +75,7 @@ impl<T: Lanes + 'static, R: Clone + 'static> CorgiContainer<T, R> {
     /// them.
     #[cfg(test)]
     pub(crate) fn into_updates(self) -> Vec<((String, String), T, R)> {
-        let rows = (0..self.diffs.len()).map(|i| (print(&self.keys, i), print(&self.vals, i)));
+        let rows = print(&self.keys).into_iter().zip(print(&self.vals));
         rows.zip(self.times.to_vec()).zip(self.diffs).map(|((row, time), diff)| (row, time, diff)).collect()
     }
 }
@@ -83,15 +84,15 @@ impl<T: Lanes + 'static, R: Clone + 'static> CorgiContainer<T, R> {
 /// with multiplicity `diffs[i]`. What a feed brings in, and what a snapshot gives back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Updates {
-    pub keys: corgi::Value,
-    pub vals: corgi::Value,
+    pub keys: Root,
+    pub vals: Root,
     pub diffs: Vec<crate::ir::Diff>,
 }
 
 impl Updates {
     /// No updates, at these shapes.
     pub(crate) fn empty((k, v): &(corgi::Shape, corgi::Shape)) -> Self {
-        Updates { keys: corgi::Value::empty(k), vals: corgi::Value::empty(v), diffs: Vec::new() }
+        Updates { keys: build(|h| h.empty_for(k)), vals: build(|h| h.empty_for(v)), diffs: Vec::new() }
     }
 
     pub fn len(&self) -> usize {
@@ -105,8 +106,8 @@ impl Updates {
     /// The updates at `rows`, in that order.
     pub fn select(&self, rows: &[usize]) -> Self {
         Updates {
-            keys: corgi::rows::gather(&self.keys, rows),
-            vals: corgi::rows::gather(&self.vals, rows),
+            keys: gather(&self.keys, rows),
+            vals: gather(&self.vals, rows),
             diffs: rows.iter().map(|&r| self.diffs[r]).collect(),
         }
     }
@@ -119,12 +120,12 @@ impl Updates {
             return Updates::empty(shape);
         }
         // The parts end to end, as one key-and-value column, then sorted.
-        let (tags, offs): (Vec<usize>, Vec<usize>) = parts.iter().enumerate().flat_map(|(p, part)| (0..part.len()).map(move |i| (p, i))).unzip();
-        let rows: Vec<corgi::Value> = parts.iter().map(|p| corgi::Value::prod(vec![p.keys.clone(), p.vals.clone()])).collect();
-        let rows = corgi::rows::gather_lanes(&rows.iter().map(Some).collect::<Vec<_>>(), &tags, &offs);
+        let mut h = corgi::Heap::new();
+        let blocks: Vec<_> = parts.iter().map(|p| pair(&mut h, &p.keys, &p.vals)).collect();
+        let rows = super::chunk::concat_blocks(&mut h, &blocks);
         let diffs: Vec<crate::ir::Diff> = parts.iter().flat_map(|p| p.diffs.iter().copied()).collect();
         // The sort labels runs of equal rows as it orders them; one sum per run.
-        let (order, runs) = crate::runtime::kernels::sort_blocks(&[], &rows);
+        let (order, runs) = crate::runtime::kernels::sort_blocks(&mut h, &[], &rows);
         let (mut keep, mut sums) = (Vec::new(), Vec::new());
         let mut start = 0;
         for run in runs.chunk_by(|a, b| a == b) {
@@ -133,34 +134,34 @@ impl Updates {
             let sum: crate::ir::Diff = members.iter().map(|&row| diffs[row]).sum();
             if sum != 0 { keep.push(members[0]); sums.push(sum); }
         }
-        let mut fields = corgi::rows::gather(&rows, &keep).into_prod("consolidated rows").unwrap();
-        let vals = fields.pop().unwrap();
-        let keys = fields.pop().unwrap();
+        let kept = h.gather_rows(&rows, &keep);
+        let (keys, vals) = h.unpair(kept);
+        let (keys, vals) = (publish(&mut h, keys), publish(&mut h, vals));
         Updates { keys, vals, diffs: sums }
     }
 
     /// The updates as text: each key and value as a feed writes it ([`print`]), and its diff.
     pub fn rows(&self) -> Vec<(String, String, crate::ir::Diff)> {
-        (0..self.len()).map(|i| (print(&self.keys, i), print(&self.vals, i), self.diffs[i])).collect()
+        print(&self.keys).into_iter().zip(print(&self.vals)).zip(&self.diffs).map(|((k,v), &d)| (k,v,d)).collect()
     }
 }
 
 // Commands cross Timely as serde records; the columns travel in corgi's byte encoding.
 impl serde::Serialize for Updates {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let encode = |v: &corgi::Value| {
-            let mut bytes = Vec::with_capacity(corgi::bytes::length_in_bytes(v));
-            corgi::bytes::write_to(v, &mut bytes).map(|()| bytes).map_err(serde::ser::Error::custom)
-        };
-        serde::Serialize::serialize(&(encode(&self.keys)?, encode(&self.vals)?, &self.diffs), serializer)
+        serde::Serialize::serialize(&(image(&self.keys), image(&self.vals), &self.diffs), serializer)
     }
 }
 
 impl<'de> serde::Deserialize<'de> for Updates {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (keys, vals, diffs): (Vec<u8>, Vec<u8>, Vec<crate::ir::Diff>) = serde::Deserialize::deserialize(deserializer)?;
-        let decode = |bytes: &[u8]| corgi::bytes::read_from(bytes).map(|(v, _)| v).map_err(serde::de::Error::custom);
-        Ok(Updates { keys: decode(&keys)?, vals: decode(&vals)?, diffs })
+        let keys = internal(&keys).map_err(serde::de::Error::custom)?;
+        let vals = internal(&vals).map_err(serde::de::Error::custom)?;
+        if keys.len() != diffs.len() || vals.len() != diffs.len() {
+            return Err(serde::de::Error::custom("updates: inconsistent row counts"));
+        }
+        Ok(Updates { keys, vals, diffs })
     }
 }
 
@@ -200,8 +201,8 @@ where
         // The summary applies lane by lane; a row whose result overflows is dropped, as the
         // owned summary's `None` drops it.
         let Some(keep) = self.times.results_in(step) else { return self };
-        let keys = corgi::rows::gather(&self.keys, &keep);
-        let vals = corgi::rows::gather(&self.vals, &keep);
+        let keys = gather(&self.keys, &keep);
+        let vals = gather(&self.vals, &keep);
         let diffs = keep.iter().map(|&i| self.diffs[i].clone()).collect();
         CorgiContainer { keys, vals, times: self.times, diffs }
     }

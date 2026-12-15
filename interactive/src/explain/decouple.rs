@@ -243,21 +243,25 @@ where M: RowModel, D: Dataflow<Proj = M::Proj, Pred = M::Pred> {
 mod mem {
     use super::Dataflow;
     use crate::ir::Lambda;
-    use corgi::Value;
+    use crate::runtime::publication::{Root, fixtures as f};
 
-    pub(super) type Coll = Vec<(Value, Value)>;
+    pub(super) type Coll = Vec<(Root, Root)>;
     pub(super) struct Mem;
 
     /// A lambda on one row of its slot.
-    fn eval(p: &Lambda, rows: Vec<Value>) -> Value {
-        corgi::eval_graph(p.graph().unwrap_or_else(|e| panic!("{e}")), Value::prod(rows))
+    fn eval(p: &Lambda, rows: Vec<Root>) -> Root {
+        f::eval(p.graph().unwrap_or_else(|e| panic!("{e}")), f::product(rows))
     }
 
     /// A projection's `(key, val)` on one row of its slot.
-    fn pair(p: &Lambda, rows: Vec<Value>) -> (Value, Value) {
-        let mut kv = eval(p, rows).into_prod("a projection").unwrap();
-        let v = kv.pop().unwrap();
-        (kv.pop().unwrap(), v)
+    fn pair(p: &Lambda, rows: Vec<Root>) -> (Root, Root) {
+        use crate::runtime::publication::publish;
+        let input = f::product(rows);
+        let mut h = corgi::Heap::new();
+        let args = input.import(&mut h);
+        let kv = h.eval(p.graph().unwrap(), args).unwrap();
+        let (k,v) = h.unpair(kv);
+        (publish(&mut h, k), publish(&mut h, v))
     }
 
     impl Dataflow for Mem {
@@ -268,14 +272,14 @@ mod mem {
             c.iter().map(|(k, v)| pair(&p, vec![k.clone(), v.clone()])).collect()
         }
         fn filter(&mut self, c: &Coll, p: Lambda) -> Coll {
-            c.iter().filter(|(k, v)| eval(&p, vec![k.clone(), v.clone()]).as_i64("a predicate").unwrap()[0] != 0).cloned().collect()
+            c.iter().filter(|(k, v)| eval(&p, vec![k.clone(), v.clone()]).root().integers()[0] != 0).cloned().collect()
         }
         fn join(&mut self, l: &Coll, r: &Coll, p: Lambda) -> Coll {
             let mut out = Vec::new();
             for (lk, lv) in l {
                 for (rk, rv) in r {
                     if lk == rk {
-                        out.push(pair(&p, vec![lk.clone(), Value::prod(vec![lv.clone(), rv.clone()])]));
+                        out.push(pair(&p, vec![lk.clone(), f::product(vec![lv.clone(), rv.clone()])]));
                     }
                 }
             }
@@ -294,23 +298,23 @@ mod value_contract {
     use crate::explain::Val;
     use super::mem::{Coll, Mem};
     use crate::ir::Lambda;
-    use corgi::Value;
+    use crate::runtime::publication::{Root, fixtures as f};
 
-    type Row = Value;
+    type Row = Root;
 
     /// A one-field tuple `(n)`: the keys and values below.
-    fn one(n: i64) -> Row { Value::prod(vec![Value::int([n])]) }
+    fn one(n: i64) -> Row { f::product(vec![f::ints([n])]) }
     /// An envelope value: `V`, then the chain and `q` (or the chain alone).
     fn env(v: i64, rest: &[i64]) -> Row {
         let mut fields = vec![one(v)];
-        fields.extend(rest.iter().map(|&n| Value::int([n])));
-        Value::prod(fields)
+        fields.extend(rest.iter().map(|&n| f::ints([n])));
+        f::product(fields)
     }
     fn side(witness: Coll, user_len: usize) -> SideInfo<Mem> {
         SideInfo { witness, forward: vec![], user_len }
     }
     fn sorted(mut c: Coll) -> Coll {
-        c.sort_by_key(|(k, v)| (crate::runtime::feed::print(k, 0), crate::runtime::feed::print(v, 0)));
+        c.sort_by_key(|(k, v)| (crate::runtime::feed::print(k), crate::runtime::feed::print(v)));
         c
     }
     /// A projection over explain's rows, whose values are envelopes.

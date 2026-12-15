@@ -36,7 +36,7 @@ fn tapped_changes_sum_to_the_export_and_are_taken_once() {
                 taken.extend(changes.into_iter().map(|c| Updates { keys: c.keys, vals: c.vals, diffs: c.diffs }));
                 assert!(server.take_changes(&format!("taps::{name}")).is_empty(), "{name}: changes taken twice");
                 let contents = server.snapshot(worker, &format!("taps::{name}")).unwrap();
-                let shape = (corgi::shape_of_value(&contents.keys), corgi::shape_of_value(&contents.vals));
+                let shape = (contents.keys.root().shape(), contents.vals.root().shape());
                 assert_eq!(Updates::consolidate(taken.clone(), &shape), contents, "{name}, shift {shift}, diff {diff}");
             }
         }

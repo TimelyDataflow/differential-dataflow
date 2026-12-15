@@ -109,15 +109,15 @@ use differential_dogs3::operators::half_join::HalfJoinTactic;
 use timely::progress::Antichain;
 
 use crate::runtime::kernels::sort_blocks;
-use corgi::rows::{equal_idx, gather_lanes};
-use corgi::{shape_of_value, Demand, Graph, NumOp, Shape, Value as CValue};
+use crate::runtime::publication::publish;
+use corgi::{Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
 use crate::ir::{Diff, Lambda, Time};
 use crate::lambda::compile_projection;
-use crate::runtime::chunk::{ident, key_is_hashed, recover_key_ref, CorgiChunk};
+use crate::runtime::chunk::{CorgiChunk};
 use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::runtime::container::CorgiContainer;
-use crate::runtime::join::{demanded, Reads};
+use crate::runtime::join::{compare, gathered, Reads};
 use crate::runtime::search::matching_ranges;
 use crate::shapes::time_shape;
 
@@ -212,19 +212,12 @@ struct Pass {
     found: Option<(Vec<i64>, Vec<(usize, Range<usize>)>, usize)>,
 }
 
-/// The rows of `columns` at `tags` and `offsets`, projected to `demand`.
-fn gathered(demand: &Demand, columns: Vec<&CValue>, tags: &[usize], offsets: &[usize]) -> CValue {
-    if *demand == Demand::None { return CValue::unit(tags.len()); }
-    let columns = demanded(demand, columns.into_iter());
-    gather_lanes(&columns.iter().map(|column| Some(&**column)).collect::<Vec<_>>(), tags, offsets)
-}
-
 /// Sum the diffs of equal rows. `rows` are in blocks by `labels`, which ascend, and rows of one
 /// block are equal when they are equal in every one of `fields`. Calls `kept` with one row of
 /// each set of equal rows whose diffs do not sum to zero, and the sum.
-fn net(labels: &[u64], fields: Vec<CValue>, diff: impl Fn(usize) -> Diff, mut kept: impl FnMut(usize, Diff)) {
+fn net(h: &mut Heap, labels: &[u64], fields: Vec<Handle>, diff: impl Fn(usize) -> Diff, mut kept: impl FnMut(usize, Diff)) {
     // With nothing to tell rows apart, a block is one set.
-    let (perm, groups) = if fields.is_empty() { ((0..labels.len()).collect(), labels.to_vec()) } else { sort_blocks(labels, &CValue::prod(fields)) };
+    let (perm, groups) = if fields.is_empty() { ((0..labels.len()).collect(), labels.to_vec()) } else { let data = h.prod(fields); sort_blocks(h, labels, &data) };
     let mut at = 0;
     while at < perm.len() {
         let mut sum = diff(perm[at]);
@@ -238,9 +231,10 @@ fn net(labels: &[u64], fields: Vec<CValue>, diff: impl Fn(usize) -> Diff, mut ke
     }
 }
 
-/// A run's values as its fields `[val, time as data]`.
-fn run_fields(run: &Run) -> &[CValue] {
-    run.vals().fields().expect("half_join: a stream value that is not (val, time)")
+fn data_time(run: &Run, width: usize) -> Field<'_> {
+    let time = run.vals().root().child(1).unwrap();
+    assert!(time.child(width).is_none(), "half_join: a time as data of the wrong width");
+    time
 }
 
 /// The chunks of some batches that hold rows, in order.
@@ -260,21 +254,20 @@ impl Unit {
         let lanes = own.iter().map(|own| own.len()).max().unwrap_or(0);
         let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize].get(lane).map_or(0, |lane| lane[row.2 as usize]);
         let by_time = |a: &(i64, u32, u32), b: &(i64, u32, u32)| (0..lanes).map(|lane| time(a, lane).cmp(&time(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
-        let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
+        let hashed = runs.first().is_some_and(|run| run.keys.hashes.is_some());
         assert!(lanes <= width, "half_join: a time wider than its scope");
         // Each run's time as data, by lane, if the projection reads any of it.
         let data: Vec<Vec<std::borrow::Cow<[i64]>>> = if *dt == Demand::None { Vec::new() } else {
             runs.iter().map(|run| {
-                let Some(data) = run_fields(run)[1].fields() else { panic!("half_join: a time as data that is not a tuple") };
-                assert_eq!(data.len(), width, "half_join: a time as data of the wrong width");
-                data.iter().map(|lane| lane.as_i64("half_join time lane").unwrap()).collect()
+                let data = data_time(run, width);
+                (0..width).map(|i| data.child(i).unwrap().integers()).collect()
             }).collect()
         };
         loop {
             let mut rows = Vec::new();
             let (mut run, mut row) = self.next;
             while run < runs.len() && rows.len() < PASS {
-                let ids = ident(runs[run].keys());
+                let ids = runs[run].keys.ids();
                 let end = ids.len().min(row + (PASS - rows.len()));
                 rows.extend((row..end).map(|row| (ids[row], run as u32, row as u32)));
                 (run, row) = if end == ids.len() { (run + 1, 0) } else { (run, end) };
@@ -299,15 +292,16 @@ impl Unit {
             if !multi.is_empty() {
                 let tags: Vec<usize> = multi.iter().map(|&q| rows[q].1 as usize).collect();
                 let offsets: Vec<usize> = multi.iter().map(|&q| rows[q].2 as usize).collect();
+                let mut h = Heap::new();
                 let mut fields = Vec::new();
-                if hashed { fields.push(gathered(&Demand::All, runs.iter().map(|run| recover_key_ref(run.keys())).collect(), &tags, &offsets)); }
-                if *d0 != Demand::None { fields.push(gathered(d0, runs.iter().map(|run| &run_fields(run)[0]).collect(), &tags, &offsets)); }
-                if *dt != Demand::None { fields.push(gathered(dt, runs.iter().map(|run| &run_fields(run)[1]).collect(), &tags, &offsets)); }
-                for lane in 0..lanes { fields.push(CValue::i64(multi.iter().map(|&q| time(&rows[q], lane) as i64).collect())); }
+                if hashed { fields.push(gathered(&mut h, &Demand::All, runs.iter().map(|run| run.keys().root()), &tags, &offsets)); }
+                if *d0 != Demand::None { fields.push(gathered(&mut h, d0, runs.iter().map(|run| run.vals().root().child(0).unwrap()), &tags, &offsets)); }
+                if *dt != Demand::None { fields.push(gathered(&mut h, dt, runs.iter().map(|run| run.vals().root().child(1).unwrap()), &tags, &offsets)); }
+                for lane in 0..lanes { fields.push(h.i64(multi.iter().map(|&q| time(&rows[q], lane) as i64).collect())); }
                 let mut keep = vec![true; rows.len()];
                 for &q in &multi { keep[q] = false; }
                 let mut sums = Vec::new();
-                net(&labels, fields, |at| diffs[multi[at]], |at, sum| sums.push((multi[at], sum)));
+                net(&mut h, &labels, fields, |at| diffs[multi[at]], |at, sum| sums.push((multi[at], sum)));
                 for (q, sum) in sums {
                     keep[q] = true;
                     diffs[q] = sum;
@@ -361,7 +355,7 @@ impl Unit {
         let (mut rs, mut us, mut cs, mut js, mut ds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<Diff>::new());
         let own: Vec<&[Vec<u64>]> = runs.iter().map(|run| run.times().raw_lanes()).collect();
         // Under hashed identifiers, a pair must also be of one real key.
-        let hashed = runs.first().is_some_and(|run| key_is_hashed(run.keys()));
+        let hashed = runs.first().is_some_and(|run| run.keys.hashes.is_some());
         // A chunk row's time as read, by lane.
         let read = |stored: &[Vec<u64>], j: usize, lane: usize| stored.get(lane).map_or(0, |lane| lane[j]).max(since.get(lane).copied().unwrap_or(0));
         // Whether a chunk's row `j`, as read, is before a released row.
@@ -378,7 +372,7 @@ impl Unit {
             let (mut c, mut q, mut j) = pass.at;
             'chunks: while c < chunks.len() {
                 let chunk = chunks[c];
-                let (lane, stored) = (ident(chunk.keys()), chunk.times().raw_lanes());
+                let (lane, stored) = (chunk.ids(), chunk.times().raw_lanes());
                 assert!(stored.len() <= width, "half_join: a time wider than its scope");
                 // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
                 let (least, greatest) = (lane[0], lane[lane.len() - 1]);
@@ -471,21 +465,22 @@ impl Unit {
                     if !multi.is_empty() {
                         let tags: Vec<usize> = multi.iter().map(|row| row.1 as usize).collect();
                         let offsets: Vec<usize> = multi.iter().map(|row| row.2 as usize).collect();
+                        let mut h = Heap::new();
                         let mut fields = Vec::new();
-                        if hashed { fields.push(gathered(&Demand::All, chunks.iter().map(|chunk| recover_key_ref(chunk.keys())).collect(), &tags, &offsets)); }
-                        if *d1 != Demand::None { fields.push(gathered(d1, chunks.iter().map(|chunk| chunk.vals()).collect(), &tags, &offsets)); }
+                        if hashed { fields.push(gathered(&mut h, &Demand::All, chunks.iter().map(|chunk| chunk.keys().root()), &tags, &offsets)); }
+                        if *d1 != Demand::None { fields.push(gathered(&mut h, d1, chunks.iter().map(|chunk| chunk.vals().root()), &tags, &offsets)); }
                         // The time, where the projection reads it: an output's data time is the
                         // row's time as read joined with a data time of the key, each of which is at
                         // or beyond the key's least, so rows that agree once joined with the least
                         // give the same outputs.
                         if *dt != Demand::None {
                             for lane in (0..width).filter(|&lane| !matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None)) {
-                                fields.push(CValue::i64(multi.iter().map(|&(key, chunk, row)| {
+                                fields.push(h.i64(multi.iter().map(|&(key, chunk, row)| {
                                     read(chunks[chunk as usize].times().raw_lanes(), row as usize, lane).max(pass.meets[key as usize * width + lane]) as i64
                                 }).collect()));
                             }
                         }
-                        net(&labels, fields, |at| chunks[multi[at].1 as usize].diffs()[multi[at].2 as usize], |at, sum| netted.push((multi[at].0, multi[at].1, multi[at].2, sum)));
+                        net(&mut h, &labels, fields, |at| chunks[multi[at].1 as usize].diffs()[multi[at].2 as usize], |at, sum| netted.push((multi[at].0, multi[at].1, multi[at].2, sum)));
                         // Two runs in key order: the keys with one early row, and the rest.
                         netted.sort_by_key(|row| row.0);
                     }
@@ -522,7 +517,7 @@ impl Unit {
                     right.clear();
                     left.extend(group.iter().map(|&pair| us[pair]));
                     right.extend(group.iter().map(|&pair| js[pair]));
-                    let signs = equal_idx(recover_key_ref(runs[rs[group[0]]].keys()), recover_key_ref(chunks[cs[group[0]]].keys()), &left, &right);
+                    let signs = compare(runs[rs[group[0]]].keys(), chunks[cs[group[0]]].keys(), &left, &right);
                     for (&pair, sign) in group.iter().zip(signs) { keep[pair] = sign == 0; }
                 }
                 if keep.contains(&false) {
@@ -542,33 +537,31 @@ impl Unit {
         // The projection, over each pair's key, value, arranged value and joined data time, each
         // projected to what is read of it.
         let rows = us.len();
-        let many = gathered;
-        let keys = many(dk, runs.iter().map(|run| recover_key_ref(run.keys())).collect(), &rs, &us);
-        let vals = many(d0, runs.iter().map(|run| &run_fields(run)[0]).collect(), &rs, &us);
-        let arranged = many(d1, chunks.iter().map(|chunk| chunk.vals()).collect(), &cs, &js);
-        let time = if *dt == Demand::None { CValue::unit(rows) } else {
-            let data: Vec<&[CValue]> = runs.iter().map(|run| {
-                let Some(data) = run_fields(run)[1].fields() else { panic!("half_join: a time as data that is not a tuple") };
-                assert_eq!(data.len(), width, "half_join: a time as data of the wrong width");
-                &data[..]
-            }).collect();
-            let lanes = (0..width).map(|lane| {
-                if matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None) { return CValue::unit(rows); }
-                let data: Vec<std::borrow::Cow<[i64]>> = data.iter().map(|data| data[lane].as_i64("half_join time lane").unwrap()).collect();
+        let mut h = Heap::new();
+        let keys = gathered(&mut h, dk, runs.iter().map(|run| run.keys().root()), &rs, &us);
+        let vals = gathered(&mut h, d0, runs.iter().map(|run| run.vals().root().child(0).unwrap()), &rs, &us);
+        let arranged = gathered(&mut h, d1, chunks.iter().map(|chunk| chunk.vals().root()), &cs, &js);
+        let time = if *dt == Demand::None { h.unit(rows) } else {
+            let data: Vec<_> = runs.iter().map(|run| data_time(run, width)).collect();
+            let lanes: Vec<_> = (0..width).map(|lane| {
+                if matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None) { return h.unit(rows); }
+                let data: Vec<std::borrow::Cow<[i64]>> = data.iter().map(|data| data.child(lane).unwrap().integers()).collect();
                 let since = self.since.get(lane).copied().unwrap_or(0);
-                CValue::i64((0..rows).map(|pair| {
+                h.i64((0..rows).map(|pair| {
                     let theirs = chunks[cs[pair]].times().raw_lanes().get(lane).map_or(0, |lane| lane[js[pair]]).max(since);
                     data[rs[pair]][us[pair]].max(theirs as i64)
                 }).collect())
             }).collect();
-            dt.project(CValue::prod(lanes)).expect("the joined data time's demand")
+            let time = h.prod(lanes);
+            h.project(dt, time).expect("the joined data time's demand")
         };
-        let argument = reads.argument.project(CValue::prod(vec![keys, vals, arranged, time])).expect("the half join's input has the shape its demand is on");
-        let shape = shape_of_value(&argument);
+        let input = h.prod([keys, vals, arranged, time]);
+        let argument = h.project(&reads.argument, input).expect("the half join's input has the shape its demand is on");
+        let shape = h.logical_shape(&argument);
         assert!(shape == reads.shape, "half_join: pairs read as {shape} reached a projection narrowed to {}", reads.shape);
-        let mut columns = corgi::eval_graph(graph, argument).into_prod("half_join projection").unwrap();
-        let vals = columns.pop().unwrap();
-        let keys = columns.pop().unwrap();
+        let output = h.eval(graph, argument).unwrap();
+        let (k, v) = h.unpair(output);
+        let (keys, vals) = (publish(&mut h, k), publish(&mut h, v));
         // Each output row is at its released row's own time.
         let lanes = (0..own.iter().map(|own| own.len()).max().unwrap_or(0))
             .map(|lane| (0..rows).map(|pair| own[rs[pair]].get(lane).map_or(0, |lane| lane[us[pair]])).collect()).collect();
@@ -596,7 +589,7 @@ mod tests {
     use super::*;
     use super::super::test_util::*;
     use timely::progress::Timestamp;
-    use crate::runtime::chunk::{columns_to_batch, present_key};
+    use crate::runtime::{chunk::{batch, forced, Key}, publication::fixtures as f};
 
     /// Keep the complete timed match row.
     fn pairing() -> Lambda { Lambda::new("let row = input in row".into(), &corgi::Scope::default()) }
@@ -609,8 +602,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "half_join: a time wider than its scope")]
     fn rejects_an_extra_coordinate_even_when_time_is_unread() {
-        let batch = Rc::new(columns_to_batch(
-            present_key(ints(&[1])), ints(&[2]),
+        let batch = Rc::new(batch(
+            ints(&[1]), ints(&[2]),
             [Time::from_coordinates([0, 0, 1].into_iter())].into_iter().collect(), vec![1],
         ));
         let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
@@ -625,12 +618,12 @@ mod tests {
     #[test]
     fn unread_churn_cancels() {
         for change_data in [false, true] {
-            let arranged = Rc::new(columns_to_batch(
-                present_key(ints(&[1, 1])), CValue::prod(vec![ints(&[8, 8]), ints(&[20, 21])]),
+            let arranged = Rc::new(batch(
+                ints(&[1, 1]), f::product(vec![ints(&[8, 8]), ints(&[20, 21])]),
                 [t(0, 0), t(0, 0)].into_iter().collect(), vec![1, -1],
             ));
-            let run = Run::new(ints(&[1; 4]), CValue::prod(vec![
-                CValue::prod(vec![ints(&[7; 4]), ints(&[10, 11, 12, 13])]),
+            let run = Run::new(ints(&[1; 4]), f::product(vec![
+                f::product(vec![ints(&[7; 4]), ints(&[10, 11, 12, 13])]),
                 lifted(&[(3, 0), (3, 0), (4, 0), if change_data { (5, 0) } else { (4, 0) }]),
             ]), [t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }].into_iter().collect(), vec![1, -1, 1, -1]);
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
@@ -646,8 +639,8 @@ mod tests {
     /// arranged row's, coordinate by coordinate, and every output row is covered by `lower`.
     #[test]
     fn meets_what_precedes_in_the_total_order() {
-        let arranged = Rc::new(columns_to_batch(
-            present_key(ints(&[1, 1, 1, 1, 1])),
+        let arranged = Rc::new(batch(
+            ints(&[1, 1, 1, 1, 1]),
             ints(&[50, 100, 200, 300, 400]),
             [t(0, 1), t(0, 5), t(1, 0), t(2, 0), t(1, 2)].into_iter().collect(),
             vec![1, 1, 1, 1, 1],
@@ -686,13 +679,10 @@ mod tests {
     /// checks, and strictness, signed diffs and candidate order survive them.
     #[test]
     fn colliding_keys_are_checked_after_time_filtering() {
-        let keys = |ks: &[i64]| CValue::prod(vec![
-            ints(&vec![42; ks.len()]),
-            CValue::prod(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]),
-        ]);
+        let keys = |ks: &[i64]| Key { hashes: Some(vec![42; ks.len()]), data: f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) };
         let arranged_keys: Vec<i64> = (0..4).flat_map(|k| [k; 3]).collect();
         let arranged_vals: Vec<i64> = (0..12).collect();
-        let arranged = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![CorgiChunk::from_columns(
+        let arranged = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![forced(
             keys(&arranged_keys), ints(&arranged_vals),
             (0..4).flat_map(|_| [t(0, 0), t(1, 0), t(2, 0)]).collect(),
             (0..4).flat_map(|_| [1, -1, 2]).collect(),
@@ -700,7 +690,7 @@ mod tests {
         let update_keys: Vec<i64> = (0..6).collect();
         let updates = Run {
             keys: keys(&update_keys),
-            vals: CValue::prod(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
+            vals: f::product(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
             times: (0..6).map(|_| t(1, 0)).collect(),
             diffs: vec![2, -1, 2, -1, 2, -1],
         };
@@ -729,20 +719,17 @@ mod tests {
     fn identifiers_that_collide_and_that_do_not() {
         // Real keys 0 and 1 share identifier 0; every other key is its own identifier.
         let hash = |k: i64| if k < 2 { 0 } else { k };
-        let keys = |ks: &[i64]| CValue::prod(vec![
-            ints(&ks.iter().map(|&k| hash(k)).collect::<Vec<_>>()),
-            CValue::prod(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]),
-        ]);
+        let keys = |ks: &[i64]| Key { hashes: Some(ks.iter().map(|&k| hash(k)).collect::<Vec<_>>()), data: f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) };
         let arranged_keys: Vec<i64> = (0..4).flat_map(|k| [k; 2]).collect();
         let arranged_vals: Vec<i64> = (0..8).collect();
-        let arranged: Vec<NativeBatch> = (0..2).map(|half| Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![CorgiChunk::from_columns(
+        let arranged: Vec<NativeBatch> = (0..2).map(|half| Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![forced(
             keys(&arranged_keys), ints(&arranged_vals.iter().map(|v| v + 100 * half).collect::<Vec<_>>()),
             (0..8).map(|_| t(0, 0)).collect(), vec![1; 8],
         )]))).collect();
         let update_keys: Vec<i64> = (0..5).collect();
         let updates = Run {
             keys: keys(&update_keys),
-            vals: CValue::prod(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
+            vals: f::product(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
             times: (0..5).map(|_| t(1, 0)).collect(),
             diffs: vec![1; 5],
         };
@@ -770,7 +757,7 @@ mod tests {
             for strict in [false, true] {
                 for seed in 0..40 {
                     let mut rng = Rng(seed);
-                    let key_col = |ks: &[i64]| if hashed { CValue::prod(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) } else { ints(ks) };
+                    let key_col = |ks: &[i64]| if hashed { f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) } else { ints(ks) };
                     let key_val = |k: i64| if hashed { tup(vec![int(k), int(k * 7)]) } else { int(k) };
                     let mut arranged_rows = Vec::new();
                     let batches: Vec<NativeBatch> = (0..3).map(|_| {
@@ -780,7 +767,7 @@ mod tests {
                         let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
                         let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
                         for i in 0..n { arranged_rows.push((ks[i], vs[i], ts[i].clone(), ds[i])); }
-                        Rc::new(columns_to_batch(present_key(key_col(&ks)), ints(&vs), ts.into_iter().collect(), ds))
+                        Rc::new(batch(key_col(&ks), ints(&vs), ts.into_iter().collect(), ds))
                     }).collect();
                     let n = 1 + rng.below(40) as usize;
                     let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
@@ -795,7 +782,7 @@ mod tests {
                     let mut lo = 0;
                     while lo < n {
                         let hi = (lo + 1 + rng.below(6) as usize).min(n);
-                        runs.push(Run::new(key_col(&ks[lo..hi]), CValue::prod(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ts[lo..hi].iter().cloned().collect(), ds[lo..hi].to_vec()));
+                        runs.push(Run::new(key_col(&ks[lo..hi]), f::product(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ts[lo..hi].iter().cloned().collect(), ds[lo..hi].to_vec()));
                         lo = hi;
                     }
                     let lower: Antichain<Time> = ts.iter().cloned().collect();
@@ -832,11 +819,11 @@ mod tests {
     fn nets_arranged_rows_that_cancel() {
         let vs: Vec<i64> = (0..50).collect();
         let batches: Vec<NativeBatch> = [(t(0, 0), 1), (t(1, 0), -1)].into_iter().map(|(time, diff)| {
-            Rc::new(columns_to_batch(present_key(ints(&[1; 50])), ints(&vs), std::iter::repeat_n(time, 50).collect(), vec![diff; 50]))
+            Rc::new(batch(ints(&[1; 50]), ints(&vs), std::iter::repeat_n(time, 50).collect(), vec![diff; 50]))
         }).collect();
         // One value more is added and stays.
-        let stays = Rc::new(columns_to_batch(present_key(ints(&[1])), ints(&[99]), [t(1, 0)].into_iter().collect(), vec![1]));
-        let run = Run::new(ints(&[1; 3]), CValue::prod(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3]);
+        let stays = Rc::new(batch(ints(&[1]), ints(&[99]), [t(1, 0)].into_iter().collect(), vec![1]));
+        let run = Run::new(ints(&[1; 3]), f::product(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3]);
         let projection = Lambda::new("let (k, ((v0, v1), _)) = input in (k, (v0, v1))".into(), &corgi::Scope::default());
         let lower = Antichain::from_elem(t(2, 0));
         let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], false, &Time::minimum());
@@ -855,8 +842,8 @@ mod tests {
     #[test]
     fn narrowed_projection_matches_the_unnarrowed_half_join() {
         for hashed in [false, true] {
-            let key_col = |ks: &[i64]| if hashed { CValue::prod(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) } else { ints(ks) };
-            let wide = |xs: &[i64]| CValue::prod((0..4).map(|f| ints(&xs.iter().map(|x| 10 * f + x).collect::<Vec<_>>())).collect());
+            let key_col = |ks: &[i64]| if hashed { f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) } else { ints(ks) };
+            let wide = |xs: &[i64]| f::product((0..4).map(|f| ints(&xs.iter().map(|x| 10 * f + x).collect::<Vec<_>>())).collect());
             let mut rng = Rng(7);
             let batches: Vec<NativeBatch> = (0..2).map(|_| {
                 let n = 1 + rng.below(20) as usize;
@@ -864,7 +851,7 @@ mod tests {
                 let vs: Vec<i64> = (0..n).map(|_| rng.below(100) as i64).collect();
                 let ts: Vec<Time> = (0..n).map(|_| t(rng.below(3), rng.below(3))).collect();
                 let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
-                Rc::new(columns_to_batch(present_key(key_col(&ks)), wide(&vs), ts.into_iter().collect(), ds))
+                Rc::new(batch(key_col(&ks), wide(&vs), ts.into_iter().collect(), ds))
             }).collect();
             let n = 30;
             let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
@@ -872,7 +859,7 @@ mod tests {
             let ss: Vec<(i64, i64)> = (0..n).map(|_| (2 + rng.below(2) as i64, 2 + rng.below(2) as i64)).collect();
             let ts: Vec<Time> = (0..n).map(|_| t(2, rng.below(3))).collect();
             let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
-            let run = Run::new(key_col(&ks), CValue::prod(vec![wide(&vs), lifted(&ss)]), ts.iter().cloned().collect(), ds);
+            let run = Run::new(key_col(&ks), f::product(vec![wide(&vs), lifted(&ss)]), ts.iter().cloned().collect(), ds);
             let lower: Antichain<Time> = ts.iter().cloned().collect();
             let key = if hashed { Shape::Prod(vec![Shape::Int, Shape::Int]) } else { Shape::Int };
             let shapes = [key, Shape::Prod(vec![Shape::Int; 4]), Shape::Prod(vec![Shape::Int; 4])];

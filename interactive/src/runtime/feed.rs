@@ -13,27 +13,46 @@
 //! A whole key or value may also be written without its wrapper: `1,2,3` for a tuple of
 //! integers, and nothing or `_` for unit.
 
-use corgi::{Shape, Value as CValue};
+use corgi::{Shape, Field, Heap, Handle};
+use super::publication::{Root, build};
 
 use crate::runtime::container::Updates;
 use crate::ir::Diff;
 
-/// Render one update in the spelling accepted by a single-row `feed` command.
-/// A tail supplies its epoch; a peek has no time. The caller adds the protocol's
-/// request id and `data` prefix.
-pub fn render_row(updates: &Updates, row: usize, time: Option<u64>) -> String {
-    let mut line = print(&updates.keys, row);
-    if !matches!(updates.vals.view(), corgi::View::Unit) {
-        line.push_str(" val=");
-        line.push_str(&print(&updates.vals, row));
+/// A diagnostic column in logical order, independent of frame layout and
+/// integer storage. Float bits distinguish signed zeros and NaN payloads.
+pub struct Column<'a>(pub Field<'a>);
+
+impl std::fmt::Debug for Column<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let v = self.0;
+        let children = |n: usize| (0..n).map(|i| Column(v.child(i).unwrap())).collect::<Vec<_>>();
+        match v.shape() {
+            Shape::Int => write!(f, "Int({:?})", v.integers()),
+            Shape::Float => write!(f, "FloatBits({:?})", v.floats().iter().map(|x| x.to_bits()).collect::<Vec<_>>()),
+            Shape::Unit => write!(f, "Unit({})", v.len()),
+            Shape::Prod(fs) => write!(f, "Prod({:?})", children(fs.len())),
+            Shape::List(_) => write!(f, "List({:?}, {:?})", v.ends(), Column(v.child(0).unwrap())),
+            Shape::Sum(ss) => write!(f, "Sum({:?}, {:?})", v.tags(), children(ss.len())),
+        }
     }
-    if let Some(time) = time {
-        line.push_str(&format!(" time={time}"));
+}
+
+/// Render a batch in the spelling accepted by single-row feed commands.
+/// A tail supplies epochs. The caller adds request ids and the data prefix.
+pub fn render_rows(updates: &Updates, times: Option<&[u64]>) -> Vec<String> {
+    let mut lines = print(&updates.keys);
+    if updates.vals.root().shape() != Shape::Unit {
+        for (line, val) in lines.iter_mut().zip(print(&updates.vals)) {
+            line.push_str(" val=");
+            line.push_str(&val);
+        }
     }
-    if updates.diffs[row] != 1 {
-        line.push_str(&format!(" diff={}", updates.diffs[row]));
+    for (i, line) in lines.iter_mut().enumerate() {
+        if let Some(times) = times { line.push_str(&format!(" time={}", times[i])); }
+        if updates.diffs[i] != 1 { line.push_str(&format!(" diff={}", updates.diffs[i])); }
     }
-    line
+    lines
 }
 
 /// Rows of an input's key and value shapes, read from text into columns.
@@ -99,7 +118,7 @@ impl FeedDecoder {
     }
 
     pub fn finish(self) -> Updates {
-        Updates { keys: self.keys.finish(), vals: self.vals.finish(), diffs: self.diffs }
+        Updates { keys: build(|h| self.keys.finish(h)), vals: build(|h| self.vals.finish(h)), diffs: self.diffs }
     }
 }
 
@@ -210,57 +229,63 @@ impl Col {
         Ok(())
     }
 
-    fn finish(self) -> CValue {
+    fn finish(self, h: &mut Heap) -> Handle {
         match self {
-            Col::Int(xs) => CValue::int(xs),
-            Col::Float(xs) => CValue::f64(xs),
-            Col::Unit(n) => CValue::unit(n),
-            Col::Prod(fields) => CValue::prod(fields.into_iter().map(Col::finish).collect()),
-            Col::List(ends, elems) => CValue::list(ends.into(), elems.finish()),
-            Col::Sum(tags, lanes) => CValue::sum(tags, lanes.into_iter().map(Col::finish).collect()),
+            Col::Int(xs) if xs.iter().all(|&x| x as u64 <= 255) => h.u8(xs.into_iter().map(|x| x as u8).collect()),
+            Col::Int(xs) => h.i64(xs),
+            Col::Float(xs) => h.f64(xs),
+            Col::Unit(n) => h.unit(n),
+            Col::Prod(fields) => {
+                let fields = fields.into_iter().map(|f| f.finish(h)).collect::<Vec<_>>();
+                h.prod(fields)
+            }
+            Col::List(ends, elems) => {
+                let elems = elems.finish(h);
+                h.list_from_ends(ends, elems).unwrap()
+            }
+            Col::Sum(tags, lanes) => {
+                let lanes = lanes.into_iter().map(|f| f.finish(h)).collect();
+                h.sum_from_tags(tags, lanes).unwrap()
+            }
         }
     }
 }
 
-/// Row `row` of `v` written as a feed writes it, with every wrapper: `tuple(1,list(2,3))`,
-/// `tuple()`, `inject(1,7)`. A float is written as Rust writes it.
-pub(crate) fn print(v: &CValue, row: usize) -> String {
-    let mut out = String::new();
-    write(v, row, &mut out);
-    out
-}
-
-fn write(v: &CValue, row: usize, out: &mut String) {
-    use std::fmt::Write;
-    use corgi::View;
-    match v.view() {
-        // The leaf read where it is stored, decoding only this row: a gather or a view per row
-        // would copy (for floats, decode) the whole column each time, quadratic over a print of
-        // every row.
-        View::Int => write!(out, "{}", v.int_at(row)).unwrap(),
-        View::Float => write!(out, "{:?}", v.float_at(row)).unwrap(),
-        View::Unit => out.push_str("tuple()"),
-        View::Prod(fields) => wrapped(out, "tuple(", fields.iter().map(|f| (f, row))),
-        View::List(bounds, elems) => {
-            let (start, end) = bounds.span(row);
-            wrapped(out, "list(", (start..end).map(|i| (elems, i)))
-        }
-        View::Sum(tags, lanes) => {
-            write!(out, "inject({},", tags.tag_at(row)).unwrap();
-            write(&lanes[tags.tag_at(row)], tags.offset_at(row), out);
-            out.push(')');
+/// Print each lane once. Canonical sum payloads occur in tag order.
+pub(crate) fn print(v: &Root) -> Vec<String> {
+    fn column(v: Field, shape: &Shape) -> Vec<String> {
+        let child = |i, s| column(v.child(i).unwrap(), s);
+        match shape {
+            Shape::Int => v.integers().iter().map(ToString::to_string).collect(),
+            Shape::Float => v.floats().iter().map(|x| format!("{x:?}")).collect(),
+            Shape::Unit => vec!["tuple()".into(); v.len()],
+            Shape::Prod(fs) => {
+                let mut rows = vec![String::from("tuple("); v.len()];
+                for (i, s) in fs.iter().enumerate() {
+                    for (row, field) in rows.iter_mut().zip(child(i, s)) {
+                        if i > 0 { row.push(','); }
+                        row.push_str(&field);
+                    }
+                }
+                for row in &mut rows { row.push(')'); }
+                rows
+            }
+            Shape::List(s) => {
+                let elems = child(0, s);
+                let mut start = 0;
+                v.ends().iter().map(|&end| {
+                    let row = format!("list({})", elems[start..end as usize].join(","));
+                    start = end as usize;
+                    row
+                }).collect()
+            }
+            Shape::Sum(ss) => {
+                let mut lanes: Vec<_> = ss.iter().enumerate().map(|(i, s)| child(i, s).into_iter()).collect();
+                v.tags().iter().map(|&t| format!("inject({t},{})", lanes[t as usize].next().unwrap())).collect()
+            }
         }
     }
-}
-
-/// `word`, then the rows `parts` names separated by commas, then `)`.
-fn wrapped<'a>(out: &mut String, word: &str, parts: impl Iterator<Item = (&'a CValue, usize)>) {
-    out.push_str(word);
-    for (i, (part, at)) in parts.enumerate() {
-        if i > 0 { out.push(',') }
-        write(part, at, out);
-    }
-    out.push(')');
+    column(v.root(), &v.root().shape())
 }
 
 struct Cursor<'a> {
@@ -336,7 +361,7 @@ mod tests {
         let mut decoder = FeedDecoder::new(&key, &val);
         for (k, v) in rows { decoder.push(k, Some(v), 1).unwrap() }
         let columns = decoder.finish();
-        assert_eq!((corgi::shape_of_value(&columns.keys), corgi::shape_of_value(&columns.vals)), (key, val));
+        assert_eq!((columns.keys.root().shape(), columns.vals.root().shape()), (key, val));
         assert_eq!(columns.rows(), rows.map(|(k, v)| (k.to_string(), v.to_string(), 1)));
     }
 
@@ -360,8 +385,7 @@ mod tests {
             for (k, v, d) in &rows { source.push(k, *v, *d).unwrap(); }
             let columns = source.finish();
             let mut read = FeedDecoder::new(&key, &val);
-            for row in 0..columns.len() {
-                let line = render_row(&columns, row, None);
+            for line in render_rows(&columns, None) {
                 assert!(!line.contains("time="));
                 read.push_line(&line).unwrap();
             }
@@ -373,10 +397,14 @@ mod tests {
     /// A narrowed integer leaf (bytes) prints as the integers it holds, as a wide one does.
     #[test]
     fn byte_leaves_print_as_integers() {
-        let bytes = CValue::u8(vec![0, 7, 255]);
-        assert_eq!((0..3).map(|row| print(&bytes, row)).collect::<Vec<_>>(), ["0", "7", "255"]);
-        let pair = CValue::prod(vec![bytes, CValue::f64(vec![0.5, -2.0, 1e300])]);
-        assert_eq!(print(&pair, 1), "tuple(7,-2.0)");
+        let bytes = build(|h| h.u8(vec![0, 7, 255]));
+        assert_eq!(print(&bytes), ["0", "7", "255"]);
+        let pair = build(|h| {
+            let x = h.u8(vec![0, 7, 255]);
+            let y = h.f64(vec![0.5, -2.0, 1e300]);
+            h.prod([x, y])
+        });
+        assert_eq!(print(&pair)[1], "tuple(7,-2.0)");
     }
 
     #[test]
@@ -385,8 +413,9 @@ mod tests {
         for key in ["NaN", "inf", "-inf"] { source.push(key, None, 1).unwrap(); }
         let columns = source.finish();
         let mut read = FeedDecoder::new(&Shape::Float, &Shape::Unit);
-        for row in 0..columns.len() { read.push_line(&render_row(&columns, row, None)).unwrap(); }
-        let floats = read.finish().keys.as_f64("test").unwrap();
+        for line in render_rows(&columns, None) { read.push_line(&line).unwrap(); }
+        let read = read.finish();
+        let floats = read.keys.root().floats();
         assert!(floats[0].is_nan());
         assert_eq!(floats[1..], [f64::INFINITY, f64::NEG_INFINITY]);
     }
@@ -440,8 +469,8 @@ mod tests {
         decoder.push("tuple(list(),list(1))", None, 1).unwrap();
         decoder.push("tuple(list(),list())", None, -1).unwrap();
         let columns = decoder.finish();
-        assert_eq!(corgi::shape_of_value(&columns.keys), key);
-        assert_eq!(corgi::shape_of_value(&columns.select(&[1]).keys), key);
+        assert_eq!(columns.keys.root().shape(), key);
+        assert_eq!(columns.select(&[1]).keys.root().shape(), key);
         assert_eq!(columns.diffs, vec![1, -1]);
     }
 }
