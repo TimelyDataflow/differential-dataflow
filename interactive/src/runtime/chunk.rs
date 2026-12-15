@@ -460,7 +460,9 @@ where
     if od.len() * 2 < od.capacity() { od.shrink_to_fit(); }
     let kept = h.gather_rows(&kv, &rows);
     h.release(kv);
-    CorgiChunk::from_kv(h, kept, times.gather(&rows), od)
+    let chunk = CorgiChunk::from_kv(h, kept, times.gather(&rows), od);
+    debug_assert!(chunk.ids().is_sorted(), "arrangement key must lead with a sorted i64 identifier lane");
+    chunk
 }
 
 /// The times as corgi columns that sort as the times do, for [`sort_consolidate`] to sort by.
@@ -634,8 +636,20 @@ impl Key {
     }
 }
 
-/// Admission is the only point at which a structural key needs hashing.
-/// Widen byte and formula integer keys once, preserving singleton products.
+/// Present an arrangement key for sorting. The leading integer is its identifier,
+/// and every chunk is sorted by that identifier.
+///
+/// An integer, including one wrapped in singleton products, is its own identifier.
+/// A hash would cost another eight bytes per row. Widen byte and formula columns
+/// once at admission so [`Key::ids`] can borrow a dense `i64` slice.
+///
+/// For any other shape, prepend the routing hash to form `(hash, key)`. Sorting
+/// puts colliding keys next to one another and compares the real keys to break
+/// ties. A collision therefore cannot make distinct keys equal.
+///
+/// [`Key::split`] keeps the declared key in the frame and the hash beside it.
+/// [`Key::present`] borrows both back into the heap. Merge, advance and settle
+/// move them together, so the hash is computed only once, at admission.
 pub(super) fn present_key(h: &mut Heap, key: Handle) -> Handle {
     fn wide(h: &mut Heap, v: Handle, shape: &Shape) -> Handle {
         if let Shape::Prod(fs) = shape {
@@ -921,12 +935,16 @@ mod test {
         }
     }
 
+    // A singleton product around an affine integer lane.
+    fn formula_key(n: usize, start: i64, step: i64) -> Root {
+        let bytes: Vec<_> = [u64::from_le_bytes(*b"CORGIAR1"), n as u64, 1, 1, 0, 4, start as u64, step as u64]
+            .into_iter().flat_map(u64::to_le_bytes).collect();
+        crate::runtime::publication::internal(&bytes).unwrap()
+    }
+
     #[test]
     fn formula_ids_widen_once_and_keep_the_singleton() {
-        // A singleton product around the affine integer lane 9, 6, 3, 0.
-        let bytes: Vec<_> = [u64::from_le_bytes(*b"CORGIAR1"), 4, 1, 1, 0, 4, 9, (-3i64) as u64]
-            .into_iter().flat_map(u64::to_le_bytes).collect();
-        let root = crate::runtime::publication::internal(&bytes).unwrap();
+        let root = formula_key(4, 9, -3);
         assert!(root.root().dense_i64().is_none());
         let key = Key::admit(root.clone());
         assert_eq!(key.data, root);
@@ -937,6 +955,58 @@ mod test {
         assert_eq!(ch.ids(), &[0, 3, 6, 9]);
         assert!(!ch.hashed());
         assert_eq!(ch.keys().root().shape(), Shape::Prod(vec![Shape::Int]));
+    }
+
+    #[test]
+    fn formula_ids_stay_dense_through_merge_advance_and_pack() {
+        for step in [0, 3] {
+            let chunk = |n: usize, start: i64, time: u64| {
+                let keys = formula_key(n, start, step);
+                assert!(keys.root().dense_i64().is_none());
+                CorgiChunk::from_columns(keys, f::unit(n), (time..time + n as u64).collect(), vec![1i64; n])
+            };
+            let ids = |c: &CorgiChunk<u64, i64>, expected: &[i64]| {
+                assert!(!c.hashed());
+                assert_eq!(c.ids(), expected);
+                assert_eq!(c.ids().as_ptr(), c.keys().root().dense_i64().unwrap().as_ptr());
+            };
+            let keys = [1, 1 + step, 1 + 2 * step, 1 + 3 * step];
+            let mut left = VecDeque::from([chunk(4, 1, 0)]);
+            let mut right = VecDeque::from([chunk(4, 1, 4)]);
+            let mut merged = VecDeque::new();
+            CorgiChunk::merge(&mut left, &mut right, &mut merged);
+            // Merge stops at the left input's last time. Check the published
+            // prefix and the right suffix before the harness rejoins them.
+            assert!(left.is_empty());
+            assert_eq!((merged.len(), right.len()), (1, 1));
+            let pairs = keys.map(|k| [k, k]);
+            let (prefix, suffix) = pairs.as_flattened().split_at(if step == 0 { 4 } else { 7 });
+            ids(&merged[0], prefix);
+            ids(&right[0], suffix);
+            merged.append(&mut right);
+
+            // Pack into one source so advance exercises the single-source gather.
+            let mut settled = VecDeque::new();
+            CorgiChunk::settle(&mut merged, true, &mut settled);
+            assert_eq!(settled.len(), 1);
+            ids(&settled[0], pairs.as_flattened());
+
+            // Advancing all times to 8 leaves one row per distinct key.
+            let mut advanced = VecDeque::new();
+            CorgiChunk::advance(&mut settled, Antichain::from_elem(8).borrow(), true, &mut advanced);
+            assert_eq!(advanced.len(), 1);
+            ids(&advanced[0], if step == 0 { &keys[..1] } else { &keys });
+
+            // Force pack to split an oversized chunk, then coalesce its tail with a neighbour.
+            let last = 1 + TARGET as i64 * step;
+            let mut input = VecDeque::from([chunk(TARGET + 1, 1, 0), chunk(1, last + step, TARGET as u64 + 1)]);
+            let mut packed = VecDeque::new();
+            CorgiChunk::settle(&mut input, true, &mut packed);
+            assert_eq!(packed.len(), 2);
+            assert_eq!(packed[0].len_(), TARGET);
+            assert!(packed[0].ids().iter().copied().eq((0..TARGET as i64).map(|i| 1 + step * i)));
+            ids(&packed[1], &[last, last + step]);
+        }
     }
 
     #[test]
