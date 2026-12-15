@@ -167,9 +167,9 @@ on WebSocket it is one binary message holding both. The kinds:
 | `data` | a `peek`'s answer; a `tail`'s batch of changes | updates as columns, below |
 | `progress` | a `tail`'s frontier advances | little-endian `u64 upper` after all changes before that time, or zero bytes for a completed trace (empty frontier) |
 
-A `data` payload is `u64 rows | u64 lanes | keys | vals | i64*rows diffs |
+A `data` payload is `u64 rows | u64 lanes | u64 key_bytes | u64 val_bytes | keys | vals | i64*rows diffs |
 u64*rows*lanes times`, all little-endian. `keys` and `vals` are each one column in
-Corgi's self-describing byte encoding (`corgi::bytes`), so a client reads their
+Corgi's self-describing byte encoding (`CORGIAR1`), so a client reads their
 shapes from the bytes. A `peek` frame has no times (`lanes` is 0); a `tail` frame
 has one lane containing each change's time. `interactive::runtime::frame` decodes a payload,
 and `../bench/ldbc/client.py` has a Python decoder. A `tail` whose client falls more
@@ -213,7 +213,7 @@ A program that already has the updates as columns can skip the text:
 
     feed <prog> <in> frame <nbytes>
 
-is followed by exactly `nbytes` bytes. Each row has its own timestamp. The layout is `rows | lanes | keys | vals | diffs | times`,
+is followed by exactly `nbytes` bytes. Each row has its own timestamp. The layout is `rows | lanes | key_bytes | val_bytes | keys | vals | diffs | times`,
 with one column of unsigned 64-bit integers per coordinate. Wire loads and frames
 support up to 64 coordinates. A frame without time lanes needs a header time, either `time=T` or `time=now`. On WebSocket the header line and its bytes are one binary message. The
 session checks that the keys and values have the input's declared shapes (any

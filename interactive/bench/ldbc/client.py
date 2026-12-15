@@ -18,18 +18,6 @@ def term(value):
     raise TypeError(value)
 
 
-def _float(key):
-    """The float whose total-order key is `key`: corgi stores a float as that key."""
-    bits = key ^ (1 << 63) if key >> 63 else ~key & 0xFFFF_FFFF_FFFF_FFFF
-    return struct.unpack('<d', struct.pack('<Q', bits))[0]
-
-
-def _float_key(value):
-    """The total-order key corgi stores the float `value` as: the inverse of `_float`."""
-    bits = struct.unpack('<Q', struct.pack('<d', value))[0]
-    return ~bits & 0xFFFF_FFFF_FFFF_FFFF if bits >> 63 else bits ^ (1 << 63)
-
-
 def parse_shape(text):
     """A declared DDIR shape as the frame encoder reads it: `int` and `float` as themselves,
     `()` as `'unit'`, a tuple `(a, b)` (one field: `(a)`) as `('prod', [a, b])`, and `List(a)`
@@ -63,38 +51,38 @@ def parse_shape(text):
     return result
 
 
-def _encode_column(shape, values, out):
-    """Append the column of `values` at `shape` to `out`, in corgi's byte encoding (the inverse
-    of `_Words.column`). Ints that all fit in a byte take one byte each; strings in an int list
-    are their UTF-8 bytes, as `term` writes them."""
-    n = len(values)
-    if shape == 'int':
-        if all(0 <= v < 256 for v in values):
-            out += struct.pack('<3Q', 0, 8, n) + bytes(values) + bytes(-n % 8)
+def _encode_column(shape, values):
+    """Breadth-first descriptors, then list lengths, then dense leaves."""
+    header = bytearray(struct.pack('<8sQ', b'CORGIAR1', len(values)))
+    controls, leaves = bytearray(), bytearray()
+    queue = [(shape, values)]
+    for shape, values in queue:
+        n = len(values)
+        if shape == 'int':
+            narrow = isinstance(values, bytes) or all(0 <= v < 256 for v in values)
+            header += struct.pack('<2Q', 0, int(not narrow))
+            leaves += bytes(values) + bytes(-n % 8) if narrow else struct.pack(f'<{n}q', *values)
+        elif shape == 'float':
+            header += struct.pack('<2Q', 0, 2)
+            leaves += struct.pack(f'<{n}d', *values)
+        elif shape == 'unit':
+            header += struct.pack('<2Q', 1, 0)
+        elif shape[0] == 'prod':
+            header += struct.pack('<2Q', 1, len(shape[1]))
+            for i, field in enumerate(shape[1]):
+                queue.append((field, [value[i] for value in values]))
+        elif shape[0] == 'list':
+            items = [value.encode() if isinstance(value, str) else value for value in values]
+            header += struct.pack('<2Q', 2, 1)
+            controls += struct.pack(f'<{n}Q', *map(len, items))
+            if shape[1] == 'int' and all(isinstance(item, bytes) for item in items):
+                flat = b''.join(items)
+            else:
+                flat = [element for item in items for element in item]
+            queue.append((shape[1], flat))
         else:
-            out += struct.pack(f'<3Q{n}q', 0, 64, n, *values)
-    elif shape == 'float':
-        out += struct.pack(f'<3Q{n}Q', 0, 0xF64, n, *map(_float_key, values))
-    elif shape == 'unit':
-        out += struct.pack('<2Q', 4, n)
-    elif shape[0] == 'prod':
-        out += struct.pack('<2Q', 1, len(shape[1]))
-        for i, field in enumerate(shape[1]):
-            _encode_column(field, [value[i] for value in values], out)
-    elif shape[0] == 'list':
-        items = [value.encode() if isinstance(value, str) else value for value in values]
-        ends, end = [], 0
-        for item in items:
-            end += len(item)
-            ends.append(end)
-        out += struct.pack(f'<3Q{n}Q', 3, 0, n, *ends)
-        if shape[1] == 'int' and all(isinstance(item, bytes) for item in items):
-            flat = b''.join(items)
-            out += struct.pack('<3Q', 0, 8, len(flat)) + flat + bytes(-len(flat) % 8)
-        else:
-            _encode_column(shape[1], [element for item in items for element in item], out)
-    else:
-        raise ValueError(f'unsupported shape {shape!r}')
+            raise ValueError(f'unsupported shape {shape!r}')
+    return header + controls + leaves
 
 
 def declared_inputs(program):
@@ -111,9 +99,9 @@ def encode_frame(shape, keys, diffs, vals=None, *, times=None):
     if len(keys) != rows or (vals is not None and len(vals) != rows) or (times is not None and len(times) != rows):
         raise ValueError('frame columns have different row counts')
     key_shape, val_shape = shape
-    out = bytearray(struct.pack('<2Q', rows, int(times is not None)))
-    _encode_column(key_shape, keys, out)
-    _encode_column(val_shape, vals if vals is not None else [()] * rows, out)
+    k = _encode_column(key_shape, keys)
+    v = _encode_column(val_shape, vals if vals is not None else [()] * rows)
+    out = bytearray(struct.pack('<4Q', rows, int(times is not None), len(k), len(v))) + k + v
     out += struct.pack(f'<{rows}q', *diffs)
     if times is not None:
         out += struct.pack(f'<{rows}Q', *times)
@@ -133,58 +121,73 @@ class _Words:
     def word(self):
         return self.words(1)[0]
 
-    def leaf(self):
-        """A leaf column, `storage | len | payload`, as a list of its values."""
-        storage, n = self.word(), self.word()
-        if storage == 8:
-            values = list(self.data[self.at:self.at + n])
-            self.at += (n + 7) & ~7
-            return values
-        if storage == 64:
-            return list(self.words(n, 'q'))
-        if storage == 0xF64:
-            return [_float(key) for key in self.words(n)]
-        raise ValueError(f'unsupported leaf storage {storage}')
+    def narrow(self, n):
+        lane = self.data[self.at:self.at+n]
+        self.at += (n + 7) & ~7
+        return list(lane)
 
-    def column(self):
-        """One column in corgi's byte encoding, as a function from row number to value: an
-        integer or float, a list for a tuple or a list, `dict(tag, payload)` for a sum."""
-        kind = self.word()
-        if kind == 0:
-            return self.leaf().__getitem__
-        if kind == 1:
-            fields = [self.column() for _ in range(self.word())]
-            return lambda i: [field(i) for field in fields]
-        if kind == 2:
-            if self.word() == 0:
-                tags = self.leaf()
-                offsets = self.words(self.word())
-            else:
-                tag, rows = self.word(), self.word()
-                tags, offsets = [tag] * rows, range(rows)
-            lanes = [self.column() for _ in range(self.word())]
-            return lambda i: dict(tag=tags[i], payload=lanes[tags[i]](offsets[i]))
-        if kind == 3:
-            if self.word() == 0:
-                ends = self.words(self.word())
-            else:
-                stride, rows = self.word(), self.word()
-                ends = [stride * (row + 1) for row in range(rows)]
-            values = self.column()
-            return lambda i: [values(j) for j in range(ends[i - 1] if i else 0, ends[i])]
-        if kind == 4:
-            self.word()
-            return lambda i: []
-        if kind == 5:
-            rows = self.words(self.word())
-            arena = self.column()
-            return lambda i: [] if rows[i] == (1 << 64) - 1 else arena(rows[i])
-        raise ValueError(f'unsupported column kind {kind}')
+    def column(self, size, rows):
+        """Read one server image, deriving child counts before reading leaves."""
+        end = self.at + size
+        if self.words(2) != (int.from_bytes(b'CORGIAR1', 'little'), rows):
+            raise ValueError('invalid image header')
+        nodes, count = [], 1
+        while len(nodes) < count:
+            kind, arg = self.words(2)
+            extra = None
+            if kind == 0 and arg in (3, 4):
+                extra = self.words(2, 'q')
+            elif kind == 2 and arg == 2:
+                extra = self.word()
+            elif kind == 3 and self.word():
+                extra = self.word()
+            children = (0, arg, 1, arg)[kind]
+            nodes.append((kind, arg, extra, range(count, count + children)))
+            count += children
+        counts, controls = [rows], {}
+        for i, (kind, arg, extra, children) in enumerate(nodes):
+            n = counts[i]
+            if kind == 1:
+                counts.extend([n] * arg)
+            elif kind == 2:
+                lengths = self.narrow(n) if arg == 0 else self.words(n) if arg == 1 else [extra] * n
+                controls[i] = lengths
+                counts.append(sum(lengths))
+            elif kind == 3:
+                tags = self.narrow(n) if extra is None else [extra] * n
+                controls[i] = tags
+                sizes = [0] * arg
+                for t in tags:
+                    sizes[t] += 1
+                counts.extend(sizes)
+        columns = {}
+        for i, (kind, arg, extra, _) in enumerate(nodes):
+            if kind == 0:
+                n = counts[i]
+                if extra is not None:
+                    a, b = extra
+                    columns[i] = [a + b*j for j in range(n)]
+                else:
+                    columns[i] = self.narrow(n) if arg == 0 else self.words(n, 'q' if arg == 1 else 'd')
+        if self.at != end:
+            raise ValueError('invalid image length')
+        for i in reversed(range(count)):
+            kind, arg, _, children = nodes[i]
+            fields = [columns.pop(j) for j in children]
+            if kind == 1:
+                columns[i] = list(map(list, zip(*fields))) if arg else [[] for _ in range(counts[i])]
+            elif kind == 2:
+                values = iter(fields[0])
+                columns[i] = [[next(values) for _ in range(n)] for n in controls[i]]
+            elif kind == 3:
+                lanes = list(map(iter, fields))
+                columns[i] = [dict(tag=t, payload=next(lanes[t])) for t in controls[i]]
+        return columns[0]
 
 
 def decode(frames):
     """The rows of a binary peek's `data` frames: `[key, val, diff]`, by key. A frame is
-    `rows | lanes | keys | vals | diffs | times` (see `interactive::runtime::frame`)."""
+    `rows | lanes | key_bytes | val_bytes | keys | vals | diffs | times` (see `interactive::runtime::frame`)."""
     result = []
     for kind, payload in frames:
         if kind != 'data':
@@ -193,9 +196,12 @@ def decode(frames):
         rows, lanes = words.word(), words.word()
         if lanes:
             raise ValueError('a peek frame has no times')
-        keys, vals = words.column(), words.column()
+        ks, vs = words.words(2)
+        keys, vals = words.column(ks, rows), words.column(vs, rows)
         diffs = words.words(rows, 'q')
-        result.extend([keys(i), vals(i), diffs[i]] for i in range(rows))
+        if words.at != len(payload):
+            raise ValueError("trailing frame data")
+        result.extend(map(list, zip(keys, vals, diffs)))
     return sorted(result, key=lambda r: r[0])
 
 

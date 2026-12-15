@@ -17,3 +17,4 @@ pub mod kernels;
 pub(crate) mod join;
 pub(crate) mod reduce;
 mod search;
+pub(crate) mod publication;
