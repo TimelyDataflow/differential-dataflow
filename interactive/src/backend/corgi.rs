@@ -27,7 +27,7 @@ use corgi::{Heap, Partition};
 use crate::runtime::publication::publish;
 
 use crate::backend::Backend;
-use crate::runtime::chunk::{recover_key, CorgiChunk, CorgiChunker};
+use crate::runtime::chunk::{CorgiChunk, CorgiChunker};
 use crate::runtime::col_times::ColTime;
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::exchange::CorgiPact;
@@ -249,7 +249,7 @@ fn chunk_containers<'s, T: ColTime>(
                             let mut c = CorgiContainer {
                                 // Drop the arrangement's leading identifier lane: edges carry
                                 // the key the program wrote, so `$0` indexes what it always did.
-                                keys: recover_key(ch.keys()),
+                                keys: ch.keys().clone(),
                                 vals: ch.vals().clone(),
                                 times,
                                 diffs: ch.diffs().to_vec(),
@@ -445,7 +445,7 @@ pub(crate) type ExportTap = std::rc::Rc<std::cell::RefCell<Vec<<ExportTrace as d
 /// are shared with the container, not copied.
 pub(crate) fn batch_containers(batches: Vec<<ExportTrace as differential_dataflow::trace::TraceReader>::Batch>) -> Vec<CC> {
     batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0)).map(|ch| CorgiContainer {
-        keys: recover_key(ch.keys()),
+        keys: ch.keys().clone(),
         vals: ch.vals().clone(),
         times: ch.times().clone(),
         diffs: ch.diffs().to_vec(),

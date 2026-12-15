@@ -1,13 +1,15 @@
 //! Regression coverage for the sorted/consolidated chunk-chain merge contract.
-use corgi::Value;
+use interactive::runtime::feed::FeedDecoder;
 use differential_dataflow::batcher::merge::Merger;
 use differential_dataflow::trace::chunk::{Chunk, ChunkMerger};
 use interactive::runtime::chunk::CorgiChunk;
 
 fn chunk(times: &[u64]) -> CorgiChunk<u64, i64> {
+    let mut feed = FeedDecoder::new(&corgi::Shape::Int, &corgi::Shape::Int);
+    for _ in times { feed.push("7", Some("8"), 1).unwrap(); }
+    let rows = feed.finish();
     CorgiChunk::from_columns(
-        Value::i64(vec![7; times.len()]),
-        Value::i64(vec![8; times.len()]),
+        rows.keys, rows.vals,
         times.iter().copied().collect(),
         vec![1; times.len()],
     )

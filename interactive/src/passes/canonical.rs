@@ -168,12 +168,16 @@ fn wiring(graph: &Graph<NumOp>) -> Option<Projection> {
 fn check_maps(before: &[&Lambda], after: Option<&Lambda>, shape: &Shape) {
     let mut seed = 0x5eed_d1ff_c0de_2026;
     for rows in [0, 1, 17, 64] {
-        let input = crate::lambda::print::generated(shape, rows, &mut seed);
-        let mut a = input.clone();
-        for lambda in before { a = corgi::eval_graph(lambda.graph().unwrap(), a); }
-        let b = after.map(|lambda| corgi::eval_graph(lambda.graph().unwrap(), input.clone())).unwrap_or(input);
-        assert_eq!(a.len(), b.len());
-        if let Some(row) = crate::runtime::kernels::first_difference(&a, &b) {
+        let mut h = corgi::Heap::new();
+        let input = crate::lambda::print::generated(&mut h, shape, rows, &mut seed);
+        let mut a = h.share(&input);
+        for lambda in before { a = h.eval(lambda.graph().unwrap(), a).unwrap(); }
+        let b = match after {
+            Some(lambda) => h.eval(lambda.graph().unwrap(), input).unwrap(),
+            None => input,
+        };
+        assert_eq!(h.rows(&a), h.rows(&b));
+        if let Some(row) = crate::runtime::kernels::first_difference(&h, &a, &b) {
             panic!("map rewrite differs at row {row} in a {rows}-row batch: {before:?} -> {after:?}");
         }
     }

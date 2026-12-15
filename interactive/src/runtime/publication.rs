@@ -63,3 +63,26 @@ pub(crate) fn pair<'h>(h: &mut Heap<'h>, keys: &'h Root, vals: &'h Root) -> Hand
     let v = vals.import(h);
     h.prod([k, v])
 }
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+
+    pub fn ints(xs: impl IntoIterator<Item=i64>) -> Root {
+        build(|h| h.i64(xs.into_iter().collect()))
+    }
+    pub fn floats(xs: Vec<f64>) -> Root { build(|h| h.f64(xs)) }
+    pub fn unit(rows: usize) -> Root { build(|h| h.unit(rows)) }
+    pub fn product(fields: Vec<Root>) -> Root {
+        let mut h = Heap::new();
+        let cols: Vec<_> = fields.iter().map(|v| v.import(&mut h)).collect();
+        let v = h.prod(cols);
+        publish(&mut h, v)
+    }
+    pub fn eval(g: &corgi::Graph<corgi::NumOp>, input: Root) -> Root {
+        let mut h = Heap::new();
+        let v = input.import(&mut h);
+        let out = h.eval(g, v).unwrap();
+        publish(&mut h, out)
+    }
+}
