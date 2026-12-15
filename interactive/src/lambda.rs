@@ -25,7 +25,7 @@
 //!
 //! Outside the crate, only [`Lambda`], [`Function`], [`register`] and [`lookup`] are public.
 //!
-//! Corgi's types (`corgi::Shape` for shapes, `corgi::Graph` for compiled slots, `corgi::Value` for
+//! Corgi's types (`corgi::Shape` for shapes, `corgi::Graph` for compiled slots, `corgi::Handle` for
 //! columns) still appear outside this module, in the shapes pass and the runtime; this module is
 //! where the language is chosen, not yet where it is abstracted.
 
@@ -624,13 +624,13 @@ mod float_kernels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use corgi::Value as CValue;
+    use crate::runtime::publication::{Root, fixtures as f};
 
     /// `body`, a lambda body over the floats `a` and `b` in the base scope, on each pair.
-    fn floats(body: &str, pairs: &[(f64, f64)]) -> CValue {
+    fn floats(body: &str, pairs: &[(f64, f64)]) -> Root {
         let lambda = Lambda::new(format!("let (a, b) = input in {body}"), &base_scope());
         let (a, b) = pairs.iter().copied().unzip();
-        corgi::eval_graph(lambda.graph().unwrap(), CValue::prod(vec![CValue::f64(a), CValue::f64(b)]))
+        f::eval(lambda.graph().unwrap(), f::product(vec![f::floats(a), f::floats(b)]))
     }
 
     /// Every pair of these floats: signed zeros, infinities, and both signs of NaN.
@@ -675,8 +675,8 @@ mod tests {
         let pairs = float_pairs();
         for (body, rust) in &cases {
             let expected = match rust {
-                Rust::Float(g) => CValue::f64(pairs.iter().map(|&(x, y)| g(x, y)).collect()),
-                Rust::Int(g) => CValue::int(pairs.iter().map(|&(x, y)| g(x, y))),
+                Rust::Float(g) => f::floats(pairs.iter().map(|&(x, y)| g(x, y)).collect()),
+                Rust::Int(g) => f::ints(pairs.iter().map(|&(x, y)| g(x, y))),
             };
             assert_eq!(floats(body, &pairs), expected, "{body}");
         }
@@ -687,10 +687,10 @@ mod tests {
         let canonical = |f: f64| if f.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { f };
         let finite: Vec<_> = pairs.into_iter().filter(|(x, y)| !x.is_nan() && !y.is_nan()).collect();
         let body = "((a call fexp, b) add, (a call fln, b) call flt, (a call fsqrt, b call fint) call fpowi)";
-        let expected = CValue::prod(vec![
-            CValue::f64(finite.iter().map(|&(x, y)| canonical(x.exp() + y)).collect()),
-            CValue::int(finite.iter().map(|&(x, y)| (x.ln() < y) as i64)),
-            CValue::f64(finite.iter().map(|&(x, y)| powi(x.sqrt(), y)).collect()),
+        let expected = f::product(vec![
+            f::floats(finite.iter().map(|&(x, y)| canonical(x.exp() + y)).collect()),
+            f::ints(finite.iter().map(|&(x, y)| (x.ln() < y) as i64)),
+            f::floats(finite.iter().map(|&(x, y)| powi(x.sqrt(), y)).collect()),
         ]);
         assert_eq!(floats(body, &finite), expected);
         // The kernels are typed: their operands must be Floats, and `fpowi`'s exponent an Int.
@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn float_math_semantics() {
         let one = |body: &str, a: f64, b: f64| floats(body, &[(a, b)]);
-        let (int, float) = (|n: i64| CValue::int([n]), |x: f64| CValue::f64(vec![x]));
+        let (int, float) = (|n: i64| f::ints([n]), |x: f64| f::floats(vec![x]));
         assert_eq!(one("a call fint", -2.7, 0.0), int(-2));
         assert_eq!(one("a call fint", f64::NAN, 0.0), int(0));
         assert_eq!(one("a call fint", 1e300, 0.0), int(i64::MAX));
@@ -718,9 +718,9 @@ mod tests {
         assert_eq!(one("(a, b) call fne", f64::NAN, f64::NAN), int(1));
         assert_eq!(one("(a, b) call fmax", f64::NAN, 1.0), float(1.0));
         assert_eq!(one("(a, b) call fmin", 0.0, -0.0), float(-0.0));
-        assert!(one("a call fln", -1.0, 0.0).as_f64("fln").unwrap()[0].is_nan());
+        assert!(one("a call fln", -1.0, 0.0).root().floats()[0].is_nan());
         assert_eq!(one("a call fln", 0.0, 0.0), float(f64::NEG_INFINITY));
         assert_eq!(one("(a, b) call fpow", 4.0, 0.5), float(2.0));
-        assert!(one("(a, b) call fpow", -8.0, 0.5).as_f64("fpow").unwrap()[0].is_nan());
+        assert!(one("(a, b) call fpow", -8.0, 0.5).root().floats()[0].is_nan());
     }
 }

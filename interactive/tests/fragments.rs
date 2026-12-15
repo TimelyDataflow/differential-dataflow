@@ -277,12 +277,17 @@ fn direct_first_join_reads_the_key_and_carries_it_when_rekeyed() {
     assert!(matches!(&root.items[*i], Item::Op(Node::Arrange(Ref::Import(0)))));
     let source = format!("{projection:?}");
     let graph = corgi::parse_ml_in(&source[1..source.len()-1], &corgi::Scope::default()).unwrap();
-    let got = corgi::eval_graph(&graph, corgi::Value::prod(vec![
-        corgi::Value::int([10]), corgi::Value::prod(vec![corgi::Value::int([20]), corgi::Value::int([30])]),
-    ]));
+    let mut h = corgi::Heap::new();
+    let x = h.i64(vec![10]);
+    let y = h.i64(vec![20]);
+    let z = h.i64(vec![30]);
+    let pair = h.prod([y,z]);
+    let input = h.prod([x, pair]);
+    let got = h.eval(&graph, input).unwrap();
     // y becomes the key. x leaves the key and must survive in the value with z.
-    assert_eq!(got, corgi::Value::prod(vec![corgi::Value::int([20]),
-        corgi::Value::prod(vec![corgi::Value::int([10]), corgi::Value::int([30])])]));
+    let (y, pair) = h.unpair(got);
+    let (x,z) = h.unpair(pair);
+    assert_eq!((&*h.ints(&y), &*h.ints(&x), &*h.ints(&z)), (&[20][..], &[10][..], &[30][..]));
     assert_eq!(rows(src, vec![(0,"10 val=20".into()),(1,"10 val=30".into()),(2,"20 val=40".into())]),
         vec![("tuple(10,20,30,40)".into(),"tuple()".into(),1)]);
 }

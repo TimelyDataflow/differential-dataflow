@@ -982,7 +982,7 @@ fn run_with_options(programs: &[(String, Program, usize)], workers: usize, case:
                     // contents at that key.
                     let taken = tapped.entry(name.clone()).or_default();
                     taken.extend(server.take_changes(full).into_iter().map(|c| interactive::runtime::container::Updates { keys: c.keys, vals: c.vals, diffs: c.diffs }));
-                    let shape = (corgi::shape_of_value(&updates.keys), corgi::shape_of_value(&updates.vals));
+                    let shape = (updates.keys.root().shape(), updates.vals.root().shape());
                     let summed = interactive::runtime::container::Updates::consolidate(taken.clone(), &shape);
                     if sorted(summed.clone().rows()) != sorted(updates.clone().rows()) {
                         return Err(format!("round trip of {name:?}: taps sum to {:?}, not the contents {:?}", summed.rows(), updates.clone().rows()));
@@ -1038,7 +1038,7 @@ fn round_trips(updates: &interactive::runtime::container::Updates) -> Result<(),
     let rows = updates.clone().rows();
     // Feed text writes no NaN or infinity.
     if !rows.iter().all(|(k, v, _)| finite(k) && finite(v)) { return Ok(()); }
-    let (keys, vals) = (corgi::shape_of_value(&updates.keys), corgi::shape_of_value(&updates.vals));
+    let (keys, vals) = (updates.keys.root().shape(), updates.vals.root().shape());
     let mut decoder = interactive::runtime::feed::FeedDecoder::new(&keys, &vals);
     for (k, v, d) in &rows {
         decoder.push(k, Some(v), *d)?;

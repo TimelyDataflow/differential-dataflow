@@ -43,7 +43,7 @@ fn latest_write_stores_only_the_payload_and_suppresses_unchanged_payloads() {
             assert_eq!(server.snapshot(worker, "before::before").unwrap().rows(), after.rows());
             if tick < 3 {
                 // This export directly reads the reduce's output arrangement.
-                assert_eq!(corgi::shape_of_value(&after.vals), Shape::Prod(vec![Shape::Unit, Shape::Int]));
+                assert_eq!(after.vals.root().shape(), Shape::Prod(vec![Shape::Unit, Shape::Int]));
                 assert_eq!(after.rows(), vec![("1".into(), format!("tuple(tuple(),{})", if tick < 2 { 7 } else { 8 }), 1)]);
             }
             let changes = server.take_changes("after::after");
