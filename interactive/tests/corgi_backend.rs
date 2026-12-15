@@ -6,6 +6,7 @@
 //! Every evaluation goes through the server (`server::evaluate`): install, feed, tick,
 //! snapshot — the same path a live install takes.
 
+use corgi::{Handle, Heap};
 use interactive::server::evaluate;
 use interactive::{lower, parse};
 
@@ -218,60 +219,82 @@ fn scc_with_explicit_anchors_matches_shorthand() {
 }
 
 /// A host kernel from its name, shapes and body.
-struct Kernel { name: &'static str, input: corgi::Shape, output: corgi::Shape, body: fn(corgi::Value) -> Result<corgi::Value, String> }
+struct Kernel { name: &'static str, input: corgi::Shape, output: corgi::Shape, body: fn(&mut Heap<'_>, Handle) -> Handle }
 
 impl corgi::HostKernel for Kernel {
     fn name(&self) -> &str { self.name }
     fn input(&self) -> &corgi::Shape { &self.input }
     fn output(&self) -> &corgi::Shape { &self.output }
-    fn eval(&self, input: corgi::Value) -> corgi::Value {
-        (self.body)(input).unwrap_or_else(|e| panic!("{}: {e}", self.name))
-    }
+    fn eval(&self, h: &mut Heap<'_>, input: Handle) -> Handle { (self.body)(h, input) }
 }
 
 /// Register the function `name` of arguments `args`: its input is `()`, or the tuple of them.
-fn register(name: &'static str, args: Vec<corgi::Shape>, output: corgi::Shape, body: fn(corgi::Value) -> Result<corgi::Value, String>) -> interactive::lambda::Function {
+fn register(name: &'static str, args: Vec<corgi::Shape>, output: corgi::Shape, body: fn(&mut Heap<'_>, Handle) -> Handle) -> interactive::lambda::Function {
     let input = if args.is_empty() { corgi::Shape::Unit } else { corgi::Shape::Prod(args) };
     let f: interactive::lambda::Function = std::sync::Arc::new(Kernel { name, input, output, body });
     interactive::lambda::register(std::sync::Arc::clone(&f));
     f
 }
 
+/// Take the first argument of a registered call.
+fn first(h: &mut Heap<'_>, input: Handle) -> Handle {
+    let arg = h.field_of(&input, 0);
+    h.release(input);
+    arg
+}
+
 /// The functions `registered.ddp` calls. Registering again replaces, so every test may do it.
 fn register_test_functions() {
-    use corgi::{Shape, Value};
+    use corgi::Shape;
     let (int, list) = (|| Shape::Int, |s| Shape::List(Box::new(s)));
-    /// The first argument's integers.
-    fn first(input: Value) -> Result<Vec<i64>, String> { input.into_prod("argument")?.remove(0).into_i64("argument") }
     // A cell's children: two, while the cell is small and positive; none after.
-    register("grow", vec![int()], list(Shape::Prod(vec![int(), int()])), |input| {
+    register("grow", vec![int()], list(Shape::Prod(vec![int(), int()])), |h, input| {
+        let arg = first(h, input);
         let (mut ends, mut kids, mut parents) = (Vec::new(), Vec::new(), Vec::new());
-        for n in first(input)? {
+        for &n in h.ints(&arg).iter() {
             if (1..20).contains(&n) { kids.extend([2 * n, 2 * n + 1]); parents.extend([n, n]) }
             ends.push(kids.len());
         }
-        Ok(Value::list(ends.into(), Value::prod(vec![Value::int(kids), Value::int(parents)])))
+        h.release(arg);
+        let fields = [h.i64(kids), h.i64(parents)];
+        let pairs = h.prod(fields);
+        h.list_from_ends(ends, pairs).unwrap()
     });
     // A float from a pair of ints.
-    register("blend", vec![Shape::Prod(vec![int(), int()])], Shape::Float, |input| {
-        let pair = input.into_prod("blend")?.remove(0).into_prod("blend")?;
-        let (a, b) = (pair[0].as_i64("blend")?, pair[1].as_i64("blend")?);
-        Ok(Value::f64(a.iter().zip(b.iter()).map(|(&a, &b)| (a as f64).sqrt() - b as f64 / 3.0).collect()))
+    register("blend", vec![Shape::Prod(vec![int(), int()])], Shape::Float, |h, input| {
+        let pair = first(h, input);
+        let (a, b) = h.unpair(pair);
+        let out = h.ints(&a).iter().zip(h.ints(&b).iter()).map(|(&a, &b)| (a as f64).sqrt() - b as f64 / 3.0).collect();
+        h.release(a);
+        h.release(b);
+        h.f64(out)
     });
     // A nested shape: (n * 3, [divisors of n under 5]).
-    register("describe", vec![int()], Shape::Prod(vec![Shape::Prod(vec![int()]), list(int())]), |input| {
-        let ns = first(input)?;
-        let (mut ends, mut divisors) = (Vec::new(), Vec::new());
-        for &n in &ns {
+    register("describe", vec![int()], Shape::Prod(vec![Shape::Prod(vec![int()]), list(int())]), |h, input| {
+        let arg = first(h, input);
+        let (mut ends, mut divisors, mut tripled) = (Vec::new(), Vec::new(), Vec::new());
+        for &n in h.ints(&arg).iter() {
             divisors.extend((1..5).filter(|d| n % d == 0));
             ends.push(divisors.len());
+            tripled.push(3 * n);
         }
-        let tripled = Value::prod(vec![Value::int(ns.iter().map(|n| 3 * n))]);
-        Ok(Value::prod(vec![tripled, Value::list(ends.into(), Value::int(divisors))]))
+        h.release(arg);
+        let (tripled, divisors) = (h.i64(tripled), h.i64(divisors));
+        let fields = [h.prod([tripled]), h.list_from_ends(ends, divisors).unwrap()];
+        h.prod(fields)
     });
     // No arguments: the call passes a `Unit` column, so it still runs once per row.
-    register("seven", vec![], int(), |input| Ok(Value::int(std::iter::repeat_n(7, input.len()))));
-    register("double", vec![int()], int(), |input| Ok(Value::int(first(input)?.into_iter().map(|x| 2 * x))));
+    register("seven", vec![], int(), |h, input| {
+        let rows = h.rows(&input);
+        h.release(input);
+        h.i64(vec![7; rows])
+    });
+    register("double", vec![int()], int(), |h, input| {
+        let arg = first(h, input);
+        let out = h.ints(&arg).iter().map(|x| 2 * x).collect();
+        h.release(arg);
+        h.i64(out)
+    });
 }
 
 /// A filter predicate must be an `Int`: a tuple is rejected rather than keeping nothing.
@@ -301,12 +324,12 @@ fn call_argument_shapes_are_checked() {
 /// be registered.
 #[test]
 fn reregistering_a_function_replaces_it() {
-    let one = || register("reregistered", vec![corgi::Shape::Int], corgi::Shape::Int, Ok);
+    let one = || register("reregistered", vec![corgi::Shape::Int], corgi::Shape::Int, first);
     let first = one();
     assert!(std::sync::Arc::ptr_eq(&first, &interactive::lambda::lookup("reregistered").unwrap()));
     let second = one();
     assert!(std::sync::Arc::ptr_eq(&second, &interactive::lambda::lookup("reregistered").unwrap()));
-    assert!(std::panic::catch_unwind(|| register("min", vec![], corgi::Shape::Int, Ok)).is_err());
+    assert!(std::panic::catch_unwind(|| register("min", vec![], corgi::Shape::Int, |_, x| x)).is_err());
 }
 
 #[test]

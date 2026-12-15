@@ -66,8 +66,10 @@ impl corgi::HostKernel for Identity {
     fn name(&self) -> &str { "plan_pair_identity" }
     fn input(&self) -> &corgi::Shape { &self.0 }
     fn output(&self) -> &corgi::Shape { &corgi::Shape::Int }
-    fn eval(&self, input: corgi::Value) -> corgi::Value {
-        input.into_prod("plan_pair_identity").unwrap().remove(0)
+    fn eval(&self, h: &mut corgi::Heap<'_>, input: corgi::Handle) -> corgi::Handle {
+        let arg = h.field_of(&input, 0);
+        h.release(input);
+        arg
     }
 }
 

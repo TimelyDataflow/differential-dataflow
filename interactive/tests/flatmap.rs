@@ -25,10 +25,11 @@ impl corgi::HostKernel for Survivor {
     fn name(&self) -> &str { "survivor" }
     fn input(&self) -> &corgi::Shape { &self.0 }
     fn output(&self) -> &corgi::Shape { &corgi::Shape::Int }
-    fn eval(&self, input: corgi::Value) -> corgi::Value {
-        let input = input.into_prod("survivor").unwrap().remove(0);
-        assert!(input.as_i64("survivor").unwrap().iter().all(|&x| x != 0), "built a dropped row");
-        input
+    fn eval(&self, h: &mut corgi::Heap<'_>, input: corgi::Handle) -> corgi::Handle {
+        let arg = h.field_of(&input, 0);
+        h.release(input);
+        assert!(h.ints(&arg).iter().all(|&x| x != 0), "built a dropped row");
+        arg
     }
 }
 fn register() {

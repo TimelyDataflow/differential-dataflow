@@ -29,7 +29,7 @@
 //! columns) still appear outside this module, in the shapes pass and the runtime; this module is
 //! where the language is chosen, not yet where it is abstracted.
 
-use corgi::{ArithOp, Builder, CmpOp, Graph, NumOp, Op, Pred, Scalar, Shape, Value as CValue};
+use corgi::{ArithOp, Builder, CmpOp, Graph, NumOp, Op, Pred, Scalar, Shape, Handle, Heap};
 
 pub(crate) mod print;
 pub(crate) mod normalize;
@@ -353,7 +353,16 @@ impl FloatWord {
             }
             FloatWord::Compare { pred, swap, negate } => {
                 let (x, y) = (b.add(Op::Field(0), vec![input]), b.add(Op::Field(1), vec![input]));
-                let zero = b.add(Op::Lit(CValue::f64(vec![0.0])), vec![input]);
+                use std::sync::{Arc, LazyLock};
+                // All comparison words share the same one-row positive zero.
+                static ZERO: LazyLock<Arc<corgi::ValidatedValue<'static>>> = LazyLock::new(|| {
+                    let limits = corgi::Limits { input_bytes: 1024, loaded_bytes: 1024, nodes: 1, rows: 1, depth: 0 };
+                    let mut h = Heap::new();
+                    let zero = h.f64(vec![0.0]);
+                    let words = corgi::write(&mut h, &zero, limits).expect("one float");
+                    Arc::new(corgi::ValidatedValue::from_words(words, limits).expect("one float"))
+                });
+                let zero = b.add(Op::Lit(Arc::clone(&ZERO)), vec![input]);
                 let (cx, cy) = (fold_negative_zero(b, x, zero), fold_negative_zero(b, y, zero));
                 let p = b.tuple(if swap { vec![cy, cx] } else { vec![cx, cy] });
                 let rel = b.add(CmpOp::Rel(pred), vec![p]);
@@ -499,9 +508,10 @@ impl corgi::HostKernel for BitLength {
     fn name(&self) -> &str { "bit_length" }
     fn input(&self) -> &Shape { &Shape::Int }
     fn output(&self) -> &Shape { &Shape::Int }
-    fn eval(&self, input: CValue) -> CValue {
-        let xs = input.as_i64("bit_length").expect("input shape checked by the evaluator");
-        CValue::i64(xs.iter().map(|&x| i64::from(64 - (x as u64).leading_zeros())).collect())
+    fn eval(&self, h: &mut Heap<'_>, input: Handle) -> Handle {
+        let lengths = h.ints(&input).iter().map(|&x| i64::from(64 - (x as u64).leading_zeros())).collect();
+        h.release(input);
+        h.i64(lengths)
     }
 }
 
@@ -552,7 +562,7 @@ impl F64Fn {
 /// CSE merges equal calls.
 mod float_kernels {
     use std::sync::{Arc, OnceLock};
-    use corgi::{HostKernel, HostOp, Shape, Value};
+    use corgi::{Handle, Heap, HostKernel, HostOp, Shape};
     use super::F64Fn;
 
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -563,30 +573,31 @@ mod float_kernels {
         fn name(&self) -> &str { &self.name }
         fn input(&self) -> &Shape { &self.input }
         fn output(&self) -> &Shape { &self.output }
-        fn eval(&self, input: Value) -> Value {
-            const CHECKED: &str = "input shape checked by the evaluator";
+        fn eval(&self, h: &mut Heap<'_>, input: Handle) -> Handle {
             match self.op {
                 FloatOp::Fn(f) => {
-                    let mut xs = input.as_f64(&self.name).expect(CHECKED);
-                    for x in xs.iter_mut() { *x = f.apply(*x); }
-                    Value::f64(xs)
+                    let out = h.floats(&input).iter().map(|&x| f.apply(x)).collect();
+                    h.release(input);
+                    h.f64(out)
                 }
                 FloatOp::ToInt => {
-                    Value::i64(input.as_f64(&self.name).expect(CHECKED).into_iter().map(|x| x as i64).collect())
+                    let out = h.floats(&input).iter().map(|&x| x as i64).collect();
+                    h.release(input);
+                    h.i64(out)
                 }
                 FloatOp::Pow | FloatOp::PowI => {
-                    let xy = input.into_prod(&self.name).expect(CHECKED);
-                    let mut xs = xy[0].as_f64(&self.name).expect(CHECKED);
-                    if self.op == FloatOp::Pow {
-                        let ys = xy[1].as_f64(&self.name).expect(CHECKED);
-                        for (a, &b) in xs.iter_mut().zip(ys.iter()) { *a = a.powf(b); }
+                    let (x, y) = h.unpair(input);
+                    let xs = h.floats(&x);
+                    let out = if self.op == FloatOp::Pow {
+                        xs.iter().zip(h.floats(&y)).map(|(&a, &b)| a.powf(b)).collect()
                     } else {
-                        let ys = xy[1].as_i64(&self.name).expect(CHECKED);
-                        for (a, &b) in xs.iter_mut().zip(ys.iter()) {
-                            *a = a.powi(b.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
-                        }
-                    }
-                    Value::f64(xs)
+                        xs.iter().zip(h.ints(&y).iter()).map(|(&a, &b)| {
+                            a.powi(b.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+                        }).collect()
+                    };
+                    h.release(x);
+                    h.release(y);
+                    h.f64(out)
                 }
             }
         }
@@ -613,6 +624,7 @@ mod float_kernels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use corgi::Value as CValue;
 
     /// `body`, a lambda body over the floats `a` and `b` in the base scope, on each pair.
     fn floats(body: &str, pairs: &[(f64, f64)]) -> CValue {
