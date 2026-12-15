@@ -3,7 +3,7 @@
 //! per-row `PointStamp`); diffs stay a `Vec`.
 //! It is a **`Chunk` but NOT `NavigableChunk`**:
 //! it exposes no `Ord` key, no cursor, no sorted-trie layout — the merge/advance/settle transducers
-//! drive everything through corgi's structural order and gather primitives ([`corgi::rows`]).
+//! drive everything through the structural order and gather primitives on [`corgi::Heap`].
 //! A cursor-less `Chunk` suffices because the tactics consume the columns in bulk.
 //!
 //! This is a faithful port of the reference [`VecChunk`](differential_dataflow::trace::chunk::vec):
