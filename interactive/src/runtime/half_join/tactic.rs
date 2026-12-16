@@ -260,7 +260,7 @@ impl Unit {
         let data: Vec<Vec<std::borrow::Cow<[i64]>>> = if *dt == Demand::None { Vec::new() } else {
             runs.iter().map(|run| {
                 let data = data_time(run, width);
-                (0..width).map(|i| data.child(i).unwrap().integers()).collect()
+                (0..width).map(|i| data.child(i).unwrap().ints()).collect()
             }).collect()
         };
         loop {
@@ -383,7 +383,7 @@ impl Unit {
                     let mut ids: Vec<i64> = pass.rows[within.clone()].iter().map(|row| row.0).collect();
                     ids.dedup();
                     let mut found = Vec::new();
-                    matching_ranges(&ids, lane, &mut Vec::new(), &mut found);
+                    matching_ranges(&ids, &lane, &mut Vec::new(), &mut found);
                     (ids, found, 0)
                 });
                 q = q.max(within.start);
@@ -545,7 +545,7 @@ impl Unit {
             let data: Vec<_> = runs.iter().map(|run| data_time(run, width)).collect();
             let lanes: Vec<_> = (0..width).map(|lane| {
                 if matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None) { return h.unit(rows); }
-                let data: Vec<std::borrow::Cow<[i64]>> = data.iter().map(|data| data.child(lane).unwrap().integers()).collect();
+                let data: Vec<std::borrow::Cow<[i64]>> = data.iter().map(|data| data.child(lane).unwrap().ints()).collect();
                 let since = self.since.get(lane).copied().unwrap_or(0);
                 h.i64((0..rows).map(|pair| {
                     let theirs = chunks[cs[pair]].times().raw_lanes().get(lane).map_or(0, |lane| lane[js[pair]]).max(since);

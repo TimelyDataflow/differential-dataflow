@@ -18,6 +18,7 @@
 //! refill), so `gather_lanes` source indices stay valid for the whole call. The `Chunk` contract
 //! permits this — "consume at least one input; the harness may re-invoke."
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -92,7 +93,7 @@ impl<T, R> CorgiChunk<T, R> {
         let vals = publish(h, v);
         CorgiChunk(Rc::new(Inner { keys, vals, times, diffs }))
     }
-    pub(crate) fn ids(&self) -> &[i64] { self.0.keys.ids() }
+    pub(crate) fn ids(&self) -> Cow<'_, [i64]> { self.0.keys.ids() }
     pub(crate) fn hashed(&self) -> bool { self.0.keys.hashes.is_some() }
     pub(crate) fn keys(&self) -> &Root { &self.0.keys.data }
     pub(crate) fn vals(&self) -> &Root { &self.0.vals }
@@ -601,19 +602,13 @@ fn integer(s: &Shape) -> bool {
 
 impl Key {
     pub(super) fn admit(data: Root) -> Self {
-        if data.root().dense_i64().is_some() { return Self { data, hashes: None }; }
-        if integer(&data.root().shape()) {
-            let mut h = Heap::new();
-            let v = data.import(&mut h);
-            let wide = present_key(&mut h, v);
-            return Self::split(&mut h, wide);
-        }
+        if integer(&data.root().shape()) { return Self { data, hashes: None }; }
         let hashes = super::publication::hashes(&data).into_iter().map(|x| x as i64).collect();
         Self { data, hashes: Some(hashes) }
     }
 
-    pub(super) fn ids(&self) -> &[i64] {
-        self.hashes.as_deref().unwrap_or_else(|| self.data.root().dense_i64().expect("dense integer key"))
+    pub(super) fn ids(&self) -> Cow<'_, [i64]> {
+        self.hashes.as_deref().map_or_else(|| self.data.root().ints(), Cow::Borrowed)
     }
 
     pub(super) fn present<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
@@ -640,8 +635,8 @@ impl Key {
 /// and every chunk is sorted by that identifier.
 ///
 /// An integer, including one wrapped in singleton products, is its own identifier.
-/// A hash would cost another eight bytes per row. Widen byte and formula columns
-/// once at admission so [`Key::ids`] can borrow a dense `i64` slice.
+/// A hash would cost another eight bytes per row. [`Key::ids`] reads the integer
+/// lane directly, expanding byte and formula columns on demand.
 ///
 /// For any other shape, prepend the routing hash to form `(hash, key)`. Sorting
 /// puts colliding keys next to one another and compares the real keys to break
@@ -651,19 +646,7 @@ impl Key {
 /// [`Key::present`] borrows both back into the heap. Merge, advance and settle
 /// move them together, so the hash is computed only once, at admission.
 pub(super) fn present_key(h: &mut Heap, key: Handle) -> Handle {
-    fn wide(h: &mut Heap, v: Handle, shape: &Shape) -> Handle {
-        if let Shape::Prod(fs) = shape {
-            let child = h.field_of(&v, 0);
-            h.release(v);
-            let child = wide(h, child, &fs[0]);
-            h.prod([child])
-        } else if let std::borrow::Cow::Owned(xs) = h.ints(&v) {
-            h.release(v);
-            h.i64(xs)
-        } else { v }
-    }
-    let shape = h.logical_shape(&key);
-    if integer(&shape) { return wide(h, key, &shape); }
+    if integer(&h.logical_shape(&key)) { return key; }
     let hashes = h.row_hashes(&key).into_iter().map(|x| x as i64).collect();
     let ids = h.i64(hashes);
     h.prod([ids, key])
@@ -803,7 +786,7 @@ mod test {
     fn ints(xs: Vec<u64>) -> Root { f::ints(xs.into_iter().map(|x| x as i64)) }
 
     /// An integer column's values.
-    fn lane(col: &Root) -> Vec<u64> { col.root().integers().iter().map(|&x| x as u64).collect() }
+    fn lane(col: &Root) -> Vec<u64> { col.root().ints().iter().map(|&x| x as u64).collect() }
 
     #[test]
     fn ingest_nested_payload_matches_scalar_consolidation() {
@@ -943,32 +926,60 @@ mod test {
     }
 
     #[test]
-    fn formula_ids_widen_once_and_keep_the_singleton() {
+    fn formula_ids_keep_the_frame_and_singleton() {
         let root = formula_key(4, 9, -3);
-        assert!(root.root().dense_i64().is_none());
+        assert!(matches!(root.root().ints(), Cow::Owned(_)));
         let key = Key::admit(root.clone());
-        assert_eq!(key.data, root);
+        assert!(std::sync::Arc::ptr_eq(&key.data, &root));
         assert!(key.hashes.is_none());
-        assert_eq!(key.ids(), &[9, 6, 3, 0]);
-        assert_eq!(key.ids().as_ptr(), key.data.root().dense_i64().unwrap().as_ptr());
+        assert_eq!(&*key.ids(), &[9, 6, 3, 0]);
+        assert!(matches!(key.ids(), Cow::Owned(_)));
         let ch = CorgiChunk::from_columns(root, f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
-        assert_eq!(ch.ids(), &[0, 3, 6, 9]);
+        assert_eq!(&*ch.ids(), &[0, 3, 6, 9]);
         assert!(!ch.hashed());
         assert_eq!(ch.keys().root().shape(), Shape::Prod(vec![Shape::Int]));
     }
 
     #[test]
-    fn formula_ids_stay_dense_through_merge_advance_and_pack() {
+    fn one_row_integer_keys_through_sort_consolidate_and_repack() {
+        for wrapped in [false, true] {
+            for make in [
+                (|x| build(|h| h.u8(vec![x as u8]))) as fn(i64) -> Root,
+                |x| f::ints([x]),
+                |x| gather(&f::ints([x]), &[0]),
+            ] {
+                let chunk = |x| {
+                    let key = make(x);
+                    let key = if wrapped { f::product(vec![key]) } else { key };
+                    let shape = key.root().shape();
+                    let c = CorgiChunk::from_columns(key, f::unit(1), [0u64].into_iter().collect(), vec![1i64]);
+                    assert_eq!(c.keys().root().shape(), shape);
+                    assert!(!c.hashed());
+                    assert_eq!(&*c.ids(), &[x]);
+                    c
+                };
+                let mut input = VecDeque::from([chunk(7), chunk(255)]);
+                let shape = input[0].keys().root().shape();
+                let mut packed = VecDeque::new();
+                CorgiChunk::settle(&mut input, true, &mut packed);
+                assert_eq!(packed.len(), 1);
+                assert_eq!(packed[0].keys().root().shape(), shape);
+                assert!(!packed[0].hashed());
+                assert_eq!(&*packed[0].ids(), &[7, 255]);
+            }
+        }
+    }
+
+    #[test]
+    fn formula_ids_through_merge_advance_and_pack() {
         for step in [0, 3] {
             let chunk = |n: usize, start: i64, time: u64| {
                 let keys = formula_key(n, start, step);
-                assert!(keys.root().dense_i64().is_none());
                 CorgiChunk::from_columns(keys, f::unit(n), (time..time + n as u64).collect(), vec![1i64; n])
             };
             let ids = |c: &CorgiChunk<u64, i64>, expected: &[i64]| {
                 assert!(!c.hashed());
-                assert_eq!(c.ids(), expected);
-                assert_eq!(c.ids().as_ptr(), c.keys().root().dense_i64().unwrap().as_ptr());
+                assert_eq!(&*c.ids(), expected);
             };
             let keys = [1, 1 + step, 1 + 2 * step, 1 + 3 * step];
             let mut left = VecDeque::from([chunk(4, 1, 0)]);
@@ -1014,18 +1025,19 @@ mod test {
         let leaf = f::ints([-3, 0, 5, 9]);
         for col in [leaf.clone(), f::product(vec![leaf.clone()]),
                     f::product(vec![f::product(vec![leaf])])] {
-            let pointer = col.root().dense_i64().unwrap().as_ptr();
-            let key = Key { data: col, hashes: None };
-            let lane = key.ids();
+            let Cow::Borrowed(xs) = col.root().ints() else { panic!("expected dense input") };
+            let pointer = xs.as_ptr();
+            let key = Key::admit(col);
+            let Cow::Borrowed(lane) = key.ids() else { panic!("expected borrowed identifiers") };
             assert_eq!(lane, &[-3, 0, 5, 9]);
             assert_eq!(lane.as_ptr(), pointer);
         }
     }
 
     /// A key corgi holds as bytes (here a comparison mask) is an integer key like any other: it is
-    /// its own identifier, held as `i64`s, and not hashed.
+    /// its own identifier and needs no hash.
     #[test]
-    fn byte_held_integer_keys_are_presented_as_i64() {
+    fn byte_held_integer_keys_keep_their_storage() {
         let xs = f::ints([-3, 0, 5, 9]);
         let mask = f::eval(&{
             let mut b = corgi::Builder::<corgi::NumOp>::default();
@@ -1033,14 +1045,14 @@ mod test {
             let out = b.add(corgi::CmpOp::RelImm(corgi::Pred::Gt, corgi::Scalar::Int(0)), vec![input]);
             b.finish(out)
         }, xs);
-        assert_eq!(mask.root().dense_i64(), None, "corgi holds a mask as bytes");
+        assert!(matches!(mask.root().ints(), Cow::Owned(_)));
         for keys in [mask.clone(), f::product(vec![mask])] {
             let mut h = Heap::new();
             let v = keys.import(&mut h);
             let presented = present_key(&mut h, v);
             let key = Key::split(&mut h, presented);
             assert!(key.hashes.is_none());
-            assert_eq!(key.ids(), &[0, 0, 1, 1]);
+            assert!(matches!(key.ids(), Cow::Owned(xs) if xs == [0, 0, 1, 1]));
             assert_eq!(key.data, keys);
         }
     }

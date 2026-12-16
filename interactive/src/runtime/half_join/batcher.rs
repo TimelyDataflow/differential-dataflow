@@ -134,7 +134,7 @@ fn stage_rows(stage: Vec<CC>, width: usize) -> Option<TimeChunk> {
 /// The time lanes of rows `(t, key, val)`, as integers.
 fn time_lanes(rows: &Root) -> Vec<Cow<'_, [i64]>> {
     let time = rows.root().child(0).unwrap();
-    (0..).map_while(|i| time.child(i)).map(|v| v.integers()).collect()
+    (0..).map_while(|i| time.child(i)).map(|v| v.ints()).collect()
 }
 
 /// Whether row `i`'s time, as `lanes`, is unblocked by `bound`: before it in the total order, or

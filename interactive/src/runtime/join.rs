@@ -152,16 +152,11 @@ pub(super) fn compare(a: &Root, b: &Root, left: &[usize], right: &[usize]) -> Ve
 /// a hard cap; the expansion is what keeps one identifier wholly within one block. `None` when no
 /// chunk is over budget — the block runs to the end and the walk is exhausted.
 ///
-/// This is the whole point of a totally ordered identifier: the block's extent is decided by
-/// reading ONE value per chunk, before anything is read in bulk, so each chunk can then be
-/// read exactly once over exactly the rows the block needs. Deciding it the other way round —
-/// read a fixed number of rows, then discover how far the block can reach — leaves whatever
-/// was read past the bound to be discarded and read again next block, and the further apart
-/// the chunks' key densities are, the more that is.
-fn block_horizon<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], starts: &[usize], budget: usize) -> Option<i64> {
+/// One probe per prepared lane suffices to decide the extent of the block.
+/// Reuse the same lanes when finding the ends and matching the keys.
+fn block_horizon(lanes: &[std::borrow::Cow<'_, [i64]>], starts: &[usize], budget: usize) -> Option<i64> {
     let mut horizon: Option<i64> = None;
-    for (c, &s) in chunks.iter().zip(starts) {
-        let lane = c.ids();
+    for (lane, &s) in lanes.iter().zip(starts) {
         if lane.len() - s <= budget {
             continue;
         }
@@ -399,13 +394,13 @@ impl<T: ColTime> Unit<T> {
             // The next block: the keys below a bound that some chunk of the driving input sets,
             // a block's rows in. Each chunk of both inputs is read from where the last block
             // stopped, up to that bound.
-            let horizon = block_horizon(&chunks[*driver], &starts[*driver], BLOCK);
-            let ends = [0, 1].map(|side| chunks[side].iter().zip(&starts[side]).map(|(chunk, &start)| {
-                let lane = chunk.ids();
+            let lanes = chunks.each_ref().map(|side| side.iter().map(|chunk| chunk.ids()).collect::<Vec<_>>());
+            let horizon = block_horizon(&lanes[*driver], &starts[*driver], BLOCK);
+            let ends = [0, 1].map(|side| lanes[side].iter().zip(&starts[side]).map(|(lane, &start)| {
                 horizon.map_or(lane.len(), |horizon| start + lane[start..].partition_point(|id| *id < horizon))
             }).collect::<Vec<_>>());
             // One chunk holds its keys in order; several are sorted together.
-            let mut parts = chunks[*driver].iter().zip(starts[*driver].iter().zip(&ends[*driver])).map(|(chunk, (&start, &end))| &chunk.ids()[start..end]).filter(|part| !part.is_empty());
+            let mut parts = lanes[*driver].iter().zip(starts[*driver].iter().zip(&ends[*driver])).map(|(lane, (&start, &end))| &lane[start..end]).filter(|part| !part.is_empty());
             let mut keys: Vec<i64> = parts.next().map_or(Vec::new(), |part| part.to_vec());
             let mut several = false;
             for part in parts {
@@ -416,10 +411,10 @@ impl<T: ColTime> Unit<T> {
             keys.dedup();
             if keys.is_empty() { return false; }
             let mut scratch = Vec::new();
-            let found = [0, 1].map(|side| chunks[side].iter().enumerate().map(|(chunk, held)| {
+            let found = [0, 1].map(|side| lanes[side].iter().enumerate().map(|(chunk, lane)| {
                 let (start, end) = (starts[side][chunk], ends[side][chunk]);
                 let mut found = Vec::new();
-                matching_ranges(&keys, &held.ids()[start..end], &mut scratch, &mut found);
+                matching_ranges(&keys, &lane[start..end], &mut scratch, &mut found);
                 for (_, rows) in &mut found { *rows = rows.start + start..rows.end + start; }
                 found
             }).collect::<Matches>());

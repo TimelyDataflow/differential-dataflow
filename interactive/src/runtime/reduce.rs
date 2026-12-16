@@ -184,7 +184,7 @@ fn search<T: ColTime>(chunks: &[&CorgiChunk<T, Diff>], keys: &[i64]) -> Matches 
     chunks.iter().map(|chunk| {
         let mut found = Vec::new();
         if chunk.diffs().is_empty() { return found; }
-        matching_ranges(keys, chunk.ids(), &mut scratch, &mut found);
+        matching_ranges(keys, &chunk.ids(), &mut scratch, &mut found);
         found
     }).collect()
 }
@@ -199,7 +199,9 @@ where
 /// A retire's keys, ascending: those the novel batches touch, and the `changed` set the harness
 /// supplies.
 fn retire_keys<T: ColTime>(novel_chunks: &[&CorgiChunk<T, Diff>], changed: &[i64]) -> Vec<i64> {
-    let mut keys: Vec<i64> = novel_chunks.iter().flat_map(|chunk| chunk.ids().iter().copied()).chain(changed.iter().copied()).collect();
+    let mut keys = Vec::new();
+    for chunk in novel_chunks { keys.extend_from_slice(&chunk.ids()); }
+    keys.extend_from_slice(changed);
     keys.sort_unstable();
     keys.dedup();
     keys
@@ -988,8 +990,8 @@ mod tests {
     fn rows_of(col: &Root) -> Vec<Vec<u64>> {
         let fields: Vec<_> = match col.root().shape() {
             Shape::Unit => Vec::new(),
-            Shape::Prod(fs) => (0..fs.len()).map(|i| col.root().child(i).unwrap().integers()).collect(),
-            _ => vec![col.root().integers()],
+            Shape::Prod(fs) => (0..fs.len()).map(|i| col.root().child(i).unwrap().ints()).collect(),
+            _ => vec![col.root().ints()],
         };
         (0..col.len()).map(|i| fields.iter().map(|field| field[i] as u64).collect()).collect()
     }
