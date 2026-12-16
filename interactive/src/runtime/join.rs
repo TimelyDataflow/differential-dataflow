@@ -73,7 +73,6 @@ use differential_dataflow::operators::join::{Fresh, JoinTactic};
 use differential_dataflow::operators::ValueHistory;
 use differential_dataflow::trace::chunk::ChunkBatch;
 
-use crate::runtime::kernels::sort_blocks;
 use crate::runtime::publication::{Root, publish};
 use corgi::{Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
@@ -138,12 +137,6 @@ pub(super) fn gathered<'h>(h: &mut Heap<'h>, demand: &Demand, columns: impl Iter
     let out = h.gather(&sources.iter().collect::<Vec<_>>(), tags, offsets);
     for v in sources { h.release(v); }
     out
-}
-
-pub(super) fn compare(a: &Root, b: &Root, left: &[usize], right: &[usize]) -> Vec<i8> {
-    let mut h = Heap::new();
-    let (a,b) = (a.import(&mut h), b.import(&mut h));
-    h.equal_idx(&a, &b, left, right)
 }
 
 /// The block's exclusive identifier bound: for each chunk with more than `budget` rows left,
@@ -248,14 +241,14 @@ fn replay<T: ColTime>(chunks: &[Vec<&CorgiChunk<T, Diff>>; 2], sides: &mut [Side
             if diff != 0 { diffs.extend(std::iter::repeat_n(diff, end - start)); } else { diffs.extend_from_slice(&chunks[side][chunk].diffs()[start..end]); }
         }
         // Rows in value order, so that equal values are together and take one name.
-        let (order, groups) = if reads[side + 1] == Demand::None { ((0..tags.len()).collect(), vec![0; tags.len()]) } else {
+        let (order, starts) = if reads[side + 1] == Demand::None { ((0..tags.len()).collect(), vec![false; tags.len()]) } else {
             let mut h = Heap::new();
             let values = gathered(&mut h, &reads[side+1], chunks[side].iter().map(|chunk| chunk.vals().root()), &tags, &offsets);
-            sort_blocks(&mut h, &[], &values)
+            h.sort_segments(&values, &[])
         };
         let names = &mut named[side];
         let edits = order.iter().enumerate().map(|(q, &row)| {
-            if q == 0 || groups[q] != groups[q - 1] { names.push((tags[row], offsets[row])); }
+            if q == 0 || starts[q] { names.push((tags[row], offsets[row])); }
             let lanes = chunks[side][tags[row]].times().raw_lanes();
             let time = T::from_coordinates((0..width).map(|j| lanes.get(j).map_or(0, |lane| lane[offsets[row]]).max(floor.get(j).copied().unwrap_or(0))));
             (names.len() as u64 - 1, time, diffs[row])
@@ -334,13 +327,13 @@ impl Side {
         }).collect();
         if !several.contains(&true) { return side; }
         // The rows to net, with their keys.
-        let (mut labels, mut tags, mut offsets) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut ends, mut tags, mut offsets) = (Vec::new(), Vec::new(), Vec::new());
         for k in (0..keys).filter(|k| several[*k]) {
             for &(chunk, start, end, _) in &side.pieces[side.starts[k]..side.starts[k + 1]] {
-                labels.extend(std::iter::repeat_n(k as u64, end - start));
                 tags.extend(std::iter::repeat_n(chunk, end - start));
                 offsets.extend(start..end);
             }
+            ends.push(tags.len() as i64);
         }
         // Sort by the value read, then the time as read. The times only need to group.
         let mut h = Heap::new();
@@ -354,17 +347,20 @@ impl Side {
                 chunks[chunk].times().raw_lanes().get(j).map_or(0, |lane| lane[row]).max(floor) as i64
             }).collect()));
         }
-        let data = if columns.is_empty() { h.unit(labels.len()) } else { h.prod(columns) };
-        let (perm, groups) = sort_blocks(&mut h, &labels, &data);
+        let data = if columns.is_empty() { h.unit(tags.len()) } else { h.prod(columns) };
+        let (perm, starts) = h.sort_segments(&data, &ends);
         // Rebuild the side, key by key: a netted key's surviving rows, or the key's pieces.
         let mut netted = Side { starts: vec![0], pieces: Vec::new() };
+        let mut ends = ends.into_iter();
         let mut q = 0;
         for k in 0..keys {
             if several[k] {
-                while q < perm.len() && labels[perm[q]] == k as u64 {
-                    let (first, group) = (perm[q], groups[q]);
-                    let mut diff = 0;
-                    while q < perm.len() && groups[q] == group {
+                let end = ends.next().unwrap() as usize;
+                while q < end {
+                    let first = perm[q];
+                    let mut diff = chunks[tags[first]].diffs()[offsets[first]];
+                    q += 1;
+                    while q < end && !starts[q] {
                         diff += chunks[tags[perm[q]]].diffs()[offsets[perm[q]]];
                         q += 1;
                     }
@@ -536,7 +532,10 @@ impl<T: ColTime> Unit<T> {
                     right.clear();
                     left.extend(group.iter().map(|&pair| offsets0[pair]));
                     right.extend(group.iter().map(|&pair| offsets1[pair]));
-                    let signs = compare(chunks[0][tags0[group[0]]].keys(), chunks[1][tags1[group[0]]].keys(), &left, &right);
+                    let mut h = Heap::new();
+                    let a = chunks[0][tags0[group[0]]].keys().import(&mut h);
+                    let b = chunks[1][tags1[group[0]]].keys().import(&mut h);
+                    let signs = h.equal_idx(&a, &b, &left, &right);
                     for (&pair, sign) in group.iter().zip(signs) { keep[pair] = sign == 0; }
                 }
                 for column in [&mut tags0, &mut offsets0, &mut tags1, &mut offsets1] {

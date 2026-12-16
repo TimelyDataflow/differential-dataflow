@@ -110,7 +110,6 @@ use differential_dataflow::operators::reduce::ReduceTactic;
 use differential_dataflow::trace::chunk::ChunkBatch;
 use differential_dataflow::trace::{Description, Span};
 
-use crate::runtime::kernels::sort_blocks;
 use super::publication::Root;
 use corgi::{Demand, Graph, NumOp, Shape, Handle, Heap, Partition};
 
@@ -122,15 +121,8 @@ use crate::runtime::search::matching_ranges;
 
 type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
 
-/// A `(column, row)`.
+/// A `(column, row)`. Unzip a batch of these references into source tags and row offsets for gather.
 type At = (usize, usize);
-
-/// The rows `refs` names, each a `(column, row)` of `columns`, as one column.
-fn gather_refs(h: &mut Heap, columns: &[Handle], refs: impl Iterator<Item = (usize, usize)>) -> Handle {
-    let srcs: Vec<_> = columns.iter().collect();
-    let (tags, offs): (Vec<usize>, Vec<usize>) = refs.unzip();
-    h.gather(&srcs, &tags, &offs)
-}
 
 /// Where each of a list of chunks holds some ascending keys: per chunk, the `(key index, rows)` of
 /// each key it holds, in key order.
@@ -451,7 +443,8 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         // key, its end, and a row holding the key.
         let (mut vals, mut diffs, mut blocks) = (Vec::<At>::new(), Vec::<Diff>::new(), Vec::<(usize, usize, At)>::new());
         // Rows to net by value, with their keys. The times they carry, each after its key.
-        let (mut rows, mut labels, mut carried) = (Vec::<usize>::new(), Vec::<u64>::new(), Vec::<u64>::new());
+        let (mut rows, mut carried) = (Vec::new(), Vec::new());
+        let (mut segment_keys, mut ends) = (Vec::new(), Vec::new());
         for k in (0..idents.len()).filter(|k| is[*k]) {
             let block = input.starts[k]..input.starts[k + 1];
             let Some(&first) = input.at.get(block.start).filter(|_| !block.is_empty()) else { continue };
@@ -463,12 +456,13 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                 diffs.extend_from_slice(&input.diffs[block.start..block.start + block.len()]);
                 blocks.push((k, vals.len(), first));
             } else {
-                labels.extend(std::iter::repeat_n(k as u64, block.len()));
                 rows.extend(block);
+                segment_keys.push(k);
+                ends.push(rows.len() as i64);
             }
         }
         let (mut open, mut start) = (usize::MAX, 0);
-        net(h, retire, input, &rows, &labels, &retire.sort_cols, 0, &mut carried, |k, at, count| {
+        net(h, retire, input, &rows, &segment_keys, &ends, &retire.sort_cols, 0, &mut carried, |k, at, count| {
             if open != k {
                 (open, start) = (k, vals.len());
                 blocks.push((k, start, at));
@@ -482,19 +476,24 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         // The output at or before each key's time is retracted at that time; the rest is netted
         // for the times it carries.
         rows.clear();
-        labels.clear();
+        segment_keys.clear();
+        ends.clear();
         for k in (0..idents.len()).filter(|k| is[*k]) {
+            let start = rows.len();
             for row in output.starts[k]..output.starts[k + 1] {
                 let at = output.at[row];
                 if output.later[row] == BEFORE {
                     shipped.push(at, (at.0 - retire.ins.len(), at.1), time(k), -output.diffs[row]);
                 } else {
                     rows.push(row);
-                    labels.push(k as u64);
                 }
             }
+            if rows.len() != start {
+                segment_keys.push(k);
+                ends.push(rows.len() as i64);
+            }
         }
-        net(h, retire, output, &rows, &labels, &pool[..retire.outs.len()], retire.ins.len(), &mut carried, |_, _, _| unreachable!("the rows are not at or before their key's time"));
+        net(h, retire, output, &rows, &segment_keys, &ends, &pool[..retire.outs.len()], retire.ins.len(), &mut carried, |_, _, _| unreachable!("the rows are not at or before their key's time"));
         // Each key pends a time once, however many of its values carry it.
         let mut carried: Vec<&[u64]> = carried.chunks(w + 1).collect();
         carried.sort_unstable();
@@ -516,10 +515,15 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     fn apply(&self, h: &mut Heap, retire: &Retire<T>, vals: impl ExactSizeIterator<Item = At>, diffs: Vec<Diff>, mut blocks: Vec<(usize, usize, At)>) -> (Handle, Vec<Diff>, Vec<(usize, usize, At)>) {
         let vals = match self.reads.value {
             Demand::None => h.unit(vals.len()),
-            _ => gather_refs(h, retire.read_cols.as_ref().unwrap_or(&retire.sort_cols), vals),
+            _ => {
+                let columns = retire.read_cols.as_ref().unwrap_or(&retire.sort_cols);
+                let (tags, offsets): (Vec<_>, Vec<_>) = vals.unzip();
+                h.gather(&columns.iter().collect::<Vec<_>>(), &tags, &offsets)
+            }
         };
         let keys = if self.reads.key {
-            let key = gather_refs(h, &retire.key_cols, blocks.iter().map(|block| block.2));
+            let (tags, offsets): (Vec<_>, Vec<_>) = blocks.iter().map(|block| block.2).unzip();
+            let key = h.gather(&retire.key_cols.iter().collect::<Vec<_>>(), &tags, &offsets);
             if retire.ins[0].hashed() {
                 let (hashes, keys) = h.unpair(key);
                 h.release(hashes);
@@ -617,15 +621,14 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         // Each label's replay, and what its sweep is loaded with once its output values are named.
         // Input values are named by rank, so that names ascend as values do: one sort, of every
         // label's input rows.
-        let rows: Vec<(usize, usize)> = (0..idents.len()).flat_map(|label| input.of(label).map(move |row| (label, row))).collect();
-        let (perm, groups) = if rows.is_empty() { (Vec::new(), Vec::new()) } else {
-            let indexes: Vec<u64> = rows.iter().map(|row| row.0 as u64).collect();
-            let values = gather_refs(h, &retire.sort_cols, rows.iter().map(|row| input.src[row.1]));
-            let order = sort_blocks(h, &indexes, &values);
+        let (perm, starts) = if input.src.is_empty() { (Vec::new(), Vec::new()) } else {
+            let ends: Vec<_> = input.starts[1..].iter().map(|&end| end as i64).collect();
+            let (tags, offsets): (Vec<_>, Vec<_>) = input.src.iter().copied().unzip();
+            let values = h.gather(&retire.sort_cols.iter().collect::<Vec<_>>(), &tags, &offsets);
+            let order = h.sort_segments(&values, &ends);
             h.release(values);
             order
         };
-        let mut q = 0;
         let (mut live, loads): (Vec<Replay<T>>, Vec<_>) = (0..idents.len()).map(|label| {
             let ident = idents[label];
             let lo = owed.partition_point(|o| o.0 < ident);
@@ -635,11 +638,10 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             novel.dedup();
             // The label's rows are next in the sorted order, by value.
             let (mut inputs, mut edits) = (Vec::new(), Vec::<(u64, T, Diff)>::new());
-            while q < perm.len() && rows[perm[q]].0 == label {
-                let row = rows[perm[q]].1;
-                if inputs.is_empty() || groups[q] != groups[q - 1] { inputs.push(input.src[row]); }
+            for q in input.of(label) {
+                let row = perm[q];
+                if starts[q] { inputs.push(input.src[row]); }
                 edits.push((inputs.len() as u64 - 1, input.times.get(row), input.diffs[row]));
-                q += 1;
             }
             // Output values are named as they are met.
             let key = input.of(label).next().map(|row| input.src[row]).or_else(|| output.of(label).next().map(|row| output.src[row])).expect("a label has rows");
@@ -649,7 +651,8 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let held: Vec<(usize, usize, At)> = loads.iter().enumerate()
             .flat_map(|(index, load)| output.of(load.0).map(move |row| (index, row, (output.src[row].0 - retire.ins.len(), output.src[row].1)))).collect();
         let hashes = if held.is_empty() { Vec::new() } else {
-            let values = gather_refs(h, pool, held.iter().map(|held| held.2));
+            let (tags, offsets): (Vec<_>, Vec<_>) = held.iter().map(|held| held.2).unzip();
+            let values = h.gather(&pool.iter().collect::<Vec<_>>(), &tags, &offsets);
             let hashes = h.row_hashes(&values);
             h.release(values);
             hashes
@@ -726,8 +729,8 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     }
 }
 
-/// Net the rows `select` of `held`, which are of one-time keys, by value; `labels` holds each
-/// row's key and ascends.
+/// Net the rows `select` of `held`, which are of one-time keys, by value. Each nonempty
+/// segment has one key in `keys` and an exclusive end in `ends`, in ascending key order.
 ///
 /// The rows' values are in `columns`, column `c` of a row being `columns[c - base]`. Each key's
 /// rows are sorted by value, and each run of equal values is netted two ways. Its rows at or
@@ -735,24 +738,30 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
 /// not zero, with the key and one row of the value: a key at a time, values ascending. Its other
 /// rows are netted by their joins with the key's time, and each join that does not net to zero
 /// goes to `carried`, as the key and then the join's coordinates.
-fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usize], labels: &[u64], columns: &[Handle], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, Diff)) {
+fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usize], keys: &[usize], ends: &[i64], columns: &[Handle], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, Diff)) {
     if select.is_empty() { return; }
     let w = retire.width;
-    let values = gather_refs(h, columns, select.iter().map(|&row| (held.at[row].0 - base, held.at[row].1)));
-    let (perm, groups) = sort_blocks(h, labels, &values);
+    debug_assert_eq!(keys.len(), ends.len());
+    debug_assert!(keys.is_sorted());
+    let (tags, offsets): (Vec<_>, Vec<_>) = select.iter().map(|&row| (held.at[row].0 - base, held.at[row].1)).unzip();
+    let values = h.gather(&columns.iter().collect::<Vec<_>>(), &tags, &offsets);
+    let (perm, starts) = h.sort_segments(&values, ends);
     h.release(values);
     // The current value's rows that are not at or before the key's time.
     let mut later: Vec<usize> = Vec::new();
     let joined = |row: usize| &held.joins[held.later[row] as usize * w..][..w];
-    let mut q = 0;
+    let (mut q, mut segment) = (0, 0);
     while q < perm.len() {
-        let (first, group, k) = (held.at[select[perm[q]]], groups[q], labels[perm[q]] as usize);
+        if q == ends[segment] as usize { segment += 1; }
+        let k = keys[segment];
+        let first = held.at[select[perm[q]]];
         let mut count = 0;
         later.clear();
-        while q < perm.len() && groups[q] == group {
+        loop {
             let row = select[perm[q]];
             if held.later[row] == BEFORE { count += held.diffs[row]; } else { later.push(row); }
             q += 1;
+            if q == perm.len() || starts[q] { break; }
         }
         if count != 0 { value(k, first, count); }
         if later.len() > 1 { later.sort_by(|a, b| joined(*a).cmp(joined(*b))); }
@@ -796,12 +805,25 @@ fn window_rows<T: ColTime>(h: &mut Heap, retire: &Retire<T>, in_found: &Matches,
             .flat_map(|(key, _, chunk, rows)| rows.clone().map(move |row| (*key, *chunk, row))).collect();
         single.sort_by_key(|row| row.0);
         runs.retain(|run| !colliding[run.0]);
-        let labels: Vec<u64> = single.iter().map(|row| row.0 as u64).collect();
+        let mut ends = Vec::new();
+        let mut end = 0;
+        for group in single.chunk_by(|a, b| a.0 == b.0) {
+            end += group.len();
+            ends.push(end as i64);
+        }
         // Within an identifier the leading hash is constant.
-        let values = gather_refs(h, &retire.key_cols, single.iter().map(|row| (row.1, row.2)));
-        let (perm, ranks) = sort_blocks(h, &labels, &values);
+        let (tags, offsets): (Vec<_>, Vec<_>) = single.iter().map(|row| (row.1, row.2)).unzip();
+        let values = h.gather(&retire.key_cols.iter().collect::<Vec<_>>(), &tags, &offsets);
+        let (perm, starts) = h.sort_segments(&values, &ends);
         h.release(values);
-        runs.extend(perm.iter().zip(ranks).map(|(&at, rank)| (single[at].0, rank, single[at].1, single[at].2..single[at].2 + 1)));
+        // Every nonempty segment starts a run, including the first. Only
+        // collision handling needs dense ranks aligned with the permutation.
+        let mut rank = 0;
+        for (q, at) in perm.into_iter().enumerate() {
+            if q > 0 && starts[q] { rank += 1; }
+            let (key, chunk, row) = single[at];
+            runs.push((key, rank, chunk, row..row + 1));
+        }
     }
     runs.sort_by_key(|run| (run.0, run.1));
     let (mut input, mut output, mut label_keys) = (Rows::new(), Rows::new(), Vec::new());
@@ -906,8 +928,10 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
         self.pending.insert(pend);
         // A one-time key's output is shipped beside its retractions, so the rows may net to nothing.
         let batch = (!shipped.diffs.is_empty()).then(|| {
-            let keys = gather_refs(&mut h, &retire.key_cols, shipped.keys.into_iter());
-            let vals = gather_refs(&mut h, &pool, shipped.vals.into_iter());
+            let (tags, offsets): (Vec<_>, Vec<_>) = shipped.keys.into_iter().unzip();
+            let keys = h.gather(&retire.key_cols.iter().collect::<Vec<_>>(), &tags, &offsets);
+            let (tags, offsets): (Vec<_>, Vec<_>) = shipped.vals.into_iter().unzip();
+            let vals = h.gather(&pool.iter().collect::<Vec<_>>(), &tags, &offsets);
             columns_to_batch(&mut h, keys, vals, shipped.times, shipped.diffs)
         }).filter(|batch| !batch.chunks.is_empty()).map(Rc::new);
         let description = Description::new(lower.clone(), upper.clone(), Antichain::from_elem(T::minimum()));
@@ -978,7 +1002,7 @@ mod tests {
         let b = h.i64(rows.iter().flat_map(|r| r.1.iter().copied()).collect());
         let lists = h.list_from_ends(ends, b).unwrap();
         let columns = h.prod([a, lists]);
-        let (perm, _) = sort_blocks(&mut h, &vec![0; rows.len()], &columns);
+        let (perm, _) = h.sort_segments(&columns, &[]);
         let actual: Vec<_> = perm.into_iter().map(|i| rows[i].clone()).collect();
         rows.sort();
         assert_eq!(actual, rows);

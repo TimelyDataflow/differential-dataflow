@@ -16,10 +16,10 @@
 //!   s ∨ t2         the coordinate-wise max
 //! ```
 //!
-//! On integer keys, [packed] collects the matching projections once for multiple
-//! chunks or long runs of requests at different times. A single cut can use the
-//! same net edits for all requests. Multiple cuts replay the edits in time order.
-//! The general path below also supports colliding identifiers.
+//! On integer keys, [packed] can collect matched projections once if a
+//! repeated key matches multiple chunks or a long group has several cuts.
+//! A single cut can use the same net edits for all requests. Multiple cuts
+//! replay the edits in time order. Hashed keys keep the general path below.
 //!
 //! Steps marked `[call]` are calls into the columnar framework, each made once for all the rows
 //! at hand.
@@ -113,7 +113,6 @@ use std::rc::Rc;
 use differential_dogs3::operators::half_join::HalfJoinTactic;
 use timely::progress::Antichain;
 
-use crate::runtime::kernels::sort_blocks;
 use crate::runtime::publication::publish;
 use corgi::{Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
@@ -122,7 +121,7 @@ use crate::lambda::compile_projection;
 use crate::runtime::chunk::{CorgiChunk};
 use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::runtime::container::CorgiContainer;
-use crate::runtime::join::{compare, gathered, Reads};
+use crate::runtime::join::{gathered, Reads};
 use crate::runtime::search::matching_ranges;
 use crate::shapes::time_shape;
 
@@ -133,7 +132,7 @@ use packed::Packed;
 
 /// Released rows per pass. One call opens a chunk at most once for each pass. Small under test,
 /// so that small inputs take many passes; likewise the bound on pairs.
-const PASS: usize = if cfg!(test) { 5 } else { 1 << 20 };
+const PASS: usize = if cfg!(test) { 6 } else { 1 << 20 };
 
 /// A key with at least this many rows in the pass, and in a chunk, is paired in time order.
 const LONG: usize = if cfg!(test) { 4 } else { 16 };
@@ -221,17 +220,28 @@ struct Pass {
     found: Option<(Vec<i64>, Vec<(usize, Range<usize>)>, usize)>,
 }
 
-/// Sum the diffs of equal rows. `rows` are in blocks by `labels`, which ascend, and rows of one
+/// Sum the diffs of equal rows. `rows` are in blocks with exclusive ends `ends`, and rows of one
 /// block are equal when they are equal in every one of `fields`. Calls `kept` with one row of
 /// each set of equal rows whose diffs do not sum to zero, and the sum.
-fn net(h: &mut Heap, labels: &[u64], fields: Vec<Handle>, diff: impl Fn(usize) -> Diff, mut kept: impl FnMut(usize, Diff)) {
+fn net(h: &mut Heap, ends: &[i64], fields: Vec<Handle>, diff: impl Fn(usize) -> Diff, mut kept: impl FnMut(usize, Diff)) {
     // With nothing to tell rows apart, a block is one set.
-    let (perm, groups) = if fields.is_empty() { ((0..labels.len()).collect(), labels.to_vec()) } else { let data = h.prod(fields); sort_blocks(h, labels, &data) };
+    if fields.is_empty() {
+        let mut start = 0;
+        for &end in ends {
+            let sum = (start..end as usize).map(&diff).sum::<Diff>();
+            if sum != 0 { kept(start, sum); }
+            start = end as usize;
+        }
+        return;
+    }
+    let data = h.prod(fields);
+    let (perm, starts) = h.sort_segments(&data, ends);
+    h.release(data);
     let mut at = 0;
     while at < perm.len() {
         let mut sum = diff(perm[at]);
         let mut next = at + 1;
-        while next < perm.len() && groups[next] == groups[at] {
+        while next < perm.len() && !starts[next] {
             sum += diff(perm[next]);
             next += 1;
         }
@@ -286,14 +296,14 @@ impl Unit {
             rows.sort_unstable();
             // NET the rows: those of one identifier that are equal in all that is read, and at one
             // time, are one row with their summed diff. An identifier with one row has nothing to net.
-            let (mut multi, mut labels) = (Vec::new(), Vec::new());
+            let (mut multi, mut ends) = (Vec::new(), Vec::new());
             let mut start = 0;
             while start < rows.len() {
                 let mut end = start + 1;
                 while end < rows.len() && rows[end].0 == rows[start].0 { end += 1; }
                 if end - start > 1 {
                     multi.extend(start..end);
-                    labels.extend(std::iter::repeat_n(start as u64, end - start));
+                    ends.push(multi.len() as i64);
                 }
                 start = end;
             }
@@ -310,7 +320,7 @@ impl Unit {
                 let mut keep = vec![true; rows.len()];
                 for &q in &multi { keep[q] = false; }
                 let mut sums = Vec::new();
-                net(&mut h, &labels, fields, |at| diffs[multi[at]], |at, sum| sums.push((multi[at], sum)));
+                net(&mut h, &ends, fields, |at| diffs[multi[at]], |at, sum| sums.push((multi[at], sum)));
                 for (q, sum) in sums {
                     keep[q] = true;
                     diffs[q] = sum;
@@ -462,13 +472,13 @@ impl Unit {
                     let mut netted = Vec::with_capacity(early.len());
                     // NET the early rows of a key, from all chunks: those equal in all that is read are
                     // one row with their summed diff. A key with one early row has nothing to net.
-                    let (mut multi, mut labels) = (Vec::new(), Vec::new());
+                    let (mut multi, mut ends) = (Vec::new(), Vec::new());
                     for group in early.chunk_by(|a, b| a.0 == b.0) {
                         if group.len() == 1 {
                             netted.push((group[0].0, group[0].1, group[0].2, chunks[group[0].1 as usize].diffs()[group[0].2 as usize]));
                         } else {
                             multi.extend_from_slice(group);
-                            labels.extend(std::iter::repeat_n(group[0].0 as u64, group.len()));
+                            ends.push(multi.len() as i64);
                         }
                     }
                     if !multi.is_empty() {
@@ -489,7 +499,7 @@ impl Unit {
                                 }).collect()));
                             }
                         }
-                        net(&mut h, &labels, fields, |at| chunks[multi[at].1 as usize].diffs()[multi[at].2 as usize], |at, sum| netted.push((multi[at].0, multi[at].1, multi[at].2, sum)));
+                        net(&mut h, &ends, fields, |at| chunks[multi[at].1 as usize].diffs()[multi[at].2 as usize], |at, sum| netted.push((multi[at].0, multi[at].1, multi[at].2, sum)));
                         // Two runs in key order: the keys with one early row, and the rest.
                         netted.sort_by_key(|row| row.0);
                     }
@@ -526,7 +536,10 @@ impl Unit {
                     right.clear();
                     left.extend(group.iter().map(|&pair| us[pair]));
                     right.extend(group.iter().map(|&pair| js[pair]));
-                    let signs = compare(runs[rs[group[0]]].keys(), chunks[cs[group[0]]].keys(), &left, &right);
+                    let mut h = Heap::new();
+                    let a = runs[rs[group[0]]].keys().import(&mut h);
+                    let b = chunks[cs[group[0]]].keys().import(&mut h);
+                    let signs = h.equal_idx(&a, &b, &left, &right);
                     for (&pair, sign) in group.iter().zip(signs) { keep[pair] = sign == 0; }
                 }
                 if keep.contains(&false) {

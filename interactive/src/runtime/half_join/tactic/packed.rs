@@ -134,7 +134,16 @@ impl Packed {
             return None;
         }
         let pass = unit.pass.as_ref().unwrap();
-        if chunks.len() < 2 && !pass.starts.windows(2).any(|r| r[1] - r[0] >= LONG) {
+        if pass.rows.len() == pass.least.len() {
+            return None;
+        }
+        // With one chunk, a single group must be both long and mixed.
+        // The tactic orders long groups by time, so the endpoints suffice.
+        if chunks.len() == 1
+            && !pass.starts.windows(2).any(|r| {
+                r[1] - r[0] >= LONG && request_time(unit, r[0]) != request_time(unit, r[1] - 1)
+            })
+        {
             return None;
         }
         let mut cuts = vec![];
@@ -151,10 +160,6 @@ impl Packed {
             };
             mixed.push(first != last);
             cuts.push(last);
-        }
-        let replay = mixed.contains(&true).then(|| Replay::new(unit, &mixed));
-        if chunks.len() < 2 && replay.is_none() {
-            return None;
         }
         let (_, reads, width) = &*unit.projection;
         let width = *width;
@@ -183,6 +188,17 @@ impl Packed {
         // group must keep the read time intact until each event is admitted.
         let (mut tags, mut rows, mut labels, mut times) = (vec![], vec![], vec![], vec![]);
         hits.sort_unstable_by_key(|hit| hit.0);
+        // Each chunk contributes at most one range per integer key.
+        // Require a matching group with either a reusable fragmented
+        // value range or a long run that can benefit from replay.
+        if !hits.chunk_by(|a, b| a.0 == b.0).any(|group| {
+            let k = group[0].0;
+            let requests = pass.starts[k + 1] - pass.starts[k];
+            (requests > 1 && group.len() > 1) || (requests >= LONG && mixed[k])
+        }) {
+            return None;
+        }
+        let replay = mixed.contains(&true).then(|| Replay::new(unit, &mixed));
         for (k, c, range) in hits {
             for j in range {
                 let time = chunks[c].times().get(j).join(&since);
@@ -224,14 +240,26 @@ impl Packed {
                 &tags,
                 &rows,
             );
-            let (perm, classes) = if *demand == Demand::None {
-                ((0..rows.len()).collect(), labels.clone())
+            // Segment ends refer to the gathered rows. A key with no
+            // eligible edits contributes no segment, but keeps its range.
+            let ends = (1..rows.len())
+                .filter(|&i| labels[i] != labels[i - 1])
+                .chain([rows.len()])
+                .map(|i| i as i64)
+                .collect::<Vec<_>>();
+            let (perm, new_value) = if *demand == Demand::None {
+                let mut first = vec![false; rows.len()];
+                first[0] = true;
+                for &end in &ends[..ends.len() - 1] {
+                    first[end as usize] = true;
+                }
+                ((0..rows.len()).collect(), first)
             } else {
-                sort_blocks(&mut h, &labels, &column)
+                h.sort_segments(&column, &ends)
             };
             let mut representatives = vec![];
             for (i, pos) in perm.into_iter().enumerate() {
-                if i == 0 || classes[i] != classes[i - 1] {
+                if i == 0 || new_value[i] {
                     representatives.push(pos);
                 }
                 let id = representatives.len() - 1;
@@ -317,6 +345,69 @@ mod tests {
     use super::super::super::test_util::*;
     use super::*;
     use crate::runtime::{chunk::batch, publication::fixtures as f};
+
+    // Drive the actual pass decision, including stream projection and netting.
+    fn packs(requests: &[(i64, u64)], chunks: &[&[i64]]) -> bool {
+        let n = requests.len();
+        assert!(n <= PASS);
+        let c = container(
+            &requests.iter().map(|q| q.0).collect::<Vec<_>>(),
+            &(0..n as i64).collect::<Vec<_>>(),
+            &requests.iter().map(|q| (q.1 as i64, 0)).collect::<Vec<_>>(),
+            &requests.iter().map(|q| t(q.1, 0)).collect::<Vec<_>>(),
+            &vec![1; n],
+        );
+        let tactic = CorgiHalfJoinTactic::new(
+            &Lambda::new("let row = input in row".into(), &Default::default()),
+            2,
+            [Shape::Int, Shape::Int, Shape::Int],
+            false,
+            &t(0, 0),
+        );
+        let batches: Vec<_> = chunks
+            .iter()
+            .map(|keys| {
+                Rc::new(batch(
+                    ints(keys),
+                    ints(keys),
+                    std::iter::repeat_n(t(0, 0), keys.len()).collect(),
+                    vec![1; keys.len()],
+                ))
+            })
+            .collect();
+        let mut unit = Unit {
+            projection: tactic.projection,
+            strict: false,
+            since: vec![],
+            runs: vec![Run::new(c.keys, c.vals, c.times, c.diffs)],
+            batches: batches.clone(),
+            next: (0, 0),
+            pass: None,
+            packed: None,
+        };
+        assert!(unit.advance());
+        Packed::prepare(&unit, &chunks_of(&batches)).is_some()
+    }
+
+    #[test]
+    fn packing_needs_fragmentation_and_reuse_on_the_same_key() {
+        let requests = [(1, 1), (1, 1), (2, 1)];
+        // Key 1 is reused, only key 2 is fragmented. The chunk bounds
+        // overlap key 1 on both sides, so checking bounds is insufficient.
+        assert!(!packs(&requests, &[&[0, 1, 2], &[0, 2]]));
+        assert!(!packs(&[(1, 1), (2, 1)], &[&[1, 2], &[1, 2]]));
+        assert!(packs(&requests, &[&[1, 2], &[1]]));
+    }
+
+    #[test]
+    fn single_chunk_needs_one_matching_long_mixed_group() {
+        let mut requests = vec![(1, 1); LONG];
+        requests.extend([(2, 0), (2, 1)]);
+        assert!(!packs(&requests, &[&[1, 2]]));
+        requests[0].1 = 0;
+        assert!(!packs(&requests, &[&[2]]));
+        assert!(packs(&requests, &[&[1, 2]]));
+    }
 
     #[test]
     fn cancel_after_projection_and_resume_a_key_across_pages() {

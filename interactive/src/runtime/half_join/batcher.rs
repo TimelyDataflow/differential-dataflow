@@ -10,7 +10,6 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
-use crate::runtime::kernels::sort_blocks;
 use corgi::{Heap, Handle, Lens, Run as Survey};
 use crate::runtime::publication::{Root, empty, publish};
 
@@ -53,12 +52,12 @@ impl TimeChunk {
 
     /// Sorts and consolidates rows `(t, key, val)`.
     fn form(h: &mut Heap, rows: Handle, diffs: Vec<Diff>) -> Option<Self> {
-        let (perm, labels) = sort_blocks(h, &[], &rows);
+        let (perm, starts) = h.sort_segments(&rows, &[]);
         let (mut keep, mut kept) = (Vec::new(), Vec::new());
         let mut i = 0;
         while i < perm.len() {
             let mut j = i + 1;
-            while j < perm.len() && labels[j] == labels[i] { j += 1; }
+            while j < perm.len() && !starts[j] { j += 1; }
             let d: Diff = perm[i..j].iter().map(|&p| diffs[p]).sum();
             if d != 0 {
                 keep.push(perm[i]);
@@ -107,7 +106,7 @@ impl TimeChunk {
     fn release_to(&mut self, end: usize) -> TimeChunk {
         let mut h = Heap::new();
         let full = self.rows.import(&mut h);
-        let part = crate::runtime::kernels::range(&mut h, &full, self.start, end);
+        let part = h.gather_spans(&[&full], &[0], &[self.start], Lens::All(end - self.start));
         let released = TimeChunk { rows: publish(&mut h, part), diffs: self.diffs[self.start..end].to_vec(), start: 0, lower: Antichain::new() };
         self.start = end;
         self.set_lower();
