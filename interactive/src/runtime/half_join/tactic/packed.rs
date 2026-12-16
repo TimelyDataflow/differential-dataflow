@@ -7,12 +7,15 @@ use crate::runtime::publication::Root;
 use differential_dataflow::consolidation::consolidate_from;
 use differential_dataflow::lattice::Lattice;
 
+use differential_dataflow::operators::ValueHistory;
+
 type Edit = ((usize, Time), Diff);
 
 pub(super) struct Packed {
     values: Option<Root>,
     edits: Vec<Edit>,
     starts: Vec<usize>,
+    replay: Option<Replay>,
     // Resume even in the middle of a single request's product.
     request: usize,
     offset: usize,
@@ -23,20 +26,135 @@ fn request_time(unit: &Unit, q: usize) -> Time {
     unit.runs[run as usize].times().get(row as usize)
 }
 
+/// The clock ordering admissions is the request's DD time t. The clock
+/// advancing the buffer is the meet of the remaining *carried* times s.
+/// The two need not agree, even in the order in which they occur.
+struct Replay {
+    order: Vec<usize>,
+    floors: Vec<Option<Time>>,
+    history: ValueHistory<usize, Time, Diff>,
+}
+
+impl Replay {
+    fn new(unit: &Unit, mixed: &[bool]) -> Self {
+        let pass = unit.pass.as_ref().unwrap();
+        let (_, reads, width) = &*unit.projection;
+        let dt = &reads.columns[3];
+        // Do not advance unread lanes until after the eligibility comparison.
+        // Afterwards they can all collapse to the same coordinate.
+        let data: Vec<Vec<_>> = unit
+            .runs
+            .iter()
+            .map(|run| {
+                if *dt == Demand::None {
+                    return vec![];
+                }
+                let time = data_time(run, *width);
+                (0..*width).map(|i| time.child(i).unwrap().ints()).collect()
+            })
+            .collect();
+        let mut order: Vec<_> = (0..pass.rows.len()).collect();
+        let mut floors = vec![None; order.len()];
+        for (k, range) in pass.starts.windows(2).enumerate() {
+            if !mixed[k] {
+                continue;
+            }
+            let group = &mut order[range[0]..range[1]];
+            // The tactic already orders long runs.
+            if group.len() < LONG {
+                group.sort_unstable_by_key(|&q| request_time(unit, q));
+            }
+            let mut meet: Option<Time> = None;
+            for &q in group.iter().rev() {
+                let (_, run, row) = pass.rows[q];
+                let mut s = Time::from_coordinates((0..*width).map(|lane| {
+                    if *dt == Demand::None
+                        || matches!(dt,Demand::Prod(fields) if fields[lane]==Demand::None)
+                    {
+                        u64::MAX
+                    } else {
+                        data[run as usize][lane][row as usize] as u64
+                    }
+                }));
+                if let Some(tail) = &meet {
+                    s.meet_assign(tail);
+                }
+                floors[q] = Some(s.clone());
+                meet = Some(s);
+            }
+        }
+        Self {
+            order,
+            floors,
+            history: ValueHistory::new(),
+        }
+    }
+
+    fn visible<'a>(
+        &'a mut self,
+        unit: &Unit,
+        pos: usize,
+        offset: usize,
+        edits: &'a [Edit],
+    ) -> &'a [Edit] {
+        let q = self.order[pos];
+        let Some(floor) = &self.floors[q] else {
+            return edits;
+        };
+        if offset == 0 {
+            let pass = unit.pass.as_ref().unwrap();
+            let first = pos == pass.starts[pass.key[q] as usize];
+            if first {
+                self.history
+                    .load_iter(edits.iter().map(|((v, t), d)| (*v, t.clone(), *d)), None);
+            }
+            let cut = request_time(unit, q);
+            let mut changed = first || self.floors[self.order[pos - 1]].as_ref() != Some(floor);
+            while self
+                .history
+                .time()
+                .is_some_and(|t| t < &cut || (!unit.strict && t == &cut))
+            {
+                self.history.step();
+                changed = true;
+            }
+            // For each remaining s, s join z == s join (z join floor).
+            // The unread suffix of the history retains its original times.
+            if changed {
+                self.history.advance_buffer_by(floor);
+            }
+        }
+        self.history.buffer()
+    }
+}
+
 impl Packed {
     pub(super) fn prepare(unit: &Unit, chunks: &[&CorgiChunk<Time, Diff>]) -> Option<Self> {
-        if chunks.len() < 2 || unit.runs[0].keys.hashes.is_some() {
+        if unit.runs[0].keys.hashes.is_some() {
             return None;
         }
         let pass = unit.pass.as_ref().unwrap();
-        // All requests of a key must agree about which edits they can see.
+        if chunks.len() < 2 && !pass.starts.windows(2).any(|r| r[1] - r[0] >= LONG) {
+            return None;
+        }
         let mut cuts = vec![];
-        for range in pass.starts.windows(2) {
-            let cut = request_time(unit, range[0]);
-            if (range[0] + 1..range[1]).any(|q| request_time(unit, q) != cut) {
-                return None;
-            }
-            cuts.push(cut);
+        let mut mixed = vec![];
+        for (k, range) in pass.starts.windows(2).enumerate() {
+            let first = request_time(unit, pass.least[k]);
+            let last = if range[1] - range[0] >= LONG {
+                request_time(unit, range[1] - 1)
+            } else {
+                (range[0]..range[1])
+                    .map(|q| request_time(unit, q))
+                    .max()
+                    .unwrap()
+            };
+            mixed.push(first != last);
+            cuts.push(last);
+        }
+        let replay = mixed.contains(&true).then(|| Replay::new(unit, &mixed));
+        if chunks.len() < 2 && replay.is_none() {
+            return None;
         }
         let (_, reads, width) = &*unit.projection;
         let width = *width;
@@ -61,8 +179,8 @@ impl Packed {
                 hits.push((lo + key, c, range));
             }
         }
-        // Keep the read time intact through the ownership test. Only afterwards
-        // do all remaining pairs agree on the effect of advancing it by the meet.
+        // The last cut discards events invisible to every request. A mixed
+        // group must keep the read time intact until each event is admitted.
         let (mut tags, mut rows, mut labels, mut times) = (vec![], vec![], vec![], vec![]);
         hits.sort_unstable_by_key(|hit| hit.0);
         for (k, c, range) in hits {
@@ -71,18 +189,22 @@ impl Packed {
                 if time > cuts[k] || (unit.strict && time == cuts[k]) {
                     continue;
                 }
-                let time = Time::from_coordinates((0..width).map(|lane| {
-                    if *dt == Demand::None
-                        || matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None)
-                    {
-                        return 0;
-                    }
-                    time.iter()
-                        .nth(lane)
-                        .copied()
-                        .unwrap_or(0)
-                        .max(pass.meets[k * width + lane])
-                }));
+                let time = if mixed[k] {
+                    time
+                } else {
+                    Time::from_coordinates((0..width).map(|lane| {
+                        if *dt == Demand::None
+                            || matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None)
+                        {
+                            return 0;
+                        }
+                        time.iter()
+                            .nth(lane)
+                            .copied()
+                            .unwrap_or(0)
+                            .max(pass.meets[k * width + lane])
+                    }))
+                };
                 tags.push(c);
                 rows.push(j);
                 labels.push(k as u64);
@@ -134,6 +256,7 @@ impl Packed {
             values,
             edits,
             starts,
+            replay,
             request: 0,
             offset: 0,
         })
@@ -145,10 +268,17 @@ impl Packed {
         let mut times = ColTimes::<Time>::new();
         let needs_time = unit.projection.1.columns[3] != Demand::None;
         while self.request < pass.rows.len() && js.len() < PAIRS {
-            let q = self.request;
+            let q = self
+                .replay
+                .as_ref()
+                .map_or(self.request, |r| r.order[self.request]);
             let (_, r, u) = pass.rows[q];
             let key = pass.key[q] as usize;
             let edits = &self.edits[self.starts[key]..self.starts[key + 1]];
+            let edits = match self.replay.as_mut() {
+                Some(r) => r.visible(unit, self.request, self.offset, edits),
+                None => edits,
+            };
             let end = edits.len().min(self.offset + PAIRS - js.len());
             for ((j, time), diff) in &edits[self.offset..end] {
                 rs.push(r as usize);
@@ -249,5 +379,108 @@ mod tests {
             want.sort();
             assert_eq!(got, want, "raw output, strict={strict}");
         }
+    }
+
+    #[test]
+    fn admit_by_read_time_then_cancel_before_pairing() {
+        // The import floor moves the insertion to 7. At 5 neither
+        // event is visible. At 9 and 12 they must already cancel.
+        let batch = Rc::new(batch(
+            ints(&[1, 1]),
+            ints(&[23, 23]),
+            [t(2, 0), t(8, 0)].into_iter().collect(),
+            vec![2, -2],
+        ));
+        let ts = [9, 5, 12, 7, 8];
+        let c = container(
+            &[1; 5],
+            &[9, 5, 12, 7, 8],
+            &ts.map(|x| (x as i64, 0)),
+            &ts.map(|x| t(x, 0)),
+            &[3; 5],
+        );
+        let run = Run::new(c.keys, c.vals, c.times, c.diffs);
+        let projection = Lambda::new(
+            "let (k, ((x, y), _)) = input in (k, (x,y))".into(),
+            &Default::default(),
+        );
+        for strict in [true, false] {
+            let mut tactic = CorgiHalfJoinTactic::new(
+                &projection,
+                2,
+                [Shape::Int, Shape::Int, Shape::Int],
+                strict,
+                &t(7, 0),
+            );
+            let got: Vec<_> = tactic
+                .prep(
+                    vec![run.clone()],
+                    vec![batch.clone()],
+                    Antichain::from_elem(t(5, 0)),
+                )
+                .flat_map(|c| c.into_updates())
+                .collect();
+            let x = if strict { 8 } else { 7 };
+            assert_eq!(
+                got,
+                vec![((int(1), tup(vec![int(x), int(23)])), t(x as u64, 0), 6)]
+            );
+        }
+    }
+
+    #[test]
+    fn advance_only_by_remaining_carried_times() {
+        // The two events of each value meet all requests. Their joined
+        // data times differ at the first request only. The second request
+        // carries (2,3), ahead of its own DD time (2,0).
+        let vs: Vec<_> = (0..11).collect();
+        let input = |u, d| {
+            Rc::new(batch(
+                ints(&[1; 11]),
+                ints(&vs),
+                std::iter::repeat_n(t(0, u), 11).collect(),
+                vec![d; 11],
+            ))
+        };
+        let batches = vec![input(1, 1), input(2, -1)];
+        let c = container(
+            &[1; 3],
+            &[3, 1, 2],
+            &[(3, 2), (1, 0), (2, 3)],
+            &[t(3, 0), t(1, 0), t(2, 0)],
+            &[1; 3],
+        );
+        let run = Run::new(c.keys, c.vals, c.times, c.diffs);
+        let projection = Lambda::new("let row = input in row".into(), &Default::default());
+        let mut tactic = CorgiHalfJoinTactic::new(
+            &projection,
+            2,
+            [Shape::Int, Shape::Int, Shape::Int],
+            false,
+            &t(0, 0),
+        );
+        let mut got: Vec<_> = tactic
+            .prep(vec![run], batches, Antichain::from_elem(t(1, 0)))
+            .flat_map(|c| c.into_updates())
+            .collect();
+        let mut expected = vec![];
+        for y in vs {
+            for (u, d) in [(1, 1), (2, -1)] {
+                expected.push((
+                    (
+                        int(1),
+                        tup(vec![tup(vec![int(1), int(y)]), tup(vec![int(1), int(u)])]),
+                    ),
+                    t(1, 0),
+                    d,
+                ));
+            }
+        }
+        got.sort();
+        expected.sort();
+        assert_eq!(
+            got, expected,
+            "no later cancelling pairs, even across pages"
+        );
     }
 }

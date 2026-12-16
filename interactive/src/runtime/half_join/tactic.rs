@@ -16,10 +16,10 @@
 //!   s ∨ t2         the coordinate-wise max
 //! ```
 //!
-//! When several chunks contribute to a pass on integer keys and each key has a single
-//! request time, [packed] collects the matching projections once. Such a key has one
-//! eligibility cut. Its net arranged edits form one range to reuse across all requests.
-//! The general path below also supports colliding identifiers and mixed request times.
+//! On integer keys, [packed] collects the matching projections once for multiple
+//! chunks or long runs of requests at different times. A single cut can use the
+//! same net edits for all requests. Multiple cuts replay the edits in time order.
+//! The general path below also supports colliding identifiers.
 //!
 //! Steps marked `[call]` are calls into the columnar framework, each made once for all the rows
 //! at hand.
@@ -136,7 +136,7 @@ use packed::Packed;
 const PASS: usize = if cfg!(test) { 5 } else { 1 << 20 };
 
 /// A key with at least this many rows in the pass, and in a chunk, is paired in time order.
-const LONG: usize = 16;
+const LONG: usize = if cfg!(test) { 4 } else { 16 };
 
 /// Pairs per output container.
 const PAIRS: usize = if cfg!(test) { 7 } else { 1 << 18 };
