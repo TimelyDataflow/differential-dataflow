@@ -177,7 +177,8 @@ fn check_maps(before: &[&Lambda], after: Option<&Lambda>, shape: &Shape) {
             None => input,
         };
         assert_eq!(h.rows(&a), h.rows(&b));
-        if let Some(row) = crate::runtime::kernels::first_difference(&h, &a, &b) {
+        let indices: Vec<_> = (0..h.rows(&a)).collect();
+        if let Some(row) = h.equal_idx(&a, &b, &indices, &indices).iter().position(|&d| d != 0) {
             panic!("map rewrite differs at row {row} in a {rows}-row batch: {before:?} -> {after:?}");
         }
     }
