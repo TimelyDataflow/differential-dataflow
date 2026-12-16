@@ -272,7 +272,7 @@ mod mem {
             c.iter().map(|(k, v)| pair(&p, vec![k.clone(), v.clone()])).collect()
         }
         fn filter(&mut self, c: &Coll, p: Lambda) -> Coll {
-            c.iter().filter(|(k, v)| eval(&p, vec![k.clone(), v.clone()]).root().integers()[0] != 0).cloned().collect()
+            c.iter().filter(|(k, v)| eval(&p, vec![k.clone(), v.clone()]).root().ints()[0] != 0).cloned().collect()
         }
         fn join(&mut self, l: &Coll, r: &Coll, p: Lambda) -> Coll {
             let mut out = Vec::new();

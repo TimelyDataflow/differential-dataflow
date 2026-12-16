@@ -174,7 +174,7 @@ impl Printer {
                     }
                     NodeRef::Op(NumOp::Core(Op::Gather), i) if self.shallow && matches!(&nodes[*i], NodeRef::Tuple(fields)
                         if fields.len() == 2 && matches!(&nodes[fields[0]], NodeRef::Op(NumOp::Core(Op::Lit(zero)), _)
-                            if zero.root().shape() == Shape::Int && &*zero.root().integers() == [0])) => {
+                            if zero.root().shape() == Shape::Int && &*zero.root().ints() == [0])) => {
                         let NodeRef::Tuple(fields) = &nodes[*i] else { unreachable!() };
                         format!("{} head", expressions[fields[1]])
                     }
@@ -325,7 +325,7 @@ impl Printer {
         if field.len() == 0 { return Ok(Vec::new()); }
         let child = |i| field.child(i).expect("field matches its shape");
         Ok(match shape {
-            Shape::Int => field.integers().iter().map(i64::to_string).collect(),
+            Shape::Int => field.ints().iter().map(i64::to_string).collect(),
             Shape::Float => field.floats().iter().map(|&x| {
                 if graph && !x.is_finite() { Ok(format!("float_bits(0x{:016x})", x.to_bits())) }
                 else { float(x) }
@@ -344,7 +344,7 @@ impl Printer {
                 let starts = std::iter::once(0).chain(ends.iter().copied());
                 let spans = starts.zip(ends.iter()).map(|(a, &b)| a as usize..b as usize);
                 if !graph && **elem == Shape::Int {
-                    let ints = child(0).integers();
+                    let ints = child(0).ints();
                     spans.map(|span| int_list(&ints[span])).collect()
                 } else {
                     let items = self.literal_rows(child(0), elem, graph)?;
