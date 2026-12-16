@@ -102,14 +102,26 @@ impl Packed {
                 &tags,
                 &rows,
             );
-            let (perm, classes) = if *demand == Demand::None {
-                ((0..rows.len()).collect(), labels.clone())
+            // Segment ends refer to the gathered rows. A key with no
+            // eligible edits contributes no segment, but keeps its range.
+            let ends = (1..rows.len())
+                .filter(|&i| labels[i] != labels[i - 1])
+                .chain([rows.len()])
+                .map(|i| i as i64)
+                .collect::<Vec<_>>();
+            let (perm, new_value) = if *demand == Demand::None {
+                let mut first = vec![false; rows.len()];
+                first[0] = true;
+                for &end in &ends[..ends.len() - 1] {
+                    first[end as usize] = true;
+                }
+                ((0..rows.len()).collect(), first)
             } else {
-                sort_blocks(&mut h, &labels, &column)
+                h.sort_segments(&column, &ends)
             };
             let mut representatives = vec![];
             for (i, pos) in perm.into_iter().enumerate() {
-                if i == 0 || classes[i] != classes[i - 1] {
+                if i == 0 || new_value[i] {
                     representatives.push(pos);
                 }
                 let id = representatives.len() - 1;

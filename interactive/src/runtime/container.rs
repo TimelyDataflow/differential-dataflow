@@ -124,13 +124,15 @@ impl Updates {
         let blocks: Vec<_> = parts.iter().map(|p| pair(&mut h, &p.keys, &p.vals)).collect();
         let rows = super::chunk::concat_blocks(&mut h, &blocks);
         let diffs: Vec<crate::ir::Diff> = parts.iter().flat_map(|p| p.diffs.iter().copied()).collect();
-        // The sort labels runs of equal rows as it orders them; one sum per run.
-        let (order, runs) = crate::runtime::kernels::sort_blocks(&mut h, &[], &rows);
+        // The sort marks runs of equal rows as it orders them; one sum per run.
+        let (order, starts) = h.sort_segments(&rows, &[]);
         let (mut keep, mut sums) = (Vec::new(), Vec::new());
         let mut start = 0;
-        for run in runs.chunk_by(|a, b| a == b) {
-            let members = &order[start..start + run.len()];
-            start += run.len();
+        while start < order.len() {
+            let mut end = start + 1;
+            while end < order.len() && !starts[end] { end += 1; }
+            let members = &order[start..end];
+            start = end;
             let sum: crate::ir::Diff = members.iter().map(|&row| diffs[row]).sum();
             if sum != 0 { keep.push(members[0]); sums.push(sum); }
         }
