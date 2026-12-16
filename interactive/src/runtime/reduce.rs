@@ -110,8 +110,7 @@ use differential_dataflow::operators::reduce::ReduceTactic;
 use differential_dataflow::trace::chunk::ChunkBatch;
 use differential_dataflow::trace::{Description, Span};
 
-use super::publication::Root;
-use corgi::{Demand, Graph, NumOp, Shape, Handle, Heap, Partition};
+use corgi::{Root, Demand, Graph, NumOp, Shape, Handle, Heap};
 
 use crate::ir::{Diff, Reducer};
 use crate::lambda::compile_reduce;
@@ -542,10 +541,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let (out_vals, diffs) = h.unpair(elems);
         let out_diffs = h.ints(&diffs).into_owned();
         h.release(diffs);
-        match bounds {
-            Partition::Stride(k, _) => for (i, block) in blocks.iter_mut().enumerate() { block.1 = (i+1)*k; },
-            Partition::Ends(ends) => for (block, end) in blocks.iter_mut().zip(ends) { block.1 = end; },
-        }
+        for (block, end) in blocks.iter_mut().zip(bounds.ends()) { block.1 = end; }
         (out_vals, out_diffs, blocks)
     }
 
@@ -954,7 +950,7 @@ mod tests {
     use differential_dataflow::trace::Navigable;
     use crate::ir::Time;
     use crate::parse::Reducer as Sugar;
-    use crate::runtime::{chunk::{Key, forced}, publication::fixtures as f};
+    use crate::runtime::{chunk::{Key, forced}, fixtures as f};
 
     /// A key, a value, a time and a diff. The key `k` is held as `(k, 7k)`.
     type Row = (u64, (u64, u64), Time, Diff);

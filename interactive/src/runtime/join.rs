@@ -73,8 +73,7 @@ use differential_dataflow::operators::join::{Fresh, JoinTactic};
 use differential_dataflow::operators::ValueHistory;
 use differential_dataflow::trace::chunk::ChunkBatch;
 
-use crate::runtime::publication::{Root, publish};
-use corgi::{Demand, Graph, NumOp, Shape, Field, Handle, Heap};
+use corgi::{Root, publish, Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
 use crate::ir::{Diff, Lambda};
 use crate::lambda::compile_projection;
@@ -580,7 +579,7 @@ impl<T: ColTime> Unit<T> {
         assert!(shape == reads.shape, "join projection: input read as {shape} reached an operator narrowed to {}", reads.shape);
         let output = h.eval(graph, argument).unwrap();
         let (k, v) = h.unpair(output);
-        let (keys, vals) = (publish(&mut h, k), publish(&mut h, v));
+        let (keys, vals) = (publish(&mut h, k).unwrap(), publish(&mut h, v).unwrap());
         let times = ColTimes::from_raw_lanes(lanes, diffs.len());
         Some(CorgiContainer { keys, vals, times, diffs })
     }
@@ -603,7 +602,7 @@ mod tests {
     use timely::progress::Timestamp;
     use differential_dataflow::lattice::Lattice;
     use crate::ir::Time;
-    use crate::runtime::{chunk::{Key, forced}, publication::fixtures as f};
+    use crate::runtime::{chunk::{Key, forced}, fixtures as f};
 
     /// A key, a value, a time and a diff. Under hashed identifiers the key `k` is held as `(k, 7k)`.
     type Row = (i64, i64, Time, Diff);

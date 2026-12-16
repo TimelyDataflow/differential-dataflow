@@ -23,8 +23,7 @@ use differential_dataflow::operators::arrange::arrangement::arrange_core;
 use differential_dataflow::operators::arrange::{Arranged, TraceAgent};
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
-use corgi::{Heap, Partition};
-use crate::runtime::publication::publish;
+use corgi::{Heap, publish};
 use crate::runtime::feed::Column;
 
 use crate::backend::Backend;
@@ -92,7 +91,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // A container with no rows may have no SHAPE either, and each op below checks its batch's
     // shapes: an empty batch passes through untouched (every `LinearOp` maps zero rows to zero
     // rows), and nothing downstream reads its shape — `CorgiChunker::push_into` drops empty
-    // containers before they reach `concat_blocks`, the one place shapes must agree. The check
+    // containers before they reach the block gather, the one place shapes must agree. The check
     // belongs at the top of the LOOP, not before it: a filter can empty a batch mid-chain, and
     // the next op in the same `ops` slice must not check the erased container.
     if c.times.is_empty() { return c; }
@@ -139,8 +138,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 let list = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
                 let (bounds, elems) = h.split_list(list);
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
-                if !matches!(bounds, Partition::Stride(1, _)) {
-                    let reps = repeats(bounds, h.rows(&elems));
+                if let Some(reps) = bounds.parents() {
                     c.times = c.times.gather(&reps);
                     c.diffs = reps.iter().map(|&r| c.diffs[r]).collect();
                 }
@@ -172,22 +170,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             }
         }
     }
-    CorgiContainer { keys: publish(&mut h, keys), vals: publish(&mut h, vals), times: c.times, diffs: c.diffs }
-}
-
-fn repeats(bounds: Partition, len: usize) -> Vec<usize> {
-    let mut reps = Vec::with_capacity(len);
-    match bounds {
-        Partition::Stride(k, n) => for r in 0..n { reps.extend(std::iter::repeat_n(r, k)); },
-        Partition::Ends(ends) => {
-            let mut start = 0;
-            for (r, end) in ends.into_iter().enumerate() {
-                reps.extend(std::iter::repeat_n(r, end - start));
-                start = end;
-            }
-        }
-    }
-    reps
+    CorgiContainer { keys: publish(&mut h, keys).unwrap(), vals: publish(&mut h, vals).unwrap(), times: c.times, diffs: c.diffs }
 }
 
 /// The corgi backend's arrangement: one a program built, or a published export it imported.

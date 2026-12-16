@@ -37,7 +37,7 @@ use timely::logging::TimelyLogger;
 use timely::progress::{Stamp, Timestamp};
 use timely::worker::Worker;
 
-use super::publication::{gather, hashes};
+use corgi::{Heap, publish};
 
 use crate::runtime::container::CorgiContainer;
 
@@ -107,30 +107,38 @@ impl<T: Clone + 'static, R: Clone + 'static> Distributor<CorgiContainer<T, R>> f
         }
         let peers = pushers.len();
 
-        let ids = hashes(&container.keys);
+        let mut h = Heap::new();
+        let keys = container.keys.import(&mut h);
+        let ids = h.row_hashes(&keys);
         self.counting_sort(&ids, peers);
 
         // Whole-container fast path. When every row shares a destination — a batch narrower than
         // the worker count, or data already partitioned upstream — the container moves as it
         // stands: no hash-ordered gather, no column copy, no per-row time clone.
         if let Some(p) = (0..peers).find(|&p| self.starts[p + 1] - self.starts[p] == rows) {
+            drop(h);
             Message::push_at(container, stamp.clone(), &mut pushers[p]);
             return;
         }
 
+        let vals = container.vals.import(&mut h);
         for (p, pusher) in pushers.iter_mut().enumerate() {
             let idx = &self.order[self.starts[p]..self.starts[p + 1]];
             if idx.is_empty() {
                 continue;
             }
+            let [keys, vals] = [&keys, &vals].map(|column| {
+                let selected = h.gather_rows(column, idx);
+                publish(&mut h, selected).unwrap()
+            });
             let mut part = CorgiContainer {
-                keys: gather(&container.keys, idx),
-                vals: gather(&container.vals, idx),
+                keys, vals,
                 times: container.times.gather(idx),
                 diffs: idx.iter().map(|&i| container.diffs[i].clone()).collect(),
             };
             Message::push_at(&mut part, stamp.clone(), pusher);
         }
+        drop(h);
         // Every row of the input landed in exactly one output, so the record count timely tracks
         // is preserved. Clear the input rather than leaving it to be re-sent.
         *container = CorgiContainer::default();

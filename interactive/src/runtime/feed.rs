@@ -13,8 +13,7 @@
 //! A whole key or value may also be written without its wrapper: `1,2,3` for a tuple of
 //! integers, and nothing or `_` for unit.
 
-use corgi::{Shape, Field, Heap, Handle};
-use super::publication::{Root, build};
+use corgi::{Shape, Field, Heap, Handle, Root, build};
 
 use crate::runtime::container::Updates;
 use crate::ir::Diff;
@@ -118,7 +117,7 @@ impl FeedDecoder {
     }
 
     pub fn finish(self) -> Updates {
-        Updates { keys: build(|h| self.keys.finish(h)), vals: build(|h| self.vals.finish(h)), diffs: self.diffs }
+        Updates { keys: build(|h| self.keys.finish(h)).unwrap(), vals: build(|h| self.vals.finish(h)).unwrap(), diffs: self.diffs }
     }
 }
 
@@ -397,13 +396,13 @@ mod tests {
     /// A narrowed integer leaf (bytes) prints as the integers it holds, as a wide one does.
     #[test]
     fn byte_leaves_print_as_integers() {
-        let bytes = build(|h| h.u8(vec![0, 7, 255]));
+        let bytes = build(|h| h.u8(vec![0, 7, 255])).unwrap();
         assert_eq!(print(&bytes), ["0", "7", "255"]);
         let pair = build(|h| {
             let x = h.u8(vec![0, 7, 255]);
             let y = h.f64(vec![0.5, -2.0, 1e300]);
             h.prod([x, y])
-        });
+        }).unwrap();
         assert_eq!(print(&pair)[1], "tuple(7,-2.0)");
     }
 

@@ -21,8 +21,7 @@ use std::rc::Rc;
 
 use differential_dataflow::trace::chunk::ChunkBatch;
 
-use crate::runtime::publication::{Root, gather, publish};
-use corgi::{Field, Heap};
+use corgi::{Root, publish, Field, Heap};
 
 use crate::runtime::chunk::{present_key, CorgiChunk, Key};
 use crate::runtime::col_times::ColTimes;
@@ -86,7 +85,7 @@ impl Part<'_> {
             let vals = h.gather_rows(&v, &rows);
             out.push(Run {
                 keys: Key::split(&mut h, keys),
-                vals: publish(&mut h, vals),
+                vals: publish(&mut h, vals).unwrap(),
                 times: ColTimes::from_raw_lanes(lanes, rows.len()),
                 diffs: rows.iter().map(|&i| self.diffs[i]).collect(),
             });
@@ -96,9 +95,14 @@ impl Part<'_> {
 
 /// The rows of `c` at `rows`, in that order.
 fn gather_rows(c: &CC, rows: &[usize]) -> CC {
+    let mut h = Heap::new();
+    let [keys, vals] = [&c.keys, &c.vals].map(|root| {
+        let column = root.import(&mut h);
+        let selected = h.gather_rows(&column, rows);
+        publish(&mut h, selected).unwrap()
+    });
     CorgiContainer {
-        keys: gather(&c.keys, rows),
-        vals: gather(&c.vals, rows),
+        keys, vals,
         times: c.times.gather(rows),
         diffs: rows.iter().map(|&i| c.diffs[i]).collect(),
     }
@@ -106,7 +110,7 @@ fn gather_rows(c: &CC, rows: &[usize]) -> CC {
 
 #[cfg(test)]
 mod test_util {
-    use crate::runtime::publication::fixtures as f;
+    use crate::runtime::fixtures as f;
     use super::*;
 
     /// The time `[outer, inner]`, at scope depth one.
