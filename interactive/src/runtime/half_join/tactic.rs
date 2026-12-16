@@ -16,6 +16,11 @@
 //!   s ∨ t2         the coordinate-wise max
 //! ```
 //!
+//! When a repeated integer key matches multiple chunks and each key has a single
+//! request time, [packed] collects the matching projections once. Such a key has one
+//! eligibility cut. Its net arranged edits form one range to reuse across all requests.
+//! The general path below also supports colliding identifiers and mixed request times.
+//!
 //! Steps marked `[call]` are calls into the columnar framework, each made once for all the rows
 //! at hand.
 //!
@@ -122,6 +127,9 @@ use crate::shapes::time_shape;
 
 use super::{NativeBatch, Run, CC};
 
+mod packed;
+use packed::Packed;
+
 /// Released rows per pass. One call opens a chunk at most once for each pass. Small under test,
 /// so that small inputs take many passes; likewise the bound on pairs.
 const PASS: usize = if cfg!(test) { 5 } else { 1 << 20 };
@@ -160,7 +168,7 @@ impl CorgiHalfJoinTactic {
 
 impl HalfJoinTactic<Time, NativeBatch, Run, CC> for CorgiHalfJoinTactic {
     fn prep(&mut self, runs: Vec<Run>, batches: Vec<NativeBatch>, _lower: Antichain<Time>) -> Box<dyn Iterator<Item = CC>> {
-        Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), runs, batches, next: (0, 0), pass: None })
+        Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), runs, batches, next: (0, 0), pass: None, packed: None })
     }
 }
 
@@ -174,6 +182,7 @@ struct Unit {
     /// The first released row not yet in a pass: a run, and a row of it.
     next: (usize, usize),
     pass: Option<Pass>,
+    packed: Option<Packed>,
 }
 
 /// Some released rows in key order, and how far their pairs have been yielded.
@@ -205,6 +214,9 @@ struct Pass {
     /// The early rows netted, once every chunk is passed: a key, a chunk and row that stand for
     /// the rows equal to it, and their summed diff; by key.
     netted: Option<Vec<(u32, u32, u32, Diff)>>,
+    /// If packing declined after searching, keep those results for FIND.
+    /// Match indices are relative to the chunk's slice of distinct pass keys.
+    located: Vec<Vec<(usize, Range<usize>)>>,
     /// For the chunk at hand, once it is opened: the pass's distinct identifiers within its
     /// bounds, the rows of the chunk found for each that it holds, in order, and the first of
     /// those not yet passed.
@@ -347,16 +359,16 @@ impl Unit {
                 starts.push(end);
                 start = end;
             }
-            self.pass = Some(Pass { rows, diffs, key, starts, least, meets, at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: None });
+            self.pass = Some(Pass { rows, diffs, key, starts, least, meets, at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, located: Vec::new(), found: None });
             return true;
         }
     }
 
     /// The current pass's next pairs, as a container; `None` when it has no more.
     fn pairs(&mut self, chunks: &[&CorgiChunk<Time, Diff>]) -> Option<CC> {
-        let (graph, reads, width) = &*self.projection;
+        let (_, reads, width) = &*self.projection;
         let width = *width;
-        let [dk, d0, d1, dt] = &reads.columns;
+        let [_, _, d1, dt] = &reads.columns;
         let runs = &self.runs;
         let (since, strict) = (&self.since, self.strict);
         let pass = self.pass.as_mut()?;
@@ -392,8 +404,13 @@ impl Unit {
                 let (ids, found, first) = pass.found.get_or_insert_with(|| {
                     let mut ids: Vec<i64> = pass.rows[within.clone()].iter().map(|row| row.0).collect();
                     ids.dedup();
-                    let mut found = Vec::new();
-                    matching_ranges(&ids, &lane, &mut Vec::new(), &mut found);
+                    let found = if let Some(matches) = pass.located.get_mut(c) {
+                        std::mem::take(matches)
+                    } else {
+                        let mut found = Vec::new();
+                        matching_ranges(&ids, &lane, &mut Vec::new(), &mut found);
+                        found
+                    };
                     (ids, found, 0)
                 });
                 q = q.max(within.start);
@@ -547,21 +564,35 @@ impl Unit {
             if pass.at.0 >= chunks.len() && pass.at.1 >= pass.rows.len() { return None; }
         }
 
+        let mut h = Heap::new();
+        let arranged = gathered(&mut h, d1, chunks.iter().map(|chunk| chunk.vals().root()), &cs, &js);
+        Some(self.project(&mut h, arranged, rs, us, ds, |pair, lane| {
+            let since = self.since.get(lane).copied().unwrap_or(0);
+            chunks[cs[pair]].times().raw_lanes().get(lane).map_or(0, |lane| lane[js[pair]]).max(since)
+        }))
+    }
+
+    /// Both paths supply the arranged column already narrowed, plus the time to join
+    /// into each request's data time. The output keeps the original request timestamp.
+    fn project<'a>(&'a self, h: &mut Heap<'a>, arranged: Handle, rs: Vec<usize>, us: Vec<usize>,
+        ds: Vec<Diff>, right_time: impl Fn(usize, usize) -> u64) -> CC {
+        let (graph, reads, width) = &*self.projection;
+        let width = *width;
+        let [dk, d0, _, dt] = &reads.columns;
+        let runs = &self.runs;
+        let own: Vec<_> = runs.iter().map(|run| run.times().raw_lanes()).collect();
         // The projection, over each pair's key, value, arranged value and joined data time, each
         // projected to what is read of it.
         let rows = us.len();
-        let mut h = Heap::new();
-        let keys = gathered(&mut h, dk, runs.iter().map(|run| run.keys().root()), &rs, &us);
-        let vals = gathered(&mut h, d0, runs.iter().map(|run| run.vals().root().child(0).unwrap()), &rs, &us);
-        let arranged = gathered(&mut h, d1, chunks.iter().map(|chunk| chunk.vals().root()), &cs, &js);
+        let keys = gathered(h, dk, runs.iter().map(|run| run.keys().root()), &rs, &us);
+        let vals = gathered(h, d0, runs.iter().map(|run| run.vals().root().child(0).unwrap()), &rs, &us);
         let time = if *dt == Demand::None { h.unit(rows) } else {
             let data: Vec<_> = runs.iter().map(|run| data_time(run, width)).collect();
             let lanes: Vec<_> = (0..width).map(|lane| {
                 if matches!(dt, Demand::Prod(fields) if fields[lane] == Demand::None) { return h.unit(rows); }
                 let data: Vec<std::borrow::Cow<[i64]>> = data.iter().map(|data| data.child(lane).unwrap().ints()).collect();
-                let since = self.since.get(lane).copied().unwrap_or(0);
                 h.i64((0..rows).map(|pair| {
-                    let theirs = chunks[cs[pair]].times().raw_lanes().get(lane).map_or(0, |lane| lane[js[pair]]).max(since);
+                    let theirs = right_time(pair, lane);
                     data[rs[pair]][us[pair]].max(theirs as i64)
                 }).collect())
             }).collect();
@@ -574,11 +605,11 @@ impl Unit {
         assert!(shape == reads.shape, "half_join: pairs read as {shape} reached a projection narrowed to {}", reads.shape);
         let output = h.eval(graph, argument).unwrap();
         let (k, v) = h.unpair(output);
-        let (keys, vals) = (publish(&mut h, k), publish(&mut h, v));
+        let (keys, vals) = (publish(h, k), publish(h, v));
         // Each output row is at its released row's own time.
         let lanes = (0..own.iter().map(|own| own.len()).max().unwrap_or(0))
             .map(|lane| (0..rows).map(|pair| own[rs[pair]].get(lane).map_or(0, |lane| lane[us[pair]])).collect()).collect();
-        Some(CorgiContainer { keys, vals, times: ColTimes::from_raw_lanes(lanes, rows), diffs: ds })
+        CorgiContainer { keys, vals, times: ColTimes::from_raw_lanes(lanes, rows), diffs: ds }
     }
 }
 
@@ -591,8 +622,17 @@ impl Iterator for Unit {
         let chunks = chunks_of(&batches);
         if chunks.is_empty() { return None; }
         loop {
-            if let Some(container) = self.pairs(&chunks) { return Some(container); }
+            if let Some(mut packed) = self.packed.take() {
+                if let Some(page) = packed.page(self) {
+                    self.packed = Some(packed);
+                    return Some(page);
+                }
+            } else if let Some(container) = self.pairs(&chunks) {
+                return Some(container);
+            }
+            self.pass = None;
             if !self.advance() { return None; }
+            self.packed = Packed::prepare(self, &chunks);
         }
     }
 }
