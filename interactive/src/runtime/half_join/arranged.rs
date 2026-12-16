@@ -12,7 +12,12 @@ use std::collections::BTreeMap;
 use timely::progress::{Antichain, frontier::AntichainRef};
 
 type Spans = Vec<Span<Time, NativeBatch>>;
-type Buckets = BTreeMap<u64, Vec<usize>>;
+/// Across partial releases, pay for at most one chunk's worth of timestamp
+/// probes. Then index the suffix once, including keys absent at this release.
+enum Access {
+    Probe { remaining: usize },
+    Indexed(BTreeMap<u64, Vec<usize>>),
+}
 fn scalar(t: &Time) -> u64 {
     debug_assert!(t.iter().len() <= 1);
     t.iter().next().copied().unwrap_or(0)
@@ -25,15 +30,16 @@ pub(crate) struct Window {
     lower: u64,
     upper: Option<u64>,
     whole: bool,
-    // Shared by successive releases of this chunk. Build only if a dense
-    // partial release justifies indexing the remaining rows by time.
-    buckets: Rc<RefCell<Option<Buckets>>>,
+    // Shared by successive releases of this chunk.
+    access: Rc<RefCell<Access>>,
 }
 
 pub(crate) struct Windows {
     strict: bool,
     since: u64,
-    held: Vec<Window>,
+    // Group by the earliest time that could still be released. A stalled
+    // frontier needs only the minimum, even when more spans arrive.
+    held: BTreeMap<u64, Vec<Window>>,
     lower: Antichain<Time>,
 }
 
@@ -42,7 +48,7 @@ impl Windows {
         Self {
             strict,
             since: scalar(&since),
-            held: vec![],
+            held: BTreeMap::new(),
             lower: Antichain::new(),
         }
     }
@@ -77,13 +83,15 @@ impl Batcher<Spans> for Windows {
             }
             for chunk in &batch.chunks {
                 if !chunk.diffs().is_empty() {
-                    self.held.push(Window {
+                    self.held.entry(lower).or_default().push(Window {
                         chunk: chunk.clone(),
                         since: self.since,
                         lower,
                         upper,
                         whole: lo == lower,
-                        buckets: Default::default(),
+                        access: Rc::new(RefCell::new(Access::Probe {
+                            remaining: chunk.diffs().len(),
+                        })),
                     });
                 }
             }
@@ -106,34 +114,40 @@ impl Extract for Windows {
             .and_then(|t| scalar(t).checked_add(u64::from(self.strict)));
         let mut out = vec![];
         self.lower = Antichain::new();
-        self.held.retain_mut(|w| {
-            let end = match (w.upper, cut) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            if end.is_none_or(|u| w.lower < u) {
-                let done = end == w.upper;
-                out.push(Window {
-                    upper: end,
-                    whole: done && w.whole,
-                    ..w.clone()
-                });
-                if done {
-                    return false;
-                }
-                w.whole = false;
-                w.lower = end.unwrap();
+        while let Some((&lo, _)) = self.held.first_key_value() {
+            if cut.is_some_and(|c| lo >= c) {
+                break;
             }
-            self.lower
-                .insert(Time::from_coordinates([w.lower].into_iter()));
-            true
-        });
+            let (_, windows) = self.held.pop_first().unwrap();
+            for mut w in windows {
+                #[cfg(test)]
+                scaling::VISITS.set(scaling::VISITS.get() + 1);
+                if let Some(c) = cut.filter(|&c| w.upper.is_none_or(|hi| c < hi)) {
+                    // Only the suffix stays queued. Its new lower bound is
+                    // at the cut, so this extraction cannot visit it again.
+                    w.whole = false;
+                    out.push(Window {
+                        upper: Some(c),
+                        ..w.clone()
+                    });
+                    w.lower = c;
+                    self.held.entry(c).or_default().push(w);
+                } else {
+                    out.push(w);
+                }
+            }
+        }
+        if let Some((&lo, _)) = self.held.first_key_value() {
+            self.lower.insert(Time::from_coordinates([lo].into_iter()));
+        }
         ((!out.is_empty()).then_some(out), self.lower.borrow())
     }
 }
 
 impl Window {
     fn time(&self, i: usize) -> u64 {
+        #[cfg(test)]
+        scaling::READS.set(scaling::READS.get() + 1);
         self.chunk
             .times()
             .raw_lanes()
@@ -145,29 +159,40 @@ impl Window {
     fn select(&self, needles: Option<&[i64]>) -> Option<Run> {
         let c = &self.chunk;
         let mut rows = vec![];
-        if let Some(ids) = needles {
-            // IDs can collide. This is a conservative filter. The ordinary
-            // tactic will check actual keys, temporal eligibility and diffs.
+        let mut access = self.access.borrow_mut();
+        let mut probed = false;
+        if let (Some(ids), Access::Probe { remaining }) = (needles, &mut *access) {
+            // IDs can collide. The ordinary tactic still checks real keys.
+            // A single needle may cover the entire chunk. Charge by the
+            // lengths of the ranges, before inspecting any timestamps.
             let mut matches = vec![];
             matching_ranges(ids, &c.ids(), &mut vec![], &mut matches);
-            for (_, range) in matches {
-                rows.extend(range.filter(|&i| {
-                    let t = self.time(i);
-                    self.lower <= t && self.upper.is_none_or(|u| t < u)
-                }));
+            let cost = matches.iter().map(|(_, range)| range.len()).sum::<usize>();
+            if self.whole || cost < *remaining {
+                *remaining = remaining.saturating_sub(cost);
+                probed = true;
+                for (_, range) in matches {
+                    rows.extend(range.filter(|&i| {
+                        let t = self.time(i);
+                        self.lower <= t && self.upper.is_none_or(|u| t < u)
+                    }));
+                }
             }
-        } else if !self.whole {
-            let mut state = self.buckets.borrow_mut();
-            let by_time = state.get_or_insert_with(|| {
-                let mut map = Buckets::new();
+        }
+        if !probed && !self.whole {
+            if matches!(*access, Access::Probe { .. }) {
+                let mut map = BTreeMap::<u64, Vec<usize>>::new();
                 for i in 0..c.diffs().len() {
                     let t = self.time(i);
                     if t >= self.lower {
                         map.entry(t).or_default().push(i);
                     }
                 }
-                map
-            });
+                *access = Access::Indexed(map);
+            }
+            let Access::Indexed(by_time) = &mut *access else {
+                unreachable!()
+            };
             while let Some((&t, _)) = by_time.first_key_value() {
                 if self.upper.is_some_and(|u| t >= u) {
                     break;
@@ -224,8 +249,8 @@ impl HalfJoinTactic<Time, NativeBatch, Window, CC> for Select {
             .filter_map(|w| {
                 // A miss at this release says nothing about the next window.
                 // Once bucketed, keep draining that index even if the ratio changes.
-                let sparse =
-                    w.chunk.diffs().len() > right.saturating_mul(4) && w.buckets.borrow().is_none();
+                let sparse = w.chunk.diffs().len() > right.saturating_mul(4)
+                    && matches!(*w.access.borrow(), Access::Probe { .. });
                 let needles = sparse.then(|| {
                     ids.get_or_insert_with(|| {
                         let mut keys = Vec::with_capacity(right);
@@ -336,5 +361,115 @@ mod tests {
         assert!(first[0].select(Some(&[3])).is_none());
         let last = w.extract(front(2).borrow()).0.unwrap();
         assert_eq!(last[0].select(Some(&[2])).unwrap().diffs(), &[3]);
+    }
+}
+
+#[cfg(test)]
+mod scaling {
+    use super::super::test_util::{ints, t};
+    use super::*;
+    use crate::runtime::chunk::batch;
+    use differential_dataflow::trace::Description;
+
+    thread_local! {
+        pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn front(n: usize) -> Antichain<Time> {
+        Antichain::from_elem(t(n as u64, 0))
+    }
+
+    fn span(lo: usize, hi: usize) -> Span<Time, NativeBatch> {
+        let n = hi - lo;
+        let data = batch(
+            ints(&vec![1; n]),
+            ints(&vec![0; n]),
+            (lo..hi).map(|i| t(i as u64, 0)).collect(),
+            vec![1; n],
+        );
+        Span::new(
+            Description::new(front(lo), front(hi), front(0)),
+            Some(Rc::new(data)),
+        )
+    }
+
+    #[test]
+    fn one_matching_key_released_one_time_at_a_time() {
+        for n in [128, 256, 512] {
+            let mut state = Windows::new(false, t(0, 0));
+            state.insert(&mut vec![span(0, n)]);
+            READS.set(0);
+            for i in 0..n {
+                let (slices, _) = state.extract(front(i + 1).borrow());
+                let slices = slices.unwrap();
+                assert_eq!(slices.len(), 1);
+                let run = slices[0].select(Some(&[1])).unwrap();
+                assert_eq!(run.diffs(), &[1]);
+                assert_eq!(run.times().get(0), t(i as u64, 0));
+            }
+            let reads = READS.get();
+            eprintln!("scale,hot,{n},{reads}");
+            assert!(reads <= 3 * n, "{reads} timestamp reads for {n} rows");
+        }
+    }
+
+    #[test]
+    fn repeated_small_probes_index_the_entire_remaining_suffix() {
+        let n = 128;
+        let mut state = Windows::new(false, t(0, 0));
+        // One eighth of the chunk matches. Seven releases remain sparse.
+        // The eighth must index all remaining keys, including future hits.
+        let keys: Vec<_> = (0..n).map(|i| if i % 8 == 0 { 1 } else { 2 }).collect();
+        let data = batch(
+            ints(&keys),
+            ints(&vec![0; n]),
+            (0..n).map(|i| t(i as u64, 0)).collect(),
+            vec![1; n],
+        );
+        state.insert(&mut vec![Span::new(
+            Description::new(front(0), front(n), front(0)),
+            Some(Rc::new(data)),
+        )]);
+        READS.set(0);
+        for (i, &key) in keys.iter().enumerate() {
+            let (slices, _) = state.extract(front(i + 1).borrow());
+            let slices = slices.unwrap();
+            let w = &slices[0];
+            let run = w.select((i < 8).then_some(&[1][..]));
+            assert_eq!(matches!(*w.access.borrow(), Access::Indexed(_)), i >= 7);
+            if i >= 7 || key == 1 {
+                let run = run.unwrap();
+                assert_eq!(run.times().get(0), t(i as u64, 0));
+                assert_eq!(run.keys.ids()[0], key);
+            } else {
+                assert!(run.is_none());
+            }
+        }
+        assert!(READS.get() <= 3 * n);
+    }
+
+    #[test]
+    fn stalled_frontier_does_not_revisit_pending_windows() {
+        for n in [128, 256, 512] {
+            let mut state = Windows::new(false, t(0, 0));
+            VISITS.set(0);
+            for i in 0..n {
+                state.insert(&mut vec![span(i, i + 1)]);
+                let (slices, lower) = state.extract(front(0).borrow());
+                assert!(slices.is_none());
+                assert_eq!(lower, front(0).borrow());
+            }
+            let visits = VISITS.get();
+            eprintln!("scale,stalled,{n},{visits}");
+            assert!(
+                visits <= n,
+                "{visits} pending windows visited for {n} inserts"
+            );
+            let (slices, lower) = state.extract(Antichain::new().borrow());
+            assert!(lower.is_empty());
+            assert_eq!(slices.unwrap().len(), n);
+            assert_eq!(VISITS.get(), n);
+        }
     }
 }
