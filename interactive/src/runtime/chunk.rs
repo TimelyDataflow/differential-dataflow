@@ -14,6 +14,9 @@
 //! Order: `(key, val)` by corgi structural order (over `Prod([keys, vals])`), then `time`
 //! by `Ord`. Any consistent total order is fine — correctness compares multisets, not DDIR's `Ord`.
 //!
+//! Sorting and surveying use the same structural order, so a chunk merges in the order it was sorted.
+//! Times and diffs stay host-side in `ColTimes` and `Vec<R>`.
+//!
 //! Simplification vs `VecChunk`: `merge` processes only the two front chunks per call (no mid-merge
 //! refill), so `gather_lanes` source indices stay valid for the whole call. The `Chunk` contract
 //! permits this — "consume at least one input; the harness may re-invoke."
@@ -28,7 +31,6 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::difference::Semigroup;
 use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 
-use crate::runtime::kernels::{self, sort_blocks};
 use corgi::{Handle, Heap, Lens, Run, Shape};
 use super::publication::{Root, empty, publish};
 
@@ -248,13 +250,13 @@ where
         if p1 < n1 {
             let mut t = ColTimes::new();
             t.push_range(t1, p1, n1);
-            let part = kernels::range(&mut h, &kv1, p1, n1);
+            let part = h.gather_spans(&[&kv1], &[0], &[p1], Lens::All(n1 - p1));
             in1.push_front(Self::from_kv(&mut h, part, t, d1[p1..].to_vec()));
         }
         if p2 < n2 {
             let mut t = ColTimes::new();
             t.push_range(t2, p2, n2);
-            let part = kernels::range(&mut h, &kv2, p2, n2);
+            let part = h.gather_spans(&[&kv2], &[0], &[p2], Lens::All(n2 - p2));
             in2.push_front(Self::from_kv(&mut h, part, t, d2[p2..].to_vec()));
         }
     }
@@ -349,7 +351,7 @@ where
         if end < n {
             let mut ct = ColTimes::new();
             ct.push_range(&ctimes, end, n);
-            let part = kernels::range(&mut h, &ckv, end, n);
+            let part = h.gather_spans(&[&ckv], &[0], &[end], Lens::All(n - end));
             input.push_front(Self::from_kv(&mut h, part, ct, cdiffs[end..].to_vec()));
         }
 
@@ -391,7 +393,7 @@ where
     }
 
     /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns ([`concat_blocks`]),
-    /// split by ranges ([`kernels::range`]), seal as a no-op (corgi chunks are never paged here).
+    /// split by ranges ([`Heap::gather_spans`]), seal as a no-op (corgi chunks are never paged here).
     fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>) {
         pack(
             input,
@@ -410,9 +412,9 @@ where
                 let (mut lt, mut rt) = (ColTimes::new(), ColTimes::new());
                 lt.push_range(chunk.times(), 0, m);
                 rt.push_range(chunk.times(), m, n);
-                let part = kernels::range(&mut h, &kv, 0, m);
+                let part = h.gather_spans(&[&kv], &[0], &[0], Lens::All(m));
                 let l = Self::from_kv(&mut h, part, lt, chunk.diffs()[..m].to_vec());
-                let part = kernels::range(&mut h, &kv, m, n);
+                let part = h.gather_spans(&[&kv], &[0], &[m], Lens::All(n - m));
                 let r = Self::from_kv(&mut h, part, rt, chunk.diffs()[m..].to_vec());
                 (l, r)
             },
@@ -424,10 +426,11 @@ where
 /// Sort parallel columns by `(key, val, time)` and consolidate exact `(key, val, time)` triples
 /// (summing diffs, dropping zeros). Returns a sorted+consolidated `(keys, vals, times, diffs)`.
 ///
-/// One columnar `sort_blocks` (discrimination sort) orders by `(key, val, time)`, the times joining
-/// as trailing fields ([`time_words`]), and numbers the runs of equal rows. Consolidation is then
+/// One columnar [`Heap::sort_segments`] (discrimination sort) orders by `(key, val, time)`, the times joining
+/// as trailing fields ([`time_words`]), and marks the starts of equal runs. Consolidation is then
 /// one pass that sums each run's diffs, with no comparisons. The payload is gathered once, after
-/// consolidation, from the surviving source rows.
+/// consolidation, from the surviving source rows. The permutation maps sorted positions to
+/// input rows. Sorting is stable, so ties keep input order.
 fn sort_consolidate<T, R>(h: &mut Heap, keys: Handle, vals: Handle, times: ColTimes<T>, diffs: Vec<R>) -> CorgiChunk<T, R>
 where
     T: ColTime,
@@ -438,16 +441,16 @@ where
     let mut fields = vec![h.share(&kv)];
     fields.extend(time_words(h, &times));
     let sortable = h.prod(fields);
-    let (perm, labels) = sort_blocks(h, &[], &sortable);
+    let (perm, starts) = h.sort_segments(&sortable, &[]);
     h.release(sortable);
-    let runs = labels.last().map_or(0, |&l| l as usize + 1);
+    let runs = starts.iter().filter(|&&s| s).count();
     let (mut rows, mut od) = (Vec::with_capacity(runs), Vec::with_capacity(runs));
     let mut q = 0;
     while q < n {
-        let (rep, label) = (perm[q], labels[q]);
+        let rep = perm[q];
         let mut d = diffs[rep].clone();
         q += 1;
-        while q < n && labels[q] == label {
+        while q < n && !starts[q] {
             d.plus_equals(&diffs[perm[q]]);
             q += 1;
         }
@@ -456,7 +459,7 @@ where
             od.push(d);
         }
     }
-    drop((perm, labels));
+    drop((perm, starts));
     // The diffs become the chunk's: do not let cancellation leave them holding room for every run.
     if od.len() * 2 < od.capacity() { od.shrink_to_fit(); }
     let kept = h.gather_rows(&kv, &rows);
@@ -869,11 +872,11 @@ mod test {
         let mut h = Heap::new();
         let words = time_words(&mut h, &times);
         let payload = h.prod(words);
-        let (order, labels) = sort_blocks(&mut h, &[], &payload);
+        let (order, starts) = h.sort_segments(&payload, &[]);
         for k in 1..n {
             let (a, b) = (order[k - 1], order[k]);
             assert_ne!(times.cmp(a, b), Ordering::Greater);
-            assert_eq!(times.cmp(a, b) == Ordering::Equal, labels[k - 1] == labels[k]);
+            assert_eq!(times.cmp(a, b) == Ordering::Equal, !starts[k]);
         }
     }
 
@@ -1291,5 +1294,32 @@ mod test {
             assert_eq!(result.is_none(), want.is_empty(), "absence must track emptiness\nu1={u1:?}\nu2={u2:?}\nf={f}");
             assert_eq!(result.as_ref().map_or_else(BTreeMap::new, read_batch), want, "u1={u1:?}\nu2={u2:?}\nf={f}");
         }
+    }
+
+    #[test]
+    fn split_and_reassemble_a_column() {
+        let mut h = Heap::new();
+        let a = h.i64(vec![1, 1, 2, 4]);
+        // Copy rows 1..3 as one range at every level.
+        let middle = h.gather_spans(&[&a], &[0], &[1], Lens::All(2));
+        assert_eq!(&*h.ints(&middle), &[1, 2]);
+        let blocks = [
+            h.gather_spans(&[&a], &[0], &[0], Lens::All(1)),
+            h.gather_spans(&[&a], &[0], &[1], Lens::All(3)),
+        ];
+        let b = concat_blocks(&mut h, &blocks);
+        assert_eq!(&*h.ints(&b), &*h.ints(&a));
+    }
+
+    #[test]
+    fn stable_sort_starts_a_run_at_each_segment_even_across_ties() {
+        let mut h = Heap::new();
+        let v = h.i64(vec![3, 1, 3, 5, 2, 5, 5]);
+        assert_eq!(h.sort_segments(&v, &[]),
+            (vec![1, 4, 0, 2, 3, 5, 6], vec![true, true, true, false, true, false, false]));
+        assert_eq!(h.sort_segments(&v, &[3, 7]),
+            (vec![1, 0, 2, 4, 3, 5, 6], vec![true, true, false, true, true, false, false]));
+        let two = h.i64(vec![3, 3]);
+        assert_eq!(h.sort_segments(&two, &[1, 1, 2]).1, [true, true]);
     }
 }

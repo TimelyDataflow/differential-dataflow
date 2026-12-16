@@ -497,7 +497,9 @@ fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
             let a = h.eval(original, copy)?;
             let b = h.eval(parsed, input)?;
             if h.rows(&a) != h.rows(&b) { return Err(format!("row count differs on the {rows}-row batch")); }
-            if let Some(row) = crate::runtime::kernels::first_difference(&h, &a, &b) {
+            // First row at which the two equal-length columns disagree.
+            let indices: Vec<_> = (0..h.rows(&a)).collect();
+            if let Some(row) = h.equal_idx(&a, &b, &indices, &indices).iter().position(|&d| d != 0) {
                 return Err(format!("output differs at row {row} of the {rows}-row batch (seed 0x5eedd1ffc0de2026)"));
             }
         }
@@ -691,6 +693,16 @@ mod tests {
         let unknown = print(&l, None, true);
         assert!(unknown.fallback);
         assert!(matches!(unknown.check, Check::Unchecked(_)));
+    }
+
+    #[test]
+    fn first_difference_in_a_batch() {
+        let mut h = Heap::new();
+        let a = h.i64(vec![1, 1, 2, 4]);
+        let b = h.i64(vec![1, 2, 2, 3]);
+        let rows: Vec<_> = (0..h.rows(&a)).collect();
+        assert_eq!(h.equal_idx(&a, &b, &rows, &rows).iter().position(|&d| d != 0), Some(1));
+        assert!(h.equal_idx(&a, &a, &rows, &rows).iter().all(|&d| d == 0));
     }
 
     #[test]
