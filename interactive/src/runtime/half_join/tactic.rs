@@ -214,6 +214,9 @@ struct Pass {
     /// The early rows netted, once every chunk is passed: a key, a chunk and row that stand for
     /// the rows equal to it, and their summed diff; by key.
     netted: Option<Vec<(u32, u32, u32, Diff)>>,
+    /// If packing declined after searching, keep those results for FIND.
+    /// Match indices are relative to the chunk's slice of distinct pass keys.
+    located: Vec<Vec<(usize, Range<usize>)>>,
     /// For the chunk at hand, once it is opened: the pass's distinct identifiers within its
     /// bounds, the rows of the chunk found for each that it holds, in order, and the first of
     /// those not yet passed.
@@ -356,7 +359,7 @@ impl Unit {
                 starts.push(end);
                 start = end;
             }
-            self.pass = Some(Pass { rows, diffs, key, starts, least, meets, at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: None });
+            self.pass = Some(Pass { rows, diffs, key, starts, least, meets, at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, located: Vec::new(), found: None });
             return true;
         }
     }
@@ -401,8 +404,13 @@ impl Unit {
                 let (ids, found, first) = pass.found.get_or_insert_with(|| {
                     let mut ids: Vec<i64> = pass.rows[within.clone()].iter().map(|row| row.0).collect();
                     ids.dedup();
-                    let mut found = Vec::new();
-                    matching_ranges(&ids, &lane, &mut Vec::new(), &mut found);
+                    let found = if let Some(matches) = pass.located.get_mut(c) {
+                        std::mem::take(matches)
+                    } else {
+                        let mut found = Vec::new();
+                        matching_ranges(&ids, &lane, &mut Vec::new(), &mut found);
+                        found
+                    };
                     (ids, found, 0)
                 });
                 q = q.max(within.start);

@@ -129,7 +129,7 @@ impl Replay {
 }
 
 impl Packed {
-    pub(super) fn prepare(unit: &Unit, chunks: &[&CorgiChunk<Time, Diff>]) -> Option<Self> {
+    pub(super) fn prepare(unit: &mut Unit, chunks: &[&CorgiChunk<Time, Diff>]) -> Option<Self> {
         if unit.runs[0].keys.hashes.is_some() {
             return None;
         }
@@ -166,8 +166,13 @@ impl Packed {
         let [_, _, demand, dt] = &reads.columns;
         let since = Time::from_coordinates(unit.since.iter().copied());
         let ids: Vec<_> = pass.least.iter().map(|&q| pass.rows[q].0).collect();
-        let mut hits = vec![];
-        let (mut scratch, mut found) = (vec![], vec![]);
+        // Keep each chunk's local match indices until we have decided
+        // whether to pack. The ordinary loop can consume them unchanged.
+        let mut located = vec![vec![]; chunks.len()];
+        let mut offsets = vec![0; chunks.len()];
+        let mut seen = vec![false; ids.len()];
+        let mut pack = false;
+        let mut scratch = vec![];
         for (c, chunk) in chunks.iter().enumerate() {
             assert!(
                 chunk.times().width() <= width,
@@ -179,26 +184,28 @@ impl Packed {
             if lo >= hi {
                 continue;
             }
-            matching_ranges(&ids[lo..hi], &keys, &mut scratch, &mut found);
-            for (key, range) in found.drain(..) {
-                hits.push((lo + key, c, range));
+            offsets[c] = lo;
+            matching_ranges(&ids[lo..hi], &keys, &mut scratch, &mut located[c]);
+            for &(index, _) in &located[c] {
+                let k = lo + index;
+                let requests = pass.starts[k + 1] - pass.starts[k];
+                // A long mixed run can reuse history within a single chunk.
+                pack |= (requests > 1 && seen[k]) || (requests >= LONG && mixed[k]);
+                seen[k] = true;
             }
         }
-        // The last cut discards events invisible to every request. A mixed
-        // group must keep the read time intact until each event is admitted.
-        let (mut tags, mut rows, mut labels, mut times) = (vec![], vec![], vec![], vec![]);
-        hits.sort_unstable_by_key(|hit| hit.0);
-        // Each chunk contributes at most one range per integer key.
-        // Require a matching group with either a reusable fragmented
-        // value range or a long run that can benefit from replay.
-        if !hits.chunk_by(|a, b| a.0 == b.0).any(|group| {
-            let k = group[0].0;
-            let requests = pass.starts[k + 1] - pass.starts[k];
-            (requests > 1 && group.len() > 1) || (requests >= LONG && mixed[k])
-        }) {
+        if !pack {
+            unit.pass.as_mut().unwrap().located = located;
             return None;
         }
         let replay = mixed.contains(&true).then(|| Replay::new(unit, &mixed));
+        let mut hits = vec![];
+        for (c, matches) in located.into_iter().enumerate() {
+            hits.extend(matches.into_iter().map(|(i, r)| (offsets[c] + i, c, r)));
+        }
+        hits.sort_unstable_by_key(|hit| hit.0);
+        // Keep the read time intact through the ownership test.
+        let (mut tags, mut rows, mut labels, mut times) = (vec![], vec![], vec![], vec![]);
         for (k, c, range) in hits {
             for j in range {
                 let time = chunks[c].times().get(j).join(&since);
@@ -214,8 +221,7 @@ impl Packed {
                         {
                             return 0;
                         }
-                        time.iter()
-                            .nth(lane)
+                        time.get(lane)
                             .copied()
                             .unwrap_or(0)
                             .max(pass.meets[k * width + lane])
@@ -304,7 +310,7 @@ impl Packed {
             let key = pass.key[q] as usize;
             let edits = &self.edits[self.starts[key]..self.starts[key + 1]];
             let edits = match self.replay.as_mut() {
-                Some(r) => r.visible(unit, self.request, self.offset, edits),
+                Some(replay) => replay.visible(unit, self.request, self.offset, edits),
                 None => edits,
             };
             let end = edits.len().min(self.offset + PAIRS - js.len());
@@ -347,7 +353,7 @@ mod tests {
     use crate::runtime::{chunk::batch, publication::fixtures as f};
 
     // Drive the actual pass decision, including stream projection and netting.
-    fn packs(requests: &[(i64, u64)], chunks: &[&[i64]]) -> bool {
+    fn prepared(requests: &[(i64, u64)], chunks: &[&[i64]]) -> Unit {
         let n = requests.len();
         assert!(n <= PASS);
         let c = container(
@@ -386,7 +392,32 @@ mod tests {
             packed: None,
         };
         assert!(unit.advance());
-        Packed::prepare(&unit, &chunks_of(&batches)).is_some()
+        unit.packed = Packed::prepare(&mut unit, &chunks_of(&batches));
+        unit
+    }
+
+    fn packs(requests: &[(i64, u64)], chunks: &[&[i64]]) -> bool {
+        prepared(requests, chunks).packed.is_some()
+    }
+
+    #[test]
+    fn rejected_packing_preserves_chunk_local_matches() {
+        let unit = prepared(
+            &[(1, 1), (2, 1), (2, 1), (3, 1), (4, 1)],
+            &[&[0, 2], &[3, 4], &[9]],
+        );
+        assert!(unit.packed.is_none());
+        let located = &unit.pass.as_ref().unwrap().located;
+        // Key 2 is the second needle in chunk 0. Chunk 1 starts at key 3.
+        assert_eq!(
+            located,
+            &[vec![(1, 1..2)], vec![(0, 0..1), (1, 1..2)], vec![]]
+        );
+        let mut keys: Vec<_> = unit
+            .flat_map(|page| page.keys.root().ints().to_vec())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, [2, 2, 3, 4]);
     }
 
     #[test]
@@ -454,8 +485,11 @@ mod tests {
                     Antichain::from_elem(t(1, 0)),
                 )
                 .collect();
-            assert!(pages.len() > 1 && pages.iter().all(|c| c.diffs.len() <= PAIRS));
-            let mut got: Vec<_> = pages.into_iter().flat_map(|c| c.into_updates()).collect();
+            assert!(pages.len() > 1 && pages.iter().all(|page| page.diffs.len() <= PAIRS));
+            let mut got: Vec<_> = pages
+                .into_iter()
+                .flat_map(|page| page.into_updates())
+                .collect();
             let mut want = vec![];
             for (x, d) in [(3, 2), (4, -3)] {
                 for y in (0..20)
@@ -506,10 +540,10 @@ mod tests {
             let got: Vec<_> = tactic
                 .prep(
                     vec![run.clone()],
-                    vec![batch.clone()],
+                    vec![Rc::clone(&batch)],
                     Antichain::from_elem(t(5, 0)),
                 )
-                .flat_map(|c| c.into_updates())
+                .flat_map(|page| page.into_updates())
                 .collect();
             let x = if strict { 8 } else { 7 };
             assert_eq!(
@@ -552,7 +586,7 @@ mod tests {
         );
         let mut got: Vec<_> = tactic
             .prep(vec![run], batches, Antichain::from_elem(t(1, 0)))
-            .flat_map(|c| c.into_updates())
+            .flat_map(|page| page.into_updates())
             .collect();
         let mut expected = vec![];
         for y in vs {
