@@ -29,6 +29,7 @@
 //! columns) still appear outside this module, in the shapes pass and the runtime; this module is
 //! where the language is chosen, not yet where it is abstracted.
 
+use crate::runtime::publication;
 use corgi::{ArithOp, Builder, CmpOp, Graph, NumOp, Op, Pred, Scalar, Shape, Handle, Heap};
 
 pub(crate) mod print;
@@ -353,7 +354,8 @@ impl FloatWord {
             }
             FloatWord::Compare { pred, swap, negate } => {
                 let (x, y) = (b.add(Op::Field(0), vec![input]), b.add(Op::Field(1), vec![input]));
-                let zero = b.add(Op::Lit(float_literal(0.0)), vec![input]);
+                let zero = publication::build(|h| h.f64(vec![0.0]));
+                let zero = b.add(Op::Lit(zero), vec![input]);
                 let (cx, cy) = (fold_negative_zero(b, x, zero), fold_negative_zero(b, y, zero));
                 let p = b.tuple(if swap { vec![cy, cx] } else { vec![cx, cy] });
                 let rel = b.add(CmpOp::Rel(pred), vec![p]);
@@ -490,15 +492,6 @@ fn is_base_word(name: &str) -> bool { base_words().any(|word| word == name) }
 
 fn base_words() -> impl Iterator<Item = &'static str> {
     FloatWord::all().map(|(name, _)| name).chain(["bit_length"])
-}
-
-/// A one-row float literal, as a loaded frame.
-fn float_literal(x: f64) -> std::sync::Arc<corgi::ValidatedValue<'static>> {
-    let limits = corgi::Limits { input_bytes: 1024, loaded_bytes: 1024, nodes: 1, rows: 1, depth: 0 };
-    let mut h = Heap::new();
-    let v = h.f64(vec![x]);
-    let words = corgi::write(&mut h, &v, limits).expect("one float");
-    std::sync::Arc::new(corgi::ValidatedValue::from_words(words, limits).expect("one float"))
 }
 
 /// The bit length of an Int viewed as a u64: zero gives 0, negative integers give 64.

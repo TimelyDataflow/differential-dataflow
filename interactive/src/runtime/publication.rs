@@ -3,15 +3,13 @@
 use std::{borrow::Cow, sync::Arc};
 use corgi::{Handle, Heap, Limits, ValidatedValue};
 
-pub(crate) type Root = Arc<ValidatedValue<'static>>;
+pub(crate) use corgi::Root;
 
 const LOCAL: Limits = Limits { input_bytes: usize::MAX, nodes: usize::MAX,
     rows: usize::MAX, loaded_bytes: usize::MAX, depth: 128 };
 
 pub(crate) fn publish(h: &mut Heap, v: Handle) -> Root {
-    let words = corgi::write(h, &v, LOCAL).expect("publishable column");
-    h.release(v);
-    Arc::new(ValidatedValue::from_words(words, LOCAL).expect("writer produced invalid frame"))
+    corgi::publish(h, v).expect("publishable column")
 }
 
 pub(crate) fn receive(bytes: &[u8], limits: Limits) -> Result<Root, String> {
