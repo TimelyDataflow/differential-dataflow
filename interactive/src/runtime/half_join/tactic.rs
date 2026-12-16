@@ -16,7 +16,7 @@
 //!   s ∨ t2         the coordinate-wise max
 //! ```
 //!
-//! When several chunks contribute to a pass on integer keys and each key has a single
+//! When a repeated integer key matches multiple chunks and each key has a single
 //! request time, [packed] collects the matching projections once. Such a key has one
 //! eligibility cut. Its net arranged edits form one range to reuse across all requests.
 //! The general path below also supports colliding identifiers and mixed request times.

@@ -29,6 +29,11 @@ impl Packed {
             return None;
         }
         let pass = unit.pass.as_ref().unwrap();
+        // No repeated requests after netting: no reuse. Test this before
+        // touching the arranged chunks, even if there are many of them.
+        if pass.rows.len() == pass.least.len() {
+            return None;
+        }
         // All requests of a key must agree about which edits they can see.
         let mut cuts = vec![];
         for range in pass.starts.windows(2) {
@@ -65,6 +70,14 @@ impl Packed {
         // do all remaining pairs agree on the effect of advancing it by the meet.
         let (mut tags, mut rows, mut labels, mut times) = (vec![], vec![], vec![], vec![]);
         hits.sort_unstable_by_key(|hit| hit.0);
+        // Each chunk contributes at most one range per integer key. The
+        // same key must have both reuse and multiple matching fragments.
+        if !hits.windows(2).any(|pair| {
+            let k = pair[0].0;
+            pair[1].0 == k && pass.starts[k + 1] - pass.starts[k] > 1
+        }) {
+            return None;
+        }
         for (k, c, range) in hits {
             for j in range {
                 let time = chunks[c].times().get(j).join(&since);
@@ -199,6 +212,59 @@ mod tests {
     use super::super::super::test_util::*;
     use super::*;
     use crate::runtime::{chunk::batch, publication::fixtures as f};
+
+    // Drive the actual pass decision, including stream projection and netting.
+    fn packs(requests: &[(i64, u64)], chunks: &[&[i64]]) -> bool {
+        let n = requests.len();
+        assert!(n <= PASS);
+        let c = container(
+            &requests.iter().map(|q| q.0).collect::<Vec<_>>(),
+            &(0..n as i64).collect::<Vec<_>>(),
+            &requests.iter().map(|q| (q.1 as i64, 0)).collect::<Vec<_>>(),
+            &requests.iter().map(|q| t(q.1, 0)).collect::<Vec<_>>(),
+            &vec![1; n],
+        );
+        let tactic = CorgiHalfJoinTactic::new(
+            &Lambda::new("let row = input in row".into(), &Default::default()),
+            2,
+            [Shape::Int, Shape::Int, Shape::Int],
+            false,
+            &t(0, 0),
+        );
+        let batches: Vec<_> = chunks
+            .iter()
+            .map(|keys| {
+                Rc::new(batch(
+                    ints(keys),
+                    ints(keys),
+                    std::iter::repeat_n(t(0, 0), keys.len()).collect(),
+                    vec![1; keys.len()],
+                ))
+            })
+            .collect();
+        let mut unit = Unit {
+            projection: tactic.projection,
+            strict: false,
+            since: vec![],
+            runs: vec![Run::new(c.keys, c.vals, c.times, c.diffs)],
+            batches: batches.clone(),
+            next: (0, 0),
+            pass: None,
+            packed: None,
+        };
+        assert!(unit.advance());
+        Packed::prepare(&unit, &chunks_of(&batches)).is_some()
+    }
+
+    #[test]
+    fn packing_needs_fragmentation_and_reuse_on_the_same_key() {
+        let requests = [(1, 1), (1, 1), (2, 1)];
+        // Key 1 is reused, only key 2 is fragmented. The chunk bounds
+        // overlap key 1 on both sides, so checking bounds is insufficient.
+        assert!(!packs(&requests, &[&[0, 1, 2], &[0, 2]]));
+        assert!(!packs(&[(1, 1), (2, 1)], &[&[1, 2], &[1, 2]]));
+        assert!(packs(&requests, &[&[1, 2], &[1]]));
+    }
 
     #[test]
     fn cancel_after_projection_and_resume_a_key_across_pages() {
