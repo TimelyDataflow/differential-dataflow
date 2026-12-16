@@ -26,6 +26,12 @@ use crate::ir::{Time, Lambda, LinearOp, Reducer};
 use crate::scope_ir as st;
 use crate::shapes::{ItemShapes, ScopeShapes};
 
+/// A first hop can lift its stream lazily, after looking up matching keys.
+pub(crate) enum HalfInput<C, A> {
+    Rows(C),
+    Lift(A),
+}
+
 /// A rendering substrate: a differential container plus the leaf operators over
 /// it. Collections are the plain container-generic `Collection<'s, Time, C>`;
 /// only the arrangement type (`Arr`) is substrate-specific, and the walk only
@@ -51,7 +57,7 @@ pub(crate) trait Backend {
     fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
     /// See `scope_ir::Node::HalfJoin`. `level` is the scope depth, which fixes the width of a time
     /// as data; `shapes` are the stream's and the arrangement's row shapes.
-    fn half_join<'s>(stream: Collection<'s, Time, Self::Container>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
+    fn half_join<'s>(stream: HalfInput<Collection<'s, Time, Self::Container>, Self::Arr<'s>>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
     /// See `scope_ir::Node::Reduce`; `shape` is the input's row shape.
     fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s>;
     fn inspect<'s>(c: Collection<'s, Time, Self::Container>, label: String) -> Collection<'s, Time, Self::Container>;
@@ -148,6 +154,7 @@ impl<'s, B: Backend> Rendered<'s, B> {
 /// exports (already returned to this scope's depth via `retime`).
 enum RItem<'s, B: Backend> {
     Op(Rendered<'s, B>),
+    DeferredLift(B::Arr<'s>),
     Sub(Vec<Collection<'s, Time, B::Container>>),
 }
 
@@ -160,22 +167,50 @@ fn resolve<'s, B: Backend>(
     match r {
         st::Ref::Local(i) => match &items[*i] {
             RItem::Op(rendered) => rendered.clone(),
+            RItem::DeferredLift(_) => unreachable!("only a half join reads this lift"),
             RItem::Sub(_) => panic!("Ref::Local points at a child scope"),
         },
         st::Ref::Import(i) => imports[*i].clone(),
         st::Ref::Var(i) => Rendered::Collection(var_cols[*i].clone()),
         st::Ref::ChildExport(i, j) => match &items[*i] {
             RItem::Sub(exports) => Rendered::Collection(exports[*j].clone()),
-            RItem::Op(_) => panic!("Ref::ChildExport points at an operator"),
+            RItem::Op(_) | RItem::DeferredLift(_) => panic!("Ref::ChildExport points at an operator"),
         },
     }
 }
 
+/// Defer only standalone scalar lifts used exclusively as half join streams.
+/// Other consumers (including child imports) must still see ordinary lifted rows.
+fn deferred_lifts(s: &st::Scope, level: Level) -> Vec<bool> {
+    let mut defer = vec![false; s.items.len()];
+    if level.width() != 1 { return defer; }
+    let mut rows = vec![false; s.items.len()];
+    let mut mark = |r: &st::Ref| if let st::Ref::Local(i) = r { rows[*i] = true; };
+    for item in &s.items {
+        match item {
+            st::Item::Op(st::Node::HalfJoin { stream: st::Ref::Local(i), arrangement, .. }) => {
+                defer[*i] = true;
+                mark(arrangement);
+            }
+            st::Item::Op(node) => node.refs().for_each(&mut mark),
+            st::Item::Sub(child) => for import in &child.imports {
+                if let st::Source::Parent(r) = &import.from { mark(r); }
+            },
+        }
+    }
+    for b in &s.binds { mark(&b.value); }
+    for e in &s.exports { mark(&e.value); }
+    for (i, item) in s.items.iter().enumerate() {
+        defer[i] &= !rows[i] && matches!(item, st::Item::Op(st::Node::Linear { ops, .. }) if matches!(ops.as_slice(), [LinearOp::Lift]));
+    }
+    defer
+}
+
 /// Whether scope `s` reads import `k` as rows: as a linear op's, concat's, or inspect's input,
 /// or as a bind or export. A child's import is not a read: the arrangement enters the child.
-fn reads_rows(s: &st::Scope, k: usize) -> bool {
+fn reads_rows(s: &st::Scope, k: usize, defer: &[bool]) -> bool {
     let is_k = |r: &st::Ref| matches!(r, st::Ref::Import(i) if *i == k);
-    s.items.iter().any(|item| match item {
+    s.items.iter().enumerate().any(|(i, item)| !defer[i] && match item {
         st::Item::Op(st::Node::Linear { input, .. } | st::Node::Inspect { input, .. }) => is_k(input),
         st::Item::Op(st::Node::HalfJoin { stream, .. }) => is_k(stream),
         st::Item::Op(st::Node::Concat(refs)) => refs.iter().any(is_k),
@@ -213,9 +248,10 @@ pub(crate) fn render_scope<'s, B: Backend>(
         let c = shapes.of(r).expect("install refuses a program with a collection of unknown shape");
         (c.key, c.val)
     };
+    let defer = deferred_lifts(s, level);
     // An arranged import that is also read as rows gets its rows flattened once, here.
     let imports: Vec<Rendered<'s, B>> = imports.into_iter().enumerate().map(|(k, imp)| match imp {
-        Rendered::Arrangement(a) if reads_rows(s, k) => {
+        Rendered::Arrangement(a) if reads_rows(s, k, &defer) => {
             let rows = B::as_collection(a.clone());
             Rendered::Both(a, rows)
         }
@@ -236,6 +272,12 @@ pub(crate) fn render_scope<'s, B: Backend>(
     for (index, item) in s.items.iter().enumerate() {
         let first = scope.worker().peek_identifier();
         match item {
+            st::Item::Op(st::Node::Linear { input, ops }) if defer[index] => {
+                items.push(match resolve(&items, &imports, &var_cols, input) {
+                    Rendered::Arrangement(a) | Rendered::Both(a, _) => RItem::DeferredLift(a),
+                    Rendered::Collection(c) => RItem::Op(Rendered::Collection(B::linear(c, ops.clone(), level, shape_of(input)))),
+                });
+            },
             st::Item::Op(node) => {
                 let rendered = match node {
                     st::Node::Linear { input, ops } => {
@@ -254,7 +296,13 @@ pub(crate) fn render_scope<'s, B: Backend>(
                         Rendered::Collection(B::join(l, r, projection, (shape_of(left), shape_of(right))))
                     },
                     st::Node::HalfJoin { stream, arrangement, strict, projection } => {
-                        let c = resolve(&items, &imports, &var_cols, stream).collection();
+                        let c = match stream {
+                            st::Ref::Local(i) => match &items[*i] {
+                                RItem::DeferredLift(a) => HalfInput::Lift(a.clone()),
+                                _ => HalfInput::Rows(resolve(&items, &imports, &var_cols, stream).collection()),
+                            },
+                            _ => HalfInput::Rows(resolve(&items, &imports, &var_cols, stream).collection()),
+                        };
                         let a = resolve(&items, &imports, &var_cols, arrangement).arrange();
                         Rendered::Collection(B::half_join(c, a, *strict, projection, level, (shape_of(stream), shape_of(arrangement))))
                     },
@@ -308,4 +356,21 @@ pub(crate) fn render_scope<'s, B: Backend>(
     }
 
     s.exports.iter().map(|e| resolve(&items, &imports, &var_cols, &e.value)).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn defer_only_exclusive_scalar_lifts() {
+    let src = r#"
+        let a = input 0 : (int, int);
+        let b = input 1 : (int, int);
+        let stream = a | lift;
+        output "out" = stream | half_join(b, 0);
+    "#;
+    let program = |src: &str| crate::lower::lower_tree(crate::parse::pipe::parse(src)).root;
+    let s = program(src);
+    assert_eq!(deferred_lifts(&s, Level::root(1)).iter().filter(|x| **x).count(), 1);
+    assert!(!deferred_lifts(&s, Level::root(2)).contains(&true));
+    let shared = program(&format!(r#"{src} output "also" = stream;"#));
+    assert!(!deferred_lifts(&shared, Level::root(1)).contains(&true));
 }

@@ -27,7 +27,7 @@ use corgi::{Heap, Partition};
 use crate::runtime::publication::publish;
 use crate::runtime::feed::Column;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, HalfInput};
 use crate::runtime::chunk::{CorgiChunk, CorgiChunker};
 use crate::runtime::col_times::ColTime;
 use crate::runtime::container::CorgiContainer;
@@ -332,7 +332,7 @@ impl Backend for CorgiBackend {
         join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", tactic).as_collection()
     }
 
-    fn half_join<'s>(stream: Collection<'s, Time, CC>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
+    fn half_join<'s>(stream: HalfInput<Collection<'s, Time, CC>, Self::Arr<'s>>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
         // dogs3's driver owns progress and yielding; corgi supplies when an update is unblocked
         // (`HalfJoinBatcher`), and which released updates meet which arranged rows
         // (`CorgiHalfJoinTactic`).
@@ -350,7 +350,17 @@ impl Backend for CorgiBackend {
         let Arr { arranged, since } = arrangement;
         let tactic = CorgiHalfJoinTactic::new(projection, level.width(), [k, v0.swap_remove(0), v1], strict, &since);
         let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
-        half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection()
+        match stream {
+            HalfInput::Rows(stream) => half_join_with_tactic(stream.inner, arranged, CorgiPact,
+                step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection(),
+            HalfInput::Lift(left) => {
+                // Both arrangements are partitioned by the same key. Lift preserves it.
+                use crate::runtime::half_join::arranged::{Windows, Select};
+                assert_eq!(level.width(), 1);
+                half_join_with_tactic(left.arranged.stream, arranged, Pipeline, step_back, yielding,
+                    Windows::new(strict, left.since), Select(tactic)).as_collection()
+            }
+        }
     }
     fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s> {
         // An import is read as of its time; the output is the program's own, read as it is.
