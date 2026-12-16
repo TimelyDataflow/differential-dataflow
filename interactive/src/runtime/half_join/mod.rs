@@ -29,6 +29,7 @@ use crate::runtime::col_times::ColTimes;
 use crate::runtime::container::CorgiContainer;
 use crate::ir::{Diff, Time};
 
+pub(crate) mod arranged;
 mod batcher;
 mod tactic;
 
