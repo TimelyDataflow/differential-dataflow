@@ -25,16 +25,17 @@ pub(crate) enum ByShape {
 }
 
 /// Finish lowering distinct and count once the tree's shapes are known. A unit-valued input
-/// needs nothing. Otherwise distinct writes the record key and its inverse into the IR, and
+/// needs no projection. Otherwise distinct writes the record key and its inverse into the IR, and
 /// count writes the projection to a unit value, where arrangements, projections and readers
-/// can see them.
-pub(crate) fn expand_by_shape(
+/// can see them. Insert required arrangements as each consumer is emitted,
+/// once the final node of each producer is known.
+pub(crate) fn finish_lowering(
     scope: &mut crate::scope_ir::Scope,
     shapes: &crate::shapes::ScopeShapes,
     pending: &std::collections::HashMap<Vec<String>, Vec<(usize, ByShape)>>,
     path: &mut Vec<String>,
 ) {
-    use crate::scope_ir::{Item, Node, Ref, Source};
+    use crate::scope_ir::{self, Access, Item, Node, Ref};
     use crate::ir::LinearOp;
     let sites = pending.get(path).map_or(&[][..], Vec::as_slice);
     let mut sites = sites.iter().copied().peekable();
@@ -51,34 +52,23 @@ pub(crate) fn expand_by_shape(
             Item::Op(Node::Reduce { input, .. }) => !shapes.of(input).is_some_and(|s| s.val == corgi::Shape::Unit),
             _ => false,
         };
-        match &mut item {
-            Item::Op(node) => node.for_each_ref(|r| remap_ref(r, &remap)),
-            Item::Sub(child) => {
-                let crate::shapes::ItemShapes::Sub(shapes) = &shapes.items[i] else { unreachable!() };
-                path.push(child.name.clone());
-                expand_by_shape(child, shapes, pending, path);
-                path.pop();
-                for import in &mut child.imports {
-                    if let Source::Parent(r) = &mut import.from { remap_ref(r, &remap); }
-                }
-            }
+        if let Item::Sub(child) = &mut item {
+            let crate::shapes::ItemShapes::Sub(shapes) = &shapes.items[i] else { unreachable!() };
+            path.push(child.name.clone());
+            finish_lowering(child, shapes, pending, path);
+            path.pop();
         }
+        item.for_each_ref(|r| remap_ref(r, &remap));
         let mut push = |mut node: Node| {
             // Distinct can replace a Reduce with a map back from the record key.
             // Check consumers after remapping, when their actual input is known.
-            let mut arrange = |input: &mut Ref| {
-                if !crate::lower::is_arranged(input, &items) {
+            for (input, access) in node.inputs_mut() {
+                if access == Access::Index && !scope_ir::indexed(&items, &[], input) {
                     let r = Ref::Local(items.len());
                     items.push(Item::Op(Node::Arrange(input.clone())));
                     labels.push(scope.labels[i].clone());
                     *input = r;
                 }
-            };
-            match &mut node {
-                Node::Join { left, right, .. } => { arrange(left); arrange(right); }
-                Node::HalfJoin { arrangement, .. } => arrange(arrangement),
-                Node::Reduce { input, .. } => arrange(input),
-                _ => {}
             }
             let r = Ref::Local(items.len());
             items.push(Item::Op(node));

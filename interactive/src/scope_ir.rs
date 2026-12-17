@@ -182,26 +182,60 @@ pub enum Node {
     Inspect { input: Ref, label: String },
 }
 
-impl Node {
-    pub(crate) fn refs(&self) -> impl Iterator<Item = &Ref> {
-        let (first, second, rest): (_, _, &[_]) = match self {
-            Self::Linear { input, .. } | Self::Arrange(input)
-            | Self::Reduce { input, .. } | Self::Inspect { input, .. } => (Some(input), None, &[]),
-            Self::Join { left, right, .. } => (Some(left), Some(right), &[]),
-            Self::HalfJoin { stream, arrangement, .. } => (Some(stream), Some(arrangement), &[]),
-            Self::Concat(refs) => (None, None, refs),
-        };
-        first.into_iter().chain(second).chain(rest)
-    }
+/// Only Index demands an indexed predecessor. Ensure is the Arrange boundary
+/// itself, which can reuse an index or build one from rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Access { Rows, Index, Ensure }
 
-    pub(crate) fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
+// One edge order and policy for read-only walks and in-place remapping.
+// The same match borrows the node either immutably or mutably.
+macro_rules! inputs {
+    ($node:expr) => {{
+        use Access::*;
+        let (first, second, rest) = match $node {
+            Node::Linear { input, .. } | Node::Inspect { input, .. } => (Some((input, Rows)), None, None),
+            Node::Arrange(input) => (Some((input, Ensure)), None, None),
+            Node::Reduce { input, .. } => (Some((input, Index)), None, None),
+            Node::Join { left, right, .. } => (Some((left, Index)), Some((right, Index)), None),
+            Node::HalfJoin { stream, arrangement, .. } => (Some((stream, Rows)), Some((arrangement, Index)), None),
+            Node::Concat(rs) => (None, None, Some(rs)),
+        };
+        first.into_iter().chain(second).chain(rest.into_iter().flatten().map(|r| (r, Rows)))
+    }};
+}
+
+impl Node {
+    pub(crate) fn indexed(&self) -> bool {
         match self {
-            Self::Linear { input, .. } | Self::Arrange(input)
-            | Self::Reduce { input, .. } | Self::Inspect { input, .. } => f(input),
-            Self::Join { left, right, .. } => { f(left); f(right); }
-            Self::HalfJoin { stream, arrangement, .. } => { f(stream); f(arrangement); }
-            Self::Concat(refs) => for r in refs { f(r); },
+            Self::Arrange(_) | Self::Reduce { .. } => true,
+            Self::Join { .. } | Self::HalfJoin { .. } | Self::Linear { .. }
+            | Self::Concat(_) | Self::Inspect { .. } => false,
         }
+    }
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = (&Ref, Access)> { inputs!(self) }
+    pub(crate) fn inputs_mut(&mut self) -> impl Iterator<Item = (&mut Ref, Access)> { inputs!(self) }
+    pub(crate) fn refs(&self) -> impl Iterator<Item = &Ref> { self.inputs().map(|(r, _)| r) }
+    pub(crate) fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
+        for (r, _) in self.inputs_mut() { f(r); }
+    }
+}
+
+/// Guaranteed by the program, independent of how the host supplies a trace.
+/// Leaving a child flattens its exports. Feedback is also a collection.
+pub(crate) fn indexed(items: &[Item], imports: &[bool], r: &Ref) -> bool {
+    match r {
+        Ref::Local(i) => matches!(items.get(*i), Some(Item::Op(n)) if n.indexed()),
+        Ref::Import(i) => imports.get(*i).copied().unwrap_or(false),
+        Ref::Var(_) | Ref::ChildExport(..) => false,
+    }
+}
+
+impl Scope {
+    pub(crate) fn child_indexes(&self, imports: &[bool], child: &Scope) -> Vec<bool> {
+        child.imports.iter().map(|i| match &i.from {
+            Source::Parent(r) => indexed(&self.items, imports, r),
+            _ => false,
+        }).collect()
     }
 }
 

@@ -11,7 +11,7 @@ use corgi::Shape;
 use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::passes::{Config, Measurement, Pass, Timings};
 use std::time::Instant;
-use crate::scope_ir::{Item, Node, Program, Ref, RowShape, Scope, Source};
+use crate::scope_ir::{Access, Item, Node, Program, Ref, RowShape, Scope, Source};
 use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 
 /// The four preparation stages. Imports are assumed to use the producer's arrangement.
@@ -478,25 +478,12 @@ fn form(r: &Ref, imports: &[Form], items: &[Form]) -> Form {
     }
 }
 
-// These are the representation choices in backend::render_scope, not a second renderer.
 fn item_form(node: &Node) -> Form {
-    match node {
-        Node::Arrange(_) => Form::Arrangement,
-        Node::Reduce { .. } => Form::Arrangement,
-        _ => Form::Rows,
-    }
+    if node.indexed() { Form::Arrangement } else { Form::Rows }
 }
 
-/// Input reads, separating row streams from index reads (including arranging/reusing a value).
-fn reads(node: &Node) -> Vec<(&Ref, &'static str)> {
-    match node {
-        Node::Linear { input, .. } | Node::Inspect { input, .. } => vec![(input, "rows")],
-        Node::Concat(refs) => refs.iter().map(|r| (r, "rows")).collect(),
-        Node::Arrange(input) => vec![(input, "arrange/reuse")],
-        Node::Join { left, right, .. } => vec![(left, "index"), (right, "index")],
-        Node::HalfJoin { stream, arrangement, .. } => vec![(stream, "rows"), (arrangement, "index")],
-        Node::Reduce { input, .. } => vec![(input, "index")],
-    }
+fn access_name(access: Access) -> &'static str {
+    match access { Access::Rows => "rows", Access::Index => "index", Access::Ensure => "arrange/reuse" }
 }
 
 fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Form])>, unresolved: &BTreeSet<String>, depth: usize, path: &str, slots: &mut Slots, out: &mut String) {
@@ -518,7 +505,8 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
     let mut readers = vec![Vec::new(); imports.len()];
     for (j, item) in scope.items.iter().enumerate() {
         match item {
-            Item::Op(node) => for (r, mode) in reads(node) {
+            Item::Op(node) => for (r, access) in node.inputs() {
+                let mode = access_name(access);
                 if let Ref::Import(i) = r { readers[*i].push(format!("{} ({mode})", names.items[j])); }
             },
             Item::Sub(child) => for imp in &child.imports {
@@ -558,12 +546,13 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
                 let repr = item_form(op);
                 writeln!(out, "{indent}  let {} [statement {}] = {}", names.items[i], quote(&label(scope, i)), printed_node(op, &names, shapes, depth, &format!("{path}/{}", names.items[i]), slots)).unwrap();
                 writeln!(out, "{indent}    : {}; output {}", shape(shapes.of(&Ref::Local(i))), repr.text()).unwrap();
-                for (r, mode) in reads(op) {
+                for (r, access) in op.inputs() {
+                    let mode = access_name(access);
                     let supplied = form(r, &imports, &forms);
-                    let conversion = match (mode, supplied) {
-                        ("rows", Form::Arrangement) => "flatten arrangement to rows",
-                        ("index" | "arrange/reuse", Form::Rows) => "build arrangement",
-                        ("index" | "arrange/reuse", Form::Arrangement) => "reuse arrangement",
+                    let conversion = match (access, supplied) {
+                        (Access::Rows, Form::Arrangement) => "flatten arrangement to rows",
+                        (Access::Index | Access::Ensure, Form::Rows) => "build arrangement",
+                        (Access::Index | Access::Ensure, Form::Arrangement) => "reuse arrangement",
                         _ => supplied.text(),
                     };
                     writeln!(out, "{indent}    reads {} as {mode}: {conversion}", names.of(r)).unwrap();

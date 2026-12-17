@@ -239,7 +239,7 @@ fn unread_imports(scope: &Scope, names: &Names) -> Vec<(String, Ref)> {
     for export in &scope.exports { mark(&export.value); }
     for item in &scope.items {
         match item {
-            Item::Op(node) => for (r, _) in super::reads(node) { mark(r); },
+            Item::Op(node) => for r in node.refs() { mark(r); },
             Item::Sub(child) => for import in &child.imports {
                 if let Source::Parent(r) = &import.from { mark(r); }
             },

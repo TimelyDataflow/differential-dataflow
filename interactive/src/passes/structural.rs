@@ -98,7 +98,7 @@ fn collapse_arranges(scope: &mut Scope, dead: &mut [bool], note: &mut dyn FnMut(
         if dead[i] { continue; }
         let Item::Op(Node::Arrange(Ref::Local(j))) = &scope.items[i] else { continue };
         let j = remap[*j];
-        if !dead[j] && matches!(&scope.items[j], Item::Op(Node::Arrange(_) | Node::Reduce { .. })) {
+        if !dead[j] && matches!(&scope.items[j], Item::Op(n) if n.indexed()) {
             note(scope, "removed redundant arrange", i, j);
             remap[i] = j;
             dead[i] = true;

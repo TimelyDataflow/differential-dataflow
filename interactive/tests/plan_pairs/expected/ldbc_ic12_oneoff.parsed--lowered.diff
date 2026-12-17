@@ -43,8 +43,8 @@
 +let hits_idx2 = hits_join | arrange;
 +let reply_idx = reply | arrange;
 +let hits_join2 = hits_idx2 | join(reply_idx, (f, (rid, (id, parent))) -> ((rid, parent), (f, id)));
-+let hits_idx3 = hits_join2 | arrange;
 +let hits_map2 = intag | map(((rid, m, name), ()) -> ((rid, m), name));
++let hits_idx3 = hits_join2 | arrange;
 +let hits_idx4 = hits_map2 | arrange;
 +let hits = hits_idx3 | join(hits_idx4, ((rid, _), ((f, id), name)) -> ((rid, f), (id, name)));
 +let counts_map = hits | map(((rid, f), (id, _)) -> ((rid, f, id), ()));

@@ -21,22 +21,6 @@ fn key(r: &Ref) -> (u8, usize, usize) {
     }
 }
 
-fn arranged(scope: &Scope, imports: &[bool], r: &Ref) -> bool {
-    match r {
-        Ref::Local(i) => matches!(scope.items[*i], Item::Op(Node::Arrange(_) | Node::Reduce { .. })),
-        Ref::Import(i) => imports[*i],
-        // Leaving a child flattens its exports. Feedback is also a collection.
-        Ref::Var(_) | Ref::ChildExport(_, _) => false,
-    }
-}
-
-fn child_imports(scope: &Scope, imports: &[bool], child: &Scope) -> Vec<bool> {
-    child.imports.iter().map(|i| match &i.from {
-        Source::Parent(r) => arranged(scope, imports, r),
-        _ => false,
-    }).collect()
-}
-
 pub(super) fn run(scope: &mut Scope, collapse: bool, hoist: bool, timings: &mut Timings, observe: &mut Observe<'_>) -> bool {
     let imports = scope.imports.iter().map(|i| matches!(i.from, Source::Trace(_))).collect::<Vec<_>>();
     let mut changed = false;
@@ -267,7 +251,7 @@ fn collapse_parent_arranges(scope: &mut Scope, imports: &[bool], path: &str, obs
     let mut remap: Vec<_> = (0..scope.items.len()).map(Ref::Local).collect();
     for i in 0..scope.items.len() {
         if let Item::Op(Node::Arrange(Ref::Import(k))) = &scope.items[i] {
-            if imports[*k] && matches!(scope.imports[*k].from, Source::Parent(_)) {
+            if imports.get(*k) == Some(&true) && matches!(scope.imports[*k].from, Source::Parent(_)) {
                 let to = Ref::Import(*k);
                 observe(path, scope, &ordinals, "removed arrange of parent arrangement", i, i);
                 remap[i] = to;
@@ -280,7 +264,7 @@ fn collapse_parent_arranges(scope: &mut Scope, imports: &[bool], path: &str, obs
     compact(scope, &dead);
     for i in 0..scope.items.len() {
         if let Item::Sub(child) = &scope.items[i] {
-            let imports = child_imports(scope, imports, child);
+            let imports = scope.child_indexes(imports, child);
             let Item::Sub(child) = &mut scope.items[i] else { unreachable!() };
             changed |= collapse_parent_arranges(child, &imports, &format!("{path}/{}", child.name), observe);
         }
@@ -460,7 +444,7 @@ fn hoist_arranges(scope: &mut Scope, imports: &[bool], path: &str, observe: &mut
     let mut changed = false;
     for i in 0..scope.items.len() {
         if let Item::Sub(child) = &scope.items[i] {
-            let imports = child_imports(scope, imports, child);
+            let imports = scope.child_indexes(imports, child);
             let Item::Sub(child) = &mut scope.items[i] else { unreachable!() };
             changed |= hoist_arranges(child, &imports, &format!("{path}/{}", child.name), observe);
         }
@@ -481,7 +465,7 @@ fn hoist_arranges(scope: &mut Scope, imports: &[bool], path: &str, observe: &mut
         let group = names.len();
         // Reuse an arrangement already available here. Local redundant arrangements
         // remain for structural cleanup, just as they do without descendant readers.
-        let (target, name) = if arranged(scope, imports, &source) {
+        let (target, name) = if crate::scope_ir::indexed(&scope.items, imports, &source) {
             let name = match &source {
                 Ref::Local(i) => scope.labels.get(*i).cloned().unwrap_or_else(|| "arrangement".into()),
                 Ref::Import(i) => scope.imports[*i].name.clone(),
