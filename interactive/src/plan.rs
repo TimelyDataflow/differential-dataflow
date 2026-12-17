@@ -14,7 +14,7 @@ use std::time::Instant;
 use crate::scope_ir::{Access, Item, Node, Program, Ref, RowShape, Scope, Source};
 use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 
-/// The four preparation stages. Imports are assumed to use the producer's arrangement.
+/// The four preparation stages. A trace may supply rows or an arrangement.
 /// A stage whose pass is switched off still appears, unchanged, and says so.
 pub struct Report {
     pub stages: Vec<Stage>,
@@ -247,7 +247,6 @@ impl Report {
     pub fn print_with(&self, options: PrintOptions) -> PrintedPlan {
         let start = Instant::now();
         let mut out = String::from("Not yet parseable DDP. Read-only plan report.\n");
-        out.push_str("Assumptions: trace imports use arrangements; projection enabled; as-of drop enabled.\n");
         writeln!(out, "Imported histories advance to G = ({}, []); nested lanes are zero.", self.as_of).unwrap();
         out.push_str("All updates must be at or beyond G. No frontier checks or installation.\n");
         out.push_str("Lambda checks compare compiled graphs, then generated rows if the graphs differ. Sampling is not a proof.\n");
@@ -309,7 +308,7 @@ impl Stage {
         if options.lambda_source { out.push_str("Lambdas show diagnostic source; it may differ from the graph. Checks still use graph output.\n"); }
         else { out.push_str("Lambdas show compiled graphs as DDP expressions; graph fallbacks are marked.\n"); }
         for problem in &self.problems { writeln!(out, "Problem: {problem}").unwrap(); }
-        out.push_str("Renderer notes assume arranged trace imports.\n");
+        out.push_str("Trace imports can supply rows or arrangements. Row readers can share a conversion.\n");
         let mut slots = Slots { options, counts: LambdaCounts::default(), notes: Vec::new() };
         let unresolved = self.unresolved.iter().cloned().collect();
         print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, "root", &mut slots, &mut out);
@@ -469,7 +468,7 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, depth: usize, 
 #[derive(Clone, Copy)]
 enum Form { Rows, Arrangement, Unknown }
 impl Form {
-    fn text(self) -> &'static str { match self { Self::Rows => "rows", Self::Arrangement => "arrangement", Self::Unknown => "unknown" } }
+    fn text(self) -> &'static str { match self { Self::Rows => "rows", Self::Arrangement => "arrangement", Self::Unknown => "rows or arrangement" } }
 }
 
 fn form(r: &Ref, imports: &[Form], items: &[Form]) -> Form {
@@ -495,7 +494,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
         match &import.from {
             Source::Input(id) => (format!("input {id}"), Form::Rows),
             Source::Trace(name) if unresolved.contains(name) => (format!("unresolved trace {} (shape, if known, is declared)", quote(name)), Form::Unknown),
-            Source::Trace(name) => (format!("trace {}", quote(name)), Form::Arrangement),
+            Source::Trace(name) => (format!("trace {}", quote(name)), Form::Unknown),
             Source::Parent(r) => {
                 let (names, forms) = parent.expect("a nested scope has a parent");
                 (format!("parent {}", names.of(r)), forms[i])
@@ -554,6 +553,8 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
                         (Access::Rows, Form::Arrangement) => "flatten arrangement to rows",
                         (Access::Index, Form::Rows | Form::Unknown) => "missing arrangement",
                         (Access::Ensure, Form::Rows) => "build arrangement",
+                        (Access::Ensure, Form::Unknown) => "reuse if indexed, otherwise build arrangement",
+                        (Access::Rows, Form::Unknown) => "flatten if indexed",
                         (Access::Index | Access::Ensure, Form::Arrangement) => "reuse arrangement",
                         _ => supplied.text(),
                     };
@@ -564,12 +565,13 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
         }
     }
     for bind in &scope.binds {
-        writeln!(out, "{indent}  set {} = {}; feedback advances scope lane {depth} by 1", names.vars[bind.var], names.of(&bind.value)).unwrap();
+        let net = if depth == 0 { "arrange to net updates, then " } else { "" };
+        writeln!(out, "{indent}  set {} = {}; {net}feedback advances scope lane {depth} by 1", names.vars[bind.var], names.of(&bind.value)).unwrap();
     }
     for (i, export) in scope.exports.iter().enumerate() {
         let action = if depth > 0 { "read rows; leave scope and truncate its time coordinate" }
         else { match form(&export.value, &imports, &forms) {
-            Form::Arrangement => "publish existing arrangement", Form::Rows => "build export arrangement", Form::Unknown => "export storage not shown",
+            Form::Arrangement => "publish existing arrangement", Form::Rows => "build export arrangement", Form::Unknown => "reuse if indexed, otherwise build export arrangement",
         }};
         writeln!(out, "{indent}  output {} = {} : {}; renderer: {action}", quote(&export.name), names.of(&export.value), shape(shapes.exports[i].clone())).unwrap();
     }

@@ -2,7 +2,7 @@
 +++ lowered
 @@ -1,4 +1,12 @@
 +-- Time lanes: epoch.
-+-- Bound inputs use provider arrangements; history advances to G = (0, []).
++-- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
  let rows = input "rows" : (int, int);
  let lifted = rows | lift;
 -output "strict" = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));

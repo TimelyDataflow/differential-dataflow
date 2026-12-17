@@ -1,5 +1,5 @@
 -- Time lanes: epoch.
--- Bound inputs use provider arrangements; history advances to G = (0, []).
+-- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
 let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 let sent_from = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created)));
 let sent_from_idx = sent_from | arrange;

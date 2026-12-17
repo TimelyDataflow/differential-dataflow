@@ -54,7 +54,7 @@ concats, arranges, joins, and reduces can move. Variables, time operators, half 
 and inspections stop motion; exports and binds retain their names in the child.
 `hoist-arranges` remains a compatible spelling for this switch.
 `collapse-parent-arranges` removes an arrange of an already arranged parent import,
-including trace imports and reduction results. Both rules are independently
+including reduction results. A trace binding alone gives no such guarantee. Both rules are independently
 switchable. A moved statement keeps its child name when free. Otherwise its name uses its
 source binding and operation (`reads_map`, `reads_idx`, then numeric suffixes).
 It follows its latest-defined input and earlier derivatives of that input.

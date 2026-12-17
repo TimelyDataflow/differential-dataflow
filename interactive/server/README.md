@@ -133,7 +133,7 @@ Add `--timings` as `plan <name> from <path> --timings` or
 call/change counts, and fixed-point rounds. Timings are a display option;
 ordinary plan replies remain deterministic.
 
-Planning uses the configured passes, assumes bound inputs arrive arranged, and derives its scalar
+Planning uses the configured passes, allows for bound inputs arriving as rows or arrangements, and derives its scalar
 as-of point from the read floors of the traces they read, just as a scalar install does. Reports are not yet
 parseable DDP. The explain transform is not an option of `plan`. The report prints compiled lambda graphs.
 The command does not run the optional generated-row checks.

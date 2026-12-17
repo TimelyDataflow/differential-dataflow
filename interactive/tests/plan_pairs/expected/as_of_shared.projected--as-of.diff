@@ -1,7 +1,7 @@
 --- projected
 +++ as-of
 @@ -2,8 +2,9 @@
- -- Bound inputs use provider arrangements; history advances to G = (0, []).
+ -- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
  let rows = input "rows" : (int, int);
  let lifted = rows | lift;
 +let lifted_filter = lifted | filter((_, (_, (t0))) -> (t0, 0) ne);

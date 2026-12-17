@@ -401,8 +401,8 @@ counts at zero. Collection uses clocks around calls, never around individual ite
 
 The library entry point is `plan::report(text, source, passes)`, where `source` looks up a
 published trace's shape and `passes` says which passes run. `Report::print` prints all
-stages; `Stage::print` prints one. Reports assume arranged imports and use placeholder
-as-of time `(1, [])`, for installation at epoch 2.
+stages; `Stage::print` prints one. A bound trace can supply rows or an arrangement.
+Reports describe both cases and default to the as-of time of a fresh server.
 They ignore environment switches. The output is diagnostic text, not yet
 parseable DDP. Renderer notes describe known storage conversions and non-unit
 distinct; other renderer expansions are not shown.

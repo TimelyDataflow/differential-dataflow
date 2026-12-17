@@ -2,7 +2,7 @@
 +++ lowered
 @@ -1,12 +1,24 @@
 +-- Time lanes: epoch.
-+-- Bound inputs use provider arrangements; history advances to G = (0, []).
++-- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
  let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
  let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
  let friend = input "friend" : (int, (int, int));

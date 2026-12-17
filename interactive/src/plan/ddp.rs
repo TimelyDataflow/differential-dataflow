@@ -310,12 +310,12 @@ impl Printer<'_> {
         let indent = "    ".repeat(depth);
         writeln!(out, "{indent}-- Time lanes: epoch{}.", if depth == 0 { String::new() } else { format!(", then {depth} scope coordinates; this scope enters at zero") }).unwrap();
         let imports: Vec<_> = scope.imports.iter().map(|imp| match &imp.from {
-            Source::Trace(_) => Form::Arrangement,
+            Source::Trace(_) => Form::Unknown,
             Source::Input(_) => Form::Rows,
             Source::Parent(r) => parent.map(|(_, _, imports, forms)| super::form(r, imports, forms)).unwrap_or(Form::Unknown),
         }).collect();
         if depth == 0 && scope.imports.iter().any(|i| matches!(i.from, Source::Trace(_))) {
-            writeln!(out, "-- Bound inputs use provider arrangements; history advances to G = ({}, []).", self.as_of).unwrap();
+            writeln!(out, "-- Bound inputs can supply rows or arrangements. History advances to G = ({}, []).", self.as_of).unwrap();
         }
         let mut defined = BTreeSet::new();
         for (i, imp) in scope.imports.iter().enumerate() {
@@ -380,7 +380,9 @@ impl Printer<'_> {
             let value = names.of(&export.value);
             if depth == 0 {
                 let storage = match super::form(&export.value, &imports, &forms) {
-                    Form::Arrangement => "publish the existing arrangement", _ => "build an export arrangement",
+                    Form::Arrangement => "publish the existing arrangement",
+                    Form::Rows => "build an export arrangement",
+                    Form::Unknown => "reuse the provider index if available, otherwise build an export arrangement",
                 };
                 writeln!(out, "{indent}-- Renderer: {storage}.").unwrap();
                 let shape = export.shape.as_ref().map(|s| self.row(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
@@ -507,6 +509,21 @@ mod tests {
         assert!(before.compare_final(&after).is_empty(), "{:?}\n{output}", before.compare_final(&after));
         assert_eq!(output, after.emit_ddp().unwrap().text);
         output
+    }
+
+    #[test]
+    fn binding_a_trace_does_not_promise_an_index() {
+        let text = r#"
+            let x = input "x" : (int, int);
+            output "relay" = x;
+            output "min" = x | min;
+        "#;
+        let report = super::super::report_bound(text, &[("x", "p::x")],
+            &|_| Some((corgi::Shape::Int, corgi::Shape::Int)), &crate::passes::Config::all()).unwrap();
+        let stage = report.stages.last().unwrap().print();
+        assert!(stage.contains("reuse if indexed, otherwise build arrangement"), "{stage}");
+        let ddp = report.emit_ddp().unwrap().text;
+        assert!(ddp.contains("reuse the provider index if available"), "{ddp}");
     }
 
     /// Inputs print by their labels, and keep them, also when the program reads them in another order.

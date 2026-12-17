@@ -1,7 +1,7 @@
 --- lowered
 +++ optimized
 @@ -2,11 +2,11 @@
- -- Bound inputs use provider arrangements; history advances to G = (0, []).
+ -- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
  let store = input "store" : (int, (int, int));
  let intents = input 0 : ((int, int, int), int);
 -let reads_filter = intents | filter(((_, r, _), _) -> (r, 1) eq);
