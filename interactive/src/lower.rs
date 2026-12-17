@@ -582,7 +582,7 @@ fn lower_scope_tree(
         let paths: BTreeSet<_> = plan.path_edges.get(address).into_iter().flat_map(HashMap::iter)
             .filter(|((from, to), _)| names.contains(from) && names.contains(to))
             .flat_map(|(_, paths)| paths.iter().cloned()).collect();
-        panic!("cycle between scopes or lets in `{scope_name}` ({}): {:?}; paths {:?}; use `set` for recursion",
+        panic!("cycle between scopes or lets in `{scope_name}` ({}): {:?}; paths {:?}; use `set` in this scope to break the cycle",
             scope_address(address), rest, paths);
     }
 

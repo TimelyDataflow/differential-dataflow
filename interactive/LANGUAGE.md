@@ -366,6 +366,19 @@ A root variable is empty at first, and at each time `t` holds what its `set` hel
 Nothing iterates, and anything may feed the `set`, as the cycle passes through the step ([`upsert`](examples/recipes/upsert.ddp)).
 Root variables need a one-coordinate root time.
 
+A `set` breaks a dependency cycle in the scope that owns the variable.
+For example, the parent can read a region's output to update a variable that the region reads.
+
+```
+let x = input 0 : (int, ());
+let r = region { let next = x + s; };
+set s = r::next;
+output "previous" = s;
+```
+
+Moving `set s` inside `r` while computing its next value in the parent from `r::s` would create a cycle between the parent binding and the region.
+Keep the feedback in the parent or move the computation of the next value into the region too.
+
 ## Design positions
 
 These are deliberate, and differ from what SQL users expect.

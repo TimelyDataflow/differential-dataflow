@@ -134,3 +134,22 @@ fn region_participates_in_dependency_ordering_as_a_unit() {
     let error = plan::report(src, &|_| None, &Config::none()).err().unwrap();
     assert!(error.contains("cycle between scopes or lets") && error.contains("bundle"), "{error}");
 }
+
+#[test]
+fn feedback_breaks_cycles_in_its_own_scope() {
+    let parent = r#"
+        let x = input 0 : (int, ());
+        let r = region { let next = x + s; };
+        set s = r::next;
+        output "previous" = s;
+    "#;
+    let nested = r#"
+        let x = input 0 : (int, ());
+        let r = region { set s = next; };
+        let next = x + r::s;
+        output "previous" = r::s;
+    "#;
+    roundtrip(plan::report(parent, &|_| None, &Config::none()).unwrap(), Config::none(), "parent feedback");
+    let error = plan::report(nested, &|_| None, &Config::none()).err().unwrap();
+    assert!(error.contains("cycle between scopes or lets in `root`") && error.contains("r::s"), "{error}");
+}
