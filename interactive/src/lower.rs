@@ -1043,8 +1043,8 @@ mod optimize_tests {
             let b = input 1 : (int, int);\n\
             output \"result\" = a | join(b, (_, (x, _)) -> (x, ()));";
         let mut p = lower_tree(parse(src));
-        let redundant = |p: &st::Program| ops(&p.root).into_iter().any(|n| {
-            matches!(n, Node::Arrange(Ref::Local(j)) if matches!(&p.root.items[*j], Item::Op(Node::Reduce { .. })))
+        let redundant = |program: &st::Program| ops(&program.root).into_iter().any(|n| {
+            matches!(n, Node::Arrange(Ref::Local(j)) if matches!(&program.root.items[*j], Item::Op(Node::Reduce { .. })))
         });
         assert!(redundant(&p));
         crate::passes::optimize(&mut p);

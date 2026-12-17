@@ -124,7 +124,7 @@ fn install_operators(server: &mut Server, worker: &mut timely::worker::Worker, p
     use timely::logging::{TimelyEvent, TimelyEventBuilder};
 
     let names = Rc::new(RefCell::new(Vec::new()));
-    let sink = names.clone();
+    let sink = Rc::clone(&names);
     worker.log_register().unwrap().insert::<TimelyEventBuilder, _>("timely", move |_, data| {
         if let Some(events) = data {
             for (_, event) in events.drain(..) {
@@ -151,7 +151,7 @@ fn two_readers_share_one_portable_index() {
             let mut server = Server::new();
             install(&mut server, worker, "prod", PRODUCER);
             server.set_arranged_imports(arranged);
-            let report = |text: &str, passes| plan::report_bound(text, &[("edges", "prod::edges")],
+            let report = |src: &str, passes| plan::report_bound(src, &[("edges", "prod::edges")],
                 &|t| server.trace_shape(t), &passes).unwrap();
             let optimized = report(text, Config::all());
             let ddp = optimized.emit_ddp().unwrap().text;
@@ -166,7 +166,7 @@ fn two_readers_share_one_portable_index() {
             // Both reductions leave the child as rows. Publishing them builds
             // two more arrangements, separate from the one shared input.
             let last = ops.iter().rposition(|n| n == "CorgiReduce").unwrap();
-            let builds = |ops: &[String]| ops.iter().filter(|n| *n == "CorgiArrange").count();
+            let builds = |names: &[String]| names.iter().filter(|n| *n == "CorgiArrange").count();
             assert_eq!(builds(&ops[..last]), usize::from(!arranged), "{ops:?}");
             assert_eq!(builds(&ops[last..]), 2, "{ops:?}");
 
