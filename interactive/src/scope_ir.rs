@@ -240,6 +240,14 @@ pub(crate) fn indexed(items: &[Item], imports: &[bool], r: &Ref) -> bool {
 }
 
 impl Scope {
+    /// An empty scope. The program root is a region.
+    pub fn new(kind: ScopeKind, name: impl Into<String>) -> Self {
+        Self {
+            kind, name: name.into(), imports: Vec::new(), vars: Vec::new(), items: Vec::new(),
+            labels: Vec::new(), names: Vec::new(), binds: Vec::new(), exports: Vec::new(),
+        }
+    }
+
     /// Root feedback semantics extend through regions up to the first loop.
     pub(crate) fn root_feedback(&self) -> Option<&Var> {
         self.vars.first().or_else(|| self.items.iter().find_map(|item| match item {
@@ -327,9 +335,8 @@ impl Item {
 }
 
 /// The root inherits its time from the host, like a region from its parent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ScopeKind {
-    #[default]
     Region,
     Loop,
 }
@@ -341,7 +348,7 @@ impl ScopeKind {
 }
 
 /// A scope owns its children inline in `items`.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Scope {
     pub kind: ScopeKind,
     /// The source name of the `{ .. }` block ("root" for the program root).
@@ -528,14 +535,13 @@ mod tests {
             exports: vec![Export { name: "reach".into(), value: Ref::Var(0), shape: None }],
         };
         let root = Scope {
-            name: "root".into(),
             imports: vec![
                 Import { name: "0".into(), from: Source::Input(0.into()), shape: None },
                 Import { name: "1".into(), from: Source::Input(1.into()), shape: None },
             ],
             items: vec![Item::Sub(inner)], // item 0 = the reach sub-scope
             exports: vec![Export { name: "result".into(), value: Ref::ChildExport(0, 0), shape: None }],
-            ..Scope::default()
+            ..Scope::new(ScopeKind::Region, "root")
         };
         let prog = Program { root };
 

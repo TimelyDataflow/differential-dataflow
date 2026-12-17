@@ -62,9 +62,8 @@ fn clone_forward(orig: &Scope, out: &mut Scope, import_map: &[Ref]) -> Vec<(Addr
 /// unconsumed). Pinned by the `clone_identity_preserves_*` tests.
 pub fn clone_identity(p: &Program) -> Program {
     let mut out = Scope {
-        name: p.root.name.clone(),
         imports: p.root.imports.clone(),
-        ..Scope::default()
+        ..Scope::new(ScopeKind::Region, &p.root.name)
     };
     let import_map: Vec<Ref> = (0..out.imports.len()).map(Ref::Import).collect();
     let _visible = clone_into(&p.root, &mut out, &import_map);
@@ -160,10 +159,8 @@ fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], 
                     },
                 }).collect();
                 let mut child_out = Scope {
-                    kind: child.kind,
-                    name: child.name.clone(),
                     imports: cloned_imports,
-                    ..Scope::default()
+                    ..Scope::new(child.kind, &child.name)
                 };
                 // Inside the child, its imports map to themselves (same order).
                 let ident: Vec<Ref> = (0..child.imports.len()).map(Ref::Import).collect();
@@ -369,7 +366,7 @@ struct Sb {
 }
 
 impl Sb {
-    fn new(name: &str) -> Self { Sb { s: Scope { name: name.into(), ..Scope::default() }, debug: false } }
+    fn new(kind: ScopeKind, name: &str) -> Self { Sb { s: Scope::new(kind, name), debug: false } }
     fn op(&mut self, n: Node) -> Ref {
         let i = self.s.items.len();
         self.s.items.push(Item::Op(n));
@@ -786,7 +783,7 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
     assert!(p.root.imports.iter().all(|imp| imp.from != Source::Input(query.clone())), "explain labels its query input `query`, which the program uses");
 
     // ---- output root: original sources + query input + witness clone ----
-    let mut root = Sb::new(&p.root.name);
+    let mut root = Sb::new(ScopeKind::Region, &p.root.name);
     root.s.imports = p.root.imports.clone();
     let src_refs: Vec<Ref> = (0..n_sources).map(Ref::Import).collect();
     let query_ref = root.import("query".into(), Source::Input(query));
@@ -799,8 +796,7 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
     // ---- explain scope ----
     // Root-level host forms and the sources are the user's rows, which enter
     // the envelope here; a nested host form was lifted into it on export.
-    let mut ex = Sb::new("explain");
-    ex.s.kind = ScopeKind::Loop;
+    let mut ex = Sb::new(ScopeKind::Loop, "explain");
     ex.debug = options.debug_inspects;
     let ex_src: Vec<Ref> = (0..n_sources)
         .map(|k| ex.import(format!("$src:{}", k), Source::Parent(src_refs[k].clone())))
@@ -1130,7 +1126,7 @@ mod tests {
     #[test]
     fn every_site_is_host_visible() {
         let p = lower_tree(parse(SCC));
-        let mut out = Scope { imports: p.root.imports.clone(), ..Scope::default() };
+        let mut out = Scope { imports: p.root.imports.clone(), ..Scope::new(ScopeKind::Region, "root") };
         let import_map: Vec<Ref> = (0..out.imports.len()).map(Ref::Import).collect();
         let visible = clone_into(&p.root, &mut out, &import_map);
         fn limited(s: &Scope) -> usize {
@@ -1147,7 +1143,7 @@ mod tests {
     #[test]
     fn nested_exports_carry_one_lift_per_level() {
         let p = lower_tree(parse(SCC));
-        let mut out = Scope { imports: p.root.imports.clone(), ..Scope::default() };
+        let mut out = Scope { imports: p.root.imports.clone(), ..Scope::new(ScopeKind::Region, "root") };
         let import_map: Vec<Ref> = (0..out.imports.len()).map(Ref::Import).collect();
         clone_into(&p.root, &mut out, &import_map);
         // outer's clone: every $host: export is a lift and a map; and the

@@ -15,7 +15,4 @@ impl Level {
     pub(crate) fn enter(self, kind: ScopeKind) -> Self {
         Self { depth: self.depth + usize::from(kind == ScopeKind::Loop), ..self }
     }
-    pub(crate) fn leave(self, kind: ScopeKind) -> Self {
-        Self { depth: self.depth - usize::from(kind == ScopeKind::Loop), ..self }
-    }
 }

@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn dedup_chains_in_one_walk() {
-        let mut scope = Scope::default();
+        let mut scope = Scope::new(crate::scope_ir::ScopeKind::Region, "root");
         let mut inputs = [Ref::Import(0), Ref::Import(0)];
         for _ in 0..128 {
             for (input, names) in inputs.iter_mut().zip(["(k, v)", "(p, q)"]) {
