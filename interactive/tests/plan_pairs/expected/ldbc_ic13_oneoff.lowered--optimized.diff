@@ -1,8 +1,8 @@
 --- lowered
 +++ optimized
 @@ -8,10 +8,8 @@
- search: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let search = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var search;
 -    let side0_filter = search | filter(((_, side, _, _), ()) -> (side, 0) eq);
 -    let side0 = side0_filter | map(((rid, _, node, d), ()) -> ((rid, node), d));
@@ -29,7 +29,7 @@
 @@ -39,10 +35,8 @@
      let search_map2 = search_reduce | map(((rid, side, node), d) -> ((rid, side, node, d), ()));
      set search = search_map2;
- }
+ };
 -let side0_filter = search::search | filter(((_, side, _, _), ()) -> (side, 0) eq);
 -let side0 = side0_filter | map(((rid, _, node, d), ()) -> ((rid, node), d));
 -let side1_filter = search::search | filter(((_, side, _, _), ()) -> (side, 1) eq);

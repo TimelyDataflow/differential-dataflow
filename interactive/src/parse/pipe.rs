@@ -619,9 +619,30 @@ impl Parser {
             .collect()
     }
 
+    fn scope(&mut self, name: String) -> Stmt {
+        self.expect(&Token::LBrace);
+        let body = self.parse_program();
+        self.expect(&Token::RBrace);
+        Stmt::Scope(name, body)
+    }
+
     fn parse_stmt(&mut self) -> Stmt {
         match self.peek().clone() {
-            Token::Let => { self.next(); let n = self.parse_ident(); self.expect(&Token::Eq); let e = self.parse_pipe_expr(); self.expect(&Token::Semi); Stmt::Let(n, e) },
+            Token::Let => {
+                self.next();
+                let name = self.parse_ident();
+                self.expect(&Token::Eq);
+                // Only treat loop as a keyword before a block.
+                let stmt = match &self.tokens[self.pos..] {
+                    [Token::Ident(word), Token::LBrace, ..] if word == "loop" => {
+                        self.next();
+                        self.scope(name)
+                    }
+                    _ => Stmt::Let(name, self.parse_pipe_expr()),
+                };
+                self.expect(&Token::Semi);
+                stmt
+            },
             Token::Var => {
                 self.next();
                 let n = self.parse_ident();
@@ -650,7 +671,7 @@ impl Parser {
             },
             Token::Ident(_) => {
                 let n = self.parse_ident(); self.expect(&Token::Colon);
-                self.expect(&Token::LBrace); let b = self.parse_program(); self.expect(&Token::RBrace); Stmt::Scope(n, b)
+                self.scope(n)
             },
             other => panic!("Unexpected token: {:?}", other),
         }

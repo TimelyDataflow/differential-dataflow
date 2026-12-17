@@ -8,7 +8,7 @@
 -let pals = input "friend_pair" : ((int, int), ()); -- Reuse the bound trace's index.
  let weighted = input "weighted" : (int, (int, int)); -- Reuse the bound trace's index.
  let starts = request | map(((rid, from, _), ()) -> ((rid, from), 0));
- dist: {
+ let dist = loop {
 @@ -24,32 +22,28 @@
  let pred_idx2 = pred_join | arrange;
  let best_idx = best | arrange;
@@ -22,8 +22,8 @@
 -let best_idx2 = best | arrange;
 -let targets = targets_idx | join(best_idx2, (key, ((), _)) -> (key, ()));
 +let targets = targets_idx | join(best_idx, (key, ((), _)) -> (key, ()));
- back: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let back = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var back;
      let back_idx = back | arrange;
 -    let pred_idx = ::pred | arrange;
@@ -33,7 +33,7 @@
      let back_idx2 = back_rows | arrange;
      let back_reduce = back_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
      set back = back_reduce;
- }
+ };
 -let pred_idx3 = pred | arrange;
  let next_idx = back::back | arrange;
  let next_join = pred_idx3 | join(next_idx, ((rid, v), (u, ())) -> ((rid, u), v));
@@ -44,8 +44,8 @@
 -let first_idx2 = back::back | arrange;
 -let first = first_idx | join(first_idx2, ((rid, from), ((), ())) -> ((rid, from, from enlist), ()));
 +let first = first_idx | join(next_idx, ((rid, from), ((), ())) -> ((rid, from, from enlist), ()));
- walk: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let walk = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var walk;
 @@ -64,8 +58,7 @@
  let targets_idx2 = targets | arrange;

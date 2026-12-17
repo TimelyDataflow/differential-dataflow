@@ -32,8 +32,8 @@ let friends = friends_reduce | map(((a, b, t), ()) -> (a, (b, t)));
 let posts = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq) | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
 let replies = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq) | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
 let replies_idx = replies | arrange;
-thread: {
-    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+let thread = loop {
+    -- Loop depth 1. The new coordinate starts at zero.
     var thread;
     let below_map = thread | map(((mid, root), ()) -> (mid, root));
     let below_idx = below_map | arrange;
@@ -42,7 +42,7 @@ thread: {
     let thread_idx = thread_rows | arrange;
     let thread_reduce = thread_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
     set thread = thread_reduce;
-}
+};
 let person_map = person | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth)));
 let person_idx = person_map | arrange;
 let person_by_city_map = person | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (city, id));

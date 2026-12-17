@@ -308,7 +308,11 @@ impl Printer<'_> {
     fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, out: &mut String) -> Result<(), String> {
         let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
-        writeln!(out, "{indent}-- Time lanes: epoch{}.", if depth == 0 { String::new() } else { format!(", then {depth} scope coordinates; this scope enters at zero") }).unwrap();
+        if depth > 0 {
+            writeln!(out, "{indent}-- Loop depth {depth}. The new coordinate starts at zero.").unwrap();
+        } else {
+            writeln!(out, "-- Time lanes: epoch.").unwrap();
+        }
         let imports = scope.import_indexes(parent.map(|(s, _, indexes)| (s.items.as_slice(), indexes)));
         if depth == 0 && scope.imports.iter().any(|i| matches!(i.from, Source::Trace(_))) {
             writeln!(out, "-- Imported histories advance to G = ({}, []).", self.as_of).unwrap();
@@ -355,9 +359,9 @@ impl Printer<'_> {
             match item {
                 Item::Sub(child) => {
                     let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
-                    writeln!(out, "{indent}{}: {{", child.name).unwrap();
+                    writeln!(out, "{indent}let {} = loop {{", child.name).unwrap();
                     self.scope(child, child_shapes, Some((scope, &names, &imports)), depth + 1, out)?;
-                    writeln!(out, "{indent}}}").unwrap();
+                    writeln!(out, "{indent}}};").unwrap();
                 }
                 Item::Op(node) => {
                     let name = names.items[i].clone();
@@ -652,7 +656,7 @@ mod tests {
         assert!(before.compare_final(&after).is_empty(), "{:?}", before.compare_final(&after));
         assert_eq!(parsed.text, after.emit_ddp_at(DdpStage::Parsed).unwrap().text);
         assert!(parsed.text.contains("input 2 : (int, int)"));
-        assert!(parsed.text.contains("empty: {\n}"));
+        assert!(parsed.text.contains("let empty = loop {\n};"));
         assert!(!parsed.text.contains(" | arrange"));
     }
 
@@ -701,7 +705,7 @@ mod tests {
         assert!(output.contains("let rk = reads | map("), "{output}");
         assert!(output.contains("let reads_map = reads | map("), "{output}");
         assert!(output.find("let rk =").unwrap() < output.find("let occupied =").unwrap(), "{output}");
-        let child = output.split("child: {").nth(1).unwrap().split('}').next().unwrap();
+        let child = output.split("let child = loop {").nth(1).unwrap().split('}').next().unwrap();
         assert!(!child.contains("let rk") && !child.contains("let occupied"), "{output}");
     }
 

@@ -56,9 +56,9 @@ output "friend" = friends | arrange;
 output "friend.pair" = friends | map((a, (b, _)) -> ((a, b), ())) | arrange;
 let posts = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq) | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
 let replies = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq) | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
-thread: {
+let thread = loop {
     let below = thread | map(((mid, root), ()) -> (mid, root)) | join(replies, (_, (root, child)) -> ((child, root), ()));
     set thread = posts + below | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
-}
+};
 output "message.root" = thread::thread | map(((mid, root), ()) -> (mid, root)) | arrange;
 output "message.by_root" = thread::thread | map(((mid, root), ()) -> (root, mid)) | arrange;

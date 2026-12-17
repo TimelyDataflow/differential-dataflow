@@ -4,10 +4,10 @@
 +-- Time lanes: epoch.
  let edges = input "edges" : (int, int);
  let roots = input "roots" : (int, ());
- reach: {
+ let reach = loop {
 -    let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
 -    set reach = roots + proposals | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
-+    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
++    -- Loop depth 1. The new coordinate starts at zero.
 +    var reach;
 +    let reach_idx = reach | arrange;
 +    let edges_idx = ::edges | arrange;
@@ -16,7 +16,7 @@
 +    let reach_idx2 = reach_rows | arrange;
 +    let reach_reduce = reach_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
 +    set reach = reach_reduce;
- }
+ };
 -output "result" = reach::reach | inspect(reach);
 +let result_inspect = reach::reach | inspect(reach);
 +-- Renderer: build an export arrangement.

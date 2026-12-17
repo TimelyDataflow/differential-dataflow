@@ -2,12 +2,12 @@
 let edges = input 0 : (int, int);
 let seeds = input 1 : (int, ());
 let edges_idx = edges | arrange;
-outer: {
-    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+let outer = loop {
+    -- Loop depth 1. The new coordinate starts at zero.
     var again;
     let starts = ::seeds + again;
-    inner: {
-        -- Time lanes: epoch, then 2 scope coordinates; this scope enters at zero.
+    let inner = loop {
+        -- Loop depth 2. The new coordinate starts at zero.
         var reached;
         let reached_idx = reached | arrange;
         let step = reached_idx | join(::edges_idx, (_, ((), dst)) -> (dst, ()));
@@ -15,9 +15,9 @@ outer: {
         let reached_idx2 = reached_rows | arrange;
         let reached_reduce = reached_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
         set reached = reached_reduce;
-    }
+    };
     let again_filter = inner::reached | filter((k, ()) -> 0);
     set again = again_filter;
-}
+};
 -- Renderer: build an export arrangement.
 output "out" = ::outer::inner::reached;

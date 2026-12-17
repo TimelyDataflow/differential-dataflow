@@ -48,8 +48,8 @@ let seeds_join2 = seeds_idx2 | join(dead_f, (_, (id, ())) -> (id, ()));
 let seeds = seeds_map + seeds_join + seeds_join2;
 let children = message_in | filter(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (kind, 1) eq) | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (parent, id));
 let children_idx = children | arrange;
-dead_m: {
-    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+let dead_m = loop {
+    -- Loop depth 1. The new coordinate starts at zero.
     var dead_m;
     let dead_m_idx = dead_m | arrange;
     let kids = dead_m_idx | join(::children_idx, (_, ((), child)) -> (child, ()));
@@ -57,7 +57,7 @@ dead_m: {
     let dead_m_idx2 = dead_m_rows | arrange;
     let dead_m_reduce = dead_m_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
     set dead_m = dead_m_reduce;
-}
+};
 let dead_msg = dead_m::dead_m;
 let gone_knows_map = del_knows | map(((a, b, _), ()) -> ((a, b), ()));
 let gone_knows_idx = gone_knows_map | arrange;
@@ -200,8 +200,8 @@ let friends = friends_reduce | map(((a, b, t), ()) -> (a, (b, t)));
 let posts = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq) | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
 let replies = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq) | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
 let replies_idx = replies | arrange;
-thread: {
-    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+let thread = loop {
+    -- Loop depth 1. The new coordinate starts at zero.
     var thread;
     let below_map = thread | map(((mid, root), ()) -> (mid, root));
     let below_idx = below_map | arrange;
@@ -210,7 +210,7 @@ thread: {
     let thread_idx = thread_rows | arrange;
     let thread_reduce = thread_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
     set thread = thread_reduce;
-}
+};
 let person_map2 = person | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth)));
 let person_idx3 = person_map2 | arrange;
 let person_by_city_map = person | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (city, id));

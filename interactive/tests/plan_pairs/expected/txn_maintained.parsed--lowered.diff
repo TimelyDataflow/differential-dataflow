@@ -10,10 +10,10 @@
 +let wr_all_filter = intents | filter(((_, r, _), _) -> (r, 0) eq);
 +let wr_all = wr_all_filter | map(((wid, _, k), v) -> ((wid, k), v));
  let wid = wr_all | map(((wid, k), v) -> (wid, (k, v)));
- res: {
+ let res = loop {
 -    let wr_bad = wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
 -    let writes = wid + (wr_bad | negate);
-+    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
++    -- Loop depth 1. The new coordinate starts at zero.
 +    var rollback;
 +    let wid_idx = ::wid | arrange;
 +    let rollback_idx = rollback | arrange;
@@ -52,7 +52,7 @@
 +    let rollback_idx2 = rollback_rows | arrange;
 +    let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
 +    set rollback = rollback_reduce;
- }
+ };
  let rb = res::rollback;
 -let wbad = wid | join(rb, (wid, (kv, ())) -> (wid, kv));
 -let committed = wid + (wbad | negate);

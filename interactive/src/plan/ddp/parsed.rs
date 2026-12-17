@@ -20,9 +20,9 @@ impl Printer<'_> {
                     writeln!(out, "{indent}output {}{shape} = {};", quoted(name)?, self.expression(expr)?).unwrap();
                 }
                 Stmt::Scope(name, body) => {
-                    writeln!(out, "{indent}{name}: {{").unwrap();
+                    writeln!(out, "{indent}let {name} = loop {{").unwrap();
                     self.statements(body, depth + 1, out)?;
-                    writeln!(out, "{indent}}}").unwrap();
+                    writeln!(out, "{indent}}};").unwrap();
                 }
             }
         }

@@ -23,8 +23,8 @@
 +let producing_idx = producing | arrange;
 +let arr_map = producing_filter | map((a, (_, b)) -> ((0, b) gather, a));
 +let arr_map_idx = arr_map | arrange;
- eqsat: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let eqsat = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var eq;
 -    let pc_idx = ::pc | arrange;
      let eq_idx = eq | arrange;
@@ -65,7 +65,7 @@
 +    let eq_idx2 = eq_rows | arrange;
 +    let eq_reduce = eq_idx2 | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
      set eq = eq_reduce;
- }
+ };
 -let classes_map = eqsat::eq | map((n, c) -> (n, c));
 -let classes_idx = classes_map | arrange;
 +let classes_idx = eqsat::eq | arrange;

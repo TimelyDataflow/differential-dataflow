@@ -8,8 +8,8 @@
 +let blocks_map = blocks | map((doc, who) -> (who, doc));
  let members = groups | map((grp, who) -> (grp inject Member::Group, who));
 +let members_idx = members | arrange;
- barring: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let barring = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var barred : (Member, int);
      let barred_idx = barred | arrange;
 -    let members_idx = ::members | arrange;
@@ -27,11 +27,11 @@
 -    set barred = barred_map3;
 +    let barred_map2 = barred_reduce | map((kv, ()) -> kv);
 +    set barred = barred_map2;
- }
+ };
  let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
 +let barred_idx = barred | arrange;
- sharing: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let sharing = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var allowed : ((Member, int), Access);
      let inherited_map = allowed | map(((who, doc), acc) -> (who, (doc, acc)));
      let inherited_idx = inherited_map | arrange;
