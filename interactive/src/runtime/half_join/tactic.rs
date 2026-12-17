@@ -27,9 +27,9 @@
 //!   for each pass:
 //!     1. ORDER all released positions by identifier.
 //!        For one ordered batch and one sign, FIND before NET:
-//!          drop misses, walk one-sided, non-cancelling matches directly
+//!          drop misses, walk one-sided, same-sign ranges directly
 //!          keep every piece of a split key together for the general join
-//!          retain ranges for step 2, where no further search is needed
+//!          reuse ranges in step 2 if NET preserves the identifiers
 //!        NET the rows: for a key with several, [call: sort by (key, value, s, t)], sum the
 //!          diffs of equal rows, and drop zeros     -- of value and s, only what is read
 //!        per key: its row at the least time, and the least of its rows' s, per coordinate
@@ -78,9 +78,9 @@
 //! a chain of half joins would multiply them at each step. Netting the arranged rows means the
 //! pairs that would cancel are never formed. Netting the released rows nets what the stage
 //! before shipped, after its projection. Direct ranges can only pair a singleton with rows
-//! of one sign. Their work is linear in those inputs and the pairs cannot cancel within
-//! the group. They can still produce more equal updates after projection. Output
-//! consolidation is left to the reader.
+//! of one sign. Their work is linear in those inputs. Equal updates after projection
+//! can still combine, even to zero with wrapping arithmetic. Output consolidation
+//! is left to the reader.
 //!
 //! # What it costs, and what bounds it
 //!
@@ -316,17 +316,16 @@ impl Unit {
             let sign = |&(_, r, u): &(i64, u32, u32)| runs[r as usize].diffs()[u as usize].signum();
             let first = sign(&rows[0]);
             // One ordered batch gives at most one range per identifier, plus
-            // one per shared boundary. A single sign means netting cannot
-            // remove an entire key, so its number survives consolidation.
+            // one per shared boundary.
             let find_first = self.batches.len() == 1 && first != 0 && rows.iter().all(|r| sign(r) == first);
             rows.sort_unstable_by_key(|r| r.0);
             let (mut direct, mut found) = (Vec::new(), Vec::new());
+            let mut keys = 0;
             if find_first {
                 let input = std::mem::take(&mut rows);
                 let groups: Vec<_> = input.chunk_by(|a, b| a.0 == b.0).collect();
                 let ids: Vec<_> = groups.iter().map(|g| g[0].0).collect();
                 let mut search = Search::default();
-                let mut keys = 0;
                 for (c, chunk) in chunks.iter().enumerate() {
                     let lane = chunk.ids();
                     for (k, js) in search.find(&ids, &lane) {
@@ -412,7 +411,14 @@ impl Unit {
                 starts.push(end);
                 start = end;
             }
-            let chunk = if find_first { chunks.len() } else { 0 };
+            // NET preserves key order, but even same-sign diffs can wrap to
+            // zero. If a key vanished, discard the old range numbers and
+            // search again with the surviving identifiers.
+            if find_first && keys != least.len() {
+                found.clear();
+                ids.extend(least.iter().map(|&i| rows[i].0));
+            }
+            let chunk = if ids.is_empty() { chunks.len() } else { 0 };
             self.pass = Some(Pass { direct: direct.into_iter(), ids, rows, diffs, key, starts, least, meets, at: (chunk, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: found.into_iter() });
             return true;
         }
@@ -796,6 +802,30 @@ mod tests {
         }
         out.sort_unstable();
         assert_eq!(out, [(1, 6), (3, 36)]);
+    }
+
+    /// Key 1 wraps to zero. Key 2 either walks directly or needs new
+    /// range numbers, including when it straddles a chunk boundary.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "requires wrapping diffs (cargo test --release)")]
+    fn group_ordinal_wrap_control() {
+        use differential_dataflow::trace::chunk::ChunkBatch;
+        let chunk = |ks: &[i64], vs: &[i64]| CorgiChunk::from_columns(
+            ints(ks), ints(vs), ks.iter().map(|_| t(0, 0)).collect(), vec![1; ks.len()],
+        );
+        for split in [false, true] {
+            let mut chunks = vec![chunk(&[1, 1, 2], &[8, 9, 10])];
+            if split { chunks.push(chunk(&[2], &[11])); }
+            let right = Rc::new(ChunkBatch::new(chunks));
+            let rows = container(&[1, 1, 2], &[7; 3], &[(1, 0); 3], &vec![t(1, 0); 3], &[i64::MIN, i64::MIN, -1]);
+            let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
+            let mut join = tactic(false, [Shape::Int, Shape::Int, Shape::Int]);
+            let mut got = Vec::new();
+            for page in join.prep(vec![run], vec![right], Antichain::from_elem(t(1, 0))) {
+                got.extend(page.keys.root().ints().iter().copied().zip(page.diffs));
+            }
+            assert_eq!(got, vec![(2, -1); if split { 2 } else { 1 }]);
+        }
     }
 
     /// Rows the projection cannot tell apart cancel: here two arranged rows that differ only in
