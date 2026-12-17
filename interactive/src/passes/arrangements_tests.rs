@@ -82,15 +82,18 @@ fn lone_arrangements_move_but_time_and_feedback_stay() {
 
 #[test]
 fn collapse_follows_arrangements_but_not_collection_boundaries() {
-    for source in [
-        "let x = input \"trace\" : (int, ());",
-        "let rows = input 0 : (int, ()); let x = rows | distinct;",
+    // A trace or a Reduce supplies an index through both child imports.
+    // A writable input needs the first Arrange.
+    for (source, removed) in [
+        ("let x = input \"trace\" : (int, ());", 2),
+        ("let x = input 0 : (int, ());", 1),
+        ("let rows = input 0 : (int, ()); let x = rows | distinct;", 2),
     ] {
         rewrite(&format!(r#"
             {source}
             child: {{ let idx = ::x | arrange; inner: {{ let idx = child::idx | arrange; }} }}
             output "out" = ::child::inner::idx;
-        "#), collapse(), 2);
+        "#), collapse(), removed);
     }
     rewrite(r#"
         let x = input 0 : (int, ());

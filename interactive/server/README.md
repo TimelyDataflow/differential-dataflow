@@ -70,10 +70,11 @@ threads (default 1). `DDIR_PASSES` chooses the passes install runs on each progr
 round, removing unread computations and bindings while keeping root inputs.
 `all,-projection,-dead-code` disables that cleanup. None is needed to run a program; the server's `plan` command reports with the same choice.
 
-Installed programs render on the Corgi backend, and their data stays in Corgi
-columns: fed text is read into columns at each input's declared shape, exports are
-kept as traces of Corgi chunks, and imports, `peek` and `tail` read the
-chunks as containers.
+Installed programs render on the Corgi backend.
+Fed text becomes columns at each input's declared shape.
+Each published output is a trace of Corgi chunks.
+A program bound to that output imports its arrangement and can also read its updates as rows.
+`peek` and `tail` read the chunks as containers.
 
 Worker 0 admits one FIFO control stream and routes one ordered record to every
 worker. Small commands are replicated; framed input batches are partitioned by
@@ -133,8 +134,8 @@ Add `--timings` as `plan <name> from <path> --timings` or
 call/change counts, and fixed-point rounds. Timings are a display option;
 ordinary plan replies remain deterministic.
 
-Planning uses the configured passes, assumes bound inputs arrive arranged, and derives its scalar
-as-of point from the read floors of the traces they read, just as a scalar install does. Reports are not yet
+Planning uses the configured passes and treats bound inputs as arrangements.
+It derives the scalar as-of point from their read floors, just as a scalar install does. Reports are not yet
 parseable DDP. The explain transform is not an option of `plan`. The report prints compiled lambda graphs.
 The command does not run the optional generated-row checks.
 

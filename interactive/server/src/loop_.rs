@@ -170,9 +170,6 @@ pub fn run_worker(
         interactive::diag::bind_sources(&mut program).expect("the diagnostics program binds its sources");
         server.install(worker, "diag", &program).expect("the diagnostics program installs");
     }
-    // Published traces reach importers as arrangements; DDIR_ARRANGED_IMPORTS=0 sends containers
-    // instead (each importer re-arranges what it joins).
-    server.set_arranged_imports(std::env::var("DDIR_ARRANGED_IMPORTS").map_or(true, |v| v != "0"));
     let mut tails: HashMap<TailKey, Tail> = HashMap::new();
     let mut responses: HashMap<u64, Sender<Out>> = HashMap::new();
     let mut next_token = 0u64;

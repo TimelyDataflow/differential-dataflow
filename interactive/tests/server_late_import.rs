@@ -2,8 +2,8 @@
 //! update's time advanced to the installation point.
 //! Before that frontier a compacted trace's batches can hold counts no time ever had (a retraction
 //! advanced past the frontier, the insertion it retracts left behind), and an iterative scope
-//! reading them there need not converge. Imports read as containers, as rows of arrangements, and
-//! as arrangements read directly by a join and a reduce, all from the frontier on. (Found by
+//! reading them there need not converge. Imports read both as rows and directly by
+//! a join and a reduce must advance to the same frontier. (Found by
 //! `difftest`.)
 
 use interactive::server::host_time;
@@ -57,13 +57,11 @@ const FEEDS: &[(u64, usize, &str)] = &[
     (21, 0, "-1,2"),
 ];
 
-/// The consumer's rows after the last epoch, installed before epoch `late`, with imports as
-/// containers or as arrangements.
-fn run(late: u64, arranged: bool) -> Vec<(String, String, i64)> {
+/// The consumer's rows after the last epoch, installed before epoch `late`.
+fn run(late: u64) -> Vec<(String, String, i64)> {
     timely::execute_directly(move |worker| {
         let program = |src: &str| { let mut p = lower::lower_tree(parse::pipe::parse(src)); bind_to_producer(&mut p); interactive::passes::optimize(&mut p); p };
         let mut server = Server::new();
-        server.set_arranged_imports(arranged);
         server.install(worker, "producer", &program(PRODUCER)).unwrap();
         for epoch in 0..22 {
             if epoch == late { server.install(worker, "consumer", &program(CONSUMER)).unwrap(); }
@@ -87,8 +85,8 @@ fn late_importers_converge() {
     // Without the fix, the late cases never finish their first spin: fail rather than hang.
     let (send, recv) = mpsc::channel();
     std::thread::spawn(move || {
-        let early = run(0, false);
-        let late: Vec<_> = [(17, false), (21, false), (17, true), (21, true)].into_iter().map(|(at, arranged)| run(at, arranged)).collect();
+        let early = run(0);
+        let late = [17, 21].map(run);
         send.send((early, late)).unwrap();
     });
     let (early, late) = recv.recv_timeout(Duration::from_secs(60)).expect("a late importer did not converge");
@@ -143,7 +141,6 @@ fn run_arranged(late: u64) -> (Vec<(String, String, i64)>, Vec<(String, String, 
     timely::execute_directly(move |worker| {
         let program = |src: &str| { let mut p = lower::lower_tree(parse::pipe::parse(src)); bind_to_producer(&mut p); interactive::passes::optimize(&mut p); p };
         let mut server = Server::new();
-        server.set_arranged_imports(true);
         server.install(worker, "producer", &program(ARRANGED_PRODUCER)).unwrap();
         for epoch in 0..27 {
             if epoch == late { server.install(worker, "consumer", &program(ARRANGED_CONSUMER)).unwrap(); }
@@ -186,7 +183,6 @@ fn run_consumer(consumer: &'static str, late: u64) -> (Vec<(String, String, i64)
     timely::execute_directly(move |worker| {
         let program = |src: &str| { let mut p = lower::lower_tree(parse::pipe::parse(src)); bind_to_producer(&mut p); interactive::passes::optimize(&mut p); p };
         let mut server = Server::new();
-        server.set_arranged_imports(true);
         server.install(worker, "producer", &program(ARRANGED_PRODUCER)).unwrap();
         for epoch in 0..27 {
             if epoch == late { server.install(worker, "consumer", &program(consumer)).unwrap(); }
@@ -273,11 +269,10 @@ const TRIPLE_DELTA: &str = r#"
 "#;
 
 /// The consumer's `r` after the last epoch, installed before epoch `late`.
-fn run_triple(consumer: &'static str, late: u64, arranged: bool) -> Vec<(String, String, i64)> {
+fn run_triple(consumer: &'static str, late: u64) -> Vec<(String, String, i64)> {
     timely::execute_directly(move |worker| {
         let program = |src: &str| { let mut p = lower::lower_tree(parse::pipe::parse(src)); bind_to_producer(&mut p); interactive::passes::optimize(&mut p); p };
         let mut server = Server::new();
-        server.set_arranged_imports(arranged);
         server.install(worker, "producer", &program(TRIPLE_PRODUCER)).unwrap();
         for epoch in 0..13 {
             if epoch == late { server.install(worker, "consumer", &program(consumer)).unwrap(); }
@@ -300,9 +295,9 @@ fn run_triple(consumer: &'static str, late: u64, arranged: bool) -> Vec<(String,
 /// as-of time, agrees with the join installed early.
 #[test]
 fn late_three_way_delta_join_agrees_with_the_join() {
-    let join = run_triple(TRIPLE_JOIN, 0, false);
+    let join = run_triple(TRIPLE_JOIN, 0);
     assert!(!join.is_empty());
-    for (late, arranged) in [(0, false), (7, false), (7, true), (12, true)] {
-        assert_eq!(run_triple(TRIPLE_DELTA, late, arranged), join, "the delta join installed before epoch {late}, arranged imports {arranged}");
+    for late in [0, 7, 12] {
+        assert_eq!(run_triple(TRIPLE_DELTA, late), join, "the delta join installed before epoch {late}");
     }
 }

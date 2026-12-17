@@ -157,7 +157,6 @@ fn delta_joins_of_late_imports_are_joins() {
                 program
             };
             let mut server = Server::new();
-            server.set_arranged_imports(true);
             server.install(worker, "producer", &program(HOT_PRODUCER)).unwrap();
             for tick in 0..16 {
                 if tick == late { server.install(worker, "consumer", &program(HOT_CONSUMER)).unwrap(); }

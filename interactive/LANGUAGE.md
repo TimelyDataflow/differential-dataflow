@@ -249,8 +249,18 @@ A loop's round is the last coordinate of `lift`'s time.
 
 | Operator | Result |
 |---|---|
-| `arrange` | the collection, indexed by key; joins and reductions arrange their inputs themselves, and share an arrangement when they can |
+| `arrange` | the collection indexed by key, reusing an existing index when available |
 | `inspect(label)` | the collection unchanged, with its updates printed to the server's stdout |
+
+Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
+Lowering inserts `arrange` wherever the input lacks one.
+A bound trace, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
+A writable input, a feedback variable, or a result leaving a child supplies rows.
+A written `arrange` stays in the lowered program even if redundant.
+Optional passes can share arrangements and remove redundant or unused work.
+
+Publishing a root output requires an index.
+Root feedback also arranges its updates to cancel opposite weights before advancing time.
 
 ## Lambdas
 

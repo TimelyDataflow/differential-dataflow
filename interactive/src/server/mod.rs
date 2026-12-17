@@ -244,7 +244,7 @@ pub struct ProgramInfo {
 /// A live registry of installed programs and the traces they publish.
 pub struct Server {
     outputs: HashMap<String, Output>,
-    /// Published export name -> trace of corgi chunks, which every reader reads as containers.
+    /// Published export name -> trace of corgi chunks shared with importing programs.
     traces: HashMap<String, crate::backend::corgi::ExportTrace>,
     /// With export taps: each export's new batches on this worker, drained by `take_changes`: a
     /// standing change stream without a snapshot.
@@ -258,9 +258,6 @@ pub struct Server {
     shapes: HashMap<String, RowShape>,
     /// Trace name -> number of installed programs importing it (the drop gate).
     importers: HashMap<String, usize>,
-    /// Hand published traces to importing programs as arrangements, so an importer shares the
-    /// producer's trace instead of copying it.
-    arranged_imports: bool,
     /// The passes install runs on programs installed afterwards (default all except projection).
     passes: crate::passes::Config,
     /// Next epoch for a sample of worker diagnostics.
@@ -280,7 +277,6 @@ impl Server {
             programs: HashMap::new(),
             shapes: HashMap::new(),
             importers: HashMap::new(),
-            arranged_imports: true,
             passes: crate::passes::Config::default(),
             diagnostics_epoch: 0,
             diagnostics: None,
@@ -289,14 +285,6 @@ impl Server {
 
     fn is_published(&self, name: &str) -> bool {
         self.traces.contains_key(name)
-    }
-
-    /// Import published traces into programs as arrangements (default on). Joins, reduces, and
-    /// `arrange`s of an import then read the producer's trace, at the root and inside iterative
-    /// scopes, rather than each importer rebuilding it. Off, imports arrive as containers.
-    /// Affects programs installed afterwards.
-    pub fn set_arranged_imports(&mut self, on: bool) {
-        self.arranged_imports = on;
     }
 
     /// The passes install runs on programs installed afterwards (default all except projection). None of them is

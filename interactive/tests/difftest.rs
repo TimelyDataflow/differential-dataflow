@@ -21,8 +21,7 @@
 //! - `asof`: the delta form, installed after its input traces have history, with and without
 //!   dropping dead as-of updates.
 //! - `ahead`: every epoch's rows fed up front, each at its future time.
-//! - `split`: the program cut in two, a producer publishing what a consumer imports, as containers
-//!   or arrangements.
+//! - `split`: the program cut in two, a producer publishing the traces a consumer imports.
 //! - `bind`: the consumer's inputs bound to the producer's published traces instead.
 //! - `reinstall`: the consumer dropped, and installed again later.
 //!
@@ -898,26 +897,25 @@ fn quietly<T>(f: impl FnOnce() -> T) -> Result<T, String> {
 
 /// Every export after every epoch, fed incrementally on `workers` workers.
 fn run(p: &Program, workers: usize, case: &Case) -> Result<Vec<Exports>, String> {
-    run_programs(&[("p".to_string(), p.clone(), 0)], workers, case, true, false)
+    run_programs(&[("p".to_string(), p.clone(), 0)], workers, case, false)
 }
 
 /// [`run`], for programs installed in order, each before the epoch it names, the first fed;
-/// `arranged` as [`Server::set_arranged_imports`]. When `ahead`, every epoch's rows are fed before
+/// when `ahead`, every epoch's rows are fed before
 /// the first tick, each at its epoch's time. An epoch before an export's program is installed
 /// reads nothing of it.
-fn run_programs(programs: &[(String, Program, usize)], workers: usize, case: &Case, arranged: bool, ahead: bool) -> Result<Vec<Exports>, String> {
-    run_with_options(programs, workers, case, RunOptions { arranged, ahead, cycle: None, passes: Config::all() })
+fn run_programs(programs: &[(String, Program, usize)], workers: usize, case: &Case, ahead: bool) -> Result<Vec<Exports>, String> {
+    run_with_options(programs, workers, case, RunOptions { ahead, cycle: None, passes: Config::all() })
 }
 
 struct RunOptions {
-    arranged: bool,
     ahead: bool,
     cycle: Option<(usize, usize)>,
     passes: Config,
 }
 
 fn run_with_options(programs: &[(String, Program, usize)], workers: usize, case: &Case, options: RunOptions) -> Result<Vec<Exports>, String> {
-    let RunOptions { arranged, ahead, cycle, passes } = options;
+    let RunOptions { ahead, cycle, passes } = options;
     let programs = programs.to_vec();
     let epochs = case.epochs.clone();
     let exports = case.exports();
@@ -927,7 +925,6 @@ fn run_with_options(programs: &[(String, Program, usize)], workers: usize, case:
         .collect();
     let guards = timely::execute(timely::Config::process(workers), move |worker| -> Result<Vec<Exports>, String> {
         let mut server = Server::new();
-        server.set_arranged_imports(arranged);
         server.set_passes(passes);
         // On one worker, every export's tapped changes are checked against its contents.
         let single = worker.peers() == 1;
@@ -1052,7 +1049,7 @@ fn round_trips(updates: &interactive::runtime::container::Updates) -> Result<(),
 /// collections the first part names, with their shapes, and the epoch before which the second part
 /// is installed (sometimes late, reading history, if [`LATE_INSTALLS`]). `None` for a case read from a file, or with no
 /// `let` to cut at.
-fn cut(case: &Case, salt: u64) -> Option<(Rng, &[Stmt], &[Stmt], Vec<(String, Sh, Sh)>, usize)> {
+fn cut(case: &Case, salt: u64) -> Option<(&[Stmt], &[Stmt], Vec<(String, Sh, Sh)>, usize)> {
     if case.raw.is_some() { return None; }
     let cuts: Vec<usize> = case.stmts.iter().enumerate().filter(|(_, s)| matches!(s, Stmt::Let(_))).map(|(i, _)| i).collect();
     if cuts.is_empty() { return None; }
@@ -1066,14 +1063,14 @@ fn cut(case: &Case, salt: u64) -> Option<(Rng, &[Stmt], &[Stmt], Vec<(String, Sh
     }).collect();
     let late = if rng.chance(50) { 0 } else { 1 + rng.below(case.epochs.len().max(1)) };
     let late = if LATE_INSTALLS { late } else { 0 };
-    Some((rng, before, after, named, late))
+    Some((before, after, named, late))
 }
 
 /// The case as a producer, publishing every collection the first part of its [`cut`] names, and a
-/// consumer, the rest, importing them; whether imports arrive as arrangements; and the epoch before
+/// consumer importing them, and the epoch before
 /// which the consumer is installed. The producer is fed.
-fn split(case: &Case) -> Option<(String, String, bool, usize)> {
-    let (mut rng, before, after, named, late) = cut(case, 0x51ab_c0de)?;
+fn split(case: &Case) -> Option<(String, String, usize)> {
+    let (before, after, named, late) = cut(case, 0x51ab_c0de)?;
     let mut producer = String::new();
     render_stmts(before, false, "", &mut producer);
     let mut consumer = format!("{SUM_DECL}\n");
@@ -1082,7 +1079,7 @@ fn split(case: &Case) -> Option<(String, String, bool, usize)> {
         writeln!(consumer, "let {name} = input \"shared_{name}\" : ({}, {});", key.text(), val.text()).unwrap();
     }
     render_stmts(after, false, "", &mut consumer);
-    Some((producer, consumer, rng.chance(50), late))
+    Some((producer, consumer, late))
 }
 
 /// Publish the inputs first, then install the whole delta form after at least two epochs.
@@ -1176,13 +1173,13 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
             // Two to five workers, by the seed.
             Oracle::Workers => run(&opt, 2 + (case.seed % 4) as usize, case),
             // Every row fed up front, at its future time, on two workers.
-            Oracle::Ahead => run_programs(&[("p".to_string(), opt.clone(), 0)], 2, case, true, true),
+            Oracle::Ahead => run_programs(&[("p".to_string(), opt.clone(), 0)], 2, case, true),
             Oracle::Split => match split(case) {
                 None => continue,
-                Some((producer, consumer, arranged, late)) => program(&producer, true).and_then(|p| {
+                Some((producer, consumer, late)) => program(&producer, true).and_then(|p| {
                     let c = program(&consumer, true)?;
                     let late = late.min(case.epochs.len().saturating_sub(1));
-                    let mut seen = run_programs(&[("producer".to_string(), p, 0), ("consumer".to_string(), c, late)], 1, case, arranged, false)?;
+                    let mut seen = run_programs(&[("producer".to_string(), p, 0), ("consumer".to_string(), c, late)], 1, case, false)?;
                     // Before the consumer is installed there is nothing of it to compare.
                     for (e, now) in seen.iter_mut().enumerate().take(late) { *now = base[e].clone(); }
                     Ok(seen)
@@ -1191,12 +1188,12 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
             // The consumer of `split`, installed at the start, dropped, and installed again late.
             Oracle::Reinstall if !LATE_INSTALLS => continue,
             Oracle::Reinstall => match split(case) {
-                Some((producer, consumer, arranged, _)) if case.epochs.len() >= 3 => program(&producer, true).and_then(|p| {
+                Some((producer, consumer, _)) if case.epochs.len() >= 3 => program(&producer, true).and_then(|p| {
                     let c = program(&consumer, true)?;
                     let mut rng = Rng(case.seed ^ 0xd409);
                     let d = 1 + rng.below(case.epochs.len() - 2);
                     let r = d + 1 + rng.below(case.epochs.len() - d - 1);
-                    let mut seen = run_with_options(&[("producer".to_string(), p, 0), ("consumer".to_string(), c, 0)], 1, case, RunOptions { arranged, ahead: false, cycle: Some((d, r)), passes: Config::all() })?;
+                    let mut seen = run_with_options(&[("producer".to_string(), p, 0), ("consumer".to_string(), c, 0)], 1, case, RunOptions { ahead: false, cycle: Some((d, r)), passes: Config::all() })?;
                     for (e, now) in seen.iter_mut().enumerate() { if (d..r).contains(&e) { *now = base[e].clone(); } }
                     Ok(seen)
                 }),
@@ -1205,11 +1202,11 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
             Oracle::Scratch if case.timed => continue,
             Oracle::Scratch => scratch(&opt, case),
             Oracle::Optimize => program(&src, false).and_then(|p| {
-                run_with_options(&[("p".to_string(), p, 0)], 1, case, RunOptions { arranged: true, ahead: false, cycle: None, passes: Config::none() })
+                run_with_options(&[("p".to_string(), p, 0)], 1, case, RunOptions { ahead: false, cycle: None, passes: Config::none() })
             }),
             Oracle::Subset => program(&src, false).and_then(|p| {
                 run_with_options(&[("p".to_string(), p, 0)], 1, case,
-                    RunOptions { arranged: true, ahead: false, cycle: None, passes: subset(case.seed) })
+                    RunOptions { ahead: false, cycle: None, passes: subset(case.seed) })
             }),
             Oracle::Plan => match plan_round_trip(&src, subset(case.seed)) {
                 Ok(known) => {
@@ -1227,8 +1224,8 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
                 asof_programs(case, oracle == Oracle::AsOf).and_then(|programs| {
                     let passes = if oracle == Oracle::SubsetAsOf { subset(case.seed) }
                         else { Config { as_of_drop: false, ..Config::all() } };
-                    let on = run_with_options(&programs, 1, case, RunOptions { arranged: true, ahead: false, cycle: None, passes: Config::all() })?;
-                    let off = run_with_options(&programs, 1, case, RunOptions { arranged: true, ahead: false, cycle: None, passes })?;
+                    let on = run_with_options(&programs, 1, case, RunOptions { ahead: false, cycle: None, passes: Config::all() })?;
+                    let off = run_with_options(&programs, 1, case, RunOptions { ahead: false, cycle: None, passes })?;
                     match differ(&on, &off) {
                         Some(d) => Err(format!("all passes versus alternate late-install passes: {d}")),
                         None => Ok(base.clone()),

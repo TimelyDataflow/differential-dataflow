@@ -298,10 +298,6 @@ fn collect_body_references(body: &[Stmt], out: &mut BTreeSet<RefName>) {
 
 use crate::scope_ir as st;
 
-pub(crate) fn is_arranged(input: &st::Ref, items: &[st::Item]) -> bool {
-    matches!(input, st::Ref::Local(i) if matches!(&items[*i], st::Item::Op(st::Node::Arrange(_) | st::Node::Reduce { .. })))
-}
-
 /// Lower `text` with each named input bound to the trace its label names, for tests of programs
 /// that read published traces.
 #[cfg(test)]
@@ -314,7 +310,15 @@ pub(crate) fn lower_bound(text: &str) -> st::Program {
     program
 }
 
-pub fn lower_tree(mut stmts: Vec<Stmt>) -> st::Program {
+pub fn lower_tree(stmts: Vec<Stmt>) -> st::Program {
+    lower_tree_with_bindings(stmts, []).expect("no bindings to resolve")
+}
+
+/// Bind before inserting required arrangements so a trace can serve its readers directly.
+pub fn lower_tree_with_bindings<'a>(
+    mut stmts: Vec<Stmt>,
+    bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<st::Program, String> {
     let mut scopes = HashMap::new();
     // The program root has no source-level name; `::` is its only explicit anchor.
     let mut visible = HashMap::new();
@@ -325,8 +329,9 @@ pub fn lower_tree(mut stmts: Vec<Stmt>) -> st::Program {
     let mut by_shape = HashMap::new();
     let mut program = st::Program { root: lower_scope_tree(&[], &stmts, &empty, &[], &plan, true, &mut by_shape) };
     let (shapes, _) = crate::shapes::infer(&program, &|_| None, 1);
-    crate::reducers::expand_by_shape(&mut program.root, &shapes, &by_shape, &mut Vec::new());
-    program
+    program.bind(bindings)?;
+    crate::reducers::finish_lowering(&mut program.root, &shapes, &by_shape, &mut Vec::new(), None);
+    Ok(program)
 }
 
 /// Expr-lowering state for one scope. Resolves names to scope-local `Ref`s and
@@ -350,10 +355,6 @@ impl ScopeLower {
         self.items.push(st::Item::Op(n));
         self.labels.push(self.statement.clone());
         st::Ref::Local(i)
-    }
-    fn arrange(&mut self, input: st::Ref) -> st::Ref {
-        if is_arranged(&input, &self.items) { input }
-        else { self.push(st::Node::Arrange(input)) }
     }
     /// The root import for the input with label `id`, named by its label.
     fn input_ref(&mut self, id: &crate::scope_ir::InputId) -> st::Ref {
@@ -390,28 +391,29 @@ impl ScopeLower {
             Expr::Lift(e)       => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Lift] }) },
             Expr::JoinFunction(e, t) => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::JoinFunction(t.clone())] }) },
             Expr::Arrange(e)    => { let r = self.lower_expr(e); self.push(st::Node::Arrange(r)) },
-            // Join/Reduce consume arrangements; reuse local arrangements.
+            // After shape-dependent rewrites, finish_lowering arranges join and reduce
+            // inputs, reusing local arrangements. Explicit arranges stay where written.
             Expr::Join(l, r, p) => {
-                let lr = self.lower_expr(l); let la = self.arrange(lr);
-                let rr = self.lower_expr(r); let ra = self.arrange(rr);
-                self.push(st::Node::Join { left: la, right: ra, projection: p.clone() })
+                let left = self.lower_expr(l);
+                let right = self.lower_expr(r);
+                self.push(st::Node::Join { left, right, projection: p.clone() })
             },
             // A half join reads its stream as updates and only its second input arranged.
             Expr::HalfJoin(s, r, strict, p) => {
                 let stream = self.lower_expr(s);
-                let rr = self.lower_expr(r); let ra = self.arrange(rr);
-                self.push(st::Node::HalfJoin { stream, arrangement: ra, strict: *strict, projection: p.clone() })
+                let arrangement = self.lower_expr(r);
+                self.push(st::Node::HalfJoin { stream, arrangement, strict: *strict, projection: p.clone() })
             },
             Expr::Reduce(e, red)=> {
                 let r = self.lower_expr(e);
-                let a = match red {
+                match red {
                     // Once shapes are known, lower distinct by key or by whole record.
-                    Reducer::Distinct => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Distinct)); r }
+                    Reducer::Distinct => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Distinct)); }
                     // Once shapes are known, project count's values away if they are not unit.
-                    Reducer::Count => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Count)); r }
-                    _ => self.arrange(r),
+                    Reducer::Count => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Count)); }
+                    _ => (),
                 };
-                self.push(st::Node::Reduce { input: a, reducer: crate::ir::Reducer::Expr(red.lambda()), limit: red.limit() })
+                self.push(st::Node::Reduce { input: r, reducer: crate::ir::Reducer::Expr(red.lambda()), limit: red.limit() })
             },
             Expr::Inspect(e, l) => { let r = self.lower_expr(e); self.push(st::Node::Inspect { input: r, label: l.clone() }) },
             Expr::Concat(es)    => { let rs: Vec<st::Ref> = es.iter().map(|e| self.lower_expr(e)).collect(); self.push(st::Node::Concat(rs)) },
@@ -653,6 +655,32 @@ mod tree_tests {
     }
 
     #[test]
+    fn distinct_reuses_its_index_only_for_unit_values() {
+        // Whole-record distinct maps back to the original key. Its consumer
+        // needs an index on that key.
+        for (value, expected) in [("()", 1), ("int", 2)] {
+            let text = format!(r#"output "out" = input 0 : (int, {value}) | distinct | min;"#);
+            let program = lower_tree(parse(&text));
+            let indexes = program.root.items.iter().filter(|i| matches!(i, st::Item::Op(st::Node::Arrange(_))));
+            assert_eq!(indexes.count(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn arranges_only_the_lookup_side_of_a_half_join() {
+        use st::{Item::Op, Node::*};
+        let program = lower_tree(parse(r#"
+            let a = input 0 : (int, int);
+            let b = input 1 : (int, int);
+            output "pairs" = a | lift | half_join(b, 0);
+        "#));
+        assert!(matches!(program.root.items.as_slice(), [
+            Op(Linear { .. }), Op(Arrange(Ref::Import(1))),
+            Op(HalfJoin { stream: Ref::Local(0), arrangement: Ref::Local(1), .. }),
+        ]));
+    }
+
+    #[test]
     fn arranges_consumers_of_whole_record_distinct() {
         let program = lower_tree(parse(r#"
             let rows = input 0 : (int, int) | distinct;
@@ -668,26 +696,46 @@ mod tree_tests {
                 st::Item::Op(st::Node::Reduce { input, .. }) => vec![input],
                 _ => Vec::new(),
             };
-            for input in inputs { assert!(is_arranged(input, &program.root.items), "{item:?}"); }
+            for input in inputs { assert!(st::indexed(&program.root.items, &[], input), "{item:?}"); }
         }
     }
 
     #[test]
     fn keeps_explicit_arranges_and_scope_boundaries() {
-        let program = lower_bound(r#"
+        let program = lower_tree_with_bindings(parse(r#"
             let rows = input 0 : (int, ()) | arrange | arrange;
             inner: { let reduced = rows | min; }
             output "local" = rows | min | arrange;
             output "child" = inner::reduced | min;
             output "trace" = input "trace" : (int, ()) | min;
-        "#);
+        "#), [("trace", "p::trace")]).unwrap();
         let arranges: Vec<_> = program.root.items.iter().filter_map(|item| match item {
             st::Item::Op(st::Node::Arrange(input)) => Some(input),
             _ => None,
         }).collect();
+        // The two written indexes on rows and the one after min survive,
+        // alongside the required index on the child export. The trace is already indexed.
+        assert_eq!(arranges.len(), 4);
         assert!(arranges.iter().any(|input| matches!(input, Ref::ChildExport(..))));
         let inner = child(&program.root, "inner");
-        assert!(matches!(&inner.items[0], st::Item::Op(st::Node::Arrange(Ref::Import(_)))));
+        assert!(matches!(&inner.items[0], st::Item::Op(st::Node::Reduce { input: Ref::Import(_), .. })));
+        program.root.check_indexes(None).unwrap();
+    }
+
+    #[test]
+    fn child_reads_the_final_result_of_distinct() {
+        // Unit distinct ends in a Reduce. Whole-record distinct ends in a map.
+        for (value, needs_index) in [("()", false), ("int", true)] {
+            let text = format!(r#"
+                let rows = input 0 : (int, {value}) | distinct;
+                child: {{ let low = rows | min; }}
+                output "low" = child::low;
+            "#);
+            let program = lower_tree(parse(&text));
+            let first = &child(&program.root, "child").items[0];
+            assert_eq!(matches!(first, st::Item::Op(st::Node::Arrange(_))), needs_index);
+            program.root.check_indexes(None).unwrap();
+        }
     }
 
     #[test]
@@ -1015,20 +1063,18 @@ mod optimize_tests {
 
     #[test]
     fn collapses_arrange_of_reduce() {
-        // distinct produces an arrangement; joining on it must not re-arrange.
+        // An explicit Arrange directly after a Reduce can be collapsed.
         let src = "\
-            let a = input 0 | map(((a, b), ()) -> (a, b)) | distinct;\n\
-            let b = input 0 | map(((a, b), ()) -> (a, b));\n\
+            let a = input 0 : (int, ()) | distinct | arrange;\n\
+            let b = input 1 : (int, int);\n\
             output \"result\" = a | join(b, (_, (x, _)) -> (x, ()));";
         let mut p = lower_tree(parse(src));
+        let redundant = |program: &st::Program| ops(&program.root).into_iter().any(|n| {
+            matches!(n, Node::Arrange(Ref::Local(j)) if matches!(&program.root.items[*j], Item::Op(Node::Reduce { .. })))
+        });
+        assert!(redundant(&p));
         crate::passes::optimize(&mut p);
-        // No Arrange may target a Reduce item.
-        for n in ops(&p.root) {
-            if let Node::Arrange(Ref::Local(j)) = n {
-                assert!(!matches!(&p.root.items[*j], Item::Op(Node::Reduce { .. })),
-                    "Arrange of a Reduce should have collapsed");
-            }
-        }
+        assert!(!redundant(&p), "Arrange of a Reduce should have collapsed");
     }
 
     #[test]

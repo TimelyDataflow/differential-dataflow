@@ -111,7 +111,7 @@ impl Server {
                 }
             }
         }
-        self.check_shapes(name, prog, root_width)?;
+        self.check_program(name, prog, root_width)?;
         // Validate the submitted program before any pass can remove an invalid binding.
         // Workers have the current provider shapes and as-of. A pass panic must return
         // an install error, before creating sources or changing the server's catalog.
@@ -123,7 +123,7 @@ impl Server {
             }, &self.passes, &as_of, root_width, &mut |_, _, _| {});
         })).map_err(|_| format!("program {:?} panicked during preparation", name))?;
         let prog = &optimized;
-        let (scope_shapes, export_shapes) = self.check_shapes(name, prog, root_width)?;
+        let (scope_shapes, export_shapes) = self.check_program(name, prog, root_width)?;
         for key in diagnostics {
             if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
         }
@@ -141,7 +141,6 @@ impl Server {
 
         let mut output_probes = HashMap::new();
         let root = &prog.root;
-        let arranged_imports = self.arranged_imports;
         let tapped = self.export_taps;
         let traces = &mut self.traces;
 
@@ -157,12 +156,11 @@ impl Server {
                 use timely::dataflow::operators::core::UnorderedInput as _;
                 use timely::dataflow::operators::Probe;
                 use differential_dataflow::AsCollection;
-                use crate::backend::corgi::{export_containers, Arr, CorgiImport};
+                use crate::backend::corgi::{Arr, CorgiImport};
                 let mut inputs: Vec<(InputId, ServerInput)> = Vec::new();
 
-                // One value per root import, rendered without rows. An input converts rows to
-                // columns as they are fed, and a published trace is read as its chunks, or with
-                // arranged imports as the producer's arrangement itself.
+                // Writable inputs supply updates. A trace binding always supplies the
+                // producer's index, including when some readers also need updates.
                 let imports: Vec<CorgiImport> = root
                     .imports
                     .iter()
@@ -181,11 +179,7 @@ impl Server {
                             let trace = traces.get_mut(key).expect("validated above");
                             debug_assert!(trace.get_logical_compaction().less_equal(&as_of), "an import as of {as_of:?}, before its trace's compaction frontier");
                             let arranged = trace.import(scope);
-                            if arranged_imports {
-                                CorgiImport::Export(Arr { arranged, since: as_of.clone() })
-                            } else {
-                                CorgiImport::Columns(export_containers(arranged, as_of.clone()))
-                            }
+                            CorgiImport::Export(Arr { arranged, since: as_of.clone() })
                         }
                         st::Source::Parent(_) => unreachable!("root import from a parent scope"),
                     })
@@ -243,11 +237,12 @@ impl Server {
         Ok(())
     }
 
-    /// Infer the shapes of `prog`'s collections, before anything is installed. An imported trace
+    /// Check index inputs and infer the shapes of `prog`'s collections, before anything is installed. An imported trace
     /// takes the shape it is published at; a declared import must match it. Returns the shapes,
     /// for rendering, and the shape of each export; or the conflicts that leave the program
     /// without meaning, or the collections whose shape nothing determines.
-    fn check_shapes(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
+    fn check_program(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
+        prog.root.check_indexes(None)?;
         let published = |t: &str| self.source_shape(t);
         for imp in &prog.root.imports {
             if let (st::Source::Trace(t), Some(declared)) = (&imp.from, &imp.shape) {

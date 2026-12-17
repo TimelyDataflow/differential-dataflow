@@ -53,7 +53,7 @@ pub struct Config {
     pub dead_code: bool,
     /// Collapse arranges of arrangements, fuse linear chains, merge identical operators.
     pub structural: bool,
-    /// Remove arranges of parent bindings that already carry arrangements.
+    /// Remove arranges of imports that already carry arrangements.
     pub collapse_parent_arranges: bool,
     /// Move statements whose inputs are outside the scope, preserving time and effect barriers.
     pub hoist_invariant: bool,

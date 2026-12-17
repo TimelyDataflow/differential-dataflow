@@ -399,11 +399,11 @@ pub(crate) fn render_program<'s>(
     // An export that is not already an arrangement is arranged here, after its statement has
     // rendered: label those operators with the export, for diagnostics.
     let logger = scope.worker().logger_for::<crate::backend::LabelEventBuilder>("ddir/labels");
-    let arranged = rendered.iter().zip(&s.exports).map(|(r, export)| {
+    let arranged = rendered.into_iter().zip(&s.exports).map(|(r, export)| {
         let first = scope.worker().peek_identifier();
-        // A re-exported import is the producer's arrangement; its own readers import it as of
-        // the times they start.
-        let arranged = r.arrange().arranged;
+        // Re-export the producer's arrangement when supplied. Its own readers
+        // import it as of the times they start.
+        let arranged = r.ensure_index().index().arranged;
         if let Some(logger) = &logger {
             let end = scope.worker().peek_identifier();
             logger.log(crate::backend::LabelEvent { first, end, label: format!("output {}", export.name) });

@@ -1,7 +1,7 @@
 -- Time lanes: epoch.
--- Bound inputs use provider arrangements; history advances to G = (0, []).
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let tagclass = input "tagclass" : (int, (List(int), int));
+-- Imported histories advance to G = (0, []).
+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
+let tagclass = input "tagclass" : (int, (List(int), int)); -- Reuse the bound trace's index.
 let selves = tagclass | map((id, _) -> ((id, id), ()));
 below: {
     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.

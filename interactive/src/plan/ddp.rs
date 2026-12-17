@@ -7,7 +7,7 @@ use corgi::Shape;
 use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
 use crate::shapes::{self, ItemShapes, ScopeShapes};
-use super::{Form, Report};
+use super::Report;
 use crate::parse::{Expr, Stmt};
 
 mod parsed;
@@ -239,7 +239,7 @@ fn unread_imports(scope: &Scope, names: &Names) -> Vec<(String, Ref)> {
     for export in &scope.exports { mark(&export.value); }
     for item in &scope.items {
         match item {
-            Item::Op(node) => for (r, _) in super::reads(node) { mark(r); },
+            Item::Op(node) => for r in node.refs() { mark(r); },
             Item::Sub(child) => for import in &child.imports {
                 if let Source::Parent(r) = &import.from { mark(r); }
             },
@@ -305,17 +305,13 @@ impl Printer<'_> {
         Ok(printed.text)
     }
 
-    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[Form], &[Form])>, depth: usize, out: &mut String) -> Result<(), String> {
-        let names = Names::new(scope, parent.map(|(s, n, _, _)| (s, n)));
+    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, out: &mut String) -> Result<(), String> {
+        let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
         writeln!(out, "{indent}-- Time lanes: epoch{}.", if depth == 0 { String::new() } else { format!(", then {depth} scope coordinates; this scope enters at zero") }).unwrap();
-        let imports: Vec<_> = scope.imports.iter().map(|imp| match &imp.from {
-            Source::Trace(_) => Form::Arrangement,
-            Source::Input(_) => Form::Rows,
-            Source::Parent(r) => parent.map(|(_, _, imports, forms)| super::form(r, imports, forms)).unwrap_or(Form::Unknown),
-        }).collect();
+        let imports = scope.import_indexes(parent.map(|(s, _, indexes)| (s.items.as_slice(), indexes)));
         if depth == 0 && scope.imports.iter().any(|i| matches!(i.from, Source::Trace(_))) {
-            writeln!(out, "-- Bound inputs use provider arrangements; history advances to G = ({}, []).", self.as_of).unwrap();
+            writeln!(out, "-- Imported histories advance to G = ({}, []).", self.as_of).unwrap();
         }
         let mut defined = BTreeSet::new();
         for (i, imp) in scope.imports.iter().enumerate() {
@@ -331,7 +327,8 @@ impl Printer<'_> {
                         return Err(format!("source {:?} has no input label", imp.name));
                     };
                     let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| (s.key.clone(), s.val.clone()))).ok_or("source shape unknown")?;
-                    writeln!(out, "{indent}let {name} = {source} : {};", self.row(&shape)?).unwrap();
+                    let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
+                    writeln!(out, "{indent}let {name} = {source} : {};{index}", self.row(&shape)?).unwrap();
                     defined.insert(name.clone());
                 }
                 Source::Parent(_) => {},
@@ -354,21 +351,18 @@ impl Printer<'_> {
             aliases_at[at].push((name, r));
         }
         aliases(&aliases_at[0], &names, &mut defined, &indent, out);
-        let mut forms = Vec::new();
         for (i, item) in scope.items.iter().enumerate() {
             match item {
                 Item::Sub(child) => {
                     let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
                     writeln!(out, "{indent}{}: {{", child.name).unwrap();
-                    self.scope(child, child_shapes, Some((scope, &names, &imports, &forms)), depth + 1, out)?;
+                    self.scope(child, child_shapes, Some((scope, &names, &imports)), depth + 1, out)?;
                     writeln!(out, "{indent}}}").unwrap();
-                    forms.push(Form::Rows);
                 }
                 Item::Op(node) => {
                     let name = names.items[i].clone();
                     self.node(node, &name, &names, shapes, depth, &indent, out)?;
                     defined.insert(name);
-                    forms.push(super::item_form(node));
                 }
             }
             aliases(&aliases_at[i + 1], &names, &mut defined, &indent, out);
@@ -379,8 +373,10 @@ impl Printer<'_> {
         for (export, local) in scope.exports.iter().zip(local_exports) {
             let value = names.of(&export.value);
             if depth == 0 {
-                let storage = match super::form(&export.value, &imports, &forms) {
-                    Form::Arrangement => "publish the existing arrangement", _ => "build an export arrangement",
+                let storage = if crate::scope_ir::indexed(&scope.items, &imports, &export.value) {
+                    "publish the existing arrangement"
+                } else {
+                    "build an export arrangement"
                 };
                 writeln!(out, "{indent}-- Renderer: {storage}.").unwrap();
                 let shape = export.shape.as_ref().map(|s| self.row(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
@@ -507,6 +503,43 @@ mod tests {
         assert!(before.compare_final(&after).is_empty(), "{:?}\n{output}", before.compare_final(&after));
         assert_eq!(output, after.emit_ddp().unwrap().text);
         output
+    }
+
+    #[test]
+    fn binding_a_trace_supplies_its_index() {
+        let text = r#"
+            let x = input "x" : (int, int);
+            output "relay" = x;
+            output "min" = x | min;
+        "#;
+        let report = super::super::report_bound(text, &[("x", "p::x")],
+            &|_| Some((corgi::Shape::Int, corgi::Shape::Int)), &crate::passes::Config::all()).unwrap();
+        let stage = report.stages.last().unwrap().print();
+        assert!(stage.contains("as index: reuse arrangement"), "{stage}");
+        let ddp = report.emit_ddp().unwrap().text;
+        assert!(ddp.contains("publish the existing arrangement"), "{ddp}");
+        assert!(ddp.contains("Reuse the bound trace's index."), "{ddp}");
+        assert!(!ddp.contains("| arrange;"), "{ddp}");
+    }
+
+    #[test]
+    fn a_loop_reuses_its_parent_index_without_optimization() {
+        let before = plan(r#"
+            let edges = input "edges" : (int, int);
+            let seed = input "seed" : (int, ());
+            let index = edges | arrange;
+            s: {
+                var seen : (int, ());
+                let step = seen | join(index, (_, ((), dst)) -> (dst, ()));
+                set seen = seed + step | distinct;
+            }
+            output "seen" = s::seen;
+        "#);
+        // Reapplying the optimizer would hide an extra Arrange added by lowering.
+        let text = before.emit_ddp().unwrap().text;
+        let after = super::super::report(&text, &|_| None, &crate::passes::Config::none()).unwrap();
+        assert!(before.compare_final(&after).is_empty(), "{text}");
+        assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, text);
     }
 
     /// Inputs print by their labels, and keep them, also when the program reads them in another order.

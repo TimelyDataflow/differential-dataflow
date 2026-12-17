@@ -289,7 +289,7 @@ I didn't write it, but I find `ok bye` hilarious.
 
 ## Architecture
 
-A program moves through four parts, each using only the ones before it.
+The implementation has four parts.
 
 1. **The language.** `parse/` reads `.ddp` text. `lower.rs` turns it into the scope-tree IR of
    `scope_ir.rs`: scopes, items, imports, and exports. `shapes.rs` infers the
@@ -311,6 +311,44 @@ A program moves through four parts, each using only the ones before it.
    one file per concern.
    `diag.rs` turns the server's own logging into the `diag.*` collections. The `ddir-server`
    crate in `server/` is the executable that drives it all.
+
+### Where arrangements enter the program
+
+Consider `output "pairs" = x | join(y);` with two declared inputs.
+If the client feeds both inputs, lowering inserts an `arrange` on each side.
+If the load binds `y` to another program's output, the join uses that trace directly.
+The same rule applies when a loop reads an index from its parent.
+The host publishes the join result by building a separate index.
+
+1. Parsing expands join fragments into ordinary expressions.
+2. `lower_tree_with_bindings` resolves dependencies into an ordered scope tree and applies the load's bindings.
+   `reducers::finish_lowering` expands shape-dependent operations and supplies the indexes each reader requires.
+   For example, a unit-valued `distinct` ends in an indexed reduce, while a whole-record `distinct` ends in a map back to the original key.
+3. The server checks the submitted tree, runs `passes::run`, and checks the result.
+   The optional passes may share or remove arrangements.
+   With all of them off, the lowered tree already supplies every required index.
+4. The renderer reads each index where the tree supplies it.
+   A row reader of an arrangement receives its updates.
+   The renderer may still build indexes for root publication and to net root feedback.
+
+`Node::inputs` describes what each operand requires.
+`Node::indexed` describes what each operator produces.
+`Scope::check_indexes` follows these guarantees through imports and rejects a missing index.
+When introducing a new operator, record what its implementation actually produces, even if it computes the same collection as another operator.
+
+For example, with `p.ddp` publishing `edges` and `q.ddp` declaring an input of that name, compare the following views.
+
+```sh
+ddir-plan --passes none --emit-ddp-stage lowered q.ddp
+ddir-plan --passes none --emit-ddp-stage lowered p=p.ddp --bind edges=p::edges q.ddp
+```
+
+The second view marks `edges` as sharing the trace's index.
+Bindings belong to the load, so supply the same bindings when replaying emitted DDP.
+Calling `Program::bind` after lowering an unbound program also works.
+It leaves any existing `Arrange` nodes in place, and they reuse the trace at installation.
+
+### Optional rewrites
 
 The `dead-code` pass runs before `structural` in each optimizer round, after the
 initial invariant-hoisting phase, so dead readers cannot inflate fusion's use
@@ -399,13 +437,12 @@ the final stable round; optimizer totals include projection's optimizer calls.
 supplies the lowering measurement. `report_program` leaves parse and lowering
 counts at zero. Collection uses clocks around calls, never around individual items.
 
-The library entry point is `plan::report(text, source, passes)`, where `source` looks up a
-published trace's shape and `passes` says which passes run. `Report::print` prints all
-stages; `Stage::print` prints one. Reports assume arranged imports and use placeholder
-as-of time `(1, [])`, for installation at epoch 2.
-They ignore environment switches. The output is diagnostic text, not yet
-parseable DDP. Renderer notes describe known storage conversions and non-unit
-distinct; other renderer expansions are not shown.
+Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
+Both take an explicit pass configuration and default to the as-of time of a fresh server.
+`Report::print` prints diagnostics for all stages and `Stage::print` prints one.
+Renderer notes describe known storage conversions.
+Use `--emit-ddp-stage` for DDP at the parsed, lowered, optimized, projected or as-of stage.
+The default `--emit-ddp` includes any time-specific filters inserted by the as-of pass.
 
 Lambdas print from the typed, optimized corgi graph, using the public
 `Graph::nodes` and `Graph::output` methods in the pinned dependency.
