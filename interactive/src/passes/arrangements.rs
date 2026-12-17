@@ -2,14 +2,14 @@
 //! Inside an iterative scope an invariant statement does the same work with longer
 //! timestamps. Outside, it carries outer times only and is computed once per outer
 //! step; entering its result reuses the same data (and the same trace for arrangements).
-//! Regions add no coordinate. Keep their statements in place.
+//! A region adds no coordinate. Cross it to escape a loop or share an index.
 //!
 //! A scope's variables, time operators, half joins, and inspections stop motion.
 //! Exports and binds stay in their scope, referring to an import when their value moves.
 
 use std::collections::BTreeMap;
 use crate::ir::LinearOp;
-use crate::scope_ir::{Import, Item, Node, Ref, Scope, Source};
+use crate::scope_ir::{Import, Item, Node, Ref, Scope, ScopeKind, Source};
 use super::structural::compact;
 
 use super::{Observe, Pass, Timings, item_ordinals};
@@ -29,7 +29,7 @@ pub(super) fn run(scope: &mut Scope, collapse: bool, hoist: bool, timings: &mut 
     }
     if hoist {
         changed |= timings.pass_mut(Pass::HoistInvariant).observed(observe, |observe| {
-            hoist_statements(scope, "root", observe)
+            hoist_statements(scope, &[], "root", observe)
                 | hoist_arranges(scope, &imports, "root", observe)
         });
     }
@@ -90,7 +90,7 @@ fn moved_name(scope: &Scope, names: &mut MovedNames, preferred: Option<&str>, no
 
 /// Arrangements use the sharing walk below. The preparation fixed point alternates
 /// the two walks, so hoisting a map exposes its arrange, which can expose a join.
-fn hoist_statements(scope: &mut Scope, path: &str, observe: &mut Observe<'_>) -> bool {
+fn hoist_statements(scope: &mut Scope, invariant: &[bool], path: &str, observe: &mut Observe<'_>) -> bool {
     let mut changed = false;
     let count = scope.items.len();
     let labelled = scope.labels.len() == count;
@@ -103,8 +103,15 @@ fn hoist_statements(scope: &mut Scope, path: &str, observe: &mut Observe<'_>) ->
         let Item::Sub(child) = &mut scope.items[i] else { order.push(i); continue };
         let start = count + moved.len();
         let child_path = format!("{path}/{}", child.name);
-        changed |= hoist_statements(child, &child_path, observe);
-        if child.kind == crate::scope_ir::ScopeKind::Region { order.push(i); continue; }
+        // Every loop import is invariant in that loop. A region inherits
+        // only the imports that came unchanged from outside the enclosing
+        // loop. In particular, leave work on the loop's variables in place.
+        let mut movable_inputs: Vec<_> = child.imports.iter().map(|imp| {
+            child.kind == ScopeKind::Loop || matches!(&imp.from,
+                Source::Parent(Ref::Import(k)) if invariant.get(*k) == Some(&true))
+        }).collect();
+        changed |= hoist_statements(child, &movable_inputs, &child_path, observe);
+        if !movable_inputs.contains(&true) { order.push(i); continue; }
         let mut dead = vec![false; child.items.len()];
         let ordinals = item_ordinals(child);
         let mut remap: Vec<_> = (0..child.items.len()).map(Ref::Local).collect();
@@ -122,6 +129,7 @@ fn hoist_statements(scope: &mut Scope, path: &str, observe: &mut Observe<'_>) ->
             let parent = |r: &Ref| {
                 let r = if let Ref::Local(k) = r { &remap[*k] } else { r };
                 if let Ref::Import(k) = r {
+                    if !movable_inputs[*k] { return None; }
                     if let Source::Parent(parent) = &child.imports[*k].from { return Some(parent.clone()); }
                 }
                 None
@@ -135,6 +143,7 @@ fn hoist_statements(scope: &mut Scope, path: &str, observe: &mut Observe<'_>) ->
             child.imports.push(Import {
                 name: format!("::{label}"), from: Source::Parent(Ref::Local(count + moved.len())), shape: None,
             });
+            movable_inputs.push(true);
             authored.push(child_names.get(&Ref::Local(j)).cloned());
             // Readers use the entered result directly; exports still supply any child alias needed.
             remap[j] = Ref::Import(import);
@@ -289,7 +298,7 @@ fn sites(scope: &Scope, imports: &[Option<Ref>], path: &[usize], groups: &mut BT
             Item::Op(Node::Arrange(r)) => if let Some(r) = lift(r) {
                 groups.entry(key(&r)).or_insert_with(|| (r, Vec::new())).1.push(Site { path: path.to_vec(), item: i });
             },
-            Item::Sub(child) if child.kind == crate::scope_ir::ScopeKind::Loop => {
+            Item::Sub(child) => {
                 let imports = child.imports.iter().map(|i| match &i.from {
                     Source::Parent(r) => lift(r), _ => None,
                 }).collect::<Vec<_>>();
@@ -470,11 +479,17 @@ fn hoist_arranges(scope: &mut Scope, imports: &[bool], path: &str, observe: &mut
             let name = match &source {
                 Ref::Local(i) => scope.labels.get(*i).cloned().unwrap_or_else(|| "arrangement".into()),
                 Ref::Import(i) => scope.imports[*i].name.clone(),
-                _ => unreachable!(),
+                Ref::ChildExport(..) => binding(scope, &source),
+                Ref::Var(_) => unreachable!("feedback supplies rows"),
             };
             for site in sites.iter().filter(|s| !s.path.is_empty()) { replacements.add(site, group); }
             (source, name)
         } else {
+            // A single region-local index gains nothing by moving to its
+            // parent. An enclosing loop can still see it through sites().
+            if let [site] = sites.as_slice() {
+                if matches!(&scope.items[site.path[0]], Item::Sub(c) if c.kind == ScopeKind::Region) { continue; }
+            }
             let first = sites.iter().map(|s| s.path.first().copied().unwrap_or(s.item)).min().unwrap();
             let existing = sites.iter().find(|s| s.path.is_empty()).map(|s| s.item);
             let index = existing.unwrap_or_else(|| {
