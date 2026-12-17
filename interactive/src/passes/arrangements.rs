@@ -22,9 +22,7 @@ fn key(r: &Ref) -> (u8, usize, usize) {
 }
 
 pub(super) fn run(scope: &mut Scope, collapse: bool, hoist: bool, timings: &mut Timings, observe: &mut Observe<'_>) -> bool {
-    // A bound trace can arrive as containers. Only an unchanged parent edge
-    // can guarantee that an import is already indexed.
-    let imports = [];
+    let imports = scope.import_indexes(None);
     let mut changed = false;
     if collapse {
         changed |= timings.pass_mut(Pass::CollapseParentArranges).observed(observe, |observe| collapse_parent_arranges(scope, &imports, "root", observe));
@@ -245,7 +243,7 @@ fn cluster_statements(scope: &Scope, order: &[usize], groups: &[std::ops::Range<
 }
 
 /// An arrangement remains one on entry, including entry into an iterative scope.
-/// Only parent imports are cleaned up here; the existing structural rule owns local ones.
+/// Only imports are cleaned up here; the existing structural rule owns local ones.
 fn collapse_parent_arranges(scope: &mut Scope, imports: &[bool], path: &str, observe: &mut Observe<'_>) -> bool {
     let mut changed = false;
     let mut dead = vec![false; scope.items.len()];
@@ -253,9 +251,9 @@ fn collapse_parent_arranges(scope: &mut Scope, imports: &[bool], path: &str, obs
     let mut remap: Vec<_> = (0..scope.items.len()).map(Ref::Local).collect();
     for i in 0..scope.items.len() {
         if let Item::Op(Node::Arrange(Ref::Import(k))) = &scope.items[i] {
-            if imports.get(*k) == Some(&true) && matches!(scope.imports[*k].from, Source::Parent(_)) {
+            if imports[*k] {
                 let to = Ref::Import(*k);
-                observe(path, scope, &ordinals, "removed arrange of parent arrangement", i, i);
+                observe(path, scope, &ordinals, "removed arrange of imported arrangement", i, i);
                 remap[i] = to;
                 dead[i] = true;
                 changed = true;
@@ -266,7 +264,7 @@ fn collapse_parent_arranges(scope: &mut Scope, imports: &[bool], path: &str, obs
     compact(scope, &dead);
     for i in 0..scope.items.len() {
         if let Item::Sub(child) = &scope.items[i] {
-            let imports = scope.child_indexes(imports, child);
+            let imports = child.import_indexes(Some((&scope.items, imports)));
             let Item::Sub(child) = &mut scope.items[i] else { unreachable!() };
             changed |= collapse_parent_arranges(child, &imports, &format!("{path}/{}", child.name), observe);
         }
@@ -446,7 +444,7 @@ fn hoist_arranges(scope: &mut Scope, imports: &[bool], path: &str, observe: &mut
     let mut changed = false;
     for i in 0..scope.items.len() {
         if let Item::Sub(child) = &scope.items[i] {
-            let imports = scope.child_indexes(imports, child);
+            let imports = child.import_indexes(Some((&scope.items, imports)));
             let Item::Sub(child) = &mut scope.items[i] else { unreachable!() };
             changed |= hoist_arranges(child, &imports, &format!("{path}/{}", child.name), observe);
         }

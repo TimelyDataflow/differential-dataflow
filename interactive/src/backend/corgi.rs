@@ -379,7 +379,7 @@ pub(crate) enum CorgiImport<'s> {
 }
 
 /// Render the root scope `s` with the corgi substrate ([`crate::backend::render_scope`]) at the
-/// `shapes` install inferred, and arrange each export. A published export can arrive as its
+/// `shapes` install inferred, and arrange each export. A published export arrives as its
 /// producer's arrangement, which the program's `arrange`s, joins, and reduces read in place; an
 /// export that is already an arrangement is returned as it is. Shape ascriptions are the
 /// driver's to check, before it renders.

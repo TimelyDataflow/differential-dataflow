@@ -14,7 +14,7 @@ use std::time::Instant;
 use crate::scope_ir::{Access, Item, Node, Program, Ref, RowShape, Scope, Source};
 use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 
-/// The four preparation stages. A trace may supply rows or an arrangement.
+/// The four preparation stages. A bound trace supplies its producer's arrangement.
 /// A stage whose pass is switched off still appears, unchanged, and says so.
 pub struct Report {
     pub stages: Vec<Stage>,
@@ -72,8 +72,7 @@ pub fn report_with_read_floor(
         let mut parsing = Measurement::default();
         parsing.record(start.elapsed(), 0);
         let start = Instant::now();
-        let mut program = crate::lower::lower_tree(parsed);
-        program.bind(bindings.iter().copied())?;
+        let program = crate::lower::lower_tree_with_bindings(parsed, bindings.iter().copied())?;
         let mut lowering = Measurement::default();
         lowering.record(start.elapsed(), 0);
         let start = Instant::now();
@@ -197,7 +196,7 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
 
 fn stage(name: &'static str, program: Program, changes: Vec<String>, source: &dyn Fn(&Source) -> Option<RowShape>) -> Stage {
     let (shapes, mut problems) = shapes::infer(&program, source, 1);
-    if let Err(e) = program.root.check_indexes(&[]) { problems.conflicts.push(e); }
+    if let Err(e) = program.root.check_indexes(None) { problems.conflicts.push(e); }
     let unresolved = program.root.imports.iter().filter_map(|import| match &import.from {
         Source::Trace(name) if source(&import.from).is_none() => Some(name.clone()),
         _ => None,
@@ -308,7 +307,7 @@ impl Stage {
         if options.lambda_source { out.push_str("Lambdas show diagnostic source; it may differ from the graph. Checks still use graph output.\n"); }
         else { out.push_str("Lambdas show compiled graphs as DDP expressions; graph fallbacks are marked.\n"); }
         for problem in &self.problems { writeln!(out, "Problem: {problem}").unwrap(); }
-        out.push_str("Trace imports can supply rows or arrangements. Row readers can share a conversion.\n");
+        out.push_str("Trace imports share the producer's arrangement. Row readers can share a conversion.\n");
         let mut slots = Slots { options, counts: LambdaCounts::default(), notes: Vec::new() };
         let unresolved = self.unresolved.iter().cloned().collect();
         print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, "root", &mut slots, &mut out);
@@ -465,43 +464,19 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, depth: usize, 
     }
 }
 
-#[derive(Clone, Copy)]
-enum Form { Rows, Arrangement, Unknown }
-impl Form {
-    fn text(self) -> &'static str { match self { Self::Rows => "rows", Self::Arrangement => "arrangement", Self::Unknown => "rows or arrangement" } }
-}
-
-fn form(r: &Ref, imports: &[Form], items: &[Form]) -> Form {
-    match r {
-        Ref::Local(i) => items[*i], Ref::Import(i) => imports[*i],
-        Ref::Var(_) | Ref::ChildExport(..) => Form::Rows,
-    }
-}
-
-fn item_form(node: &Node) -> Form {
-    if node.indexed() { Form::Arrangement } else { Form::Rows }
+fn form(indexed: bool) -> &'static str {
+    if indexed { "arrangement" } else { "rows" }
 }
 
 fn access_name(access: Access) -> &'static str {
     match access { Access::Rows => "rows", Access::Index => "index", Access::Ensure => "arrange/reuse" }
 }
 
-fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Form])>, unresolved: &BTreeSet<String>, depth: usize, path: &str, slots: &mut Slots, out: &mut String) {
+fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Item], &[bool])>, unresolved: &BTreeSet<String>, depth: usize, path: &str, slots: &mut Slots, out: &mut String) {
     let names = Names::new(scope);
     let indent = "  ".repeat(depth);
     writeln!(out, "{indent}scope {} {{", quote(&scope.name)).unwrap();
-    let sources: Vec<_> = scope.imports.iter().enumerate().map(|(i, import)| {
-        match &import.from {
-            Source::Input(id) => (format!("input {id}"), Form::Rows),
-            Source::Trace(name) if unresolved.contains(name) => (format!("unresolved trace {} (shape, if known, is declared)", quote(name)), Form::Unknown),
-            Source::Trace(name) => (format!("trace {}", quote(name)), Form::Unknown),
-            Source::Parent(r) => {
-                let (names, forms) = parent.expect("a nested scope has a parent");
-                (format!("parent {}", names.of(r)), forms[i])
-            }
-        }
-    }).collect();
-    let imports: Vec<_> = sources.iter().map(|(_, form)| *form).collect();
+    let imports = scope.import_indexes(parent.map(|(_, items, indexes)| (items, indexes)));
     let mut readers = vec![Vec::new(); imports.len()];
     for (j, item) in scope.items.iter().enumerate() {
         match item {
@@ -511,7 +486,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
             },
             Item::Sub(child) => for imp in &child.imports {
                 if let Source::Parent(Ref::Import(i)) = &imp.from {
-                    readers[*i].push(format!("scope {} import {} (pass through {})", quote(&child.name), quote(&imp.name), imports[*i].text()));
+                    readers[*i].push(format!("scope {} import {} (pass through {})", quote(&child.name), quote(&imp.name), form(imports[*i])));
                 }
             },
         }
@@ -524,43 +499,39 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
             readers[*i].push(format!("output {} ({})", quote(&export.name), if depth == 0 { "arrange/reuse" } else { "rows" }));
         }
     }
-    for (i, (source, form)) in sources.iter().enumerate() {
-        writeln!(out, "{indent}  {} = {source} : {}; arrives as {}", names.imports[i], shape(shapes.imports[i].clone()), form.text()).unwrap();
+    for (i, import) in scope.imports.iter().enumerate() {
+        let source = match &import.from {
+            Source::Input(id) => format!("input {id}"),
+            Source::Trace(name) if unresolved.contains(name) => format!("unresolved trace {} (shape, if known, is declared)", quote(name)),
+            Source::Trace(name) => format!("trace {}", quote(name)),
+            Source::Parent(r) => format!("parent {}", parent.expect("a nested scope has a parent").0.of(r)),
+        };
+        writeln!(out, "{indent}  {} = {source} : {}; arrives as {}", names.imports[i], shape(shapes.imports[i].clone()), form(imports[i])).unwrap();
         writeln!(out, "{indent}    readers: {}", if readers[i].is_empty() { "none".into() } else { readers[i].join(", ") }).unwrap();
     }
     for (i, var) in scope.vars.iter().enumerate() {
         writeln!(out, "{indent}  var {} : {}", quote(&var.name), shape(shapes.vars[i].clone())).unwrap();
     }
-    let mut forms = Vec::new();
     for (i, item) in scope.items.iter().enumerate() {
         match item {
             Item::Sub(child) => {
                 let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
-                let entering: Vec<_> = child.imports.iter().map(|imp| match &imp.from {
-                    Source::Parent(r) => form(r, &imports, &forms), _ => Form::Unknown,
-                }).collect();
-                print_scope(child, child_shapes, Some((&names, &entering)), unresolved, depth + 1, &format!("{path}/{}", child.name), slots, out);
-                forms.push(Form::Rows);
+                print_scope(child, child_shapes, Some((&names, &scope.items, &imports)), unresolved, depth + 1, &format!("{path}/{}", child.name), slots, out);
             }
             Item::Op(op) => {
-                let repr = item_form(op);
                 writeln!(out, "{indent}  let {} [statement {}] = {}", names.items[i], quote(&label(scope, i)), printed_node(op, &names, shapes, depth, &format!("{path}/{}", names.items[i]), slots)).unwrap();
-                writeln!(out, "{indent}    : {}; output {}", shape(shapes.of(&Ref::Local(i))), repr.text()).unwrap();
+                writeln!(out, "{indent}    : {}; output {}", shape(shapes.of(&Ref::Local(i))), form(op.indexed())).unwrap();
                 for (r, access) in op.inputs() {
                     let mode = access_name(access);
-                    let supplied = form(r, &imports, &forms);
-                    let conversion = match (access, supplied) {
-                        (Access::Rows, Form::Arrangement) => "flatten arrangement to rows",
-                        (Access::Index, Form::Rows | Form::Unknown) => "missing arrangement",
-                        (Access::Ensure, Form::Rows) => "build arrangement",
-                        (Access::Ensure, Form::Unknown) => "reuse if indexed, otherwise build arrangement",
-                        (Access::Rows, Form::Unknown) => "flatten if indexed",
-                        (Access::Index | Access::Ensure, Form::Arrangement) => "reuse arrangement",
-                        _ => supplied.text(),
+                    let conversion = match (access, crate::scope_ir::indexed(&scope.items, &imports, r)) {
+                        (Access::Rows, true) => "flatten arrangement to rows",
+                        (Access::Rows, false) => "rows",
+                        (Access::Index, false) => "missing arrangement",
+                        (Access::Ensure, false) => "build arrangement",
+                        (Access::Index | Access::Ensure, true) => "reuse arrangement",
                     };
                     writeln!(out, "{indent}    reads {} as {mode}: {conversion}", names.of(r)).unwrap();
                 }
-                forms.push(repr);
             }
         }
     }
@@ -570,9 +541,8 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
     }
     for (i, export) in scope.exports.iter().enumerate() {
         let action = if depth > 0 { "read rows; leave scope and truncate its time coordinate" }
-        else { match form(&export.value, &imports, &forms) {
-            Form::Arrangement => "publish existing arrangement", Form::Rows => "build export arrangement", Form::Unknown => "reuse if indexed, otherwise build export arrangement",
-        }};
+        else if crate::scope_ir::indexed(&scope.items, &imports, &export.value) { "publish existing arrangement" }
+        else { "build export arrangement" };
         writeln!(out, "{indent}  output {} = {} : {}; renderer: {action}", quote(&export.name), names.of(&export.value), shape(shapes.exports[i].clone())).unwrap();
     }
     writeln!(out, "{indent}}}").unwrap();

@@ -1,13 +1,18 @@
 --- parsed
 +++ lowered
 @@ -1,7 +1,11 @@
+-let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-let friend = input "friend" : (int, (int, int));
+-let place = input "place" : (int, (List(int), List(int), int));
+-let by_name = input "place_by_name" : (List(int), int);
 +-- Time lanes: epoch.
-+-- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
- let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
- let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
- let friend = input "friend" : (int, (int, int));
- let place = input "place" : (int, (List(int), List(int), int));
- let by_name = input "place_by_name" : (List(int), int);
++-- Imported histories advance to G = (0, []).
++let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
++let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
++let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
++let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
++let by_name = input "place_by_name" : (List(int), int); -- Reuse the bound trace's index.
  let sent_from = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created)));
 -output "sent_from" = sent_from | arrange;
 +let sent_from_idx = sent_from | arrange;

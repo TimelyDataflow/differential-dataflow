@@ -1,16 +1,16 @@
 --- parsed
 +++ lowered
-@@ -1,4 +1,11 @@
+@@ -1,4 +1,10 @@
 +-- Time lanes: epoch.
-+-- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
++-- Imported histories advance to G = (0, []).
  let request = input 0 : ((int, int), ());
- let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -let answer = request | map(((rid, m), ()) -> (m, rid)) | join(message, (_, (rid, (_, created, _, _, text, image, _, _, _, _, _, _, _))) -> ((rid, 0), (created, ((text len, 0) gt, text, image) select)));
 -output "answer" = answer | arrange;
++let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 +let answer_map = request | map(((rid, m), ()) -> (m, rid));
 +let answer_idx = answer_map | arrange;
-+let message_idx = message | arrange;
-+let answer = answer_idx | join(message_idx, (_, (rid, (_, created, _, _, text, image, _, _, _, _, _, _, _))) -> ((rid, 0), (created, ((text len, 0) gt, text, image) select)));
++let answer = answer_idx | join(message, (_, (rid, (_, created, _, _, text, image, _, _, _, _, _, _, _))) -> ((rid, 0), (created, ((text len, 0) gt, text, image) select)));
 +let answer_idx2 = answer | arrange;
 +-- Renderer: publish the existing arrangement.
 +output "answer" = answer_idx2;

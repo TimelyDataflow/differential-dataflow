@@ -112,7 +112,7 @@ pub enum Source {
     Parent(Ref),
     /// A program input, by its label (root only). Install gives it a slot of its own.
     Input(InputId),
-    /// A named external trace (root only).
+    /// A named external trace, always imported as an arrangement (root only).
     Trace(String),
 }
 
@@ -168,9 +168,9 @@ pub enum Node {
     Concat(Vec<Ref>),
     /// Ensure an index, reusing one if supplied. Direct IR constructors must
     /// provide an indexed input to both sides of Join, the second input of
-    /// HalfJoin, and the input of Reduce. Arrange and Reduce guarantee one,
-    /// as do unchanged parent imports of these results. A trace binding alone
-    /// does not. Re-lower old programs that relied on implicit reader builds.
+    /// HalfJoin, and the input of Reduce. Arrange, Reduce and bound traces
+    /// guarantee one, including through unchanged imports into children.
+    /// Re-lower old programs that relied on implicit reader builds.
     Arrange(Ref),
     /// `projection` is a lambda over `(key, (left val, right val))` giving `(key', val')`.
     Join { left: Ref, right: Ref, projection: Lambda },
@@ -225,7 +225,7 @@ impl Node {
     }
 }
 
-/// Guaranteed by the program, independent of how the host supplies a trace.
+/// Whether this edge supplies an index under the scope's import guarantees.
 /// Leaving a child flattens its exports. Feedback is also a collection.
 pub(crate) fn indexed(items: &[Item], imports: &[bool], r: &Ref) -> bool {
     match r {
@@ -236,21 +236,24 @@ pub(crate) fn indexed(items: &[Item], imports: &[bool], r: &Ref) -> bool {
 }
 
 impl Scope {
-    pub(crate) fn child_indexes(&self, imports: &[bool], child: &Scope) -> Vec<bool> {
-        child.imports.iter().map(|i| match &i.from {
-            Source::Parent(r) => indexed(&self.items, imports, r),
-            _ => false,
+    /// A parent edge retains its representation on entry into a child.
+    pub(crate) fn import_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Vec<bool> {
+        self.imports.iter().map(|i| match &i.from {
+            Source::Input(_) => false,
+            Source::Trace(_) => true,
+            Source::Parent(r) => parent.is_some_and(|(items, imports)| indexed(items, imports, r)),
         }).collect()
     }
 
     /// Assumes a well-linked tree. No inference or repair of missing Arrange nodes.
-    pub(crate) fn check_indexes(&self, imports: &[bool]) -> Result<(), String> {
+    pub(crate) fn check_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Result<(), String> {
+        let imports = self.import_indexes(parent);
         for (i, item) in self.items.iter().enumerate() {
             match item {
-                Item::Sub(child) => child.check_indexes(&self.child_indexes(imports, child))
+                Item::Sub(child) => child.check_indexes(Some((&self.items[..i], &imports)))
                     .map_err(|e| format!("{}/{e}", self.name))?,
                 Item::Op(n) => for (r, access) in n.inputs() {
-                    if access == Access::Index && !indexed(&self.items[..i], imports, r) {
+                    if access == Access::Index && !indexed(&self.items[..i], &imports, r) {
                         return Err(format!("{}/n{i} ({}) requires an arrangement of {r:?}", self.name,
                             self.labels.get(i).map_or("unlabelled", String::as_str)));
                     }
@@ -514,6 +517,6 @@ mod tests {
         assert!(matches!(prog.root.exports[0].value, Ref::ChildExport(0, 0)));
         assert_eq!(prog.root.imports[0].from, Source::Input(0.into()));
         assert!(matches!(reach.binds[0].value, Ref::Local(3)));
-        prog.root.check_indexes(&[]).unwrap();
+        prog.root.check_indexes(None).unwrap();
     }
 }

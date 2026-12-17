@@ -252,19 +252,15 @@ A loop's round is the last coordinate of `lift`'s time.
 | `arrange` | the collection indexed by key, reusing an existing index when available |
 | `inspect(label)` | the collection unchanged, with its updates printed to the server's stdout |
 
-Lowering inserts `arrange` on both inputs of `join`, the lookup (second) input
-of `half_join`, and the input of `reduce` when they need an index. A local
-`arrange` or `reduce` already provides one. The optional passes can share
-arrangements, reuse a parent's index inside a child, and remove dead work.
+Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
+Lowering inserts `arrange` wherever the input lacks one.
+A bound trace, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
+A writable input, a feedback variable, or a result leaving a child supplies rows.
+A written `arrange` stays in the lowered program even if redundant.
+Optional passes can share arrangements and remove redundant or unused work.
 
-A bound input can supply an index or rows. The same `arrange` reuses the
-index in the first case and builds it in the second. Even when only maps
-read a written arrangement, importing rows can cost a build and a conversion
-back to rows. Omit that `arrange` if the maps only need rows.
-
-Child exports and feedback variables supply rows. Publishing a root output
-requires an index. Root feedback also arranges its updates to cancel opposite
-weights before advancing time.
+Publishing a root output requires an index.
+Root feedback also arranges its updates to cancel opposite weights before advancing time.
 
 ## Lambdas
 

@@ -310,7 +310,15 @@ pub(crate) fn lower_bound(text: &str) -> st::Program {
     program
 }
 
-pub fn lower_tree(mut stmts: Vec<Stmt>) -> st::Program {
+pub fn lower_tree(stmts: Vec<Stmt>) -> st::Program {
+    lower_tree_with_bindings(stmts, []).expect("no bindings to resolve")
+}
+
+/// Bind before inserting required arrangements so a trace can serve its readers directly.
+pub fn lower_tree_with_bindings<'a>(
+    mut stmts: Vec<Stmt>,
+    bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<st::Program, String> {
     let mut scopes = HashMap::new();
     // The program root has no source-level name; `::` is its only explicit anchor.
     let mut visible = HashMap::new();
@@ -321,8 +329,9 @@ pub fn lower_tree(mut stmts: Vec<Stmt>) -> st::Program {
     let mut by_shape = HashMap::new();
     let mut program = st::Program { root: lower_scope_tree(&[], &stmts, &empty, &[], &plan, true, &mut by_shape) };
     let (shapes, _) = crate::shapes::infer(&program, &|_| None, 1);
-    crate::reducers::finish_lowering(&mut program.root, &shapes, &by_shape, &mut Vec::new());
-    program
+    program.bind(bindings)?;
+    crate::reducers::finish_lowering(&mut program.root, &shapes, &by_shape, &mut Vec::new(), None);
+    Ok(program)
 }
 
 /// Expr-lowering state for one scope. Resolves names to scope-local `Ref`s and
@@ -693,23 +702,40 @@ mod tree_tests {
 
     #[test]
     fn keeps_explicit_arranges_and_scope_boundaries() {
-        let program = lower_bound(r#"
+        let program = lower_tree_with_bindings(parse(r#"
             let rows = input 0 : (int, ()) | arrange | arrange;
             inner: { let reduced = rows | min; }
             output "local" = rows | min | arrange;
             output "child" = inner::reduced | min;
             output "trace" = input "trace" : (int, ()) | min;
-        "#);
+        "#), [("trace", "p::trace")]).unwrap();
         let arranges: Vec<_> = program.root.items.iter().filter_map(|item| match item {
             st::Item::Op(st::Node::Arrange(input)) => Some(input),
             _ => None,
         }).collect();
         // The two written indexes on rows and the one after min survive,
-        // alongside the required indexes on the child export and trace.
-        assert_eq!(arranges.len(), 5);
+        // alongside the required index on the child export. The trace is already indexed.
+        assert_eq!(arranges.len(), 4);
         assert!(arranges.iter().any(|input| matches!(input, Ref::ChildExport(..))));
         let inner = child(&program.root, "inner");
-        assert!(matches!(&inner.items[0], st::Item::Op(st::Node::Arrange(Ref::Import(_)))));
+        assert!(matches!(&inner.items[0], st::Item::Op(st::Node::Reduce { input: Ref::Import(_), .. })));
+        program.root.check_indexes(None).unwrap();
+    }
+
+    #[test]
+    fn child_reads_the_final_result_of_distinct() {
+        // Unit distinct ends in a Reduce. Whole-record distinct ends in a map.
+        for (value, needs_index) in [("()", false), ("int", true)] {
+            let text = format!(r#"
+                let rows = input 0 : (int, {value}) | distinct;
+                child: {{ let low = rows | min; }}
+                output "low" = child::low;
+            "#);
+            let program = lower_tree(parse(&text));
+            let first = &child(&program.root, "child").items[0];
+            assert_eq!(matches!(first, st::Item::Op(st::Node::Arrange(_))), needs_index);
+            program.root.check_indexes(None).unwrap();
+        }
     }
 
     #[test]

@@ -1,13 +1,24 @@
 --- parsed
 +++ lowered
-@@ -1,3 +1,5 @@
+@@ -1,17 +1,33 @@
+-let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-let friend = input "friend" : (int, (int, int));
+-let tag = input "tag" : (int, (List(int), int));
+-let by_class = input "tag_by_class" : (int, int);
+-let tagclass = input "tagclass" : (int, (List(int), int));
+-let classes = input "tagclass_by_name" : (List(int), int);
+-let mtag = input "mtag_by_tag" : (int, int);
 +-- Time lanes: epoch.
-+-- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
- let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
- let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
- let friend = input "friend" : (int, (int, int));
-@@ -8,10 +10,25 @@
- let mtag = input "mtag_by_tag" : (int, int);
++-- Imported histories advance to G = (0, []).
++let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
++let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
++let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
++let tag = input "tag" : (int, (List(int), int)); -- Reuse the bound trace's index.
++let by_class = input "tag_by_class" : (int, int); -- Reuse the bound trace's index.
++let tagclass = input "tagclass" : (int, (List(int), int)); -- Reuse the bound trace's index.
++let classes = input "tagclass_by_name" : (List(int), int); -- Reuse the bound trace's index.
++let mtag = input "mtag_by_tag" : (int, int); -- Reuse the bound trace's index.
  let selves = tagclass | map((id, _) -> ((id, id), ()));
  below: {
 -    let step = below | map(((low, high), ()) -> (high, low)) | join(tagclass, (_, (low, (_, parent))) -> (low, parent)) | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
@@ -16,8 +27,7 @@
 +    var below;
 +    let step_map = below | map(((low, high), ()) -> (high, low));
 +    let step_idx = step_map | arrange;
-+    let tagclass_idx = ::tagclass | arrange;
-+    let step_join = step_idx | join(tagclass_idx, (_, (low, (_, parent))) -> (low, parent));
++    let step_join = step_idx | join(::tagclass, (_, (low, (_, parent))) -> (low, parent));
 +    let step_filter = step_join | filter((_, parent) -> (parent, 0) ge);
 +    let step = step_filter | map((low, higher) -> ((low, higher), ()));
 +    let below_rows = ::selves + step;

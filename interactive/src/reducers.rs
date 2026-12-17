@@ -34,9 +34,11 @@ pub(crate) fn finish_lowering(
     shapes: &crate::shapes::ScopeShapes,
     pending: &std::collections::HashMap<Vec<String>, Vec<(usize, ByShape)>>,
     path: &mut Vec<String>,
+    parent: Option<(&[crate::scope_ir::Item], &[bool])>,
 ) {
     use crate::scope_ir::{self, Access, Item, Node, Ref};
     use crate::ir::LinearOp;
+    let imports = scope.import_indexes(parent);
     let sites = pending.get(path).map_or(&[][..], Vec::as_slice);
     let mut sites = sites.iter().copied().peekable();
     let mut remap = Vec::new();
@@ -52,18 +54,19 @@ pub(crate) fn finish_lowering(
             Item::Op(Node::Reduce { input, .. }) => !shapes.of(input).is_some_and(|s| s.val == corgi::Shape::Unit),
             _ => false,
         };
+        // Child imports must name the final producers after shape expansion.
+        item.for_each_ref(|r| remap_ref(r, &remap));
         if let Item::Sub(child) = &mut item {
             let crate::shapes::ItemShapes::Sub(shapes) = &shapes.items[i] else { unreachable!() };
             path.push(child.name.clone());
-            finish_lowering(child, shapes, pending, path);
+            finish_lowering(child, shapes, pending, path, Some((&items, &imports)));
             path.pop();
         }
-        item.for_each_ref(|r| remap_ref(r, &remap));
         let mut push = |mut node: Node| {
             // Distinct can replace a Reduce with a map back from the record key.
             // Check consumers after remapping, when their actual input is known.
             for (input, access) in node.inputs_mut() {
-                if access == Access::Index && !scope_ir::indexed(&items, &[], input) {
+                if access == Access::Index && !scope_ir::indexed(&items, &imports, input) {
                     let r = Ref::Local(items.len());
                     items.push(Item::Op(Node::Arrange(input.clone())));
                     labels.push(scope.labels[i].clone());

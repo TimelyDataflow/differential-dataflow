@@ -1,12 +1,10 @@
 -- Time lanes: epoch.
--- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let tag = input "tag" : (int, (List(int), int));
-let mtag = input "mtag_by_tag" : (int, int);
+-- Imported histories advance to G = (0, []).
+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
+let tag = input "tag" : (int, (List(int), int)); -- Reuse the bound trace's index.
+let mtag = input "mtag_by_tag" : (int, int); -- Reuse the bound trace's index.
 let posts = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((id, (_, created, who, _, _, _, _, _, _, _, _, _, _)) -> (who, (id, created)));
-let mtag_idx = mtag | arrange;
-let tag_idx = tag | arrange;
-let tags = mtag_idx | join(tag_idx, (t, (m, (name, _))) -> (m, (t, name)));
+let tags = mtag | join(tag, (t, (m, (name, _))) -> (m, (t, name)));
 let posts_idx = posts | arrange;
 let tags_idx = tags | arrange;
 -- Renderer: publish the existing arrangement.

@@ -234,10 +234,10 @@ pub fn prepare(command: Cmd, catalog: &Catalog) -> Result<PreparedCommand, Strin
             explain,
         } => {
             let mut program = catch_unwind(AssertUnwindSafe(|| {
-                interactive::lower::lower_tree(interactive::parse::pipe::parse(&program))
+                interactive::lower::lower_tree_with_bindings(interactive::parse::pipe::parse(&program),
+                    bindings.iter().map(|(label, trace)| (label.as_str(), trace.as_str())))
             }))
-            .map_err(panic_message)?;
-            program.bind(bindings.iter().map(|(label, trace)| (label.as_str(), trace.as_str())))?;
+            .map_err(panic_message)??;
             // The rewrite precedes the passes, which install runs (its rules assume single-op Linears).
             if let Some(debug) = explain {
                 let options = interactive::explain::Options { debug_inspects: debug };

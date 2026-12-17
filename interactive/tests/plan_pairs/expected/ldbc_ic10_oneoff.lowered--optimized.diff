@@ -2,24 +2,20 @@
 +++ optimized
 @@ -1,12 +1,8 @@
  -- Time lanes: epoch.
- -- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
+ -- Imported histories advance to G = (0, []).
  let request = input 0 : ((int, int, int), ());
--let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
- let friend = input "friend" : (int, (int, int));
--let place = input "place" : (int, (List(int), List(int), int));
- let tags_of = input "mtag_by_message" : (int, int);
--let interest = input "interest_by_person" : (int, int);
- let people = input "people" : (int, (List(int), List(int), List(int), List(int), int, int));
- let posts = input "posts" : (int, int);
- let likes = input "likes" : ((int, int), ());
-@@ -15,20 +11,16 @@
- let friend_idx = friend | arrange;
- let hop1 = hop1_idx | join(friend_idx, (_, (req, (f, _))) -> (f, (req, 1)));
+-let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
+ let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
+-let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
+ let tags_of = input "mtag_by_message" : (int, int); -- Reuse the bound trace's index.
+-let interest = input "interest_by_person" : (int, int); -- Reuse the bound trace's index.
+ let people = input "people" : (int, (List(int), List(int), List(int), List(int), int, int)); -- Reuse the bound trace's index.
+ let posts = input "posts" : (int, int); -- Reuse the bound trace's index.
+ let likes = input "likes" : ((int, int), ()); -- Reuse the bound trace's index.
+@@ -16,16 +12,13 @@
  let hop1_idx2 = hop1 | arrange;
--let friend_idx2 = friend | arrange;
--let hop2 = hop1_idx2 | join(friend_idx2, (_, ((req, _), (g, _))) -> (g, (req, 2)));
-+let hop2 = hop1_idx2 | join(friend_idx, (_, ((req, _), (g, _))) -> (g, (req, 2)));
+ let hop2 = hop1_idx2 | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
  let twohop_rows = hop1 + hop2;
 -let twohop_filter = twohop_rows | filter((node, ((_, who, _), _)) -> (node, who) ne);
 -let twohop_map = twohop_filter | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d));
@@ -32,11 +28,10 @@
 -let cands_idx = cands_map | arrange;
 +let cands_rows = twohop_reduce | filter((_, d) -> (d, 2) eq) | map(((rid, who, month, node), _) -> (node, (rid, who, month)));
 +let cands_idx = cands_rows | arrange;
- let people_idx = people | arrange;
- let cands_join = cands_idx | join(people_idx, (node, ((rid, who, month), (first, last, gender, town, bmonth, bday))) -> ((rid, who, node), (first, last, gender, town, month, bmonth, bday)));
+ let cands_join = cands_idx | join(people, (node, ((rid, who, month), (first, last, gender, town, bmonth, bday))) -> ((rid, who, node), (first, last, gender, town, month, bmonth, bday)));
 -let cands_filter = cands_join | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any);
 -let cands = cands_filter | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
 +let cands = cands_join | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any) | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
  let wrote_map = cands | map(((rid, who, node), _) -> (node, (rid, who)));
  let wrote_idx = wrote_map | arrange;
- let posts_idx = posts | arrange;
+ let wrote = wrote_idx | join(posts, (node, ((rid, who), m)) -> ((rid, who, node, m), ()));

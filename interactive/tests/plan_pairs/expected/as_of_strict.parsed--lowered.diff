@@ -1,12 +1,12 @@
 --- parsed
 +++ lowered
-@@ -1,2 +1,8 @@
-+-- Time lanes: epoch.
-+-- Bound inputs can supply rows or arrangements. History advances to G = (0, []).
- let rows = input "rows" : (int, int);
+@@ -1,2 +1,7 @@
+-let rows = input "rows" : (int, int);
 -output "out" = rows | lift | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
++-- Time lanes: epoch.
++-- Imported histories advance to G = (0, []).
++let rows = input "rows" : (int, int); -- Reuse the bound trace's index.
 +let out_rows = rows | lift;
-+let rows_idx = rows | arrange;
-+let out_join = out_rows | half_join(rows_idx, 1, (k, ((v, _), t)) -> (k, (v, t)));
++let out_join = out_rows | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
 +-- Renderer: build an export arrangement.
 +output "out" = out_join;
