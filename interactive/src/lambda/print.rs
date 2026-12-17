@@ -400,7 +400,7 @@ fn float(x: f64) -> Result<String, String> {
 fn scalar(s: Scalar) -> Result<String, String> {
     match s {
         Scalar::Int(i) => Ok(i.to_string()),
-        Scalar::Float(key) => float(f64::from_bits(if key >> 63 == 1 { key ^ (1 << 63) } else { !key })),
+        Scalar::Float(_) => float(s.as_float().unwrap()),
     }
 }
 
@@ -597,11 +597,11 @@ mod tests {
     fn operators_and_immediates_keep_operand_order() {
         checked("(3, input) sub", Shape::Int);
         checked("(1.25, input) div", Shape::Float);
-        use crate::runtime::publication::{build, fixtures::eval};
+        use corgi::{build, eval_graph};
         let input = build(|h| {
             let v = h.i64(vec![1, 2, 3, 3, 2, 1]);
             h.list_from_ends(vec![3, 3, 6], v).unwrap()
-        });
+        }).unwrap();
         for word in ["eq", "ne"] {
             for literal in ["[1, 2, 3]", "[] : List(int)"] {
                 for src in [format!("(input, {literal}) {word}"), format!("({literal}, input) {word}")] {
@@ -613,8 +613,8 @@ mod tests {
                     let [crate::parse::Stmt::Let(_, crate::parse::Expr::Map(_, lambda))] = statements.as_slice() else {
                         panic!("expected a map with one lambda for {text}");
                     };
-                    let actual = eval(lambda.graph().unwrap(), input.clone());
-                    assert_eq!(actual, eval(&source, input.clone()), "{src} printed as {text}");
+                    let actual = eval_graph(lambda.graph().unwrap(), input.clone());
+                    assert_eq!(actual, eval_graph(&source, input.clone()), "{src} printed as {text}");
                 }
             }
         }
@@ -685,7 +685,7 @@ mod tests {
         assert!(printed.text.contains("%1 = %0 weave\nreturn %1"));
         assert!(!printed.text.contains("Node"));
         let mut b = Builder::default(); let x = b.input();
-        let out = b.add(CmpOp::RelImm(Pred::Gt, Scalar::Float(super::super::float_key(f64::INFINITY))), vec![x]);
+        let out = b.add(CmpOp::RelImm(Pred::Gt, Scalar::float(f64::INFINITY)), vec![x]);
         let printed = print(&graph_lambda(b.finish(out)), Some(&Shape::Float), true);
         assert!(printed.fallback);
         assert!(printed.text.contains("0x7ff0000000000000"));

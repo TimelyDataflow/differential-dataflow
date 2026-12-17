@@ -8,7 +8,8 @@
 //! `bytes`) for crossing a process boundary. Splitting one of these across
 //! workers is [`exchange`](crate::runtime::exchange)'s job.
 
-use super::publication::{Root, build, empty, gather, image, internal, pair, publish};
+use super::{EMPTY, LOCAL};
+use corgi::{Root, Heap, Lens, ValidatedValue, build, publish};
 use timely::Accountable;
 use timely::progress::Timestamp;
 
@@ -37,7 +38,7 @@ pub struct CorgiContainer<T, R> {
 impl<T, R> Default for CorgiContainer<T, R> {
     fn default() -> Self {
         // Empty sentinel columns (shape-agnostic length-0 unit columns).
-        CorgiContainer { keys: empty(), vals: empty(), times: ColTimes::default(), diffs: Vec::new() }
+        CorgiContainer { keys: EMPTY.clone(), vals: EMPTY.clone(), times: ColTimes::default(), diffs: Vec::new() }
     }
 }
 
@@ -92,7 +93,7 @@ pub struct Updates {
 impl Updates {
     /// No updates, at these shapes.
     pub(crate) fn empty((k, v): &(corgi::Shape, corgi::Shape)) -> Self {
-        Updates { keys: build(|h| h.empty_for(k)), vals: build(|h| h.empty_for(v)), diffs: Vec::new() }
+        Updates { keys: build(|h| h.empty_for(k)).unwrap(), vals: build(|h| h.empty_for(v)).unwrap(), diffs: Vec::new() }
     }
 
     pub fn len(&self) -> usize {
@@ -105,9 +106,14 @@ impl Updates {
 
     /// The updates at `rows`, in that order.
     pub fn select(&self, rows: &[usize]) -> Self {
+        let mut h = Heap::new();
+        let [keys, vals] = [&self.keys, &self.vals].map(|root| {
+            let column = root.import(&mut h);
+            let selected = h.gather_rows(&column, rows);
+            publish(&mut h, selected).unwrap()
+        });
         Updates {
-            keys: gather(&self.keys, rows),
-            vals: gather(&self.vals, rows),
+            keys, vals,
             diffs: rows.iter().map(|&r| self.diffs[r]).collect(),
         }
     }
@@ -121,8 +127,18 @@ impl Updates {
         }
         // The parts end to end, as one key-and-value column, then sorted.
         let mut h = corgi::Heap::new();
-        let blocks: Vec<_> = parts.iter().map(|p| pair(&mut h, &p.keys, &p.vals)).collect();
-        let rows = super::chunk::concat_blocks(&mut h, &blocks);
+        let mut blocks: Vec<_> = parts.iter().map(|p| {
+            let keys = p.keys.import(&mut h);
+            let vals = p.vals.import(&mut h);
+            h.prod([keys, vals])
+        }).collect();
+        let rows = if blocks.len() == 1 {
+            blocks.pop().unwrap()
+        } else {
+            let tags: Vec<_> = (0..parts.len()).collect();
+            let lengths: Vec<_> = parts.iter().map(Updates::len).collect();
+            h.gather_spans(&blocks.iter().collect::<Vec<_>>(), &tags, &vec![0; parts.len()], Lens::Each(&lengths))
+        };
         let diffs: Vec<crate::ir::Diff> = parts.iter().flat_map(|p| p.diffs.iter().copied()).collect();
         // The sort marks runs of equal rows as it orders them; one sum per run.
         let (order, starts) = h.sort_segments(&rows, &[]);
@@ -138,7 +154,7 @@ impl Updates {
         }
         let kept = h.gather_rows(&rows, &keep);
         let (keys, vals) = h.unpair(kept);
-        let (keys, vals) = (publish(&mut h, keys), publish(&mut h, vals));
+        let (keys, vals) = (publish(&mut h, keys).unwrap(), publish(&mut h, vals).unwrap());
         Updates { keys, vals, diffs: sums }
     }
 
@@ -151,15 +167,17 @@ impl Updates {
 // Commands cross Timely as serde records; the columns travel in corgi's byte encoding.
 impl serde::Serialize for Updates {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&(image(&self.keys), image(&self.vals), &self.diffs), serializer)
+        let keys = self.keys.encoded().map_err(serde::ser::Error::custom)?;
+        let vals = self.vals.encoded().map_err(serde::ser::Error::custom)?;
+        serde::Serialize::serialize(&(keys, vals, &self.diffs), serializer)
     }
 }
 
 impl<'de> serde::Deserialize<'de> for Updates {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (keys, vals, diffs): (Vec<u8>, Vec<u8>, Vec<crate::ir::Diff>) = serde::Deserialize::deserialize(deserializer)?;
-        let keys = internal(&keys).map_err(serde::de::Error::custom)?;
-        let vals = internal(&vals).map_err(serde::de::Error::custom)?;
+        let keys = Root::new(ValidatedValue::from_bytes(&keys, LOCAL).map_err(serde::de::Error::custom)?);
+        let vals = Root::new(ValidatedValue::from_bytes(&vals, LOCAL).map_err(serde::de::Error::custom)?);
         if keys.len() != diffs.len() || vals.len() != diffs.len() {
             return Err(serde::de::Error::custom("updates: inconsistent row counts"));
         }
@@ -203,8 +221,12 @@ where
         // The summary applies lane by lane; a row whose result overflows is dropped, as the
         // owned summary's `None` drops it.
         let Some(keep) = self.times.results_in(step) else { return self };
-        let keys = gather(&self.keys, &keep);
-        let vals = gather(&self.vals, &keep);
+        let mut h = Heap::new();
+        let [keys, vals] = [&self.keys, &self.vals].map(|root| {
+            let column = root.import(&mut h);
+            let selected = h.gather_rows(&column, &keep);
+            publish(&mut h, selected).unwrap()
+        });
         let diffs = keep.iter().map(|&i| self.diffs[i].clone()).collect();
         CorgiContainer { keys, vals, times: self.times, diffs }
     }

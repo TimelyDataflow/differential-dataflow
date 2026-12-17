@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use corgi::{Shape, Heap, Handle};
-use crate::runtime::publication::{Root, build};
+use corgi::{Root, build};
 use differential_dataflow::logging::{DifferentialEvent, DifferentialEventBuilder};
 use timely::logging::{StartStop, TimelyEvent, TimelyEventBuilder};
 use timely::worker::Worker;
@@ -366,7 +366,7 @@ fn worker_op_keys(worker: i64, ids: &[usize]) -> Root {
         let a = h.i64(vec![worker; ids.len()]);
         let b = h.i64(ids.iter().map(|&id| id as i64).collect());
         h.prod([a, b])
-    })
+    }).unwrap()
 }
 
 fn operator_rows(worker: i64, rows: Vec<(usize, (String, String, String, Vec<usize>), Diff)>) -> Option<Updates> {
@@ -380,7 +380,7 @@ fn operator_rows(worker: i64, rows: Vec<(usize, (String, String, String, Vec<usi
             int_lists_column(h, rows.iter().map(|(_, d, _)| d.3.as_slice())),
         ];
         h.prod(fields)
-    });
+    }).unwrap();
     Some(Updates { keys: worker_op_keys(worker, &ids), vals, diffs: rows.iter().map(|(_, _, diff)| *diff).collect() })
 }
 
@@ -388,7 +388,7 @@ fn keyed_rows(worker: i64, rows: HashMap<usize, i64>) -> Option<Updates> {
     let rows: Vec<(usize, i64)> = rows.into_iter().filter(|(_, n)| *n != 0).collect();
     if rows.is_empty() { return None; }
     let ids: Vec<usize> = rows.iter().map(|(id, _)| *id).collect();
-    Some(Updates { keys: worker_op_keys(worker, &ids), vals: build(|h| h.unit(rows.len())), diffs: rows.iter().map(|(_, n)| *n).collect() })
+    Some(Updates { keys: worker_op_keys(worker, &ids), vals: build(|h| h.unit(rows.len())).unwrap(), diffs: rows.iter().map(|(_, n)| *n).collect() })
 }
 
 fn retired_rows(worker: i64, rows: HashMap<(String, String, String), i64>) -> Option<Updates> {
@@ -402,7 +402,7 @@ fn retired_rows(worker: i64, rows: HashMap<(String, String, String), i64>) -> Op
             text_column(h, rows.iter().map(|((_, _, n), _)| n.as_str())),
         ];
         h.prod(fields)
-    });
-    Some(Updates { keys, vals: build(|h| h.unit(rows.len())), diffs: rows.iter().map(|(_, n)| *n).collect() })
+    }).unwrap();
+    Some(Updates { keys, vals: build(|h| h.unit(rows.len())).unwrap(), diffs: rows.iter().map(|(_, n)| *n).collect() })
 }
 

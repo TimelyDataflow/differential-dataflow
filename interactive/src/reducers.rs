@@ -185,7 +185,7 @@ impl Reducer {
 mod tests {
     use super::*;
     use crate::parse::Reducer as Sugar;
-    use corgi::{Heap, Partition, Shape};
+    use corgi::{Heap, Shape};
 
     #[test]
     fn composed_spelling_is_its_own_graph() {
@@ -243,7 +243,7 @@ mod tests {
         let input = h.prod([k, lists]);
         let output = h.eval(&lambda, input).unwrap();
         let (bounds, values) = h.split_list(output);
-        assert_eq!(bounds, Partition::Ends(vec![0, 1]));
+        assert!(bounds.ends().eq([0, 1]));
         let (v,d) = h.unpair(values);
         assert_eq!(&*h.ints(&v), &[-2]);
         assert_eq!(&*h.ints(&d), &[1]);

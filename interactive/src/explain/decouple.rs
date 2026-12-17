@@ -243,25 +243,26 @@ where M: RowModel, D: Dataflow<Proj = M::Proj, Pred = M::Pred> {
 mod mem {
     use super::Dataflow;
     use crate::ir::Lambda;
-    use crate::runtime::publication::{Root, fixtures as f};
+    use corgi::Root;
+    use crate::runtime::fixtures as f;
 
     pub(super) type Coll = Vec<(Root, Root)>;
     pub(super) struct Mem;
 
     /// A lambda on one row of its slot.
     fn eval(p: &Lambda, rows: Vec<Root>) -> Root {
-        f::eval(p.graph().unwrap_or_else(|e| panic!("{e}")), f::product(rows))
+        corgi::eval_graph(p.graph().unwrap_or_else(|e| panic!("{e}")), f::product(rows))
     }
 
     /// A projection's `(key, val)` on one row of its slot.
     fn pair(p: &Lambda, rows: Vec<Root>) -> (Root, Root) {
-        use crate::runtime::publication::publish;
+        use corgi::publish;
         let input = f::product(rows);
         let mut h = corgi::Heap::new();
         let args = input.import(&mut h);
         let kv = h.eval(p.graph().unwrap(), args).unwrap();
         let (k,v) = h.unpair(kv);
-        (publish(&mut h, k), publish(&mut h, v))
+        (publish(&mut h, k).unwrap(), publish(&mut h, v).unwrap())
     }
 
     impl Dataflow for Mem {
@@ -298,7 +299,8 @@ mod value_contract {
     use crate::explain::Val;
     use super::mem::{Coll, Mem};
     use crate::ir::Lambda;
-    use crate::runtime::publication::{Root, fixtures as f};
+    use corgi::Root;
+    use crate::runtime::fixtures as f;
 
     type Row = Root;
 

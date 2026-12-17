@@ -108,8 +108,7 @@ use std::rc::Rc;
 use differential_dogs3::operators::half_join::HalfJoinTactic;
 use timely::progress::Antichain;
 
-use crate::runtime::publication::publish;
-use corgi::{Demand, Graph, NumOp, Shape, Field, Handle, Heap};
+use corgi::{publish, Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
 use crate::ir::{Diff, Lambda, Time};
 use crate::lambda::compile_projection;
@@ -574,7 +573,7 @@ impl Unit {
         assert!(shape == reads.shape, "half_join: pairs read as {shape} reached a projection narrowed to {}", reads.shape);
         let output = h.eval(graph, argument).unwrap();
         let (k, v) = h.unpair(output);
-        let (keys, vals) = (publish(&mut h, k), publish(&mut h, v));
+        let (keys, vals) = (publish(&mut h, k).unwrap(), publish(&mut h, v).unwrap());
         // Each output row is at its released row's own time.
         let lanes = (0..own.iter().map(|own| own.len()).max().unwrap_or(0))
             .map(|lane| (0..rows).map(|pair| own[rs[pair]].get(lane).map_or(0, |lane| lane[us[pair]])).collect()).collect();
@@ -602,7 +601,7 @@ mod tests {
     use super::*;
     use super::super::test_util::*;
     use timely::progress::Timestamp;
-    use crate::runtime::{chunk::{batch, forced, Key}, publication::fixtures as f};
+    use crate::runtime::{chunk::{batch, forced, Key}, fixtures as f};
 
     /// Keep the complete timed match row.
     fn pairing() -> Lambda { Lambda::new("let row = input in row".into(), &corgi::Scope::default()) }

@@ -34,7 +34,8 @@ use columnar::bytes::stash::Stash;
 use timely::bytes::arc::Bytes;
 use timely::dataflow::channels::ContainerBytes;
 
-use super::publication::{image, internal};
+use super::LOCAL;
+use corgi::ValidatedValue;
 use crate::runtime::col_times::ColTimes;
 use crate::runtime::container::CorgiContainer;
 
@@ -83,8 +84,8 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
         let (kl, vl, tl, dl) = (header_word(&header, 0), header_word(&header, 1), header_word(&header, 2), header_word(&header, 3));
 
         assert_eq!([kl, vl, tl, dl].into_iter().try_fold(0usize, usize::checked_add), Some(bytes.len()));
-        let keys = internal(&bytes.extract_to(kl)).expect("corgi key column decode");
-        let vals = internal(&bytes.extract_to(vl)).expect("corgi val column decode");
+        let keys = std::sync::Arc::new(ValidatedValue::from_bytes(&bytes.extract_to(kl), LOCAL).expect("corgi key column decode"));
+        let vals = std::sync::Arc::new(ValidatedValue::from_bytes(&bytes.extract_to(vl), LOCAL).expect("corgi val column decode"));
         let times: ColTimes<T> = read_times(&bytes.extract_to(tl));
         let diffs: ColStash<R> = Stash::try_from_bytes(bytes.extract_to(dl)).expect("diff column decode");
         let container = CorgiContainer { keys, vals, times, diffs: to_owned_vec(&diffs) };
@@ -111,25 +112,27 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
 
     fn length_in_bytes(&self) -> usize {
         let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
-        32 + image(&self.keys).len()
-           + image(&self.vals).len()
+        32 + self.keys.encoded().unwrap().len()
+           + self.vals.encoded().unwrap().len()
            + times_len(&self.times)
            + diffs.length_in_bytes()
     }
 
     fn into_bytes<W: std::io::Write>(&self, writer: &mut W) {
         let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
+        let keys = self.keys.encoded().unwrap();
+        let vals = self.vals.encoded().unwrap();
         let lens = [
-            image(&self.keys).len() as u64,
-            image(&self.vals).len() as u64,
+            keys.len() as u64,
+            vals.len() as u64,
             times_len(&self.times) as u64,
             diffs.length_in_bytes() as u64,
         ];
         for l in lens {
             writer.write_all(&l.to_le_bytes()).unwrap();
         }
-        writer.write_all(&image(&self.keys)).unwrap();
-        writer.write_all(&image(&self.vals)).unwrap();
+        writer.write_all(&keys).unwrap();
+        writer.write_all(&vals).unwrap();
         write_times(&self.times, writer);
         diffs.write_bytes(writer).unwrap();
     }
@@ -242,8 +245,13 @@ mod test {
             let c = container_of(name, updates);
             let (keys, vals) = (c.keys.clone(), c.vals.clone());
             let back = round_trip(&c);
-            assert_eq!(crate::runtime::publication::hashes(&back.keys), crate::runtime::publication::hashes(&keys), "{name} keys");
-            assert_eq!(crate::runtime::publication::hashes(&back.vals), crate::runtime::publication::hashes(&vals), "{name} vals");
+            let mut h = corgi::Heap::new();
+            for (sent, got, column) in [(&keys, &back.keys, "keys"), (&vals, &back.vals, "vals")] {
+                let a = sent.import(&mut h);
+                let b = got.import(&mut h);
+                assert_eq!(h.row_hashes(&a), h.row_hashes(&b), "{name} {column}");
+                assert_eq!(sent.encoded().unwrap(), got.encoded().unwrap());
+            }
         }
     }
 
@@ -254,7 +262,7 @@ mod test {
     fn key_columns_cost_their_payload() {
         let updates = (0..1000i64).map(|i| ((i.to_string(), (i * 2).to_string()), time(0, &[]), 1)).collect();
         let c = CorgiContainer::<Time, Diff>::from_updates(updates, &corgi::Shape::Int, &corgi::Shape::Int);
-        assert_eq!(super::image(&c.keys).len(), 32 + 8 * 1000);
-        assert_eq!(super::image(&c.vals).len(), 32 + 8 * 1000);
+        assert_eq!(c.keys.encoded().unwrap().len(), 32 + 8 * 1000);
+        assert_eq!(c.vals.encoded().unwrap().len(), 32 + 8 * 1000);
     }
 }
