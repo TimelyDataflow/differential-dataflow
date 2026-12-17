@@ -40,8 +40,8 @@
 -let children = children_filter | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (parent, id));
 +let children = message_in | filter(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (kind, 1) eq) | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (parent, id));
 +let children_idx = children | arrange;
- dead_m: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let dead_m = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var dead_m;
      let dead_m_idx = dead_m | arrange;
 -    let children_idx = ::children | arrange;
@@ -81,8 +81,8 @@
 +let posts = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq) | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
 +let replies = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq) | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
 +let replies_idx = replies | arrange;
- thread: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let thread = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var thread;
      let below_map = thread | map(((mid, root), ()) -> (mid, root));
      let below_idx = below_map | arrange;

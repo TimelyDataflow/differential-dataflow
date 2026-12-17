@@ -555,7 +555,7 @@ fn build_scope(
                 plan.items.push(PlannedItem::Op { output, stages });
             }
             (Item::Sub(child), ItemShapes::Sub(child_shapes)) => {
-                let child = build_scope(builder, child, child_shapes, Some(&plan), level.child())?;
+                let child = build_scope(builder, child, child_shapes, Some(&plan), level.enter(child.kind))?;
                 plan.items.push(PlannedItem::Sub(Box::new(child)));
             }
             _ => {
@@ -776,7 +776,7 @@ fn fuse_reduce_maps(scope: &mut st::Scope, shapes: &ScopeShapes, level: Level) -
     }).collect();
     for i in 0..scope.items.len() {
         if let (Item::Sub(child), ItemShapes::Sub(shapes)) = (&mut scope.items[i], &shapes.items[i]) {
-            changed += fuse_reduce_maps(child, shapes, level.child());
+            changed += fuse_reduce_maps(child, shapes, level.enter(child.kind));
         }
         let Item::Op(Node::Linear { input: Ref::Local(j), ops }) = &scope.items[i] else { continue };
         let j = *j;

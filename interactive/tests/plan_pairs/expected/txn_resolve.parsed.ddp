@@ -5,7 +5,7 @@ let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v
 let wid = wr_all | map(((wid, k), v) -> (wid, (k, v)));
 let rk = reads | map(((rid, k), e) -> (k, (rid, e)));
 let base = rk | join(store, (k, ((rid, e), (sw, v))) -> ((k, rid, e), (sw neg, v)));
-res: {
+let res = loop {
     let wr_bad = wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
     let writes = wid + (wr_bad | negate);
     let wk = writes | map((wid, (k, v)) -> (k, (wid, v)));
@@ -17,7 +17,7 @@ res: {
     let unseen = rkk + (seen | negate);
     let bad_absent = unseen | join(reads, ((rid, _), ((), e)) -> ((rid, e), ())) | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
     set rollback = bad_seen + bad_absent | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
-}
+};
 let rb = res::rollback;
 let wbad = wid | join(rb, (wid, (kv, ())) -> (wid, kv));
 let committed = wid + (wbad | negate);

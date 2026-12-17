@@ -50,7 +50,7 @@
 //!   For positions, write `((0, l len) range, l) zip`; keys are chosen by the lambda.
 //! - `| negate` · `| arrange` · `| inspect(label)`.
 //! - `| lift` — pair each value with its whole time, `(key, (val, time))`, the time a tuple
-//!   of the epoch and every scope coordinate.
+//!   of the root coordinates and every enclosing loop coordinate.
 //! - `| join_function((k, v) -> list)` — replace each row by the lambda's list of
 //!   `((key, val), time, diff)`, at the row's time joined with `time`, diffs multiplied.
 //! - `| half_join(other, strict)` — each update of a lifted stream,
@@ -98,9 +98,11 @@
 //! Tests run at the first checkpoint that has their arguments. Use `!@name(args)` to negate a test.
 //! Even the parsed view shows the expansion.
 //!
-//! Statements: `let x = …;`, `set x = …;` (a feedback variable: in a named
-//! scope it is the previous round's value; at the root, the previous time's), `name: { … }` (a nested scope), `output "name" = …;` (a
-//! program output, root scope only). An optional `var x;` or
+//! Statements include `let x = …;`, `set x = …;` and root-only `output "name" = …;`.
+//! Both `let name = region { … };` and `let name = loop { … };` nest scopes.
+//! Only a loop adds a coordinate. The spelling `name: { … }` also means loop.
+//! Feedback reads the previous round of the innermost loop or the previous
+//! root time outside loops. An optional `var x;` or
 //! `var x : (key_shape, val_shape);` declares a feedback variable; the latter
 //! checks the shape inferred for its `set` value. An `output` may also declare
 //! its shape. `enum Name = V0 shape? | V1 shape? …;` declares a sum type, an
@@ -619,9 +621,32 @@ impl Parser {
             .collect()
     }
 
+    fn scope(&mut self, name: String, kind: crate::scope_ir::ScopeKind) -> Stmt {
+        self.expect(&Token::LBrace);
+        let body = self.parse_program();
+        self.expect(&Token::RBrace);
+        Stmt::Scope(name, kind, body)
+    }
+
     fn parse_stmt(&mut self) -> Stmt {
+        use crate::scope_ir::ScopeKind;
         match self.peek().clone() {
-            Token::Let => { self.next(); let n = self.parse_ident(); self.expect(&Token::Eq); let e = self.parse_pipe_expr(); self.expect(&Token::Semi); Stmt::Let(n, e) },
+            Token::Let => {
+                self.next();
+                let name = self.parse_ident();
+                self.expect(&Token::Eq);
+                // Contextual keywords keep existing bindings named loop or region valid.
+                let stmt = match &self.tokens[self.pos..] {
+                    [Token::Ident(word), Token::LBrace, ..] if word == "region" || word == "loop" => {
+                        let kind = if word == "loop" { ScopeKind::Loop } else { ScopeKind::Region };
+                        self.next();
+                        self.scope(name, kind)
+                    }
+                    _ => Stmt::Let(name, self.parse_pipe_expr()),
+                };
+                self.expect(&Token::Semi);
+                stmt
+            },
             Token::Var => {
                 self.next();
                 let n = self.parse_ident();
@@ -650,7 +675,7 @@ impl Parser {
             },
             Token::Ident(_) => {
                 let n = self.parse_ident(); self.expect(&Token::Colon);
-                self.expect(&Token::LBrace); let b = self.parse_program(); self.expect(&Token::RBrace); Stmt::Scope(n, b)
+                self.scope(n, ScopeKind::Loop)
             },
             other => panic!("Unexpected token: {:?}", other),
         }
@@ -980,7 +1005,7 @@ mod tests {
             enum Group = Group Member;
         "#);
         assert_eq!(stmts.len(), 2);
-        assert!(matches!(&stmts[1], Stmt::Scope(_, body) if body.is_empty()));
+        assert!(matches!(&stmts[1], Stmt::Scope(_, _, body) if body.is_empty()));
     }
 
     #[test]
@@ -1038,7 +1063,7 @@ mod tests {
     #[test]
     fn parses_set_and_optional_declarations() {
         let stmts = parse("s: { var x; set x = x; set y = x; var y : ((int), ()); }");
-        let Stmt::Scope(_, body) = &stmts[0] else { panic!("expected a scope") };
+        let Stmt::Scope(_, _, body) = &stmts[0] else { panic!("expected a scope") };
         assert!(matches!(&body[0], Stmt::Var(n, None) if n == "x"));
         assert!(matches!(&body[1], Stmt::Set(n, _) if n == "x"));
         assert!(matches!(&body[2], Stmt::Set(n, _) if n == "y"));

@@ -2,7 +2,7 @@
 //!
 //! Every collection has one shape for all of its updates: a shape for its data, its time, and
 //! its diff. The data shape is a `(key, val)` pair of corgi shapes, while the IR keeps that split.
-//! The time is a product of integers, the root coordinates and one per scope depth.
+//! The time is a product of integers, the root coordinates and one per enclosing loop.
 //! The diff is an integer.
 //!
 //! Shapes start at the program's sources, from their ascriptions or from the caller, and follow
@@ -28,7 +28,7 @@ use crate::scope_ir as st;
 pub struct CollShape {
     pub key: Shape,
     pub val: Shape,
-    /// The number of integer coordinates in a time: the root width, plus one per scope depth.
+    /// The number of integer coordinates in a time: the root width, plus one per enclosing loop.
     pub time: usize,
     pub diff: Shape,
 }
@@ -110,7 +110,9 @@ pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shap
     (shapes, problems)
 }
 
-fn infer_scope(s: &st::Scope, imports: Vec<Option<CollShape>>, level: Level, at: &str, problems: &mut Problems) -> ScopeShapes {
+fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level, at: &str, problems: &mut Problems) -> ScopeShapes {
+    let level = parent.enter(s.kind);
+    for shape in imports.iter_mut().flatten() { shape.time = level.width(); }
     // A declared variable starts at its declared shape; any other takes the shape bound to it.
     let mut vars: Vec<Option<CollShape>> = s.vars.iter().map(|v| v.shape.clone().map(|(k, v)| CollShape::new(k, v, level))).collect();
     if vars.iter().any(Option::is_none) {
@@ -126,11 +128,11 @@ fn infer_scope(s: &st::Scope, imports: Vec<Option<CollShape>>, level: Level, at:
                 st::Item::Op(node) => ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass)),
                 st::Item::Sub(child) => {
                     let child_imports = child.imports.iter().map(|imp| match &imp.from {
-                        st::Source::Parent(r) => shapes.of(r).map(|c| CollShape::new(c.key, c.val, level.child())),
+                        st::Source::Parent(r) => shapes.of(r),
                         other => { pass.conflicts.push(format!("{here}: a nested scope imports {other:?}")); None }
                     }).collect();
                     let name = format!("{at}/{}", child.name);
-                    let c = infer_scope(child, child_imports, level.child(), &name, &mut pass);
+                    let c = infer_scope(child, child_imports, level, &name, &mut pass);
                     ItemShapes::Sub(c)
                 }
             };
@@ -160,7 +162,7 @@ fn infer_scope(s: &st::Scope, imports: Vec<Option<CollShape>>, level: Level, at:
                 (None, Some((k, v))) => (k.clone(), v.clone()),
                 (None, None) => return None,
             };
-            Some(CollShape::new(k, v, level.parent()))
+            Some(CollShape::new(k, v, parent))
         }).collect();
         problems.unknown.extend(pass.unknown);
         problems.conflicts.extend(pass.conflicts);
@@ -220,10 +222,10 @@ fn infer_variables(s: &st::Scope, imports: &[Option<CollShape>], vars: Vec<Optio
                 }
                 st::Item::Sub(child) => {
                     let imports = child.imports.iter().map(|import| match &import.from {
-                        st::Source::Parent(r) => shapes.of(r).map(|c| CollShape::new(c.key, c.val, level.child())),
+                        st::Source::Parent(r) => shapes.of(r),
                         _ => None,
                     }).collect();
-                    let next = infer_scope(child, imports, level.child(), at, &mut ignored);
+                    let next = infer_scope(child, imports, level, at, &mut ignored);
                     let changed = match &shapes.items[i] {
                         ItemShapes::Sub(old) => old.exports != next.exports,
                         _ => true,

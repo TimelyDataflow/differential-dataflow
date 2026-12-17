@@ -13,7 +13,7 @@ pub(super) fn canonical_linear(scope: &mut Scope, shapes: &ScopeShapes, level: L
     let mut changed = 0;
     for (item, shape) in scope.items.iter_mut().zip(&shapes.items) {
         match (item, shape) {
-            (Item::Sub(child), ItemShapes::Sub(shapes)) => changed += canonical_linear(child, shapes, level.child()),
+            (Item::Sub(child), ItemShapes::Sub(shapes)) => changed += canonical_linear(child, shapes, level.enter(child.kind)),
             (Item::Op(Node::Linear { input, ops }), _) => {
                 let steps = shapes.of(input).and_then(|s| {
                     crate::shapes::linear_shapes(ops, s.key, s.val, level).ok()

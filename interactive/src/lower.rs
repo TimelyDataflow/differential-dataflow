@@ -69,7 +69,7 @@ fn collect_scopes(body: &[Stmt], path: &[String], visible: &mut HashMap<String, 
     let mut all = BTreeSet::new();
     for stmt in body {
         let name = match stmt {
-            Stmt::Let(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _) => n,
+            Stmt::Let(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) => n,
             Stmt::Var(..) | Stmt::Output(..) => continue,
         };
         // Duplicate and conflicting definitions are reported while lowering.
@@ -90,7 +90,7 @@ fn collect_scopes(body: &[Stmt], path: &[String], visible: &mut HashMap<String, 
     }
     scopes.insert(path.to_vec(), names);
     for stmt in body {
-        if let Stmt::Scope(name, nested) = stmt {
+        if let Stmt::Scope(name, _, nested) = stmt {
             let mut address = path.to_vec();
             address.push(name.clone());
             collect_scopes(nested, &address, visible, scopes);
@@ -206,7 +206,7 @@ fn resolve_body(body: &mut [Stmt], here: &[String], scopes: &HashMap<Vec<String>
             Stmt::Let(name, expr) => resolve_expr(expr, here, Some(name), scopes, plan),
             Stmt::Set(_, expr) | Stmt::Output(_, _, expr) => resolve_expr(expr, here, None, scopes, plan),
             Stmt::Var(..) => {},
-            Stmt::Scope(name, nested) => {
+            Stmt::Scope(name, _, nested) => {
                 let mut address = here.to_vec();
                 address.push(name.clone());
                 resolve_body(nested, &address, scopes, plan);
@@ -262,7 +262,7 @@ fn collect_body_free_names(body: &[Stmt], out: &mut BTreeSet<RefName>) {
     let mut local = BTreeSet::new();
     for stmt in body {
         match stmt {
-            Stmt::Let(n, _) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _) => { local.insert(n.as_str()); },
+            Stmt::Let(n, _) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) => { local.insert(n.as_str()); },
             Stmt::Output(_, _, _) => {},
         }
     }
@@ -283,7 +283,7 @@ fn collect_body_references(body: &[Stmt], out: &mut BTreeSet<RefName>) {
         match stmt {
             Stmt::Let(_, e) | Stmt::Set(_, e) | Stmt::Output(_, _, e) => expr_free_names(e, out),
             Stmt::Var(_, _) => {},
-            Stmt::Scope(_, b) => collect_body_free_names(b, out),
+            Stmt::Scope(_, _, b) => collect_body_free_names(b, out),
         }
     }
 }
@@ -327,7 +327,7 @@ pub fn lower_tree_with_bindings<'a>(
     resolve_body(&mut stmts, &[], &scopes, &mut plan);
     let empty = HashMap::new();
     let mut by_shape = HashMap::new();
-    let mut program = st::Program { root: lower_scope_tree(&[], &stmts, &empty, &[], &plan, true, &mut by_shape) };
+    let mut program = st::Program { root: lower_scope_tree(&[], &stmts, &empty, &[], &plan, st::ScopeKind::Region, &mut by_shape) };
     let (shapes, _) = crate::shapes::infer(&program, &|_| None, 1);
     program.bind(bindings)?;
     crate::reducers::finish_lowering(&mut program.root, &shapes, &by_shape, &mut Vec::new(), None);
@@ -427,9 +427,10 @@ fn lower_scope_tree(
     parent_env: &HashMap<RefName, st::Ref>,
     exports_wanted: &[PathKey],
     plan: &PathPlan,
-    is_root: bool,
+    kind: st::ScopeKind,
     by_shape: &mut HashMap<Vec<String>, Vec<(usize, crate::reducers::ByShape)>>,
 ) -> st::Scope {
+    let is_root = address.is_empty();
     let scope_name = scope_label(address);
     let mut s = ScopeLower {
         by_shape: Vec::new(),
@@ -469,7 +470,7 @@ fn lower_scope_tree(
     let mut sets: Vec<(&str, &Expr)> = Vec::new();
     let mut set_names = HashSet::new();
     let mut declarations: HashMap<&str, &Option<st::RowShape>> = HashMap::new();
-    let mut child_bodies: HashMap<String, &[Stmt]> = HashMap::new();
+    let mut child_bodies: HashMap<String, (st::ScopeKind, &[Stmt])> = HashMap::new();
     let mut export_stmts: Vec<(&str, &Option<st::RowShape>, &Expr)> = Vec::new();
     let mut order: Vec<(ItemKind, String)> = Vec::new();
     for stmt in body {
@@ -480,7 +481,7 @@ fn lower_scope_tree(
                 assert!(set_names.insert(n.as_str()), "set `{n}` defined twice");
                 sets.push((n, e));
             },
-            Stmt::Scope(n, b)=> { assert!(child_bodies.insert(n.clone(), b.as_slice()).is_none(), "scope `{n}` defined twice"); order.push((ItemKind::Scope, n.clone())); },
+            Stmt::Scope(n, kind, b) => { assert!(child_bodies.insert(n.clone(), (*kind, b.as_slice())).is_none(), "scope `{n}` defined twice"); order.push((ItemKind::Scope, n.clone())); },
             Stmt::Output(n, s, e) => {
                 assert!(export_stmts.iter().all(|(m, _, _)| *m != n.as_str()), "output `{n}` defined twice");
                 export_stmts.push((n.as_str(), s, e));
@@ -517,7 +518,7 @@ fn lower_scope_tree(
         .chain(child_bodies.keys().map(|k| k.as_str())).collect();
     let mut deps: HashMap<String, BTreeSet<String>> = HashMap::new();
     for (n, e) in &lets { deps.insert(n.clone(), expr_deps(e, &defined, n)); }
-    for (n, b) in &child_bodies { deps.insert(n.clone(), scope_body_deps(b, &defined, n)); }
+    for (n, (_, b)) in &child_bodies { deps.insert(n.clone(), scope_body_deps(b, &defined, n)); }
     if let Some(path_deps) = plan.deps.get(address) {
         for (name, needed) in path_deps {
             if let Some(deps) = deps.get_mut(name) {
@@ -559,11 +560,11 @@ fn lower_scope_tree(
                 s.env.insert(RefName::Path(PathKey { anchor: address.to_vec(), target: address.to_vec(), field: name }), r);
             },
             ItemKind::Scope => {
-                let b = child_bodies.remove(&name).unwrap();
+                let (kind, b) = child_bodies.remove(&name).unwrap();
                 let mut child_address = address.to_vec();
                 child_address.push(name.clone());
                 let wanted: Vec<PathKey> = plan.exports.get(&child_address).into_iter().flatten().cloned().collect();
-                let child = lower_scope_tree(&child_address, b, &s.env, &wanted, plan, false, by_shape);
+                let child = lower_scope_tree(&child_address, b, &s.env, &wanted, plan, kind, by_shape);
                 let slots = export_slots(&wanted, &child_address);
                 let cidx = s.items.len();
                 s.items.push(st::Item::Sub(child));
@@ -581,7 +582,7 @@ fn lower_scope_tree(
         let paths: BTreeSet<_> = plan.path_edges.get(address).into_iter().flat_map(HashMap::iter)
             .filter(|((from, to), _)| names.contains(from) && names.contains(to))
             .flat_map(|(_, paths)| paths.iter().cloned()).collect();
-        panic!("cycle between scopes or lets in `{scope_name}` ({}): {:?}; paths {:?}; use `set` for recursion",
+        panic!("cycle between scopes or lets in `{scope_name}` ({}): {:?}; paths {:?}; use `set` in this scope to break the cycle",
             scope_address(address), rest, paths);
     }
 
@@ -615,7 +616,7 @@ fn lower_scope_tree(
     }
 
     by_shape.insert(address.to_vec(), s.by_shape);
-    st::Scope { name: scope_name.to_string(), imports: s.imports, vars, items: s.items, labels: s.labels, names, binds, exports }
+    st::Scope { kind, name: scope_name.to_string(), imports: s.imports, vars, items: s.items, labels: s.labels, names, binds, exports }
 }
 
 #[cfg(test)]

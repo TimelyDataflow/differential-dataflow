@@ -10,8 +10,8 @@ let producing = producing_map + producing_rows;
 let producing_idx = producing | arrange;
 let arr_map = producing_filter | map((a, (_, b)) -> ((0, b) gather, a));
 let arr_map_idx = arr_map | arrange;
-eqsat: {
-    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+let eqsat = loop {
+    -- Loop depth 1. The new coordinate starts at zero.
     var eq;
     let eq_idx = eq | arrange;
     let canon = ::pc_idx | join(eq_idx, (_, ((id, op, pos), cls)) -> ((id, op), (pos, cls)));
@@ -37,7 +37,7 @@ eqsat: {
     let eq_idx2 = eq_rows | arrange;
     let eq_reduce = eq_idx2 | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
     set eq = eq_reduce;
-}
+};
 let classes_idx = eqsat::eq | arrange;
 let classes_inspect = classes_idx | inspect(classes);
 -- Renderer: build an export arrangement.

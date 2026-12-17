@@ -5,11 +5,11 @@
  let edges = input 0 : (int, int);
  let seeds = input 1 : (int, ());
 +let edges_idx = edges | arrange;
- outer: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let outer = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
      var again;
 @@ -9,8 +10,7 @@
-         -- Time lanes: epoch, then 2 scope coordinates; this scope enters at zero.
+         -- Loop depth 2. The new coordinate starts at zero.
          var reached;
          let reached_idx = reached | arrange;
 -        let edges_idx = ::edges | arrange;

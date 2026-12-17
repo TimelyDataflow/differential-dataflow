@@ -19,7 +19,7 @@
 +let producing = producing_map + producing_map2;
 +let arr_filter = node | filter((_, (op, _)) -> (op, 1) eq);
 +let arr = arr_filter | map((id, (_, cs)) -> (id, (0, cs) get));
- eqsat: {
+ let eqsat = loop {
 -    let canon = pc | join(eq, (_, ((id, op, pos), cls)) -> ((id, op), (pos, cls)));
 -    let bsig = canon | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | map(((id, op), cs) -> ((op, cs), id));
 -    let reps = bsig | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
@@ -30,7 +30,7 @@
 -    let edges = cong + (cong | map((a, b) -> (b, a))) + rule + (rule | map((a, b) -> (b, a)));
 -    let prop = eq | join(edges, (_, (l, n)) -> (n, l));
 -    set eq = elems + prop | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
-+    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
++    -- Loop depth 1. The new coordinate starts at zero.
 +    var eq;
 +    let pc_idx = ::pc | arrange;
 +    let eq_idx = eq | arrange;
@@ -64,7 +64,7 @@
 +    let eq_idx5 = eq_rows | arrange;
 +    let eq_reduce = eq_idx5 | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 +    set eq = eq_reduce;
- }
+ };
 -output "classes" = eqsat::eq | map((n, c) -> (n, c)) | arrange | inspect(classes);
 +let classes_map = eqsat::eq | map((n, c) -> (n, c));
 +let classes_idx = classes_map | arrange;

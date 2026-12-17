@@ -58,3 +58,26 @@ fn a_root_variable_is_its_set_value_one_epoch_later() {
     assert_eq!(s(4), one(&["1", "2", "3"]));
     assert_eq!(f(4), one(&[]));
 }
+
+#[test]
+fn feedback_in_regions_advances_the_epoch() {
+    let nested = r#"
+        let x = input 0 : (int, ());
+        let bundle = region {
+            let history = region {
+                var seen : (int, ());
+                let fresh = x - (x | join(seen, (k, ((), ())) -> (k, ())));
+                set seen = seen + fresh;
+            };
+        };
+        output "seen" = bundle::history::seen;
+        output "fresh" = bundle::history::fresh;
+    "#;
+    let epochs = vec![vec!["1", "2"], vec![], vec!["1 diff=-1", "3"], vec![]];
+    assert_eq!(run(nested, epochs.clone()), run(REMEMBER, epochs));
+    timely::execute_directly(move |worker| {
+        let program = lower::lower_tree(parse::pipe::parse(nested));
+        let error = Server::new().install_with_width(worker, "p", &program, 2).unwrap_err();
+        assert!(error.contains("seen") && error.contains("width 2"), "{error}");
+    });
+}

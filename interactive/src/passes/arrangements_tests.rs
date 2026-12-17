@@ -235,3 +235,69 @@ fn variant_inputs_and_half_joins_stop_motion_before_fusion() {
             if matches!(ops.as_slice(), [LinearOp::Lift])));
     }
 }
+
+#[test]
+fn regions_share_indexes_with_siblings_and_ancestors() {
+    for (left, right, outputs) in [
+        ("let a = region { let l = x | join(y); };",
+         "let b = region { let r = y | join(x); };", "a::l + b::r"),
+        ("let l = x | join(y);",
+         "let b = region { let w = loop { let r = y | join(x); }; };", "l + b::w::r"),
+    ] {
+        let src = format!(r#"
+            let x = input 0 : (int, int);
+            let y = input 1 : (int, int);
+            {left}
+            {right}
+            output "out" = {outputs};
+        "#);
+        for config in [hoist(), Config::all()] {
+            let p = rewrite(&src, config, 2);
+            assert_eq!(p.root.items.iter().filter(|i| matches!(i, Item::Op(Node::Arrange(_)))).count(), 2);
+            p.root.check_indexes(None).unwrap();
+        }
+    }
+}
+
+#[test]
+fn hoisting_reuses_an_index_exported_by_a_region() {
+    let p = rewrite(r#"
+        let x = input 0 : (int, int);
+        let w = region { let c = x | min; };
+        let r = loop { let a = w::c | arrange; };
+        output "a" = r::a;
+    "#, hoist(), 1);
+    p.root.check_indexes(None).unwrap();
+}
+
+#[test]
+fn invariants_cross_regions_inside_a_loop() {
+    let p = rewrite(r#"
+        let x = input 0 : (int, int);
+        let w = loop {
+            set previous = x;
+            let r = region {
+                let inner = region {
+                    let m = x | map((k, v) -> (v, ()));
+                    let c = m | count;
+                    let changing = previous | negate;
+                    let timed = x | lift;
+                };
+            };
+        };
+        output "count" = w::r::inner::c;
+        output "changing" = w::r::inner::changing;
+        output "timed" = w::r::inner::timed;
+    "#, hoist(), 0);
+    assert!(matches!(p.root.items.as_slice(), [
+        Item::Op(Node::Linear { .. }), Item::Op(Node::Arrange(_)), Item::Op(Node::Reduce { .. }), Item::Sub(_)
+    ]));
+    let mut scope = &p.root;
+    for name in ["w", "r", "inner"] {
+        let Item::Sub(child) = scope.items.last().unwrap() else { panic!() };
+        assert_eq!(child.name, name);
+        scope = child;
+    }
+    assert_eq!(scope.items.len(), 2);
+    p.root.check_indexes(None).unwrap();
+}

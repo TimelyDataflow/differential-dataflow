@@ -12,8 +12,8 @@
 -let classes = input "tagclass_by_name" : (List(int), int); -- Reuse the bound trace's index.
 -let mtag = input "mtag_by_tag" : (int, int); -- Reuse the bound trace's index.
  let selves = tagclass | map((id, _) -> ((id, id), ()));
- below: {
-     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+ let below = loop {
+     -- Loop depth 1. The new coordinate starts at zero.
 @@ -15,16 +9,14 @@
      let step_map = below | map(((low, high), ()) -> (high, low));
      let step_idx = step_map | arrange;
@@ -25,7 +25,7 @@
      let below_idx = below_rows | arrange;
      let below_reduce = below_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
      set below = below_reduce;
- }
+ };
  let below_hl = below::below | map(((low, high), ()) -> (high, low));
 -let reply_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);
 -let reply = reply_filter | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));

@@ -17,8 +17,8 @@ let query_map_idx = query_map | arrange;
 let query_map_idx_reduce = query_map_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 let query_map_idx_reduce_map_map = query_map_idx_reduce | map(((a, (_, b)), _) -> (a, ((), b)));
 let query_map_idx_reduce_map_map_idx = query_map_idx_reduce_map_map | arrange;
-explain: {
-    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+let explain = loop {
+    -- Loop depth 1. The new coordinate starts at zero.
     var demand_set_0 : (int, int);
     let demand_0 = demand_set_0;
     let item_map = demand_set_0 | map((k, v) -> ((k, v), ()));
@@ -56,6 +56,6 @@ explain: {
     let item_reduce5 = item_idx9 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
     let item_map13 = item_reduce5 | map((k, v) -> (k.0, k.1));
     set demand_set_0 = item_map13;
-}
+};
 -- Renderer: build an export arrangement.
 output "demand:0" = explain::demand_0;

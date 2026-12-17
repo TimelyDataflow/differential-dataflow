@@ -10,8 +10,8 @@ let wid_idx = wid | arrange;
 let rk = reads | map(((rid, k), e) -> (k, (rid, e)));
 let rk_idx = rk | arrange;
 let base = rk_idx | join(store, (k, ((rid, e), (sw, v))) -> ((k, rid, e), (sw neg, v)));
-res: {
-    -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
+let res = loop {
+    -- Loop depth 1. The new coordinate starts at zero.
     var rollback;
     let rollback_idx = rollback | arrange;
     let wr_bad = ::wid_idx | join(rollback_idx, (wid, (kv, ())) -> (wid, kv));
@@ -34,7 +34,7 @@ res: {
     let rollback_idx2 = rollback_rows | arrange;
     let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
     set rollback = rollback_reduce;
-}
+};
 let rb = res::rollback;
 let rb_idx = rb | arrange;
 let wbad = wid_idx | join(rb_idx, (wid, (kv, ())) -> (wid, kv));

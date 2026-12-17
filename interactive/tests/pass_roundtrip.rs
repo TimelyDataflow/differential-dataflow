@@ -102,3 +102,54 @@ fn variable_declarations_remain_distinct_from_inferred_shapes() {
         roundtrip(report, config, declaration);
     }
 }
+
+#[test]
+fn loop_and_region_remain_distinct_without_feedback() {
+    let src = r#"
+        let region = input 0 : (int, int);
+        let loop = region;
+        let timed = loop { let x = loop | lift; };
+        let plain = region { let x = loop | lift; };
+        output "one" = plain::x;
+        output "two" = timed::x;
+    "#;
+    for config in [Config::none(), Config::all()] {
+        let plan = plan::report(src, &|_| None, &config).unwrap();
+        let printed = plan.emit_ddp().unwrap().text;
+        assert!(printed.contains("let timed = loop {"), "{printed}");
+        assert!(printed.contains("let plain = region {"), "{printed}");
+        assert_ne!(plan.exports["one"], plan.exports["two"]);
+        roundtrip(plan, Config::none(), "different clocks");
+    }
+}
+
+#[test]
+fn region_participates_in_dependency_ordering_as_a_unit() {
+    let src = r#"
+        let rows = input 0 : (int, ());
+        let bundle = region { let a = rows; let b = c | negate; };
+        let c = bundle::a | negate;
+        output "out" = bundle::b;
+    "#;
+    let error = plan::report(src, &|_| None, &Config::none()).err().unwrap();
+    assert!(error.contains("cycle between scopes or lets") && error.contains("bundle"), "{error}");
+}
+
+#[test]
+fn feedback_breaks_cycles_in_its_own_scope() {
+    let parent = r#"
+        let x = input 0 : (int, ());
+        let r = region { let next = x + s; };
+        set s = r::next;
+        output "previous" = s;
+    "#;
+    let nested = r#"
+        let x = input 0 : (int, ());
+        let r = region { set s = next; };
+        let next = x + r::s;
+        output "previous" = r::s;
+    "#;
+    roundtrip(plan::report(parent, &|_| None, &Config::none()).unwrap(), Config::none(), "parent feedback");
+    let error = plan::report(nested, &|_| None, &Config::none()).err().unwrap();
+    assert!(error.contains("cycle between scopes or lets in `root`") && error.contains("r::s"), "{error}");
+}

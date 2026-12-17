@@ -91,7 +91,7 @@ impl Report {
             if !self.unresolved.is_empty() || !stage.problems.is_empty() {
                 return Err(format!("incomplete plan: unresolved imports {:?}; problems {:?}", self.unresolved, stage.problems));
             }
-            printer.scope(&stage.program.root, &stage.shapes, None, 0, &mut body)?;
+            printer.scope(&stage.program.root, &stage.shapes, None, 0, crate::level::Level::root(1), &mut body)?;
         } else {
             printer.statements(self.context.parsed.as_deref().ok_or("parsed syntax unavailable for a program supplied as IR")?, 0, &mut body)?;
         }
@@ -305,10 +305,14 @@ impl Printer<'_> {
         Ok(printed.text)
     }
 
-    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, out: &mut String) -> Result<(), String> {
+    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
         let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
-        writeln!(out, "{indent}-- Time lanes: epoch{}.", if depth == 0 { String::new() } else { format!(", then {depth} scope coordinates; this scope enters at zero") }).unwrap();
+        if scope.kind == crate::scope_ir::ScopeKind::Loop {
+            writeln!(out, "{indent}-- Loop depth {}. The new coordinate starts at zero.", level.depth).unwrap();
+        } else if depth == 0 {
+            writeln!(out, "-- Time lanes: epoch.").unwrap();
+        }
         let imports = scope.import_indexes(parent.map(|(s, _, indexes)| (s.items.as_slice(), indexes)));
         if depth == 0 && scope.imports.iter().any(|i| matches!(i.from, Source::Trace(_))) {
             writeln!(out, "-- Imported histories advance to G = ({}, []).", self.as_of).unwrap();
@@ -355,13 +359,13 @@ impl Printer<'_> {
             match item {
                 Item::Sub(child) => {
                     let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
-                    writeln!(out, "{indent}{}: {{", child.name).unwrap();
-                    self.scope(child, child_shapes, Some((scope, &names, &imports)), depth + 1, out)?;
-                    writeln!(out, "{indent}}}").unwrap();
+                    writeln!(out, "{indent}let {} = {} {{", child.name, child.kind.keyword()).unwrap();
+                    self.scope(child, child_shapes, Some((scope, &names, &imports)), depth + 1, level.enter(child.kind), out)?;
+                    writeln!(out, "{indent}}};").unwrap();
                 }
                 Item::Op(node) => {
                     let name = names.items[i].clone();
-                    self.node(node, &name, &names, shapes, depth, &indent, out)?;
+                    self.node(node, &name, &names, shapes, level, &indent, out)?;
                     defined.insert(name);
                 }
             }
@@ -389,7 +393,7 @@ impl Printer<'_> {
         Ok(())
     }
 
-    fn node(&mut self, node: &Node, name: &str, names: &Names, shapes: &ScopeShapes, depth: usize, indent: &str, out: &mut String) -> Result<(), String> {
+    fn node(&mut self, node: &Node, name: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
         let expr = match node {
             Node::Linear { input, ops } => {
                 let mut row = shapes.of(input).map(|s| (s.key, s.val));
@@ -404,7 +408,7 @@ impl Printer<'_> {
                     };
                     expr += &format!(" | {word}");
                     if let Some(l) = lambda { expr += &format!("({})", self.lambda(l, shape)?); }
-                    row = row.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, crate::level::Level { root: 1, depth }).ok()?.pop());
+                    row = row.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, level).ok()?.pop());
                 }
                 expr
             }
@@ -652,7 +656,7 @@ mod tests {
         assert!(before.compare_final(&after).is_empty(), "{:?}", before.compare_final(&after));
         assert_eq!(parsed.text, after.emit_ddp_at(DdpStage::Parsed).unwrap().text);
         assert!(parsed.text.contains("input 2 : (int, int)"));
-        assert!(parsed.text.contains("empty: {\n}"));
+        assert!(parsed.text.contains("let empty = loop {\n};"));
         assert!(!parsed.text.contains(" | arrange"));
     }
 
@@ -701,7 +705,7 @@ mod tests {
         assert!(output.contains("let rk = reads | map("), "{output}");
         assert!(output.contains("let reads_map = reads | map("), "{output}");
         assert!(output.find("let rk =").unwrap() < output.find("let occupied =").unwrap(), "{output}");
-        let child = output.split("child: {").nth(1).unwrap().split('}').next().unwrap();
+        let child = output.split("let child = loop {").nth(1).unwrap().split('}').next().unwrap();
         assert!(!child.contains("let rk") && !child.contains("let occupied"), "{output}");
     }
 
