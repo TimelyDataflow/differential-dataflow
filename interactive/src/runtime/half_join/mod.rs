@@ -13,7 +13,7 @@
 //! which is DD's `Ord` on these times.
 //!
 //! The batcher keeps arrivals in time order and releases them as runs, in the order it holds
-//! them; the tactic takes a unit's runs a pass at a time and sorts each pass by identifier. A
+//! them; the tactic takes a unit's runs a pass at a time and orders positions for lookup. A
 //! [`Run`] is what passes between them.
 
 use std::borrow::Cow;
