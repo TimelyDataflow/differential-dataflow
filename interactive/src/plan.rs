@@ -196,7 +196,8 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
 }
 
 fn stage(name: &'static str, program: Program, changes: Vec<String>, source: &dyn Fn(&Source) -> Option<RowShape>) -> Stage {
-    let (shapes, problems) = shapes::infer(&program, source, 1);
+    let (shapes, mut problems) = shapes::infer(&program, source, 1);
+    if let Err(e) = program.root.check_indexes(&[]) { problems.conflicts.push(e); }
     let unresolved = program.root.imports.iter().filter_map(|import| match &import.from {
         Source::Trace(name) if source(&import.from).is_none() => Some(name.clone()),
         _ => None,
@@ -551,7 +552,8 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Fo
                     let supplied = form(r, &imports, &forms);
                     let conversion = match (access, supplied) {
                         (Access::Rows, Form::Arrangement) => "flatten arrangement to rows",
-                        (Access::Index | Access::Ensure, Form::Rows) => "build arrangement",
+                        (Access::Index, Form::Rows | Form::Unknown) => "missing arrangement",
+                        (Access::Ensure, Form::Rows) => "build arrangement",
                         (Access::Index | Access::Ensure, Form::Arrangement) => "reuse arrangement",
                         _ => supplied.text(),
                     };

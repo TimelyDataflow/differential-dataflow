@@ -111,7 +111,7 @@ impl Server {
                 }
             }
         }
-        self.check_shapes(name, prog, root_width)?;
+        self.check_program(name, prog, root_width)?;
         // Validate the submitted program before any pass can remove an invalid binding.
         // Workers have the current provider shapes and as-of. A pass panic must return
         // an install error, before creating sources or changing the server's catalog.
@@ -123,7 +123,7 @@ impl Server {
             }, &self.passes, &as_of, root_width, &mut |_, _, _| {});
         })).map_err(|_| format!("program {:?} panicked during preparation", name))?;
         let prog = &optimized;
-        let (scope_shapes, export_shapes) = self.check_shapes(name, prog, root_width)?;
+        let (scope_shapes, export_shapes) = self.check_program(name, prog, root_width)?;
         for key in diagnostics {
             if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
         }
@@ -243,11 +243,12 @@ impl Server {
         Ok(())
     }
 
-    /// Infer the shapes of `prog`'s collections, before anything is installed. An imported trace
+    /// Check index inputs and infer the shapes of `prog`'s collections, before anything is installed. An imported trace
     /// takes the shape it is published at; a declared import must match it. Returns the shapes,
     /// for rendering, and the shape of each export; or the conflicts that leave the program
     /// without meaning, or the collections whose shape nothing determines.
-    fn check_shapes(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
+    fn check_program(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
+        prog.root.check_indexes(&[])?;
         let published = |t: &str| self.source_shape(t);
         for imp in &prog.root.imports {
             if let (st::Source::Trace(t), Some(declared)) = (&imp.from, &imp.shape) {

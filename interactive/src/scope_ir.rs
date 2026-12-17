@@ -166,6 +166,11 @@ pub struct Bind {
 pub enum Node {
     Linear { input: Ref, ops: Vec<LinearOp> },
     Concat(Vec<Ref>),
+    /// Ensure an index, reusing one if supplied. Direct IR constructors must
+    /// provide an indexed input to both sides of Join, the second input of
+    /// HalfJoin, and the input of Reduce. Arrange and Reduce guarantee one,
+    /// as do unchanged parent imports of these results. A trace binding alone
+    /// does not. Re-lower old programs that relied on implicit reader builds.
     Arrange(Ref),
     /// `projection` is a lambda over `(key, (left val, right val))` giving `(key', val')`.
     Join { left: Ref, right: Ref, projection: Lambda },
@@ -236,6 +241,23 @@ impl Scope {
             Source::Parent(r) => indexed(&self.items, imports, r),
             _ => false,
         }).collect()
+    }
+
+    /// Assumes a well-linked tree. No inference or repair of missing Arrange nodes.
+    pub(crate) fn check_indexes(&self, imports: &[bool]) -> Result<(), String> {
+        for (i, item) in self.items.iter().enumerate() {
+            match item {
+                Item::Sub(child) => child.check_indexes(&self.child_indexes(imports, child))
+                    .map_err(|e| format!("{}/{e}", self.name))?,
+                Item::Op(n) => for (r, access) in n.inputs() {
+                    if access == Access::Index && !indexed(&self.items[..i], imports, r) {
+                        return Err(format!("{}/n{i} ({}) requires an arrangement of {r:?}", self.name,
+                            self.labels.get(i).map_or("unlabelled", String::as_str)));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -462,13 +484,15 @@ mod tests {
             vars: vec![Var { name: "reach".into(), shape: None }],
             items: vec![
                 // proposals = reach JOIN edges  — references Var + Import
-                Item::Op(Node::Join { left: Ref::Var(0), right: Ref::Import(0), projection: noproj.clone() }),
+                Item::Op(Node::Arrange(Ref::Var(0))),
+                Item::Op(Node::Arrange(Ref::Import(0))),
+                Item::Op(Node::Join { left: Ref::Local(0), right: Ref::Local(1), projection: noproj.clone() }),
                 // body = roots + proposals       — references Import + Local
-                Item::Op(Node::Concat(vec![Ref::Import(1), Ref::Local(0)])),
+                Item::Op(Node::Concat(vec![Ref::Import(1), Ref::Local(2)])),
             ],
             labels: vec![],
             names: vec![],
-            binds: vec![Bind { var: 0, value: Ref::Local(1) }], // reach <- body
+            binds: vec![Bind { var: 0, value: Ref::Local(3) }], // reach <- body
             exports: vec![Export { name: "reach".into(), value: Ref::Var(0), shape: None }],
         };
         let root = Scope {
@@ -489,6 +513,7 @@ mod tests {
         assert_eq!(reach.vars.len(), 1);
         assert!(matches!(prog.root.exports[0].value, Ref::ChildExport(0, 0)));
         assert_eq!(prog.root.imports[0].from, Source::Input(0.into()));
-        assert!(matches!(reach.binds[0].value, Ref::Local(1)));
+        assert!(matches!(reach.binds[0].value, Ref::Local(3)));
+        prog.root.check_indexes(&[]).unwrap();
     }
 }

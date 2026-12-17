@@ -145,13 +145,13 @@ impl<'s, B: Backend> Rendered<'s, B> {
             other => other,
         }
     }
-    pub(crate) fn arrange(&self) -> B::Arr<'s> {
+    fn index(self) -> B::Arr<'s> {
         match self {
-            Rendered::Arrangement(a) | Rendered::Both(a, _) => a.clone(),
-            Rendered::Collection(c) => B::arrange(c.clone()),
+            Rendered::Arrangement(a) | Rendered::Both(a, _) => a,
+            Rendered::Collection(_) => unreachable!("validated index input"),
         }
     }
-    /// An explicit Arrange can reuse both the index and its shared rows.
+    /// Only explicit Arrange and root publication can request a build here.
     fn ensure_index(self) -> Self {
         match self {
             Self::Collection(c) => Self::Arrangement(B::arrange(c)),
@@ -274,17 +274,17 @@ pub(crate) fn render_scope<'s, B: Backend>(
                     },
                     st::Node::Arrange(r) => resolve(&items, &imports, &var_cols, r).ensure_index(),
                     st::Node::Join { left, right, projection } => {
-                        let l = resolve(&items, &imports, &var_cols, left).arrange();
-                        let r = resolve(&items, &imports, &var_cols, right).arrange();
+                        let l = resolve(&items, &imports, &var_cols, left).index();
+                        let r = resolve(&items, &imports, &var_cols, right).index();
                         Rendered::Collection(B::join(l, r, projection, (shape_of(left), shape_of(right))))
                     },
                     st::Node::HalfJoin { stream, arrangement, strict, projection } => {
                         let c = resolve(&items, &imports, &var_cols, stream).collection();
-                        let a = resolve(&items, &imports, &var_cols, arrangement).arrange();
+                        let a = resolve(&items, &imports, &var_cols, arrangement).index();
                         Rendered::Collection(B::half_join(c, a, *strict, projection, level, (shape_of(stream), shape_of(arrangement))))
                     },
                     st::Node::Reduce { input, reducer, limit } => {
-                        let a = resolve(&items, &imports, &var_cols, input).arrange();
+                        let a = resolve(&items, &imports, &var_cols, input).index();
                         Rendered::Arrangement(B::reduce(a, reducer, *limit, shape_of(input)))
                     },
                     st::Node::Inspect { input, label } => {

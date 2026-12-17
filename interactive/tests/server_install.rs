@@ -99,3 +99,27 @@ fn numbers_find_only_numbered_inputs() {
         assert_eq!(server.has_input("p", &InputId::Number(1)), Err("program \"p\" has no input 1".into()));
     });
 }
+
+#[test]
+fn a_missing_index_is_rejected_before_rewriting_or_installation() {
+    use interactive::scope_ir::{Item, Node, Ref};
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        let mut p = lower::lower_tree(parse::pipe::parse(r#"
+            let x = input 0 : (int, int);
+            let unused = x | min;
+            output "rows" = x;
+        "#));
+        // Bypass the index without changing any shapes. Dead code elimination
+        // would remove the malformed reader, so check the submitted tree too.
+        let Item::Op(Node::Reduce { input, .. }) = &mut p.root.items[1] else { panic!() };
+        *input = Ref::Import(0);
+        let report = interactive::plan::report_program(p.clone(), &|_| None, &server.passes()).unwrap();
+        assert!(report.stages[0].problems.iter().any(|e| e.contains("requires an arrangement")));
+        let before = worker.next_dataflow_index();
+        let error = server.install(worker, "p", &p).unwrap_err();
+        assert!(error.contains("unused") && error.contains("requires an arrangement"), "{error}");
+        assert_eq!(worker.next_dataflow_index(), before);
+        assert!(server.trace_shape("p::rows").is_none());
+    });
+}
