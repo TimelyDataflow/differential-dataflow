@@ -105,7 +105,7 @@ pub type LabelEventBuilder = timely::container::CapacityContainerBuilder<Vec<(st
 pub(crate) enum Rendered<'s, B: Backend> {
     Collection(Collection<'s, Time, B::Container>),
     Arrangement(B::Arr<'s>),
-    /// An imported arrangement that the scope also reads as rows: both forms, so the rows
+    /// An arrangement that the scope also reads as rows: both forms, so the rows
     /// are flattened out of it once rather than once per use.
     Both(B::Arr<'s>, Collection<'s, Time, B::Container>),
 }
@@ -133,13 +133,29 @@ impl<'s, B: Backend> Rendered<'s, B> {
     pub(crate) fn collection(&self) -> Collection<'s, Time, B::Container> {
         match self {
             Rendered::Collection(c) | Rendered::Both(_, c) => c.clone(),
-            Rendered::Arrangement(a) => B::as_collection(a.clone()),
+            Rendered::Arrangement(_) => unreachable!("row reader missing from scope demand"),
+        }
+    }
+    fn with_rows(self, needed: bool) -> Self {
+        match self {
+            Self::Arrangement(a) if needed => {
+                let rows = B::as_collection(a.clone());
+                Self::Both(a, rows)
+            }
+            other => other,
         }
     }
     pub(crate) fn arrange(&self) -> B::Arr<'s> {
         match self {
             Rendered::Arrangement(a) | Rendered::Both(a, _) => a.clone(),
             Rendered::Collection(c) => B::arrange(c.clone()),
+        }
+    }
+    /// An explicit Arrange can reuse both the index and its shared rows.
+    fn ensure_index(self) -> Self {
+        match self {
+            Self::Collection(c) => Self::Arrangement(B::arrange(c)),
+            indexed => indexed, // Preserve any shared row stream on reuse.
         }
     }
 }
@@ -171,17 +187,32 @@ fn resolve<'s, B: Backend>(
     }
 }
 
-/// Whether scope `s` reads import `k` as rows: as a linear op's, concat's, or inspect's input,
-/// or as a bind or export. A child's import is not a read: the arrangement enters the child.
-fn reads_rows(s: &st::Scope, k: usize) -> bool {
-    let is_k = |r: &st::Ref| matches!(r, st::Ref::Import(i) if *i == k);
-    s.items.iter().any(|item| match item {
-        st::Item::Op(st::Node::Linear { input, .. } | st::Node::Inspect { input, .. }) => is_k(input),
-        st::Item::Op(st::Node::HalfJoin { stream, .. }) => is_k(stream),
-        st::Item::Op(st::Node::Concat(refs)) => refs.iter().any(is_k),
-        st::Item::Op(st::Node::Arrange(_) | st::Node::Join { .. } | st::Node::Reduce { .. }) => false,
-        st::Item::Sub(_) => false,
-    }) || s.binds.iter().any(|b| is_k(&b.value)) || s.exports.iter().any(|e| is_k(&e.value))
+/// Flatten each arrangement once for local row readers. An import entering
+/// a child is not itself a read. Only child exports leave as rows.
+fn row_readers(s: &st::Scope, root: bool) -> (Vec<bool>, Vec<bool>) {
+    let mut imports = vec![false; s.imports.len()];
+    let mut locals = vec![false; s.items.len()];
+    fn mark(r: &st::Ref, locals: &mut [bool], imports: &mut [bool]) {
+        match r {
+            st::Ref::Import(i) => imports[*i] = true,
+            st::Ref::Local(i) => locals[*i] = true,
+            st::Ref::Var(_) | st::Ref::ChildExport(..) => (),
+        }
+    }
+    for b in &s.binds { mark(&b.value, &mut locals, &mut imports); }
+    if !root { for e in &s.exports { mark(&e.value, &mut locals, &mut imports); } }
+    // An Arrange may reuse its input. Propagate its readers back to share
+    // one flattening even across several names for the same index.
+    for (i, item) in s.items.iter().enumerate().rev() {
+        if let st::Item::Op(n) = item {
+            for (r, access) in n.inputs() {
+                if access == st::Access::Rows || (access == st::Access::Ensure && locals[i]) {
+                    mark(r, &mut locals, &mut imports);
+                }
+            }
+        }
+    }
+    (imports, locals)
 }
 
 /// Render one scope at `depth` (root = 0): feedback vars first (they're listed,
@@ -213,14 +244,8 @@ pub(crate) fn render_scope<'s, B: Backend>(
         let c = shapes.of(r).expect("install refuses a program with a collection of unknown shape");
         (c.key, c.val)
     };
-    // An arranged import that is also read as rows gets its rows flattened once, here.
-    let imports: Vec<Rendered<'s, B>> = imports.into_iter().enumerate().map(|(k, imp)| match imp {
-        Rendered::Arrangement(a) if reads_rows(s, k) => {
-            let rows = B::as_collection(a.clone());
-            Rendered::Both(a, rows)
-        }
-        other => other,
-    }).collect();
+    let (rows, local_rows) = row_readers(s, level.depth == 0);
+    let imports: Vec<_> = imports.into_iter().enumerate().map(|(k, imp)| imp.with_rows(rows[k])).collect();
     let mut var_handles: Vec<Option<Variable<'s, Time, B::Container>>> = Vec::new();
     let mut var_cols: Vec<Collection<'s, Time, B::Container>> = Vec::new();
     for _ in &s.vars {
@@ -247,7 +272,7 @@ pub(crate) fn render_scope<'s, B: Backend>(
                         for r in &refs[1..] { c = c.concat(resolve(&items, &imports, &var_cols, r).collection()); }
                         Rendered::Collection(c)
                     },
-                    st::Node::Arrange(r) => Rendered::Arrangement(resolve(&items, &imports, &var_cols, r).arrange()),
+                    st::Node::Arrange(r) => resolve(&items, &imports, &var_cols, r).ensure_index(),
                     st::Node::Join { left, right, projection } => {
                         let l = resolve(&items, &imports, &var_cols, left).arrange();
                         let r = resolve(&items, &imports, &var_cols, right).arrange();
@@ -267,7 +292,7 @@ pub(crate) fn render_scope<'s, B: Backend>(
                         Rendered::Collection(B::inspect(c, label.clone()))
                     },
                 };
-                items.push(RItem::Op(rendered));
+                items.push(RItem::Op(rendered.with_rows(local_rows[index])));
             },
             st::Item::Sub(child) => {
                 let child_imports: Vec<Rendered<'s, B>> = child.imports.iter().map(|imp| match &imp.from {

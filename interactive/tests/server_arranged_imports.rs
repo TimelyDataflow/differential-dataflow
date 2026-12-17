@@ -117,3 +117,97 @@ fn scenario(arranged: bool) -> Vec<Snapshot> {
 fn arranged_imports_answer_as_unarranged_imports_do() {
     assert_eq!(scenario(true), scenario(false));
 }
+
+/// Observe the consumer alone, after the producer has already been installed.
+fn install_operators(server: &mut Server, worker: &mut timely::worker::Worker, program: &interactive::scope_ir::Program) -> Vec<String> {
+    use std::{cell::RefCell, rc::Rc};
+    use timely::logging::{TimelyEvent, TimelyEventBuilder};
+
+    let names = Rc::new(RefCell::new(Vec::new()));
+    let sink = names.clone();
+    worker.log_register().unwrap().insert::<TimelyEventBuilder, _>("timely", move |_, data| {
+        if let Some(events) = data {
+            for (_, event) in events.drain(..) {
+                if let TimelyEvent::Operates(e) = event { sink.borrow_mut().push(e.name); }
+            }
+        }
+    });
+    server.install(worker, "q", program).unwrap();
+    worker.log_register().unwrap().flush();
+    names.take()
+}
+
+#[test]
+fn two_readers_share_one_portable_index() {
+    use interactive::{passes::Config, plan};
+    let text = r#"
+        let x = input "edges" : (int, int);
+        s: { let low = x | min; let bag = x | collect; }
+        output "low" = s::low;
+        output "bag" = s::bag;
+    "#;
+    for arranged in [true, false] {
+        timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            install(&mut server, worker, "prod", PRODUCER);
+            server.set_arranged_imports(arranged);
+            let report = |text: &str, passes| plan::report_bound(text, &[("edges", "prod::edges")],
+                &|t| server.trace_shape(t), &passes).unwrap();
+            let optimized = report(text, Config::all());
+            let ddp = optimized.emit_ddp().unwrap().text;
+            assert_eq!(ddp.matches("| arrange;").count(), 1, "{ddp}");
+            // The optimized plan can be authored directly, without any passes.
+            let replay = report(&ddp, Config::none());
+            assert!(optimized.compare_final(&replay).is_empty());
+            assert_eq!(ddp, replay.emit_ddp().unwrap().text);
+
+            server.set_passes(Config::none());
+            let ops = install_operators(&mut server, worker, &optimized.stages.last().unwrap().program);
+            // Both reductions leave the child as rows. Publishing them builds
+            // two more arrangements, separate from the one shared input.
+            let last = ops.iter().rposition(|n| n == "CorgiReduce").unwrap();
+            let builds = |ops: &[String]| ops.iter().filter(|n| *n == "CorgiArrange").count();
+            assert_eq!(builds(&ops[..last]), usize::from(!arranged), "{ops:?}");
+            assert_eq!(builds(&ops[last..]), 2, "{ops:?}");
+
+            edge(&mut server, 1, 5, 1, 0);
+            for (t, diff, low, bag) in [(0, 2, "3", "list(3,3,5)"), (1, -2, "5", "list(5)")] {
+                edge(&mut server, 1, 3, diff, t);
+                server.seal("prod", &0.into(), &Antichain::from_elem(host_time(t + 1))).unwrap();
+                server.spin(worker);
+                for (name, value) in [("q::low", low), ("q::bag", bag)] {
+                    assert_eq!(server.snapshot(worker, name).unwrap().rows(), vec![("1".into(), value.into(), 1)]);
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn row_readers_flatten_each_index_once() {
+    use interactive::passes::Config;
+    // With passes off, both written Arranges still reuse an indexed import.
+    // With passes on they share a single local index even on containers.
+    for (arranged, passes, builds, flattens) in [
+        (true, Config::none(), 0, 1), (false, Config::none(), 2, 2),
+        (true, Config::all(), 0, 1), (false, Config::all(), 1, 1),
+    ] {
+        timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            install(&mut server, worker, "prod", PRODUCER);
+            server.set_arranged_imports(arranged);
+            server.set_passes(passes);
+            let mut p = lower::lower_tree(parse::pipe::parse(r#"
+                let x = input "edges" : (int, int);
+                let idx = x | arrange;
+                let other = x | arrange;
+                output "a" = idx | map((k,v) -> (v,k));
+                output "b" = other | map((k,v) -> (k,(v,1) add));
+            "#));
+            p.bind([("edges", "prod::edges")]).unwrap();
+            let ops = install_operators(&mut server, worker, &p);
+            assert_eq!(ops.iter().filter(|n| *n == "CorgiAsCollection").count(), flattens, "{ops:?}");
+            assert_eq!(ops.iter().filter(|n| *n == "CorgiArrange").count(), 2 + builds, "{ops:?}");
+        });
+    }
+}

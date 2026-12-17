@@ -2,13 +2,14 @@
 -- Bound inputs use provider arrangements; history advances to G = (0, []).
 let request = input 0 : ((int, int, int), ());
 let weighted = input "weighted" : (int, (int, int));
+let weighted_idx = weighted | arrange;
 let starts = request | map(((rid, from, _), ()) -> ((rid, from), 0));
 dist: {
     -- Time lanes: epoch, then 1 scope coordinates; this scope enters at zero.
     var dist;
     let grow_map = dist | map(((rid, node, cost), ()) -> (node, (rid, cost)));
     let grow_idx = grow_map | arrange;
-    let grow = grow_idx | join(::weighted, (_, ((rid, cost), (next, w))) -> ((rid, next), (cost, w) add));
+    let grow = grow_idx | join(::weighted_idx, (_, ((rid, cost), (next, w))) -> ((rid, next), (cost, w) add));
     let dist_rows = ::starts + grow;
     let dist_idx = dist_rows | arrange;
     let dist_reduce = dist_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
@@ -18,7 +19,6 @@ dist: {
 let best = dist::dist | map(((rid, node, cost), ()) -> ((rid, node), cost));
 let pred_map = dist::dist | map(((rid, u, cost), ()) -> (u, (rid, cost)));
 let pred_idx = pred_map | arrange;
-let weighted_idx = weighted | arrange;
 let pred_join = pred_idx | join(weighted_idx, (u, ((rid, cost), (v, w))) -> ((rid, v), (u, (cost, w) add)));
 let pred_idx2 = pred_join | arrange;
 let best_idx = best | arrange;

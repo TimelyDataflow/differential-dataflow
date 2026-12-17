@@ -22,7 +22,9 @@ fn key(r: &Ref) -> (u8, usize, usize) {
 }
 
 pub(super) fn run(scope: &mut Scope, collapse: bool, hoist: bool, timings: &mut Timings, observe: &mut Observe<'_>) -> bool {
-    let imports = scope.imports.iter().map(|i| matches!(i.from, Source::Trace(_))).collect::<Vec<_>>();
+    // A bound trace can arrive as containers. Only an unchanged parent edge
+    // can guarantee that an import is already indexed.
+    let imports = [];
     let mut changed = false;
     if collapse {
         changed |= timings.pass_mut(Pass::CollapseParentArranges).observed(observe, |observe| collapse_parent_arranges(scope, &imports, "root", observe));
