@@ -201,3 +201,51 @@ fn row_readers_flatten_each_index_once() {
         });
     }
 }
+
+#[test]
+fn regions_pass_indexes_in_both_directions() {
+    let text = r#"
+        let x = input "edges" : (int, int);
+        let bundle = region {
+            let inner = region {
+                let rows = x;
+                let low = x | min;
+            };
+        };
+        output "low" = bundle::inner::low;
+        output "bag" = bundle::inner::rows | collect;
+        output "singleton" = bundle::inner::low | collect;
+    "#;
+    for passes in [Config::none(), Config::all()] {
+        timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            install(&mut server, worker, "prod", PRODUCER);
+            let report = |src: &str, passes| interactive::plan::report_bound(src, &[("edges", "prod::edges")],
+                &|t| server.trace_shape(t), &passes).unwrap();
+            let plan = report(text, passes);
+            let ddp = plan.emit_ddp().unwrap().text;
+            assert!(ddp.contains("let bundle = region {"), "{ddp}");
+            assert!(!ddp.contains("| arrange;"), "{ddp}");
+            let replay = report(&ddp, Config::none());
+            assert!(plan.compare_final(&replay).is_empty(), "{ddp}");
+            server.set_passes(Config::none());
+            let ops = install_operators(&mut server, worker, &plan.stages.last().unwrap().program);
+            for name in ["bundle", "inner", "CorgiReduce"] {
+                assert!(ops.iter().any(|n| n == name), "{ops:?}");
+            }
+            for name in ["CorgiArrange", "CorgiAsCollection", "LeaveDynamic"] {
+                assert!(!ops.iter().any(|n| n == name), "{ops:?}");
+            }
+            edge(&mut server, 1, 5, 1, 0);
+            for (t, diff, low, bag) in [(0, 2, "3", "list(3,3,5)"), (1, -2, "5", "list(5)")] {
+                edge(&mut server, 1, 3, diff, t);
+                server.seal("prod", &0.into(), &Antichain::from_elem(host_time(t + 1))).unwrap();
+                server.spin(worker);
+                let singleton = format!("list({low})");
+                for (name, value) in [("q::low", low), ("q::bag", bag), ("q::singleton", singleton.as_str())] {
+                    assert_eq!(server.snapshot(worker, name).unwrap().rows(), vec![("1".into(), value.into(), 1)]);
+                }
+            }
+        });
+    }
+}

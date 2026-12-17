@@ -95,13 +95,15 @@ let members = groups | map((grp, who) -> (grp inject Group, who));
 <summary><b>Recursion</b>: defining collections in terms of themselves</summary>
 <p>
 
-Scopes of the form `name: { .. }` set up regions that can be potentially recursive.
+A `let name = region { .. };` block groups statements in a named timely region at the enclosing time.
+A `let name = loop { .. };` block also adds a round coordinate and computes a fixed point.
+The shorter `name: { .. }` also means a loop.
 
 * The `var` keyword announces a collection that can change round to round; its use is optional.
 * The `let` keyword defines an equality that always holds.
 * The `set` keyword assigns the value of a variable in the next iteration.
 
-Within a scope, the values of variables are established like so:
+Within a loop, the values of variables are established like so:
 
 1. Initially, each variable is the empty collection.
 2. Repeatedly, all variables synchronously update to new values, as a function of their prior values.
@@ -317,7 +319,9 @@ The implementation has four parts.
 Consider `output "pairs" = x | join(y);` with two declared inputs.
 If the client feeds both inputs, lowering inserts an `arrange` on each side.
 If the load binds `y` to another program's output, the join uses that trace directly.
-The same rule applies when a loop reads an index from its parent.
+The same rule applies when a loop or region reads an index from its parent.
+An index can also leave a region intact.
+Leaving a loop drops the round coordinate and produces rows.
 The host publishes the join result by building a separate index.
 
 1. Parsing expands join fragments into ordinary expressions.

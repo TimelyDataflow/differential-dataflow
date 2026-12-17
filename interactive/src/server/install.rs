@@ -62,7 +62,7 @@ impl Server {
         // A feedback variable at the root is not a loop: at each time t it holds what its `set`
         // held at t - 1, so a program can carry state from one time to the next. The step is
         // defined only when the root time has one coordinate.
-        if let Some(var) = prog.root.vars.first() {
+        if let Some(var) = prog.root.root_feedback() {
             if root_width != 1 {
                 return Err(format!(
                     "program {:?} has feedback variable `{}` at its root; a root variable steps a scalar time, and this root time has width {root_width}",

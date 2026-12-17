@@ -222,7 +222,7 @@ impl Merger for TimeMerger {
 /// rows are in no order of keys: the tactic sorts them as it takes them.
 pub(crate) struct HalfJoinBatcher {
     strict: bool,
-    /// The number of lanes in a time: the scope depth, plus one.
+    /// The number of lanes in a time: the root width plus the loop depth.
     width: usize,
     /// Arrivals not yet sorted.
     stage: Vec<CC>,

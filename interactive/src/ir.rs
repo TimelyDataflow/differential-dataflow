@@ -38,8 +38,8 @@ pub enum LinearOp {
     /// Each row becomes the lambda's list of complete `(key, val)` rows.
     FlatMap(Lambda),
     /// Pair each value with its whole time: `(key, val)` becomes `(key, (val, time))`.
-    /// The time is a tuple of `Int`s, the epoch and then every scope coordinate, so its
-    /// width is one more than the op's scope depth. Time itself is unchanged.
+    /// The time is a tuple of `Int`s, the root coordinates and one round per
+    /// enclosing loop. Time itself is unchanged.
     Lift,
     /// Each row becomes the rows of a lambda giving a list of `((key, val), time, diff)`.
     /// The time is a tuple of `Int`s as `Lift` gives it; the output row's time is the

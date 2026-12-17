@@ -31,10 +31,10 @@ fn feeds(tick: i64) -> Vec<(i64, i64, i64)> {
 }
 
 /// Every export, read after the last tick.
-fn run(workers: usize) -> Vec<Vec<(String, String, i64)>> {
+fn run(src: &'static str, workers: usize) -> Vec<Vec<(String, String, i64)>> {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
-        let mut program = lower::lower_tree(parse::pipe::parse(PROGRAM));
+        let mut program = lower::lower_tree(parse::pipe::parse(src));
         interactive::passes::optimize(&mut program);
         server.install(worker, "p", &program).unwrap();
         for tick in 0..3 {
@@ -82,9 +82,35 @@ fn expected() -> Vec<Vec<(String, String, i64)>> {
 fn rows_are_as_expected() {
     let want = expected();
     for workers in [1, 3] {
-        for ((name, got), want) in NAMES.iter().zip(run(workers)).zip(&want) {
+        for ((name, got), want) in NAMES.iter().zip(run(PROGRAM, workers)).zip(&want) {
             assert_eq!(&got, want, "{name}: {workers} workers");
         }
+    }
+}
+
+/// The same rows and lifted times with regions around and inside the loop.
+#[test]
+fn regions_preserve_times() {
+    let src = r#"
+        let pairs = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+        let bundle = region {
+            let lifted = pairs | lift;
+            let epoch = pairs | delay((_, b) -> b) | lift;
+            let stepped = loop {
+                let work = region {
+                    set at = pairs | delay((_, b) -> (0, b)) | lift;
+                    set below = pairs | delay((_, b) -> (0, (0, b) sub)) | lift;
+                };
+            };
+        };
+        output "lift" = bundle::lifted;
+        output "epoch" = bundle::epoch;
+        output "join_function" = pairs | join_function((a, b) -> (((b, a), (0), 2) enlist, ((a, a), (0), -1) enlist) append);
+        output "delay" = bundle::stepped::work::at;
+        output "negative" = bundle::stepped::work::below;
+    "#;
+    for workers in [1, 3] {
+        assert_eq!(run(src, workers), expected());
     }
 }
 

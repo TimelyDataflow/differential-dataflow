@@ -823,3 +823,23 @@ fn demand_outputs_are_named_by_label() {
     assert_eq!(names, ["demand:0", "demand:input0"]);
     timely::execute_directly(move |worker| interactive::server::Server::new().install(worker, "p", &ex).unwrap());
 }
+
+#[test]
+fn explanations_count_only_loop_rounds() {
+    let src = r#"
+        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
+        let roots = input 1 : ((int), ()) | map(((n), ()) -> ((n), ()));
+        let bundle = region {
+            let seeds = roots | delay((_, _) -> 0);
+            let reach = loop {
+                let work = region {
+                    let proposals = found | join(edges, (_, (_, dst)) -> (dst, ()));
+                    set found = seeds + proposals | distinct;
+                };
+            };
+        };
+        output "result" = bundle::reach::work::found;
+    "#;
+    let inputs = vec![gen_edges(50, 55), vec![(row(&[0]), unit())]];
+    assert_eq!(assert_all_rows_sufficient(src, &inputs).len(), 5);
+}

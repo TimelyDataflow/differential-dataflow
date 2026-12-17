@@ -19,8 +19,8 @@ impl Printer<'_> {
                     let shape = self.declaration(shape.as_ref())?;
                     writeln!(out, "{indent}output {}{shape} = {};", quoted(name)?, self.expression(expr)?).unwrap();
                 }
-                Stmt::Scope(name, body) => {
-                    writeln!(out, "{indent}let {name} = loop {{").unwrap();
+                Stmt::Scope(name, kind, body) => {
+                    writeln!(out, "{indent}let {name} = {} {{", kind.keyword()).unwrap();
                     self.statements(body, depth + 1, out)?;
                     writeln!(out, "{indent}}};").unwrap();
                 }

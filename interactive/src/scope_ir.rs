@@ -18,14 +18,9 @@
 //!
 //! # Two axes of a scope
 //!
-//! Structurally, every `{ .. }` renders as a timely region (`enter_region` /
-//! `leave_region`): real dataflow nesting, timestamp *type* unchanged.
-//! Temporally, an *iterating* scope additionally pushes a `PointStamp`
-//! coordinate (`enter_dynamic` / `leave_dynamic`): a timestamp *value*, the
-//! iteration counter. A scope iterates iff it has `vars`; there is no
-//! separate kind field to fall out of sync with that. When acyclic scopes
-//! earn distinct (region-only) rendering, `Scope` becomes an enum so each
-//! variant carries only its valid fields.
+//! Both regions and loops render as timely regions. Only a loop adds a
+//! PointStamp coordinate. Feedback advances the current coordinate, so a
+//! region may contain feedback and a loop may have none.
 //!
 //! # Cross-scope names
 //!
@@ -169,7 +164,7 @@ pub enum Node {
     /// Ensure an index, reusing one if supplied. Direct IR constructors must
     /// provide an indexed input to both sides of Join, the second input of
     /// HalfJoin, and the input of Reduce. Arrange, Reduce and bound traces
-    /// guarantee one, including through unchanged imports into children.
+    /// guarantee one, including through imports and region exports.
     /// Re-lower old programs that relied on implicit reader builds.
     Arrange(Ref),
     /// `projection` is a lambda over `(key, (left val, right val))` giving `(key', val')`.
@@ -225,17 +220,34 @@ impl Node {
     }
 }
 
-/// Whether this edge supplies an index under the scope's import guarantees.
-/// Leaving a child flattens its exports. Feedback is also a collection.
+/// A region preserves indexes in both directions. Follow just the selected
+/// export, resolving a forwarded import in its parent. Loop exits retime rows.
 pub(crate) fn indexed(items: &[Item], imports: &[bool], r: &Ref) -> bool {
-    match r {
-        Ref::Local(i) => matches!(items.get(*i), Some(Item::Op(n)) if n.indexed()),
-        Ref::Import(i) => imports.get(*i).copied().unwrap_or(false),
-        Ref::Var(_) | Ref::ChildExport(..) => false,
+    fn supplies(items: &[Item], r: &Ref, imported: &dyn Fn(usize) -> bool) -> bool {
+        match r {
+            Ref::Local(i) => matches!(items.get(*i), Some(Item::Op(n)) if n.indexed()),
+            Ref::Import(i) => imported(*i),
+            Ref::Var(_) => false,
+            Ref::ChildExport(i, e) => {
+                let Some(Item::Sub(child)) = items.get(*i) else { return false };
+                child.kind == ScopeKind::Region && supplies(&child.items, &child.exports[*e].value, &|k| {
+                    matches!(&child.imports[k].from, Source::Parent(r) if supplies(&items[..*i], r, imported))
+                })
+            }
+        }
     }
+    supplies(items, r, &|i| imports.get(i).copied().unwrap_or(false))
 }
 
 impl Scope {
+    /// Root feedback semantics extend through regions up to the first loop.
+    pub(crate) fn root_feedback(&self) -> Option<&Var> {
+        self.vars.first().or_else(|| self.items.iter().find_map(|item| match item {
+            Item::Sub(child) if child.kind == ScopeKind::Region => child.root_feedback(),
+            _ => None,
+        }))
+    }
+
     /// A parent edge retains its representation on entry into a child.
     pub(crate) fn import_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Vec<bool> {
         self.imports.iter().map(|i| match &i.from {
@@ -279,6 +291,7 @@ pub enum Item {
 pub(crate) enum ItemKey<'a> {
     Op(&'a Node),
     Sub {
+        kind: ScopeKind,
         imports: Vec<(&'a Source, &'a Option<RowShape>)>,
         vars: Vec<&'a Option<RowShape>>,
         items: Vec<ItemKey<'a>>,
@@ -292,6 +305,7 @@ impl Item {
         match self {
             Item::Op(node) => ItemKey::Op(node),
             Item::Sub(s) => ItemKey::Sub {
+                kind: s.kind,
                 imports: s.imports.iter().map(|i| (&i.from, &i.shape)).collect(),
                 vars: s.vars.iter().map(|v| &v.shape).collect(),
                 items: s.items.iter().map(Item::key).collect(),
@@ -312,10 +326,24 @@ impl Item {
     }
 }
 
-/// A scope owns its IR. It iterates iff it has `vars`. Children are owned,
-/// inline in `items`.
+/// The root inherits its time from the host, like a region from its parent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ScopeKind {
+    #[default]
+    Region,
+    Loop,
+}
+
+impl ScopeKind {
+    pub(crate) fn keyword(self) -> &'static str {
+        match self { Self::Region => "region", Self::Loop => "loop" }
+    }
+}
+
+/// A scope owns its children inline in `items`.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Scope {
+    pub kind: ScopeKind,
     /// The source name of the `{ .. }` block ("root" for the program root).
     /// Names the timely region at render time and labels the scope in viz.
     pub name: String,
@@ -455,7 +483,7 @@ fn dump_scope_body(s: &Scope, indent: usize) {
                 println!("{}n{} = {};", pad2, i, desc);
             }
             Item::Sub(child) => {
-                print!("{}n{} = ", pad2, i);
+                print!("{}n{} = {} ", pad2, i, child.kind.keyword());
                 dump_scope_inner(child, indent + 1);
             }
         }
@@ -479,6 +507,7 @@ mod tests {
     fn expresses_a_scoped_iterative_program() {
         let noproj = Lambda::new("let _ = input in ((), ())".into(), &corgi::Scope::default());
         let inner = Scope {
+            kind: ScopeKind::Loop,
             name: "reach".into(),
             imports: vec![
                 Import { name: "edges".into(), from: Source::Parent(Ref::Import(0)), shape: None },

@@ -61,7 +61,7 @@ pub enum Stmt {
     Var(String, Option<crate::scope_ir::RowShape>),
     /// Feedback binding: `set name = expr;`.
     Set(String, Expr),
-    Scope(String, Vec<Stmt>),
+    Scope(String, crate::scope_ir::ScopeKind, Vec<Stmt>),
     /// `output "name" = expr;` — registers a named output in the program, with
     /// an optional declared shape as for `var`. Only valid at the root scope.
     Output(String, Option<crate::scope_ir::RowShape>, Expr),

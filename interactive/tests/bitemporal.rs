@@ -552,3 +552,32 @@ fn independent_inputs_and_time_shapes() {
         for result in guards.join() { result.unwrap(); }
     }
 }
+
+#[test]
+fn regions_keep_both_root_coordinates_and_only_loops_add_rounds() {
+    let src = r#"
+        let rows = input 0 : (int, int);
+        let bundle = region {
+            let raw = rows | lift;
+            let traversal = loop {
+                let work = region {
+                    set next = rows | delay((_, d) -> (0, 0, d)) | lift;
+                };
+            };
+        };
+        output "raw" = bundle::raw;
+        output "rounds" = bundle::traversal::work::next;
+    "#;
+    timely::execute_directly(move |worker| {
+        let mut server = Server::new();
+        let p = lower::lower_tree(parse::pipe::parse(src));
+        server.install_with_width(worker, "p", &p, 2).unwrap();
+        server.feed_at("p", &0.into(), "7 val=3", &at((1, 2))).unwrap();
+        server.seal("p", &0.into(), &Antichain::new()).unwrap();
+        server.spin(worker);
+        for (name, expected) in [("raw", "tuple(3,tuple(1,2))"), ("rounds", "tuple(3,tuple(1,2,3))")] {
+            let rows = server.snapshot_as_of(worker, &format!("p::{name}"), &at((1, 2))).unwrap().rows();
+            assert_eq!(rows, vec![("7".into(), expected.into(), 1)]);
+        }
+    });
+}

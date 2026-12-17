@@ -51,7 +51,7 @@ enum Use {
 fn drop_in_scope(s: &mut Scope, level: Level, as_of: &Time) -> usize {
     let mut inserted = 0;
     for item in s.items.iter_mut() {
-        if let Item::Sub(child) = item { inserted += drop_in_scope(child, level.child(), as_of); }
+        if let Item::Sub(child) = item { inserted += drop_in_scope(child, level.enter(child.kind), as_of); }
     }
     // The as-of time as `lift` writes it at this level: root lanes, then one per loop. A time
     // with more coordinates than this scope has lanes is not one this scope's lift can write.

@@ -48,7 +48,7 @@ pub fn report(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Co
     report_at(text, source, passes, 0)
 }
 
-/// Plan with an explicit root as-of time, extended by zero lanes in nested scopes.
+/// Plan with an explicit root as-of time, extended by zero lanes in nested loops.
 pub fn report_at(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: u64) -> Result<Report, String> {
     report_with_read_floor(text, &[], source, passes, |_| as_of)
 }
@@ -310,7 +310,7 @@ impl Stage {
         out.push_str("Trace imports share the producer's arrangement. Row readers can share a conversion.\n");
         let mut slots = Slots { options, counts: LambdaCounts::default(), notes: Vec::new() };
         let unresolved = self.unresolved.iter().cloned().collect();
-        print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, "root", &mut slots, &mut out);
+        print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, crate::level::Level::root(1), "root", &mut slots, &mut out);
         for note in slots.notes { writeln!(out, "{note}").unwrap(); }
         writeln!(out, "Lambdas: {}", slots.counts.line()).unwrap();
         PrintedPlan { text: out, lambdas: slots.counts }
@@ -426,7 +426,7 @@ fn node(node: &Node, names: &Names) -> String {
 }
 
 // Slot inputs mirror shapes::linear_shapes and the join/reduce typing rules.
-fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, depth: usize, at: &str, slots: &mut Slots) -> String {
+fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, at: &str, slots: &mut Slots) -> String {
     match node {
         Node::Linear { input, ops } => {
             let mut input = shapes.of(input).map(|s| (s.key, s.val));
@@ -443,7 +443,7 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, depth: usize, 
                         format!("{name}({})", slots.lambda(l, shape, &format!("{at}/{name}[{i}]"))),
                     _ => name.into(),
                 });
-                input = input.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, crate::level::Level { root: 1, depth }).ok()?.pop());
+                input = input.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, level).ok()?.pop());
             }
             let Node::Linear { input, .. } = node else { unreachable!() };
             format!("{} | linear [ {} ]", names.of(input), printed.join(" | "))
@@ -472,10 +472,10 @@ fn access_name(access: Access) -> &'static str {
     match access { Access::Rows => "rows", Access::Index => "index", Access::Ensure => "arrange/reuse" }
 }
 
-fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Item], &[bool])>, unresolved: &BTreeSet<String>, depth: usize, path: &str, slots: &mut Slots, out: &mut String) {
+fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Item], &[bool])>, unresolved: &BTreeSet<String>, depth: usize, level: crate::level::Level, path: &str, slots: &mut Slots, out: &mut String) {
     let names = Names::new(scope);
     let indent = "  ".repeat(depth);
-    writeln!(out, "{indent}scope {} {{", quote(&scope.name)).unwrap();
+    writeln!(out, "{indent}{} {} {{", if depth == 0 { "scope" } else { scope.kind.keyword() }, quote(&scope.name)).unwrap();
     let imports = scope.import_indexes(parent.map(|(_, items, indexes)| (items, indexes)));
     let mut readers = vec![Vec::new(); imports.len()];
     for (j, item) in scope.items.iter().enumerate() {
@@ -496,7 +496,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
     }
     for export in &scope.exports {
         if let Ref::Import(i) = &export.value {
-            readers[*i].push(format!("output {} ({})", quote(&export.name), if depth == 0 { "arrange/reuse" } else { "rows" }));
+            readers[*i].push(format!("output {} ({})", quote(&export.name), if depth == 0 { "arrange/reuse" } else if scope.kind == crate::scope_ir::ScopeKind::Region { "pass through" } else { "rows" }));
         }
     }
     for (i, import) in scope.imports.iter().enumerate() {
@@ -516,10 +516,10 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
         match item {
             Item::Sub(child) => {
                 let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
-                print_scope(child, child_shapes, Some((&names, &scope.items, &imports)), unresolved, depth + 1, &format!("{path}/{}", child.name), slots, out);
+                print_scope(child, child_shapes, Some((&names, &scope.items, &imports)), unresolved, depth + 1, level.enter(child.kind), &format!("{path}/{}", child.name), slots, out);
             }
             Item::Op(op) => {
-                writeln!(out, "{indent}  let {} [statement {}] = {}", names.items[i], quote(&label(scope, i)), printed_node(op, &names, shapes, depth, &format!("{path}/{}", names.items[i]), slots)).unwrap();
+                writeln!(out, "{indent}  let {} [statement {}] = {}", names.items[i], quote(&label(scope, i)), printed_node(op, &names, shapes, level, &format!("{path}/{}", names.items[i]), slots)).unwrap();
                 writeln!(out, "{indent}    : {}; output {}", shape(shapes.of(&Ref::Local(i))), form(op.indexed())).unwrap();
                 for (r, access) in op.inputs() {
                     let mode = access_name(access);
@@ -536,11 +536,12 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
         }
     }
     for bind in &scope.binds {
-        let net = if depth == 0 { "arrange to net updates, then " } else { "" };
-        writeln!(out, "{indent}  set {} = {}; {net}feedback advances scope lane {depth} by 1", names.vars[bind.var], names.of(&bind.value)).unwrap();
+        let net = if level.depth == 0 { "arrange to net updates, then " } else { "" };
+        writeln!(out, "{indent}  set {} = {}; {net}feedback advances scope lane {} by 1", names.vars[bind.var], names.of(&bind.value), level.depth).unwrap();
     }
     for (i, export) in scope.exports.iter().enumerate() {
-        let action = if depth > 0 { "read rows; leave scope and truncate its time coordinate" }
+        let action = if scope.kind == crate::scope_ir::ScopeKind::Loop { "read rows; leave scope and truncate its time coordinate" }
+        else if depth > 0 { form(crate::scope_ir::indexed(&scope.items, &imports, &export.value)) }
         else if crate::scope_ir::indexed(&scope.items, &imports, &export.value) { "publish existing arrangement" }
         else { "build export arrangement" };
         writeln!(out, "{indent}  output {} = {} : {}; renderer: {action}", quote(&export.name), names.of(&export.value), shape(shapes.exports[i].clone())).unwrap();

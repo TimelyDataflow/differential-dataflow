@@ -148,6 +148,7 @@ fn compare(a: &Scope, ash: &ScopeShapes, b: &Scope, bsh: &ScopeShapes, parent: O
                 let found = b.items.iter().enumerate().find(|(j, item)| !used[*j] && matches!(item, Item::Sub(c) if c.name == child.name))
                     .or_else(|| b.items.iter().enumerate().find(|(j, item)| !used[*j] && matches!(item, Item::Sub(_))));
                 if let Some((j, Item::Sub(other))) = found {
+                    if child.kind != other.kind { diff.push(format!("{at}: scope kind changed")); }
                     let (ItemShapes::Sub(x), ItemShapes::Sub(y)) = (&ash.items[i], &bsh.items[j]) else { unreachable!() };
                     map.items[i] = j; used[j] = true;
                     map.exports[i] = compare(child, x, other, y, Some(&map), &format!("{path}/{}", child.name), diff);

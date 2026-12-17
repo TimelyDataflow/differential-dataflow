@@ -2,7 +2,7 @@
 //! Inside an iterative scope an invariant statement does the same work with longer
 //! timestamps. Outside, it carries outer times only and is computed once per outer
 //! step; entering its result reuses the same data (and the same trace for arrangements).
-//! This also holds for non-iterative child scopes.
+//! Regions add no coordinate. Keep their statements in place.
 //!
 //! A scope's variables, time operators, half joins, and inspections stop motion.
 //! Exports and binds stay in their scope, referring to an import when their value moves.
@@ -104,6 +104,7 @@ fn hoist_statements(scope: &mut Scope, path: &str, observe: &mut Observe<'_>) ->
         let start = count + moved.len();
         let child_path = format!("{path}/{}", child.name);
         changed |= hoist_statements(child, &child_path, observe);
+        if child.kind == crate::scope_ir::ScopeKind::Region { order.push(i); continue; }
         let mut dead = vec![false; child.items.len()];
         let ordinals = item_ordinals(child);
         let mut remap: Vec<_> = (0..child.items.len()).map(Ref::Local).collect();
@@ -288,7 +289,7 @@ fn sites(scope: &Scope, imports: &[Option<Ref>], path: &[usize], groups: &mut BT
             Item::Op(Node::Arrange(r)) => if let Some(r) = lift(r) {
                 groups.entry(key(&r)).or_insert_with(|| (r, Vec::new())).1.push(Site { path: path.to_vec(), item: i });
             },
-            Item::Sub(child) => {
+            Item::Sub(child) if child.kind == crate::scope_ir::ScopeKind::Loop => {
                 let imports = child.imports.iter().map(|i| match &i.from {
                     Source::Parent(r) => lift(r), _ => None,
                 }).collect::<Vec<_>>();

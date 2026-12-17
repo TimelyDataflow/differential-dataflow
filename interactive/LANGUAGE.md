@@ -93,7 +93,9 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 |---|---|
 | `let x = expr;` | name a collection |
 | `output "x" = expr;` | publish a collection as `PROGRAM::x`; root scope only, and each name once per scope |
-| `name: { ... }` | a nested scope, which iterates to a fixed point (see [Iteration](#iteration)) |
+| `let name = region { ... };` | group a computation at the enclosing time |
+| `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
+| `name: { ... }` | another spelling of a loop |
 | `var x;` or `var x : (k, v);` | declare a feedback variable, optionally with its shape |
 | `set x = expr;` | bind a feedback variable |
 | `enum ...;`, `type ...;` | declare types |
@@ -143,7 +145,7 @@ The `time` is in the shape of the scope's time (see [Time](#time-and-scopes)), a
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
-Inside a nested scope each `0` above is a time of every coordinate, such as `(0, 0)` one level down.
+Inside a loop each `0` above is a time of every coordinate, such as `(0, 0)` one loop down.
 
 `delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
@@ -255,7 +257,8 @@ A loop's round is the last coordinate of `lift`'s time.
 Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
 Lowering inserts `arrange` wherever the input lacks one.
 A bound trace, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
-A writable input, a feedback variable, or a result leaving a child supplies rows.
+A region also passes indexes back to its parent.
+A writable input, a feedback variable, or a result leaving a loop supplies rows.
 A written `arrange` stays in the lowered program even if redundant.
 Optional passes can share arrangements and remove redundant or unused work.
 
@@ -316,13 +319,34 @@ A program's root time is one integer by default, the time the client gives each 
 A program loaded with `width=N` has root times of `N` coordinates, written `[x,y]` in commands, compared coordinate by coordinate.
 The client advances an input's time with `seal`; a read at time `t` is complete once every input it depends on, fed or bound, is past `t`.
 
-Inside a nested scope the time gains one coordinate per level, the loop's round: `(epoch, round)` one level down.
-A `delay` or `join_function` there names every coordinate, as in `delay((_, d) -> (0, d))`.
+A region groups statements into a named timely region.
+Its bindings are available as `name::binding`.
+The enclosing scope orders the region as a unit, so a cycle of ordinary dependencies across its boundary is an error.
+A region keeps the same time as its parent.
+Each loop adds a coordinate for its round, even if it contains no feedback.
+
+```
+let rows = input 0 : (int, int);
+let bundle = region {
+    let low = rows | min;
+    let traversal = loop {
+        let scheduled = low | delay((_, d) -> (0, d)) | lift;
+    };
+};
+output "low" = bundle::low;
+output "schedule" = bundle::traversal::scheduled;
+```
+
+With a scalar root time, `low` has time `(epoch)` and `scheduled` observes `(epoch, round)`.
+Publishing `low` reuses the index built by `min`.
+The loop drops its round coordinate on exit, but the copy in the value survives.
+
+A `delay` or `join_function` names every coordinate, as in `delay((_, d) -> (0, d))`.
 `lift` gives the whole time, a tuple even at the root: `(k, (v, (t)))` for a one-coordinate time.
 
 ## Iteration
 
-A nested scope, `name: { ... }`, computes a fixed point.
+A loop, `let name = loop { ... };`, computes a fixed point.
 
 1. Each feedback variable starts empty.
 2. Each round, every variable becomes its `set` value, computed from the previous round's values.
@@ -335,7 +359,9 @@ A recursion that never stops changing never finishes, and holds up every program
 Prioritized iteration uses `delay` to hold some rows back to later rounds, so that work likely to be undone waits ([`connected_components`](examples/recipes/connected_components.ddp)).
 It can make the first computation much faster, and some later edits slower.
 
-At the root, `var` and `set` carry state from one time to the next instead.
+A region can declare its own `var` and `set`.
+They advance the round of the innermost enclosing loop.
+Outside any loop, including inside regions at root time, `var` and `set` carry state from one time to the next instead.
 A root variable is empty at first, and at each time `t` holds what its `set` held at `t - 1`.
 Nothing iterates, and anything may feed the `set`, as the cycle passes through the step ([`upsert`](examples/recipes/upsert.ddp)).
 Root variables need a one-coordinate root time.
