@@ -1,5 +1,5 @@
-//! A feedback variable at a program's root carries state from one time to the next.
-use interactive::{lower, parse, server::{host_time, Server}};
+//! Feedback advances the last time coordinate, including at the root and inside regions.
+use interactive::{lower, parse, server::{host_time, HostTime, Server}};
 use timely::progress::Antichain;
 
 /// `seen` and `fresh` after each epoch, the epoch's rows fed at it and the input sealed past it.
@@ -59,29 +59,58 @@ fn a_root_variable_is_its_set_value_one_epoch_later() {
     assert_eq!(f(4), one(&[]));
 }
 
-#[test]
-fn feedback_in_regions_advances_the_epoch() {
-    let nested = r#"
-        let x = input 0 : (int, ());
-        let bundle = region {
-            let history = region {
-                var seen : (int, ());
-                let fresh = x - (x | join(seen, (k, ((), ())) -> (k, ())));
-                set seen = seen + fresh;
-            };
+const NESTED: &str = r#"
+    let x = input 0 : (int, ());
+    let bundle = region {
+        let history = region {
+            var seen : (int, ());
+            let fresh = x - (x | join(seen, (k, ((), ())) -> (k, ())));
+            set seen = seen + fresh;
         };
-        output "seen" = bundle::history::seen;
-        output "fresh" = bundle::history::fresh;
-    "#;
+    };
+    output "seen" = bundle::history::seen;
+    output "fresh" = bundle::history::fresh;
+"#;
+
+#[test]
+fn regions_preserve_the_feedback_coordinate() {
     let epochs = vec![vec!["1", "2"], vec![], vec!["1 diff=-1", "3"], vec![]];
-    assert_eq!(run(nested, epochs.clone()), run(REMEMBER, epochs));
+    assert_eq!(run(NESTED, epochs.clone()), run(REMEMBER, epochs));
+    for src in [REMEMBER, NESTED] {
+        check_product_time(src);
+    }
+}
+
+#[test]
+fn feedback_requires_a_coordinate_even_in_a_region() {
+    timely::execute_directly(|worker| {
+        let program = lower::lower_tree_at_width(parse::pipe::parse(NESTED), [], 0).unwrap();
+        let error = Server::new().install(worker, "p", &program).unwrap_err();
+        assert!(error.contains("seen") && error.contains("width 0"), "{error}");
+        let report = interactive::plan::report_program(program, &|_| None, &Default::default());
+        assert!(matches!(report, Err(e) if e.contains("seen")));
+    });
+}
+
+fn check_product_time(src: &'static str) {
     timely::execute_directly(move |worker| {
-        for width in [0, 2] {
-            let program = lower::lower_tree_at_width(parse::pipe::parse(nested), [], width).unwrap();
-            let error = Server::new().install(worker, "p", &program).unwrap_err();
-            assert!(error.contains("seen") && error.contains(&format!("width {width}")), "{error}");
-            let report = interactive::plan::report_program(program, &|_| None, &Default::default());
-            assert!(matches!(report, Err(e) if e.contains("seen")));
-        }
+        let at = |a, b| HostTime::new(smallvec::smallvec![a, b]);
+        let program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
+        let report = interactive::plan::report_program(program.clone(), &|_| None, &Default::default()).unwrap();
+        assert!(report.print().contains("feedback advances scope lane 1 by 1"));
+        let mut server = Server::new();
+        server.install(worker, "p", &program).unwrap();
+        // At prefix 0 we see key 1. At prefix 1 a correction removes it before the first step.
+        server.feed_at("p", &0.into(), "1", &at(0, 0)).unwrap();
+        server.feed_at("p", &0.into(), "1 diff=-1", &at(1, 0)).unwrap();
+        server.feed_at("p", &0.into(), "2", &at(1, 2)).unwrap();
+        server.seal("p", &0.into(), &[at(2, 0), at(0, 4)].into_iter().collect()).unwrap();
+        server.spin(worker);
+        let mut seen = |a, b| keys(&server.snapshot_as_of(worker, "p::seen", &at(a, b)).unwrap().rows());
+        assert!(seen(0, 0).is_empty());
+        assert_eq!(seen(0, 1), [("1".into(), 1)]);
+        assert!(seen(1, 1).is_empty());
+        assert!(seen(1, 2).is_empty());
+        assert_eq!(seen(1, 3), [("2".into(), 1)]);
     });
 }

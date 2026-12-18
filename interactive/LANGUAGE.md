@@ -429,12 +429,18 @@ A recursion that never stops changing never finishes, and holds up every program
 Prioritized iteration uses `delay` to hold some rows back to later rounds, so that work likely to be undone waits ([`connected_components`](examples/recipes/connected_components.ddp)).
 It can make the first computation much faster, and some later edits slower.
 
-A region can declare its own `var` and `set`.
-They advance the round of the innermost enclosing loop.
-Outside any loop, including inside regions at root time, `var` and `set` carry state from one time to the next instead.
-A root variable is empty at first, and at each time `t` holds what its `set` held at `t - 1`.
-Nothing iterates, and anything may feed the `set`, as the cycle passes through the step ([`upsert`](examples/recipes/upsert.ddp)).
-Root variables need a one-coordinate root time.
+Feedback advances the **last time coordinate** by one.
+For example, at time `(a, b + 1)` the variable holds the value of its `set` at `(a, b)`.
+At `(a, 0)` it is empty.
+A region can declare its own `var` and `set` and uses the same coordinates as its parent.
+Inside a loop, the last coordinate is the innermost loop's round.
+At width zero, feedback needs an enclosing loop to supply a coordinate.
+
+Outside loops each step is visible, so a reader can observe the state at a particular step without waiting for a fixed point ([`upsert`](examples/recipes/upsert.ddp)).
+Consider `set s = x + s;` with a single insertion in `x` at `(0, 0)`.
+At `(0, 5)` the inserted row has multiplicity five in `s`.
+Sealing the input to `[[1,0],[0,6]]` lets `spin` finish after those first steps.
+Sealing to `[1,0]` alone asks `spin` to finish every step at first coordinate zero, while this recurrence keeps producing updates.
 
 A `set` breaks a dependency cycle in the scope that owns the variable.
 For example, the parent can read a region's output to update a variable that the region reads.

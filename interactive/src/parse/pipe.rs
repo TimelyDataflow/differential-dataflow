@@ -104,8 +104,8 @@
 //! At a program or function root, `output name = …;` also binds `name` as a local let.
 //! Both `let name = region { … };` and `let name = loop { … };` nest scopes.
 //! Only a loop adds a coordinate. The spelling `name: { … }` also means loop.
-//! Feedback reads the previous round of the innermost loop or the previous
-//! root time outside loops. An optional `var x;` or
+//! Feedback advances the last coordinate by one. Inside a loop this is the
+//! innermost round. An optional `var x;` or
 //! `var x : (key_shape, val_shape);` declares a feedback variable; the latter
 //! checks the shape inferred for its `set` value. An `output` may also declare
 //! its shape. `enum Name = V0 shape? | V1 shape? …;` declares a sum type, an

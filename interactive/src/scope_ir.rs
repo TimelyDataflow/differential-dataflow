@@ -389,14 +389,11 @@ impl Program {
 
     /// Check the feedback step even when planning a program without a trace catalog.
     pub(crate) fn check_feedback(&self) -> Result<(), String> {
-        let width = self.root_width();
-        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
-        // held at t - 1, so a program can carry state from one time to the next. The step is
-        // defined only when the root time has one coordinate.
-        if width != 1 {
+        // Feedback advances the last coordinate by one. Only a loop introduces a coordinate.
+        if self.root_width() == 0 {
             if let Some(var) = self.root.root_feedback() {
                 return Err(format!(
-                    "feedback variable `{}` needs a single time coordinate outside loops, but the program has width {width}. Use a loop to introduce a round",
+                    "feedback variable `{}` has no time coordinate to advance at width 0. Use a loop to introduce a round",
                     var.name
                 ));
             }
