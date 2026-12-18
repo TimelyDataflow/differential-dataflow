@@ -57,7 +57,7 @@ fn drop_in_scope(s: &mut Scope, level: Level, as_of: &Time) -> usize {
     // The as-of time as `lift` writes it at this level: root lanes, then one per loop. A time
     // with more coordinates than this scope has lanes is not one this scope's lift can write.
     if as_of.len() > level.width() { return inserted; }
-    let lanes: Vec<u64> = (0..level.width()).map(|j| as_of.get(j).copied().unwrap_or(0)).collect();
+    let lanes: Vec<u64> = (0..level.width()).map(|j| as_of.get(j).copied().map_or(0, u64::from)).collect();
 
     let uses = uses(s);
     let mut covered = vec![false; s.items.len()];

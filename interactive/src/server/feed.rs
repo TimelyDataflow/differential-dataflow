@@ -11,7 +11,7 @@ impl Server {
     /// skipped. Nothing is staged if any row is not of those shapes. The rows take effect once the
     /// output's write frontier advances past `time`.
     pub fn feed(&mut self, prog: &str, input: &InputId, rows: &str, time: OuterTime) -> Result<(), String> {
-        self.feed_at(prog, input, rows, &host_time(time))
+        self.feed_at(prog, input, rows, &host_point([time])?)
     }
 
     /// Convenience for an open input with a single write capability.
@@ -37,7 +37,7 @@ impl Server {
     /// its own multiplicity. Their shapes must be the input's declared shapes; nothing is staged
     /// otherwise.
     pub fn feed_columns(&mut self, prog: &str, input: &InputId, columns: Updates, time: OuterTime) -> Result<(), String> {
-        self.feed_columns_at(prog, input, columns, &host_time(time))
+        self.feed_columns_at(prog, input, columns, &host_point([time])?)
     }
 
     /// Feed columns at a point; validates both the shape and the input's own frontier.
@@ -75,6 +75,7 @@ impl Server {
             return Err("feed: container has the wrong shape for the input".into());
         }
         if handle.frontier().next().is_none() { return Err(format!("input {prog:?}/{input} is sealed to []")); }
+        crate::coordinate::check_lanes(container.times.raw_lanes())?;
         if container.times.raw_lanes().iter().skip(handle.width).flatten().any(|&coord| coord != 0) {
             return Err(format!("feed: a row time exceeds the input width {}", handle.width));
         }

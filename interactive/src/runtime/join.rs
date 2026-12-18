@@ -625,7 +625,7 @@ mod tests {
         let mut all = Vec::new();
         let batches = (0..batches).map(|_| {
             let rows: Vec<Row> = (0..rows).map(|_| {
-                let time = Time::new([rng.below(3), rng.below(3)].into_iter().collect());
+                let time = crate::server::host_point([rng.below(3), rng.below(3)]).unwrap();
                 (rng.below(keys) as i64 - 1, rng.below(4) as i64, time, if rng.below(3) == 0 { -1 } else { 1 })
             }).collect();
             let pairs = f::product(vec![ints(rows.iter().map(|r| r.0)), ints(rows.iter().map(|r| r.0 * 7))]);
@@ -658,7 +658,7 @@ mod tests {
         ];
         for identifiers in ["integer", "hashed", "forged"] {
             for (seed, (rows, keys)) in [(8, 6), (30, 3), (60, 2)].into_iter().enumerate() {
-                for since in [Time::minimum(), Time::new([1, 1].into_iter().collect())] {
+                for since in [Time::minimum(), crate::server::host_point([1, 1]).unwrap()] {
                     for (body, project) in projections {
                         let mut rng = Rng(seed as u64 + 1);
                         let (batches0, rows0) = input(&mut rng, 3, rows, keys, identifiers);

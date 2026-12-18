@@ -18,6 +18,7 @@ use timely::dataflow::Scope;
 use timely::progress::{PathSummary, Timestamp};
 use differential_dataflow::{AsCollection, Collection};
 use differential_dataflow::operators::iterate::Variable;
+use crate::coordinate::Coord;
 use differential_dataflow::dynamic::pointstamp::PointStampSummary;
 use differential_dataflow::dynamic::feedback_summary;
 use differential_dataflow::collection::containers::{Enter, Leave, ResultsIn};
@@ -59,9 +60,9 @@ pub(crate) trait Backend {
 }
 
 /// Apply `step` to capabilities and rows, advertising the same summary to progress tracking.
-fn retime<'s, C>(c: Collection<'s, Time, C>, step: PointStampSummary<u64>, name: &str) -> Collection<'s, Time, C>
+fn retime<'s, C>(c: Collection<'s, Time, C>, step: PointStampSummary<Coord>, name: &str) -> Collection<'s, Time, C>
 where
-    C: Container + ResultsIn<PointStampSummary<u64>>,
+    C: Container + ResultsIn<PointStampSummary<Coord>>,
 {
     use timely::dataflow::channels::pact::Pipeline;
     use timely::dataflow::operators::generic::{builder_rc::OperatorBuilder, OutputBuilder};
@@ -236,7 +237,7 @@ pub(crate) fn render_tree<'s, B: Backend>(
     let mut var_handles: Vec<Option<Variable<'s, Time, B::Container>>> = Vec::new();
     let mut var_cols: Vec<Collection<'s, Time, B::Container>> = Vec::new();
     for _ in &s.vars {
-        let step = feedback_summary::<u64>(level.width(), 1);
+        let step = feedback_summary::<Coord>(level.width(), Coord::ONE);
         let (var, col) = Variable::new(scope, step);
         var_handles.push(Some(var));
         var_cols.push(col);

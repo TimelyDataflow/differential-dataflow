@@ -141,7 +141,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             // A time as data is the root coordinates and one per loop: level.width()
             // lanes, zero where the column is narrower.
             LinearOp::Lift => {
-                let lanes: Vec<_> = (0..level.width()).map(|j| h.i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
+                let lanes: Vec<_> = (0..level.width()).map(|j| h.i64(c.times.lane(j))).collect();
                 let time = crate::runtime::col_times::time_column(&mut h, lanes, c.times.len());
                 vals = h.prod([vals, time]);
             }
@@ -206,7 +206,7 @@ impl<'scope> Arr<'scope> {
 /// arrangement. Every later stream time is at or beyond some such frontier element, and advancing
 /// arranged times to it keeps their order against those stream times, strict and not.
 fn step_back(t: &Time, out: &mut Antichain<Time>) {
-    out.insert(Time::new(t.iter().map(|x| x.saturating_sub(1)).collect()));
+    out.insert(Time::new(t.iter().map(|x| x.predecessor()).collect()));
 }
 
 /// The updates of a stream of columnar batches, as corgi containers, read as of `since`.

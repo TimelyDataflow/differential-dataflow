@@ -34,7 +34,7 @@ use interactive::runtime::container::Updates;
 use interactive::runtime::feed::FeedDecoder;
 use interactive::ir::Diff;
 use interactive::scope_ir::Source;
-use interactive::server::{Command as ServerCommand, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, RowShape};
+use interactive::server::{Command as ServerCommand, host_point, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, RowShape};
 
 use timely::progress::Antichain;
 
@@ -321,11 +321,11 @@ fn least_times(lanes: &[Vec<u64>], rows: usize) -> Vec<HostTime> {
             points.into_iter().filter_map(|(x, y)| {
                 if best_y.is_some_and(|best| best <= y) { return None; }
                 best_y = Some(y);
-                Some(HostTime::new([x, y].into_iter().collect()))
+                Some(host_point([x, y]).expect("validated frame"))
             }).collect()
         }
         _ => {
-            let mut least: Antichain<_> = (0..rows).map(|i| HostTime::new(lanes.iter().map(|lane| lane[i]).collect())).collect();
+            let mut least: Antichain<_> = (0..rows).map(|i| host_point(lanes.iter().map(|lane| lane[i])).expect("validated frame")).collect();
             least.drain().collect()
         }
     }
@@ -583,7 +583,7 @@ impl LineParser {
                     let point = parse_point(t)?;
                     pending.times.resize_with(pending.times.len().max(point.len()), || vec![0; row - 1]);
                     for (coord, lane) in pending.times.iter_mut().enumerate() {
-                        lane.push(point.get(coord).copied().unwrap_or(0));
+                        lane.push(point.get(coord).copied().map_or(0, u64::from));
                     }
                     Ok(())
                 }
@@ -795,7 +795,7 @@ fn read_format<'a, 'b>(args: &'a [&'b str]) -> (&'a [&'b str], ReadFormat) {
 fn write_frontier(text: &str) -> Result<Antichain<HostTime>, String> {
     if text == "[]" { return Ok(Antichain::new()); }
     if text.starts_with("[[") {
-        let points: Vec<Vec<u64>> = serde_json::from_str(text).map_err(|_| format!("invalid frontier {text:?}"))?;
+        let points: Vec<Vec<interactive::server::Coord>> = serde_json::from_str(text).map_err(|_| format!("invalid frontier {text:?}"))?;
         let limit = interactive::runtime::frame::MAX_LANES as usize;
         if points.iter().any(|p| !(1..=limit).contains(&p.len())) { return Err(format!("a frontier point needs 1 to {limit} coordinates")); }
         return Ok(points.into_iter().map(|coords| HostTime::new(coords.into())).collect());
@@ -1051,6 +1051,12 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frontier_checks_every_coordinate_before_minimizing() {
+        assert!(write_frontier("[[0,9223372036854775807],[1,0]]").is_ok());
+        assert!(write_frontier("[[0,0],[1,9223372036854775808]]").is_err());
+    }
 
     fn queue_load(load: Cmd, catalog: &Catalog) -> interactive::scope_ir::Program {
         let (tx, rx) = std::sync::mpsc::channel();

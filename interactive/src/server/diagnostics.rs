@@ -44,7 +44,7 @@ impl Server {
     /// A subsequent spin waits for readers to incorporate this sample.
     pub fn sample_diagnostics(&mut self, worker: &Worker) -> Result<OuterTime, String> {
         if self.diagnostics.is_none() { return Err("diagnostics are off; start with DDIR_DIAGNOSTICS=1".into()); }
-        let next = self.diagnostics_epoch.checked_add(1).ok_or("diagnostic clock overflow")?;
+        let next = self.diagnostics_epoch.checked_add(1).filter(|&e| e <= u64::from(Coord::MAX)).ok_or("diagnostic clock overflow")?;
         self.process_diagnostics(worker);
         self.feed_diagnostics(self.diagnostics_epoch);
         for source in self.programs.values_mut().filter(|p| p.origin == Origin::Diagnostics) {

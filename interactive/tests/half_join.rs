@@ -182,7 +182,6 @@ fn delta_joins_of_late_imports_are_joins() {
 
 #[test]
 fn projection_sees_joined_data_time_at_the_stream_timestamp() {
-    use interactive::server::HostTime;
 
     timely::execute_directly(|worker| {
         let src = r#"
@@ -197,7 +196,7 @@ fn projection_sees_joined_data_time_at_the_stream_timestamp() {
             output "changed" = stream | half_join(b, 1, (k, ((l, _), (x, y))) -> (k, (l, (y, x))));
             output "dropped" = stream | half_join(b, 1, (_, ((l, r), _)) -> (r, l));
         "#;
-        let point = |x, y| HostTime::new(smallvec::smallvec![x, y]);
+        let point = |x, y| interactive::server::host_point([x, y]).unwrap();
         let mut server = Server::new();
         server.set_passes(interactive::passes::Config::all());
         let program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();

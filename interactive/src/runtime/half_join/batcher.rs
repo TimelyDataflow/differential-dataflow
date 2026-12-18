@@ -130,7 +130,7 @@ fn stage_rows(stage: Vec<CC>, width: usize) -> Option<TimeChunk> {
             h.gather_spans(&blocks.iter().collect::<Vec<_>>(), &tags, &starts, Lens::Each(&lengths))
         })
     };
-    let lanes: Vec<_> = (0..width).map(|k| h.i64(stage.iter().flat_map(|c| c.times.lane(k)).map(|x| x as i64).collect())).collect();
+    let lanes: Vec<_> = (0..width).map(|k| h.i64(stage.iter().flat_map(|c| c.times.lane(k)).collect())).collect();
     let diffs: Vec<Diff> = stage.iter().flat_map(|c| c.diffs.iter().copied()).collect();
     let time = crate::runtime::col_times::time_column(&mut h, lanes, diffs.len());
     let rows = h.prod([time, keys, vals]);
@@ -252,7 +252,7 @@ impl Extract for HalfJoinBatcher {
         let width = self.width;
         let least = frontier.iter().min();
         let bound: Option<Vec<i64>> = least.map(|b| {
-            let mut lanes: Vec<i64> = b.coordinates().map(|x| x as i64).collect();
+            let mut lanes: Vec<i64> = b.iter().copied().map(i64::from).collect();
             assert!(lanes.len() <= width, "half_join: a frontier wider than its scope");
             lanes.resize(width, 0);
             lanes

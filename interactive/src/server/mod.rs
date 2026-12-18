@@ -87,7 +87,8 @@ mod time;
 mod progress;
 
 pub use self::evaluate::{evaluate, evaluate_labelled};
-pub use self::time::{host_dataflow, host_time, parse_point, parse_width, HostTime, OuterTime};
+pub use crate::coordinate::Coord;
+pub use self::time::{host_dataflow, host_point, host_time, parse_point, parse_width, HostTime, OuterTime};
 use self::sources::{InputContainer, ServerInput, COLUMN_BATCH};
 
 /// The name an installed program's output is published under: `<program>::<output>`. Every

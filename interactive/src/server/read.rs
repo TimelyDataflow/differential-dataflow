@@ -110,13 +110,13 @@ impl Server {
         let frontier = self.target(name)?;
         let Some(upper) = frontier.elements().first() else {
             // With no future writes, the greatest point is the tuple of coordinate maxima.
-            return Ok(Some(HostTime::new(smallvec::smallvec![OuterTime::MAX; output.width])));
+            return Ok(Some(HostTime::new(smallvec::smallvec![Coord::MAX; output.width])));
         };
         let Some(&epoch) = upper.first() else { return Ok(None); };
         // A program that imports other traces starts where they are read from, and has
         // nothing complete to read until its own inputs have moved past that.
-        if !output.since.less_equal(&host_time(epoch - 1)) { return Ok(None); }
-        Ok(Some(host_time(epoch - 1)))
+        let latest = HostTime::new(smallvec::smallvec![epoch.predecessor()]);
+        Ok(output.since.less_equal(&latest).then_some(latest))
     }
 
     fn readable(&self, name: &str, point: &HostTime) -> Result<(), String> {
