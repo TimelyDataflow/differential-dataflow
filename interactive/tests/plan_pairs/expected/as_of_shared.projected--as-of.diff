@@ -1,7 +1,7 @@
 --- projected
 +++ as-of
 @@ -2,7 +2,8 @@
- -- Imported histories advance to G = (0, []).
+ -- Imported histories advance to G = [0].
  let rows = input "rows" : (int, int); -- Reuse the bound trace's index.
  let lifted = rows | lift;
 -let strict_join = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));

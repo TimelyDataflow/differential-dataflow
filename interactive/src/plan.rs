@@ -8,6 +8,7 @@ use std::fmt::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use corgi::Shape;
+use crate::server::{HostTime, host_time};
 use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::passes::{Config, Measurement, Pass, Timings};
 use std::time::Instant;
@@ -27,11 +28,12 @@ pub struct Report {
     /// Inferred exports for planning another program. Empty if preparation is incomplete.
     pub exports: BTreeMap<String, RowShape>,
     context: ddp::Context,
-    as_of: u64,
+    as_of: Vec<u64>,
 }
 
 /// One scope tree and its inferred shapes, before rendering.
 pub struct Stage {
+    width: usize,
     pub name: &'static str,
     pub program: Program,
     pub shapes: ScopeShapes,
@@ -66,21 +68,34 @@ pub fn report_with_read_floor(
     passes: &Config,
     read_floor: impl FnOnce(&Program) -> u64,
 ) -> Result<Report, String> {
+    report_at_width(text, bindings, source, passes, 1, |p| Ok(host_time(read_floor(p))))
+}
+
+/// Plan at the same root width and import read floor as installation.
+/// The floor alone cannot supply the width because timestamps omit trailing zeros.
+pub fn report_at_width(
+    text: &str,
+    bindings: &[(&str, &str)],
+    source: &dyn Fn(&str) -> Option<RowShape>,
+    passes: &Config,
+    width: usize,
+    read_floor: impl FnOnce(&Program) -> Result<HostTime, String>,
+) -> Result<Report, String> {
     caught_report(|| {
         let start = Instant::now();
         let parsed = crate::parse::pipe::parse(text);
         let mut parsing = Measurement::default();
         parsing.record(start.elapsed(), 0);
         let start = Instant::now();
-        let program = crate::lower::lower_tree_with_bindings(parsed, bindings.iter().copied())?;
+        let program = crate::lower::lower_tree_at_width(parsed, bindings.iter().copied(), width)?;
         let mut lowering = Measurement::default();
         lowering.record(start.elapsed(), 0);
         let start = Instant::now();
         let context = ddp::Context::new(text);
         let mut context_time = Measurement::default();
         context_time.record(start.elapsed(), 0);
-        let as_of = read_floor(&program);
-        let mut report = build_report(program, context, source, passes, as_of)?;
+        let as_of = read_floor(&program)?;
+        let mut report = build_report(program, context, source, passes, width, as_of)?;
         report.parsing = parsing;
         report.timings.lowering = lowering;
         report.context_time = context_time;
@@ -96,7 +111,7 @@ pub fn report_program(program: Program, source: &dyn Fn(&str) -> Option<RowShape
 
 /// Prepare an already lowered program with an explicit root as-of time.
 pub fn report_program_at(program: Program, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: u64) -> Result<Report, String> {
-    caught_report(|| build_report(program, ddp::Context::for_program(), source, passes, as_of))
+    caught_report(|| build_report(program, ddp::Context::for_program(), source, passes, 1, host_time(as_of)))
 }
 
 fn caught_report(build: impl FnOnce() -> Result<Report, String>) -> Result<Report, String> {
@@ -112,7 +127,8 @@ pub fn emit_ddp(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &
     report(text, source, passes)?.emit_ddp()
 }
 
-fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: u64) -> Result<Report, String> {
+fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, width: usize, as_of: HostTime) -> Result<Report, String> {
+    if as_of.len() > width { return Err("root width must contain the as-of point".into()); }
     let mut catalog = BTreeMap::new();
     let mut unresolved = Vec::new();
     let mut problems = Vec::new();
@@ -139,10 +155,10 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
         _ => None,
     };
     let mut stages: Vec<Stage> = Vec::new();
-    let timings = crate::passes::run(&mut program, &resolve, passes, &crate::server::host_time(as_of), 1, &mut |name, program, changes| {
-        let previous = stages.last().map(|stage| &stage.program);
-        let changes = stage_changes(name, changes, previous, program, &resolve);
-        stages.push(stage(name, program.clone(), changes, &resolve));
+    let timings = crate::passes::run(&mut program, &resolve, passes, &as_of, width, &mut |name, program, changes| {
+        let mut next = stage(name, program.clone(), &resolve, width);
+        next.changes = stage_changes(name, changes, stages.last(), &next);
+        stages.push(next);
     });
     let live_traces: BTreeSet<_> = program.root.imports.iter().filter_map(|i| match &i.from {
         Source::Trace(name) => Some(name.as_str()), _ => None,
@@ -156,10 +172,12 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
             shape.map(|shape| (export.name.clone(), (shape.key, shape.val)))
         }).collect()
     } else { BTreeMap::new() };
+    let mut as_of = as_of.to_vec();
+    as_of.resize(width, 0);
     Ok(Report { stages, timings, parsing: Measurement::default(), context_time: Measurement::default(), unresolved, exports, context, as_of })
 }
 
-fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&Program>, after: &Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> Vec<String> {
+fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&Stage>, after: &Stage) -> Vec<String> {
     use crate::passes::Change;
     let mut result = Vec::new();
     for change in changes {
@@ -175,11 +193,11 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
             Change::Rewritten { .. } => {},
             Change::Masked(masked) => {
                 result.push(format!("{masked} field masks and map fusions"));
-                result.extend(changed_statements(before.unwrap(), after, source, "masked"));
+                result.extend(changed_statements(before.unwrap(), after, "masked"));
             }
             Change::AsOf(inserted) => {
                 result.push(format!("inserted {inserted} filters dropping G where continuing paths reach a strict half join"));
-                result.extend(changed_statements(before.unwrap(), after, source, "added as-of filter to"));
+                result.extend(changed_statements(before.unwrap(), after, "added as-of filter to"));
             }
             Change::NoProjection => result.push("no fields masked (the pass also returns zero for unsupported or rejected candidates)".into()),
             Change::Rejected => result.push(if name == "after projection" {
@@ -194,14 +212,14 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
     result
 }
 
-fn stage(name: &'static str, program: Program, changes: Vec<String>, source: &dyn Fn(&Source) -> Option<RowShape>) -> Stage {
-    let (shapes, mut problems) = shapes::infer(&program, source, 1);
+fn stage(name: &'static str, program: Program, source: &dyn Fn(&Source) -> Option<RowShape>, width: usize) -> Stage {
+    let (shapes, mut problems) = shapes::infer(&program, source, width);
     if let Err(e) = program.root.check_indexes(None) { problems.conflicts.push(e); }
     let unresolved = program.root.imports.iter().filter_map(|import| match &import.from {
         Source::Trace(name) if source(&import.from).is_none() => Some(name.clone()),
         _ => None,
     }).collect();
-    Stage { name, program, shapes, changes, problems: problems.conflicts.into_iter().chain(problems.unknown).collect(), unresolved }
+    Stage { width, name, program, shapes, changes: Vec::new(), problems: problems.conflicts.into_iter().chain(problems.unknown).collect(), unresolved }
 }
 
 /// Display options. Evaluation is opt-in because registered words can be expensive.
@@ -246,7 +264,7 @@ impl Report {
     pub fn print_with(&self, options: PrintOptions) -> PrintedPlan {
         let start = Instant::now();
         let mut out = String::from("Not yet parseable DDP. Read-only plan report.\n");
-        writeln!(out, "Imported histories advance to G = ({}, []); nested lanes are zero.", self.as_of).unwrap();
+        writeln!(out, "Imported histories advance to G = {:?}; nested lanes are zero.", self.as_of).unwrap();
         out.push_str("All updates must be at or beyond G. No frontier checks or installation.\n");
         out.push_str("Lambda checks compare compiled graphs, then generated rows if the graphs differ. Sampling is not a proof.\n");
         out.push_str("Other renderer internals are not shown. Type variant names and erased aliases are not retained.\n");
@@ -310,7 +328,7 @@ impl Stage {
         out.push_str("Trace imports share the producer's arrangement. Row readers can share a conversion.\n");
         let mut slots = Slots { options, counts: LambdaCounts::default(), notes: Vec::new() };
         let unresolved = self.unresolved.iter().cloned().collect();
-        print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, crate::level::Level::root(1), "root", &mut slots, &mut out);
+        print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, crate::level::Level::root(self.width), "root", &mut slots, &mut out);
         for note in slots.notes { writeln!(out, "{note}").unwrap(); }
         writeln!(out, "Lambdas: {}", slots.counts.line()).unwrap();
         PrintedPlan { text: out, lambdas: slots.counts }
@@ -537,7 +555,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
     }
     for bind in &scope.binds {
         let net = if level.depth == 0 { "arrange to net updates, then " } else { "" };
-        writeln!(out, "{indent}  set {} = {}; {net}feedback advances scope lane {} by 1", names.vars[bind.var], names.of(&bind.value), level.depth).unwrap();
+        writeln!(out, "{indent}  set {} = {}; {net}feedback advances scope lane {} by 1", names.vars[bind.var], names.of(&bind.value), level.width() - 1).unwrap();
     }
     for (i, export) in scope.exports.iter().enumerate() {
         let action = if scope.kind == crate::scope_ir::ScopeKind::Loop { "read rows; leave scope and truncate its time coordinate" }
@@ -556,7 +574,7 @@ struct Statement {
     lambdas: Vec<String>,
 }
 
-fn statements(program: &Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> BTreeMap<String, Statement> {
+fn statements(stage: &Stage) -> BTreeMap<String, Statement> {
     fn visit(scope: &Scope, shapes: &ScopeShapes, path: &str, result: &mut BTreeMap<String, Statement>) {
         let names = Names::new(scope);
         for (i, item) in scope.items.iter().enumerate() {
@@ -579,15 +597,14 @@ fn statements(program: &Program, source: &dyn Fn(&Source) -> Option<RowShape>) -
             }
         }
     }
-    let (shapes, _) = shapes::infer(program, source, 1);
     let mut result = BTreeMap::new();
-    visit(&program.root, &shapes, "root", &mut result);
+    visit(&stage.program.root, &stage.shapes, "root", &mut result);
     result
 }
 
-fn changed_statements(before: &Program, after: &Program, source: &dyn Fn(&Source) -> Option<RowShape>, action: &str) -> Vec<String> {
-    let before = statements(before, source);
-    let after = statements(after, source);
+fn changed_statements(before: &Stage, after: &Stage, action: &str) -> Vec<String> {
+    let before = statements(before);
+    let after = statements(after);
     let mut changes = Vec::new();
     for (name, next) in &after {
         if let Some(prev) = before.get(name) {

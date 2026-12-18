@@ -2,7 +2,7 @@
 +++ lowered
 @@ -1,14 +1,33 @@
 +-- Time lanes: epoch.
-+-- Imported histories advance to G = (0, []).
++-- Imported histories advance to G = [0].
  let request = input 0 : ((int, int, int), ());
 -let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));

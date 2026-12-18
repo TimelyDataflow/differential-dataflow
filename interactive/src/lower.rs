@@ -337,12 +337,24 @@ pub fn lower_tree(stmts: Vec<Stmt>) -> st::Program {
 
 /// Bind before inserting required arrangements so a trace can serve its readers directly.
 pub fn lower_tree_with_bindings<'a>(
-    mut stmts: Vec<Stmt>,
+    stmts: Vec<Stmt>,
     bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<st::Program, String> {
+    lower_tree_at_width(stmts, bindings, 1)
+}
+
+/// Lower at the root width that will be used to install the program.
+/// A call's argument may contain time as data. Its signature is only
+/// available here, before the call becomes an ordinary region.
+pub fn lower_tree_at_width<'a>(
+    mut stmts: Vec<Stmt>,
+    bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
+    width: usize,
+) -> Result<st::Program, String> {
+    if width == 0 { return Err("root width must be positive".into()); }
     let funcs = functions::definitions(&mut stmts)?;
     let (mut program, pending) = lower_body(stmts, &funcs);
-    let (shapes, _) = crate::shapes::infer(&program, &|_| None, 1);
+    let (shapes, _) = crate::shapes::infer(&program, &|_| None, width);
     pending.check_calls(&funcs, &shapes, &[])?;
     program.bind(bindings)?;
     crate::reducers::finish_lowering(&mut program.root, &shapes, &pending.by_shape, &mut Vec::new(), None);

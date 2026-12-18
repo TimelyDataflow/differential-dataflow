@@ -105,7 +105,7 @@ pub enum Cmd {
     },
     /// Print preparation stages without installing, using the live export catalog and
     /// binding inputs as a load does.
-    Plan { name: String, program: String, timings: bool, bindings: BTreeMap<String, String> },
+    Plan { name: String, program: String, width: usize, timings: bool, bindings: BTreeMap<String, String> },
     /// Drop the named dataflow. Fails if any export of this dataflow is
     /// still imported by another live dataflow or held by a reader.
     Drop { name: String },
@@ -178,7 +178,7 @@ pub enum PreparedCommand {
     Server(ServerCommand),
     /// A group's commands, in order.
     Group(Vec<ServerCommand>),
-    Plan { name: String, program: String, timings: bool, bindings: BTreeMap<String, String> },
+    Plan { name: String, program: String, width: usize, timings: bool, bindings: BTreeMap<String, String> },
     Peek { name: String, key: Option<String>, as_of: Option<HostTime>, format: ReadFormat },
     Tail { name: String, format: ReadFormat },
     Stop { tail_reqid: ReqId },
@@ -262,14 +262,14 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
             explain,
         } => {
             let mut program = catch_unwind(AssertUnwindSafe(|| {
-                interactive::lower::lower_tree_with_bindings(interactive::parse::pipe::parse(&program),
-                    bindings.iter().map(|(label, trace)| (label.as_str(), trace.as_str())))
+                interactive::lower::lower_tree_at_width(interactive::parse::pipe::parse(&program),
+                    bindings.iter().map(|(label, trace)| (label.as_str(), trace.as_str())), width)
             }))
             .map_err(panic_message)??;
             // The rewrite precedes the passes, which install runs (its rules assume single-op Linears).
             if let Some(debug) = explain {
                 let options = interactive::explain::Options { debug_inspects: debug };
-                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::explain_with(&program, options)))
+                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::explain_at_width(&program, options, width)))
                     .map_err(panic_message)?;
             }
             ServerCommand::Install {
@@ -278,7 +278,7 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
                 program,
             }
         }
-        Cmd::Plan { name, program, timings, bindings } => return Ok(PreparedCommand::Plan { name, program, timings, bindings }),
+        Cmd::Plan { name, program, width, timings, bindings } => return Ok(PreparedCommand::Plan { name, program, width, timings, bindings }),
         Cmd::Drop { name } => ServerCommand::Drop { name },
         Cmd::List => ServerCommand::List,
         Cmd::Peek { name, key, as_of, format } => return Ok(PreparedCommand::Peek { name, key, as_of, format }),
@@ -619,7 +619,7 @@ impl LineParser {
                     return Some((
                         done.reqid,
                         Ok(if done.plan {
-                            Cmd::Plan { name: done.id_hint, program: done.body, timings: done.timings, bindings: done.bindings }
+                            Cmd::Plan { name: done.id_hint, program: done.body, width: done.width, timings: done.timings, bindings: done.bindings }
                         } else {
                             Cmd::Load {
                                 id_hint: done.id_hint,
@@ -821,57 +821,40 @@ fn read_floor(text: &str) -> Result<Option<HostTime>, String> {
 
 fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
     match cmd {
-        "plan" => {
-            const USAGE: &str = "plan: expected `<name> from <path> [--timings] [label=trace ...]` or `<name> [--timings] [label=trace ...] begin`";
-            let (name, path, options): (&str, Option<&str>, &[&str]) = match args {
-                [name, "from", path, options @ ..] => (name, Some(path), options),
-                [name, options @ .., "begin"] => (name, None, options),
-                _ => return ParseOutcome::Err(USAGE.into()),
-            };
-            let mut timings = false;
-            let mut bindings = BTreeMap::new();
-            for tok in options {
-                if *tok == "--timings" { timings = true; continue; }
-                let Some((k, v)) = tok.split_once('=') else { return ParseOutcome::Err(USAGE.into()) };
-                if bindings.insert(k.to_string(), v.to_string()).is_some() {
-                    return ParseOutcome::Err(format!("plan: duplicate binding for {:?}", k));
-                }
-            }
-            match path {
-                Some(path) => match std::fs::read_to_string(path) {
-                    Ok(program) => ParseOutcome::Cmd(Cmd::Plan { name: name.into(), program, timings, bindings }),
-                    Err(error) => ParseOutcome::Err(format!("plan: cannot read {path:?}: {error}")),
-                },
-                None => ParseOutcome::BeginLoad {
-                    plan: true, timings, id_hint: name.into(), width: 1, bindings, explain: None,
-                },
-            }
-        },
-        "load" => {
+        "plan" | "load" => {
+            let plan = cmd == "plan";
             // Two forms. `load <name> from <path> [options]` installs a program
             // file, read here on the session thread. `load <name> [options] begin`
             // switches the parser into
             // body-collection mode; subsequent lines are program text terminated by
             // `<reqid> end-load`. Options: `explain`, `explain=debug`, `width=N`, `label=trace`.
-            const USAGE: &str = "load: expected `<name> from <path> [options]` or `<name> [options] begin`";
+            let usage = if plan {
+                "plan: expected `<name> from <path> [--timings] [width=N] [label=trace ...]` or `<name> [--timings] [width=N] [label=trace ...] begin`"
+            } else {
+                "load: expected `<name> from <path> [options]` or `<name> [options] begin`"
+            };
             let Some((id_hint, rest)) = args.split_first() else {
-                return ParseOutcome::Err(USAGE.into());
+                return ParseOutcome::Err(usage.into());
             };
             let (path, options): (Option<&str>, &[&str]) = match rest {
                 ["from", path, options @ ..] => (Some(path), options),
                 [options @ .., "begin"] => (None, options),
-                _ => return ParseOutcome::Err(USAGE.into()),
+                _ => return ParseOutcome::Err(usage.into()),
             };
             let mut bindings = BTreeMap::new();
             let mut explain = None;
+            let mut timings = false;
             let mut width = None;
             for tok in options {
                 match *tok {
+                    "--timings" if plan => { timings = true; continue; }
+                    "explain" | "explain=debug" if plan => return ParseOutcome::Err("plan: explain is only available on load".into()),
                     "explain" => { explain = Some(false); continue; }
                     "explain=debug" => { explain = Some(true); continue; }
                     _ => {}
                 }
                 let Some((k, v)) = tok.split_once('=') else {
+                    if plan { return ParseOutcome::Err(usage.into()); }
                     return ParseOutcome::Err(format!(
                         "load: argument {:?} must be `width=N`, `explain`, `explain=debug`, or `label=trace`",
                         tok
@@ -880,13 +863,13 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 if k == "width" && v.bytes().all(|c| c.is_ascii_digit()) {
                     let limit = interactive::runtime::frame::MAX_LANES as usize;
                     let Some(n) = v.parse::<usize>().ok().filter(|n| (1..=limit).contains(n)) else {
-                        return ParseOutcome::Err(format!("load: width must be in 1..={limit}"));
+                        return ParseOutcome::Err(format!("{cmd}: width must be in 1..={limit}"));
                     };
-                    if width.replace(n).is_some() { return ParseOutcome::Err("load: duplicate width".into()); }
+                    if width.replace(n).is_some() { return ParseOutcome::Err(format!("{cmd}: duplicate width")); }
                     continue;
                 }
                 if bindings.insert(k.to_string(), v.to_string()).is_some() {
-                    return ParseOutcome::Err(format!("load: duplicate binding for {:?}", k));
+                    return ParseOutcome::Err(format!("{cmd}: duplicate binding for {:?}", k));
                 }
             }
             let width = width.unwrap_or(1);
@@ -895,6 +878,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 // A file the server reads itself is not an upload, so the program-size
                 // gate (an intake defense) does not apply to it.
                 Some(path) => match std::fs::read_to_string(path) {
+                    Ok(program) if plan => ParseOutcome::Cmd(Cmd::Plan { name: id_hint, program, width, timings, bindings }),
                     Ok(program) => ParseOutcome::Cmd(Cmd::Load {
                         id_hint,
                         width,
@@ -902,11 +886,11 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                         program,
                         explain,
                     }),
-                    Err(error) => ParseOutcome::Err(format!("load: cannot read {path:?}: {error}")),
+                    Err(error) => ParseOutcome::Err(format!("{cmd}: cannot read {path:?}: {error}")),
                 },
                 None => ParseOutcome::BeginLoad {
-                    plan: false,
-                    timings: false,
+                    plan,
+                    timings,
                     id_hint,
                     width,
                     bindings,
@@ -1365,13 +1349,18 @@ mod tests {
         let got = feed_all(&mut p, &[
             "r0 plan preview begin", "output \"out\" = input 0 : (int, ());", "r0 end-plan",
         ]);
-        let [(_, Ok(Cmd::Plan { name, program, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
+        let [(_, Ok(Cmd::Plan { name, program, width, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
         assert_eq!(name, "preview");
         assert!(!timings);
-        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), timings: *timings, bindings: BTreeMap::new() }).unwrap();
-        assert!(matches!(prepared, PreparedCommand::Plan { .. }));
+        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), width: *width, timings: *timings, bindings: BTreeMap::new() }).unwrap();
+        assert!(matches!(prepared, PreparedCommand::Plan { width: 1, .. }));
         assert!(p.catalog.shape("preview", &InputId::Number(0)).is_err());
         assert!(matches!(p.feed("plan p from /nonexistent/plan.ddp"), Some((_, Err(e))) if e.starts_with("plan: cannot read")));
+        for option in ["explain", "explain=debug"] {
+            assert!(matches!(p.feed(&format!("plan p {option} begin")), Some((_, Err(e))) if e.contains("only available on load")));
+        }
+        assert!(p.feed("plan p explain=prod::rows begin").is_none());
+        assert!(matches!(p.feed("p end-plan"), Some((_, Ok(Cmd::Plan { bindings, .. }))) if bindings["explain"] == "prod::rows"));
         let mut p = LineParser::with_cap(8);
         assert!(p.feed("plan p begin").is_none());
         assert!(p.feed("output \"out\" = input 0;").is_none());
@@ -1385,12 +1374,12 @@ mod tests {
         let got = feed_all(&mut p, &[
             "r0 plan preview --timings begin", "output \"out\" = input 0 : (int, ());", "r0 end-plan",
         ]);
-        let [(_, Ok(Cmd::Plan { name, program, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
+        let [(_, Ok(Cmd::Plan { name, program, width, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
         assert!(*timings);
-        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), timings: *timings, bindings: BTreeMap::new() }).unwrap();
+        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), width: *width, timings: *timings, bindings: BTreeMap::new() }).unwrap();
         assert!(matches!(prepared, PreparedCommand::Plan { timings: true, .. }));
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/plan_pairs/cases/as_of_shared.ddp");
-        assert!(matches!(p.feed(&format!("plan p from {path} --timings")), Some((_, Ok(Cmd::Plan { timings: true, .. })))));
+        assert!(matches!(p.feed(&format!("plan p from {path} --timings width=2")), Some((_, Ok(Cmd::Plan { width: 2, timings: true, .. })))));
         assert!(matches!(p.feed("plan p --typo begin"), Some((_, Err(e))) if e.starts_with("plan: expected")));
     }
 

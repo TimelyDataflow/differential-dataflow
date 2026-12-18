@@ -2,7 +2,7 @@
 +++ lowered
 @@ -1,21 +1,61 @@
 +-- Time lanes: epoch.
-+-- Imported histories advance to G = (0, []).
++-- Imported histories advance to G = [0].
  let request = input 0 : ((int, int, int), ());
 -let friend = input "friend" : (int, (int, int));
 -let starts = (request | map(((rid, from, _), ()) -> ((rid, 0, from, 0), ()))) + (request | map(((rid, _, to), ()) -> ((rid, 1, to, 0), ())));

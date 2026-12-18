@@ -1,5 +1,5 @@
 -- Time lanes: epoch.
--- Imported histories advance to G = (0, []).
+-- Imported histories advance to G = [0].
 let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 let by_author = message | map((id, (_, created, author, _, _, _, _, _, _, _, _, _, _)) -> (author, (created neg, id)));
 let by_author_idx = by_author | arrange;

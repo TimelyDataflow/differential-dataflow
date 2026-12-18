@@ -1,7 +1,7 @@
 --- lowered
 +++ optimized
 @@ -2,7 +2,6 @@
- -- Imported histories advance to G = (0, []).
+ -- Imported histories advance to G = [0].
  let request = input 0 : ((int, int, List(int), List(int), int, int), ());
  let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
 -let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.

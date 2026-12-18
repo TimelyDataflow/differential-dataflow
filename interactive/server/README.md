@@ -135,8 +135,12 @@ call/change counts, and fixed-point rounds. Timings are a display option;
 ordinary plan replies remain deterministic.
 
 Planning uses the configured passes and treats bound inputs as arrangements.
-It derives the scalar as-of point from their read floors, just as a scalar install does. Reports are not yet
-parseable DDP. The explain transform is not an option of `plan`. The report prints compiled lambda graphs.
+Like `load`, both forms of `plan` take `width=N` and default to one root coordinate.
+For example, `plan preview width=2 begin` checks calls and prints shapes with two root coordinates.
+Planning uses the full read floor of the bound inputs and rejects imports wider than the root.
+Reports are not yet parseable DDP.
+The explain transform is not an option of `plan`.
+The report prints compiled lambda graphs.
 The command does not run the optional generated-row checks.
 
 ## Reads: text, or binary frames

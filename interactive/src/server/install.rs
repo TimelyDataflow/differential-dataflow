@@ -36,6 +36,29 @@ impl Server {
         floor
     }
 
+    /// Check the root time requirements shared by planning and installation.
+    /// A trace can have more coordinates than its current read floor.
+    pub fn check_root_width(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(), String> {
+        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
+        // held at t - 1, so a program can carry state from one time to the next. The step is
+        // defined only when the root time has one coordinate.
+        if let Some(var) = prog.root.root_feedback() {
+            if root_width != 1 {
+                return Err(format!(
+                    "program {:?} has feedback variable `{}` at its root; a root variable steps a scalar time, and this root time has width {root_width}",
+                    name, var.name
+                ));
+            }
+        }
+        for imp in &prog.root.imports {
+            let st::Source::Trace(key) = &imp.from else { continue };
+            if let Some(width) = self.trace_width(key).filter(|&width| width > root_width) {
+                return Err(format!("cannot import trace {key:?} of width {width} into width {root_width}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Install with `root_width` root coordinates and an explicit import/read floor.
     /// Wider imports are refused; narrower imports share their trace unchanged.
     /// New inputs start at `as_of`.
@@ -59,17 +82,7 @@ impl Server {
         if let Some(e) = prog.root.exports.iter().find(|e| !outputs.insert(&e.name)) {
             return Err(format!("program {name:?} has two outputs named {:?}", e.name));
         }
-        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
-        // held at t - 1, so a program can carry state from one time to the next. The step is
-        // defined only when the root time has one coordinate.
-        if let Some(var) = prog.root.root_feedback() {
-            if root_width != 1 {
-                return Err(format!(
-                    "program {:?} has feedback variable `{}` at its root; a root variable steps a scalar time, and this root time has width {root_width}",
-                    name, var.name
-                ));
-            }
-        }
+        self.check_root_width(name, prog, root_width)?;
         // An input is fed from outside, so it says what it holds, as a table declares its columns.
         for imp in &prog.root.imports {
             if let (st::Source::Input(written), None) = (&imp.from, &imp.shape) {
@@ -85,9 +98,6 @@ impl Server {
             if let st::Source::Trace(t) = &imp.from {
                 let key = t;
                 if let Some(output) = self.outputs.get(key) {
-                    if output.width > root_width {
-                        return Err(format!("cannot import trace {key:?} of width {} into width {root_width}", output.width));
-                    }
                     if !output.since.less_equal(&as_of) || !self.traces.get_mut(key).unwrap().get_logical_compaction().less_equal(&as_of) {
                         return Err(format!("as-of {} is before trace {key:?}'s compaction frontier", progress::coordinates(&as_of)));
                     }
