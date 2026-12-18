@@ -66,6 +66,7 @@ impl<Tr: TraceReader> TraceReader for TraceAgent<Tr> {
         self.trace.borrow_mut().trace.spans_through(frontier)
     }
     fn map_spans<F: FnMut(&Span<Tr::Time, Tr::Batch>)>(&self, f: F) { self.trace.borrow().trace.map_spans(f) }
+    fn read_upper(&mut self, target: &mut Antichain<Tr::Time>) { self.trace.borrow_mut().trace.read_upper(target) }
 }
 
 impl<Tr: TraceReader> TraceAgent<Tr> {

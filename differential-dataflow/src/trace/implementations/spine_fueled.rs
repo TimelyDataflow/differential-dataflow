@@ -292,6 +292,10 @@ impl<B: SpineBatch+Clone+'static> TraceReader for Spine<B> {
             f(batch);
         }
     }
+
+    /// The upper of the last span inserted, without walking the spans.
+    #[inline]
+    fn read_upper(&mut self, target: &mut Antichain<Self::Time>) { target.clone_from(&self.upper); }
 }
 
 impl<B: SpineBatch+Clone+'static> Trace for Spine<B> {

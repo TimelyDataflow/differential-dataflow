@@ -179,6 +179,9 @@ pub fn run_worker(
     let mut admitted = Vec::new();
 
     while !shutdown {
+        // Let published traces merge. Every path through this loop passes here, so sustained
+        // work or intake cannot defer it.
+        server.follow_physical();
         let next_work = { work_queue.borrow_mut().pop_front() };
         if let Some(work) = next_work {
             match work {
@@ -277,7 +280,6 @@ pub fn run_worker(
         }
 
         worker.step_or_park(None);
-        server.follow_physical();
     }
 
     drop(work_input);
