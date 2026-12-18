@@ -149,21 +149,14 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                     h.release(elems);
                     for (d, factor) in c.diffs.iter_mut().zip(h.ints(&diff).iter()) { *d *= factor; }
                     h.release(diff);
-                    // A single coordinate can be bare. Negative coordinates clamp to
-                    // zero, the minimum, which lane_max leaves alone.
-                    let lanes = match h.logical_shape(&time) {
-                        Shape::Prod(fs) => {
-                            let lanes = (0..fs.len()).map(|i| h.field_of(&time, i)).collect();
-                            h.release(time);
-                            lanes
-                        }
-                        _ => vec![time],
-                    };
-                    for (j, lane) in lanes.into_iter().enumerate() {
+                    // Negative coordinates clamp to zero, the minimum, which lane_max leaves alone.
+                    for j in 0..level.width() {
+                        let lane = h.field_of(&time, j);
                         let values: Vec<_> = h.ints(&lane).iter().map(|&x| x.max(0) as u64).collect();
                         c.times.lane_max(j, &values);
                         h.release(lane);
                     }
+                    h.release(time);
                     row
                 } else { elems };
                 (keys, vals) = h.unpair(row);

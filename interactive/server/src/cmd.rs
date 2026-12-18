@@ -269,8 +269,8 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
             // The rewrite precedes the passes, which install runs (its rules assume single-op Linears).
             if let Some(debug) = explain {
                 let options = interactive::explain::Options { debug_inspects: debug };
-                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::explain_at_width(&program, options, width)))
-                    .map_err(panic_message)?;
+                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::try_explain_at_width(&program, options, width)))
+                    .map_err(panic_message)??;
             }
             ServerCommand::Install {
                 name: id_hint,
@@ -1381,6 +1381,16 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/plan_pairs/cases/as_of_shared.ddp");
         assert!(matches!(p.feed(&format!("plan p from {path} --timings width=2")), Some((_, Ok(Cmd::Plan { width: 2, timings: true, .. })))));
         assert!(matches!(p.feed("plan p --typo begin"), Some((_, Err(e))) if e.starts_with("plan: expected")));
+    }
+
+    #[test]
+    fn explain_reports_the_original_time_error() {
+        let load = Cmd::Load {
+            id_hint: "p".into(), width: 1, bindings: BTreeMap::new(), explain: Some(false),
+            program: "output out = input 0 : (int, int) | delay((_, _) -> 5);".into(),
+        };
+        let error = prepare(load).unwrap_err();
+        assert!(error.contains("one-coordinate time tuple"), "{error}");
     }
 
     #[test]

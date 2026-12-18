@@ -59,9 +59,11 @@
 //!   `(k, ((v, v1), time ∨ t2))`. `half_join(other, strict, f)` projects this whole row.
 //!   The output retains the stream update's timestamp. `other`'s changes produce nothing.
 //! - `| delay((k, v) -> time)` — `join_function` with the list `[((key, val), time, 1)]`: advance
-//!   each row to at least the time the lambda gives. The tuple names the epoch, then each
-//!   enclosing loop from outermost to innermost; `0` leaves a coordinate unchanged. Inside one
-//!   loop, `delay((_, n) -> (0, (256, n call bit_length) mul))` schedules by integer bit length.
+//!   each row to at least the time the lambda gives.
+//!   The tuple names the root coordinates and then each enclosing loop from outermost to innermost.
+//!   Write `(t)` for one coordinate.
+//!   A zero leaves a coordinate unchanged.
+//!   Inside one loop at root width one, `delay((_, n) -> (0, (256, n call bit_length) mul))` schedules by integer bit length.
 //! - `a + b` (concat), `a - b` (concat with `b` negated). `+ b` and `- b` are stages like `| op`,
 //!   and each stage applies to everything to its left: `a | map(f) + b | distinct` is
 //!   `((a | map(f)) + b) | distinct`. To add a pipeline, parenthesize it or put it first.

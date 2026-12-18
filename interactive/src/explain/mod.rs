@@ -760,31 +760,6 @@ fn mark_index_readers(root: &Scope, scope: &Scope, path: &mut Vec<usize>, needed
     }
 }
 
-/// Rewrite each root `join_function` that writes a bare integer time to write the one-coordinate tuple that explain reads.
-/// This includes regions outside loops.
-/// A site whose shapes are unknown is left as it is.
-fn normalize_root_times(scope: &mut Scope, shapes: &crate::shapes::ScopeShapes) {
-    for (i, item) in scope.items.iter_mut().enumerate() {
-        if let Item::Sub(child) = item {
-            if child.kind == ScopeKind::Region {
-                let crate::shapes::ItemShapes::Sub(inner) = &shapes.items[i] else { unreachable!() };
-                normalize_root_times(child, inner);
-            }
-        }
-        let Item::Op(Node::Linear { input, ops }) = item else { continue };
-        let Some(c) = shapes.of(input) else { continue };
-        let Ok(steps) = crate::shapes::linear_shapes(ops, c.key, c.val, crate::level::Level::root(1)) else { continue };
-        for (op, (k, v)) in ops.iter_mut().zip(steps) {
-            let LinearOp::JoinFunction(lambda) = op else { continue };
-            let bare = matches!(crate::lambda::slot_shape(lambda, &[k, v]),
-                Ok(corgi::Shape::List(e)) if matches!(&*e, corgi::Shape::Prod(fs) if fs.len() == 3 && fs[1] == corgi::Shape::Int));
-            if bare {
-                *lambda = slot(2, &[(lambda, tup(vec![var(0), var(1)]))], |out| format!("{} map ((row, t, d) -> (row, (t), d))", out[0]));
-            }
-        }
-    }
-}
-
 /// [`explain`], with [`Options`].
 pub fn explain_with(p: &Program, options: Options) -> Program {
     explain_at_width(p, options, 1)
@@ -793,15 +768,16 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
 /// Rewrite at the original program's root width. The explanation loop
 /// inserts one coordinate between the root coordinates and all user loops.
 pub fn explain_at_width(p: &Program, options: Options, width: usize) -> Program {
+    try_explain_at_width(p, options, width).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Report shape conflicts in the original program before rewriting it.
+/// As in [`explain_at_width`], unsupported operators can still panic.
+pub fn try_explain_at_width(p: &Program, options: Options, width: usize) -> Result<Program, String> {
     assert!(p.root.root_feedback().is_none(), "explain does not cover feedback variables at a program's root");
-    let (shapes, _) = crate::shapes::infer(p, &|_| None, width);
-    // Only scalar roots admit bare integer times. Wider roots need no copy.
-    let mut normalized;
-    let p = if width == 1 {
-        normalized = p.clone();
-        normalize_root_times(&mut normalized.root, &shapes);
-        &normalized
-    } else { p };
+    let (shapes, problems) = crate::shapes::infer(p, &|_| None, width);
+    // Otherwise a bad time can appear as a missing shape on the generated query input.
+    if !problems.conflicts.is_empty() { return Err(format!("explain: {}", problems.conflicts.join("; "))); }
     let n_sources = p.root.imports.len();
     let query = crate::scope_ir::InputId::Name("query".into());
     assert!(p.root.imports.iter().all(|imp| imp.from != Source::Input(query.clone())), "explain labels its query input `query`, which the program uses");
@@ -929,7 +905,7 @@ pub fn explain_at_width(p: &Program, options: Options, width: usize) -> Program 
     for (name, j) in demand_exports {
         root.export(name, Ref::ChildExport(ex_idx, j));
     }
-    Program { root: root.s }
+    Ok(Program { root: root.s })
 }
 
 /// State for the reverse walk: demand refs per site, contributions per target.

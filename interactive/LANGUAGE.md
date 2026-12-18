@@ -189,18 +189,20 @@ A sugar's expansion is shown next to it, and writing the expansion gives the sam
 
 The reference form is `join_function((k, v) -> list)`.
 Each row becomes the lambda's `List` of `((key, value), time, diff)`, at the row's time joined with `time`, with the two diffs multiplied.
-The `time` is in the shape of the scope's time (see [Time](#time-and-scopes)), and a coordinate of `0` leaves that coordinate as it is.
+The `time` is a tuple with one integer per [time coordinate](#time-and-scopes).
+A zero leaves that coordinate unchanged.
+The expansions below assume a single coordinate.
 
 | Sugar | Expansion |
 |---|---|
-| `map((k, v) -> (k2, v2))` | `join_function((k, v) -> ((k2, v2), 0, 1) enlist)` |
-| `filter((k, v) -> mask)` | `join_function((k, v) -> (mask, ((k, v), 0, 1)) enlist filter)` |
-| `flatmap((k, v) -> rows)` | `join_function((k, v) -> rows map (r -> (r, 0, 1)))` |
-| `negate` | `join_function((k, v) -> ((k, v), 0, -1) enlist)` |
+| `map((k, v) -> (k2, v2))` | `join_function((k, v) -> ((k2, v2), (0), 1) enlist)` |
+| `filter((k, v) -> mask)` | `join_function((k, v) -> (mask, ((k, v), (0), 1)) enlist filter)` |
+| `flatmap((k, v) -> rows)` | `join_function((k, v) -> rows map (r -> (r, (0), 1)))` |
+| `negate` | `join_function((k, v) -> ((k, v), (0), -1) enlist)` |
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
-Inside a loop each `0` above is a time of every coordinate, such as `(0, 0)` one loop down.
+At greater widths, replace `(0)` with a tuple of zeros, such as `(0, 0)` one loop down.
 
 `delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
@@ -396,8 +398,14 @@ With a scalar root time, `low` has time `(epoch)` and `scheduled` observes `(epo
 Publishing `low` reuses the index built by `min`.
 The loop drops its round coordinate on exit, but the copy in the value survives.
 
-A `delay` or `join_function` names every coordinate, as in `delay((_, d) -> (0, d))`.
-`lift` gives the whole time, a tuple even at the root: `(k, (v, (t)))` for a one-coordinate time.
+In DDP, `delay` and `join_function` write the same tuple that `lift` reads.
+At width one, `lift` produces `(k, (v, (t)))` and `delay((_, _) -> (5))` advances a row to at least time five.
+The parentheses in `(5)` construct a one-field tuple.
+To add one to the current time, write `lift | delay((_, (_, (t))) -> ((t, 1) add))`.
+If `t` already holds the whole tuple, pass it through as in `lift | delay((_, (_, t)) -> t)`.
+Inside one loop at root width one, `delay((_, d) -> (0, d))` advances just the loop coordinate.
+
+The server command `feed p 0 42 time=5` still takes a scalar for a one-coordinate time.
 
 ## Iteration
 
