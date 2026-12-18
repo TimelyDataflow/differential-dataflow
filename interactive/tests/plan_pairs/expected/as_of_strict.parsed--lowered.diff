@@ -4,7 +4,7 @@
 -let rows = input "rows" : (int, int);
 -output "out" = rows | lift | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
 +-- Time lanes: epoch.
-+-- Imported histories advance to G = (0, []).
++-- Imported histories advance to G = [0].
 +let rows = input "rows" : (int, int); -- Reuse the bound trace's index.
 +let out_rows = rows | lift;
 +let out_join = out_rows | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));

@@ -7,7 +7,7 @@
 -let talks = (answered | map((a, b) -> ((a, b), ()))) + (answered | map((a, b) -> ((b, a), ())));
 -let weighted = talks | map((k, _) -> (k, ())) | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter) | join(pals, (pair, (n, ())) -> (pair, n)) | map(((a, b), n) -> (a, (b, (((0, n), (1, 40) range) fold (((acc, n), k) ->
 +-- Time lanes: epoch.
-+-- Imported histories advance to G = (0, []).
++-- Imported histories advance to G = [0].
 +let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 +let pals = input "friend_pair" : ((int, int), ()); -- Reuse the bound trace's index.
 +let answered_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);

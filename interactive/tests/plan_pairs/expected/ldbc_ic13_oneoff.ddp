@@ -1,5 +1,5 @@
 -- Time lanes: epoch.
--- Imported histories advance to G = (0, []).
+-- Imported histories advance to G = [0].
 let request = input 0 : ((int, int, int), ());
 let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
 let starts_map = request | map(((rid, from, _), ()) -> ((rid, 0, from, 0), ()));

@@ -1,5 +1,5 @@
 -- Time lanes: epoch.
--- Imported histories advance to G = (0, []).
+-- Imported histories advance to G = [0].
 let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 let pals = input "friend_pair" : ((int, int), ()); -- Reuse the bound trace's index.
 let answered_rows = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((_, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (parent, who));

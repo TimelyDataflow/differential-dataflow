@@ -28,7 +28,7 @@ pub struct Report {
     /// Inferred exports for planning another program. Empty if preparation is incomplete.
     pub exports: BTreeMap<String, RowShape>,
     context: ddp::Context,
-    as_of: String,
+    as_of: Vec<u64>,
 }
 
 /// One scope tree and its inferred shapes, before rendering.
@@ -172,13 +172,8 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
             shape.map(|shape| (export.name.clone(), (shape.key, shape.val)))
         }).collect()
     } else { BTreeMap::new() };
-    let as_of = if width == 1 {
-        format!("({}, [])", as_of.first().copied().unwrap_or(0))
-    } else {
-        let mut point = as_of.to_vec();
-        point.resize(width, 0);
-        format!("{point:?}")
-    };
+    let mut as_of = as_of.to_vec();
+    as_of.resize(width, 0);
     Ok(Report { stages, timings, parsing: Measurement::default(), context_time: Measurement::default(), unresolved, exports, context, as_of })
 }
 
@@ -269,7 +264,7 @@ impl Report {
     pub fn print_with(&self, options: PrintOptions) -> PrintedPlan {
         let start = Instant::now();
         let mut out = String::from("Not yet parseable DDP. Read-only plan report.\n");
-        writeln!(out, "Imported histories advance to G = {}; nested lanes are zero.", self.as_of).unwrap();
+        writeln!(out, "Imported histories advance to G = {:?}; nested lanes are zero.", self.as_of).unwrap();
         out.push_str("All updates must be at or beyond G. No frontier checks or installation.\n");
         out.push_str("Lambda checks compare compiled graphs, then generated rows if the graphs differ. Sampling is not a proof.\n");
         out.push_str("Other renderer internals are not shown. Type variant names and erased aliases are not retained.\n");

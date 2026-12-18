@@ -111,7 +111,7 @@ impl Report {
 
 struct Printer<'a> {
     params: Option<Vec<String>>,
-    as_of: &'a str,
+    as_of: &'a [u64],
     context: &'a Context,
     types: Vec<(String, Vec<(String, Shape)>)>,
     counts: LambdaCounts,
@@ -324,7 +324,7 @@ impl Printer<'_> {
         }
         let imports = scope.import_indexes(parent.map(|(s, _, indexes)| (s.items.as_slice(), indexes)));
         if depth == 0 && scope.imports.iter().any(|i| matches!(i.from, Source::Trace(_))) {
-            writeln!(out, "-- Imported histories advance to G = {}.", self.as_of).unwrap();
+            writeln!(out, "-- Imported histories advance to G = {:?}.", self.as_of).unwrap();
         }
         let mut defined = BTreeSet::new();
         for (i, imp) in scope.imports.iter().enumerate() {

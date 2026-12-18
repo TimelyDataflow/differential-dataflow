@@ -669,7 +669,7 @@ fn planning_reads_live_exports_without_installing() {
     let before = request(&mut writer, &mut reader, "before", "before list\n");
     let command = "p plan preview rows=provider::rows begin\noutput \"out\" = input \"rows\" : (int, int) | distinct;\np end-plan\n";
     let plan = request(&mut writer, &mut reader, "p", command);
-    assert!(plan.iter().any(|line| line.contains("Imported histories advance to G = (7, [])")));
+    assert!(plan.iter().any(|line| line.contains("Imported histories advance to G = [7]")));
     assert!(plan.iter().any(|line| line.contains("reduce(")));
     assert!(!plan.iter().any(|line| line.contains("Unresolved import")));
     assert_eq!(plan, request(&mut writer, &mut reader, "p", command));
