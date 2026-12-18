@@ -37,6 +37,11 @@ fn wire_time(point: &HostTime) -> String {
     else { serde_json::to_string(&point[..]).expect("u64 coordinates serialize") }
 }
 
+/// Both `peek` and `feed … from` distinguish an empty snapshot from no readable snapshot.
+fn latest_snapshot_time(server: &Server, name: &str) -> Result<HostTime, String> {
+    server.latest_readable(name)?.ok_or_else(|| format!("trace {name:?} has no closed time in its retained history"))
+}
+
 type TailKey = (ConnectionId, String);
 
 /// A control record that is safe to send through Timely. Response senders stay
@@ -439,6 +444,7 @@ fn execute(
             ServerCommand::Load { prog, input, source, diff, time } => server.has_input(&prog, &input).and_then(|()| {
                 let local = server.loads_from_trace(&source);
                 if local {
+                    latest_snapshot_time(server, &source)?;
                     // A seal may have returned before every shard reached the snapshot cut.
                     server.wait_for_frontier(worker, &source, &server.target(&source)?)?;
                 }
@@ -513,7 +519,7 @@ fn execute(
         Ok(PreparedCommand::Peek { name, key, as_of, format }) => (|| {
             let time = match as_of {
                 Some(time) => time,
-                None => server.latest_readable(&name)?.ok_or_else(|| format!("trace {name:?} has no closed time in its retained history"))?,
+                None => latest_snapshot_time(server, &name)?,
             };
             let updates = server.peek_as_of(worker, &name, key.as_deref(), &time)?;
             if let Some(response) = response.as_ref() {
