@@ -266,6 +266,18 @@ impl Server {
         if !problems.unknown.is_empty() {
             return Err(format!("program {:?} has collections without a shape: {}", name, problems.unknown.join("; ")));
         }
+        // Inference also serves abstract programs. Rendering requires data layouts.
+        fn concrete(s: &crate::shapes::ScopeShapes) -> bool {
+            use crate::shapes::ItemShapes;
+            s.imports.iter().chain(&s.vars).flatten().all(|row| row.key.is_concrete() && row.val.is_concrete())
+                && s.items.iter().all(|item| match item {
+                    ItemShapes::Sub(child) => concrete(child),
+                    ItemShapes::Op(_) => true,
+                })
+        }
+        if !concrete(&shapes) {
+            return Err(format!("program {name:?} needs concrete shapes before installation"));
+        }
         let exports = prog.root.exports.iter().zip(&shapes.exports)
             .map(|(e, s)| {
                 let c = s.as_ref().expect("every collection has a shape (checked above)");

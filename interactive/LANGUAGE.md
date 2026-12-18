@@ -92,9 +92,11 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 | Statement | Meaning |
 |---|---|
 | `let x = expr;` | name a collection |
-| `output "x" = expr;` | publish a collection as `PROGRAM::x`; root scope only, and each name once per scope |
+| `output x = expr;` | bind `x` like a `let` and export it from the program or function |
+| `output "x" = expr;` | publish as `PROGRAM::x` without binding a local name |
 | `let name = region { ... };` | group a computation at the enclosing time |
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
+| `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
 | `name: { ... }` | another spelling of a loop |
 | `var x;` or `var x : (k, v);` | declare a feedback variable, optionally with its shape |
 | `set x = expr;` | bind a feedback variable |
@@ -102,6 +104,11 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 A `--` starts a comment to the end of the line, inside lambdas too.
 Within a scope the order of statements does not matter.
+
+An unquoted output name is available throughout the body, including before its definition.
+At the program root, `output pairs = expr;` means `let pairs = expr;` followed by `output "pairs" = pairs;`.
+A quoted label belongs only to the program’s exports, so `output "top" = top | count;` can use an existing local `top`.
+Each output name must be unique, even when mixing the two forms.
 
 ### Sources
 
@@ -118,6 +125,54 @@ An input must declare its shape.
 A program does not name the traces it reads.
 The client feeds an input by its label, or the load binds it to another program's output instead, as `load p from p.ddp edges=graph::edges`.
 A bound input's shape must match the shape the output is published at.
+
+### Collection functions (experimental)
+
+A `func` names a collection computation with named inputs and outputs.
+Here both inputs must have the same key shape `K`.
+Their value shapes `A` and `B` can differ.
+
+```ddp
+func pair_up<K, A, B> {
+    input left : (K, A);
+    input right : (K, B);
+
+    output pairs = left | join(right);
+    output counts = pairs | count;
+}
+
+let people = input 0 : (int, int);
+let addresses = input 1 : (int, List(int));
+let matches = call pair_up { left = people, right = addresses };
+output pairs = matches::pairs;
+output counts = matches::counts;
+```
+
+The function uses its own output `pairs` to compute `counts`.
+The join runs once even when the caller reads both outputs.
+
+DDIR checks the definition even if no one calls it.
+Each type parameter stands for an opaque shape.
+The body can pair two values of shape `A`, but cannot assume that `A` is itself a pair or an integer.
+Each parameter must occur in an input.
+Omit the angle brackets for a function with concrete inputs.
+
+After `call`, supply one collection expression per named input, in any order.
+Argument expressions use the caller’s bindings.
+DDIR matches the arguments against the declared shapes and infers the output shapes.
+Here `matches::pairs` has shape `(int, (int, List(int)))` and `matches::counts` has shape `(int, int)`.
+Only the named outputs are visible to the caller.
+A function can call other functions and cannot capture collections from its caller.
+
+Each call expands to a region at the caller's time.
+Use an explicit `loop` inside the function for feedback.
+Recursive calls and feedback at the function root are rejected.
+For now, let DDIR infer any loop variable whose shape involves a type parameter.
+The prototype excludes `lift`, `delay`, `join_function`, and `half_join` throughout the body.
+This also excludes `sum`, which expands to time operations.
+
+Run `ddir-plan --emit-ddp-stage parsed` to see the definitions and calls, or `ddir-plan --emit-ddp` to see the expanded plan.
+See [pairs.ddp](examples/programs/functions/pairs.ddp) for this example and [reach.ddp](examples/programs/functions/reach.ddp) for one traversal applied to two vertex shapes.
 
 ## Operators
 

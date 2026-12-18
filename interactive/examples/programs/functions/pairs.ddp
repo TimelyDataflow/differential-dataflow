@@ -1,0 +1,13 @@
+func pair_up<K, A, B> {
+    input left : (K, A);
+    input right : (K, B);
+
+    output pairs = left | join(right);
+    output counts = pairs | count;
+}
+
+let people = input 0 : (int, int);
+let addresses = input 1 : (int, List(int));
+let matches = call pair_up { left = people, right = addresses };
+output pairs = matches::pairs;
+output counts = matches::counts;

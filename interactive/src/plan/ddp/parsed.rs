@@ -7,6 +7,22 @@ impl Printer<'_> {
         let indent = "    ".repeat(depth);
         for stmt in statements {
             match stmt {
+                Stmt::Func { name, params, inputs, body } => {
+                    let args = if params.is_empty() { String::new() } else { format!("<{}>", params.join(", ")) };
+                    writeln!(out, "func {name}{args} {{").unwrap();
+                    self.params = Some(params.clone());
+                    for (label, shape) in inputs {
+                        writeln!(out, "    input {label} : {};", self.row(shape)?).unwrap();
+                    }
+                    self.statements(body, depth + 1, out)?;
+                    self.params = None;
+                    writeln!(out, "}}").unwrap();
+                }
+                Stmt::Call { name, func, args } => {
+                    let args = args.iter().map(|(k,e)| Ok(format!("{k} = {}", self.expression(e)?)))
+                        .collect::<Result<Vec<_>,String>>()?;
+                    writeln!(out, "{indent}let {name} = call {func} {{ {} }};", args.join(", ")).unwrap();
+                }
                 Stmt::Let(name, expr) | Stmt::Set(name, expr) => {
                     let word = if matches!(stmt, Stmt::Let(..)) { "let" } else { "set" };
                     writeln!(out, "{indent}{word} {name} = {};", self.expression(expr)?).unwrap();
@@ -15,9 +31,10 @@ impl Printer<'_> {
                     let shape = self.declaration(shape.as_ref())?;
                     writeln!(out, "{indent}var {name}{shape};").unwrap();
                 }
-                Stmt::Output(name, shape, expr) => {
+                Stmt::PublicLet(name, shape, expr) | Stmt::Output(name, shape, expr) => {
                     let shape = self.declaration(shape.as_ref())?;
-                    writeln!(out, "{indent}output {}{shape} = {};", quoted(name)?, self.expression(expr)?).unwrap();
+                    let label = if matches!(stmt, Stmt::PublicLet(..)) { name.clone() } else { quoted(name)? };
+                    writeln!(out, "{indent}output {label}{shape} = {};", self.expression(expr)?).unwrap();
                 }
                 Stmt::Scope(name, kind, body) => {
                     writeln!(out, "{indent}let {name} = {} {{", kind.keyword()).unwrap();
@@ -71,6 +88,9 @@ impl Printer<'_> {
             Expr::Join(left, right, l) => format!("{} | join({}, {})", self.expression(left)?, self.expression(right)?, self.parsed_lambda(l)?),
             Expr::HalfJoin(stream, arrangement, strict, l) if l.returns_input() => format!("{} | half_join({}, {})", self.expression(stream)?, self.expression(arrangement)?, u8::from(*strict)),
             Expr::HalfJoin(stream, arrangement, strict, l) => format!("{} | half_join({}, {}, {})", self.expression(stream)?, self.expression(arrangement)?, u8::from(*strict), self.parsed_lambda(l)?),
+            // Call sites supply the concrete shapes used to choose the reduction plan.
+            Expr::Reduce(input, crate::parse::Reducer::Distinct) if self.params.is_some() => format!("{} | distinct", self.expression(input)?),
+            Expr::Reduce(input, crate::parse::Reducer::Count) if self.params.is_some() => format!("{} | count", self.expression(input)?),
             Expr::Reduce(input, reducer) => {
                 let lambda = if matches!(reducer, crate::parse::Reducer::Distinct) {
                     self.parsed_lambda(&crate::reducers::unit_distinct())?
