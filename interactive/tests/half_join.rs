@@ -248,3 +248,24 @@ fn delta_join_with_no_outer_coordinates() {
         }
     }).unwrap().join().into_iter().for_each(|result| result.unwrap());
 }
+
+/// Both sides of a half join must preserve the empty time tuple through upstream operators.
+#[test]
+fn join_and_reduce_preserve_zero_width() {
+    timely::execute_directly(|worker| {
+        let text = r#"
+            let a = input 0 : (int, int);
+            let b = a | join(a, (k, (v, _)) -> (k, v));
+            let c = a | min;
+            output rows = b | lift | half_join(c, 0, (k, ((v, w), ())) -> (k, (v, w)));
+        "#;
+        let program = lower::lower_tree_at_width(parse::pipe::parse(text), [], 0).unwrap();
+        let mut server = Server::new();
+        server.install(worker, "p", &program).unwrap();
+        server.feed_now("p", &0.into(), "1 val=2\n1 val=3").unwrap();
+        server.seal("p", &0.into(), &Antichain::new()).unwrap();
+        let mut rows = server.snapshot(worker, "p::rows").unwrap().rows();
+        rows.sort();
+        assert_eq!(rows, [("1".into(), "tuple(2,2)".into(), 2), ("1".into(), "tuple(3,2)".into(), 2)]);
+    });
+}

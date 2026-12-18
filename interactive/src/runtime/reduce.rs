@@ -337,6 +337,7 @@ impl Held {
                     diffs[to] = changes[row];
                     if chunk >= novel || !is[k] { continue; }
                     let coordinate = |j: usize| lanes[j].0.get(row).copied().unwrap_or(0).max(lanes[j].1);
+                    // At width zero all times are equal, so no row reaches the division below.
                     if (0..w).all(|j| coordinate(j) <= time[j]) { continue; }
                     later[to] = (joins.len() / w) as u32;
                     joins.extend((0..w).map(|j| coordinate(j).max(time[j])));
@@ -885,7 +886,7 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
         let bounds: Vec<Vec<u64>> = upper.elements().iter().map(|time| time.coordinates().collect()).collect();
         let floor: Vec<u64> = if as_of { self.since.coordinates().collect() } else { Vec::new() };
         let width = ins.iter().chain(&outs).map(|chunk| chunk.times().width())
-            .chain(bounds.iter().map(Vec::len)).chain(owed.iter().map(|o| o.1.coordinates().count())).chain([floor.len(), 1]).max().unwrap_or(1);
+            .chain(bounds.iter().map(Vec::len)).chain(owed.iter().map(|o| o.1.coordinates().count())).fold(floor.len(), usize::max);
         let retire = Retire { ins, prior, outs, key_cols, sort_cols, read_cols, upper: bounds, floor, width };
 
         let mut changed: Vec<i64> = owed.iter().map(|o| o.0).collect();
