@@ -22,15 +22,18 @@
 //! whole at its `shut`, and none of it reaches the workers.
 
 use std::any::{type_name_of_val, Any};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::sync::mpsc::Sender;
+
+use crate::ControlEvent;
 
 use interactive::runtime::container::Updates;
 use interactive::runtime::feed::FeedDecoder;
 use interactive::ir::Diff;
-use interactive::scope_ir::{Program, Source};
+use interactive::scope_ir::Source;
 use interactive::server::{Command as ServerCommand, host_time, FeedTimes, HostTime, InputId, RowShape};
 
 use timely::progress::Antichain;
@@ -43,7 +46,7 @@ pub enum ReadFormat { Rows, Columns, Corgi }
 /// One client session's outbound stream. Cloned into each `Request` so
 /// dispatch can route responses back to the originating client (and so
 /// long-lived subscriptions like `tail` capture the right sender).
-pub type RespSender = std::sync::mpsc::Sender<Out>;
+pub type RespSender = Sender<Out>;
 
 /// One message to a client: a protocol line, or a binary frame.
 pub enum Out {
@@ -181,37 +184,62 @@ pub enum PreparedCommand {
     Stop { tail_reqid: ReqId },
 }
 
-/// The declared shapes of loaded programs' inputs, and their names, by program name, shared by
-/// every session so that a feed is read into columns before it reaches the workers. A `load`
-/// records its program's inputs as it is prepared, replacing any earlier program's of that name,
-/// even if its install is then refused; nothing is forgotten. The catalog only chooses the shapes
-/// a feed is read at: the workers resolve the input's name again against the program installed,
-/// and check the shapes again.
+/// Input shapes shared by all sessions. Feeds can follow a load before the
+/// worker replies, so read at the newest queued load, falling back to the
+/// installed program. Workers still check each feed against the live inputs.
 #[derive(Clone, Default)]
-pub struct Catalog(Arc<Mutex<HashMap<String, Inputs>>>);
+pub struct Catalog(Arc<Mutex<Programs>>);
 
-/// One program's inputs: each position's declared shape, and the positions of named inputs.
+type Inputs = HashMap<InputId, RowShape>;
+
 #[derive(Default)]
-struct Inputs {
-    shapes: HashMap<InputId, RowShape>,
+struct Programs {
+    installed: HashMap<String, Inputs>,
+    pending: HashMap<String, VecDeque<Inputs>>,
 }
 
 impl Catalog {
-    fn record(&self, name: &str, program: &Program) {
-        let mut inputs = Inputs::default();
+    /// Queue loads in exactly the order worker 0 will see them, even across
+    /// sessions. Hold the lock only through the unbounded channel send.
+    pub fn enqueue(&self, event: ControlEvent, tx: &Sender<ControlEvent>) -> Result<(), ()> {
+        let ControlEvent::Request(Request {
+            kind: Ok(PreparedCommand::Server(ServerCommand::Install { name, program, .. })), ..
+        }) = &event else { return tx.send(event).map_err(|_| ()) };
+
+        let mut inputs = Inputs::new();
         for import in &program.root.imports {
             if let (Source::Input(label), Some(shape)) = (&import.from, &import.shape) {
-                inputs.shapes.insert(label.clone(), shape.clone());
+                inputs.insert(label.clone(), shape.clone());
             }
         }
-        self.0.lock().unwrap().insert(name.to_string(), inputs);
+        let name = name.clone();
+        let mut programs = self.0.lock().unwrap();
+        tx.send(event).map_err(|_| ())?;
+        programs.pending.entry(name).or_default().push_back(inputs);
+        Ok(())
+    }
+
+    /// Worker 0 resolves each queued load before answering its client.
+    pub fn loaded(&self, name: &str, success: bool) {
+        let mut programs = self.0.lock().unwrap();
+        let pending = programs.pending.get_mut(name).expect("load was queued");
+        let inputs = pending.pop_front().expect("load has pending inputs");
+        if pending.is_empty() { programs.pending.remove(name); }
+        if success { programs.installed.insert(name.to_owned(), inputs); }
+    }
+
+    /// A successful drop leaves any later loads under this name intact.
+    pub fn dropped(&self, name: &str) {
+        self.0.lock().unwrap().installed.remove(name);
     }
 
     /// The declared shapes of `prog`'s `input`, by its label.
     fn shape(&self, prog: &str, input: &InputId) -> Result<RowShape, String> {
         let programs = self.0.lock().unwrap();
-        let inputs = programs.get(prog).ok_or_else(|| format!("no program {prog:?}"))?;
-        inputs.shapes.get(input).cloned().ok_or_else(|| interactive::server::no_input(prog, input))
+        let inputs = programs.pending.get(prog).and_then(VecDeque::back)
+            .or_else(|| programs.installed.get(prog))
+            .ok_or_else(|| format!("no program {prog:?}"))?;
+        inputs.get(input).cloned().ok_or_else(|| interactive::server::no_input(prog, input))
     }
 
     /// A reader of rows for `prog`'s `input`, at its declared shapes.
@@ -223,8 +251,8 @@ impl Catalog {
 
 /// Parse and lower the expensive parts of a protocol command on its session
 /// thread. Every worker receives the same typed program, and malformed DDIR
-/// never reaches a Timely worker. A load's input shapes go into `catalog`.
-pub fn prepare(command: Cmd, catalog: &Catalog) -> Result<PreparedCommand, String> {
+/// never reaches a Timely worker.
+pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
     let command = match command {
         Cmd::Load {
             id_hint,
@@ -244,7 +272,6 @@ pub fn prepare(command: Cmd, catalog: &Catalog) -> Result<PreparedCommand, Strin
                 program = catch_unwind(AssertUnwindSafe(|| interactive::explain::explain_with(&program, options)))
                     .map_err(panic_message)?;
             }
-            catalog.record(&id_hint, &program);
             ServerCommand::Install {
                 name: id_hint,
                 width,
@@ -271,7 +298,7 @@ pub fn prepare(command: Cmd, catalog: &Catalog) -> Result<PreparedCommand, Strin
         Cmd::SampleDiagnostics => ServerCommand::SampleDiagnostics,
         Cmd::Exit => ServerCommand::Exit,
         Cmd::Group { members } => {
-            let members = members.into_iter().enumerate().map(|(position, member)| match prepare(member, catalog) {
+            let members = members.into_iter().enumerate().map(|(position, member)| match prepare(member) {
                 Ok(PreparedCommand::Server(prepared)) => Ok(prepared),
                 Ok(_) => Err(format!("command {}: a group holds only feed, seal, trim and spin", position + 1)),
                 Err(error) => Err(format!("command {}: {error}", position + 1)),
@@ -1052,6 +1079,74 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
 mod tests {
     use super::*;
 
+    fn queue_load(load: Cmd, catalog: &Catalog) -> interactive::scope_ir::Program {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let request = Request {
+            reqid: "load".into(), kind: prepare(load), connection_id: 0,
+            resp: std::sync::mpsc::channel().0,
+        };
+        catalog.enqueue(ControlEvent::Request(request), &tx).unwrap();
+        let ControlEvent::Request(queued) = rx.recv().unwrap() else { panic!() };
+        let Ok(PreparedCommand::Server(ServerCommand::Install { program, .. })) = queued.kind else { panic!() };
+        program
+    }
+
+    #[test]
+    fn queued_reload_survives_the_preceding_drop() {
+        let catalog = Catalog::default();
+        let load = |label| Cmd::Load {
+            width: 1, id_hint: "p".into(), bindings: BTreeMap::new(), explain: None,
+            program: format!(r#"output "out" = input {label} : (int, ());"#),
+        };
+        queue_load(load(0), &catalog);
+        queue_load(load(1), &catalog);
+        catalog.loaded("p", true);
+        catalog.dropped("p");
+        assert!(catalog.shape("p", &InputId::Number(1)).is_ok());
+        catalog.loaded("p", true);
+        assert!(catalog.shape("p", &InputId::Number(1)).is_ok());
+        catalog.dropped("p");
+        let programs = catalog.0.lock().unwrap();
+        assert!(programs.installed.is_empty() && programs.pending.is_empty());
+    }
+
+    #[test]
+    fn completed_drops_and_refused_loads_leave_no_catalog_entries() {
+        timely::execute_directly(|worker| {
+            let catalog = Catalog::default();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (resp, replies) = std::sync::mpsc::channel();
+            let send = |cmd| {
+                let request = Request {
+                    reqid: "test".into(), kind: Ok(prepare(cmd).unwrap()),
+                    connection_id: 0, resp: resp.clone(),
+                };
+                catalog.enqueue(ControlEvent::Request(request), &tx).unwrap();
+            };
+            for i in 0..32 {
+                let name = format!("p{i}");
+                send(Cmd::Load {
+                    width: 1, id_hint: name.clone(), bindings: BTreeMap::new(), explain: None,
+                    program: r#"output "out" = input 0 : (int, ());"#.into(),
+                });
+                send(Cmd::Drop { name });
+            }
+            send(Cmd::Load {
+                width: 1, id_hint: "bad".into(), explain: None,
+                bindings: [("0".into(), "missing::trace".into())].into(),
+                program: r#"output "out" = input 0 : (int, ());"#.into(),
+            });
+            drop(tx);
+            crate::control_loop::run_worker(worker, Some(rx), &catalog);
+            for _ in 0..64 {
+                assert!(matches!(replies.try_recv(), Ok(Out::Line(line)) if line.starts_with("test ok ")));
+            }
+            assert!(matches!(replies.try_recv(), Ok(Out::Line(line)) if line.contains("unknown trace")));
+            let programs = catalog.0.lock().unwrap();
+            assert!(programs.installed.is_empty() && programs.pending.is_empty());
+        });
+    }
+
     /// A parser that has prepared a load of `world`, whose inputs are fed below.
     fn world() -> LineParser {
         let program = r#"
@@ -1063,7 +1158,7 @@ mod tests {
         "#;
         let catalog = Catalog::default();
         let load = Cmd::Load { width: 1, id_hint: "world".into(), bindings: BTreeMap::new(), program: program.into(), explain: None };
-        prepare(load, &catalog).expect("the program lowers");
+        queue_load(load, &catalog);
         LineParser::new(catalog)
     }
 
@@ -1273,7 +1368,7 @@ mod tests {
         let [(_, Ok(Cmd::Plan { name, program, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
         assert_eq!(name, "preview");
         assert!(!timings);
-        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), timings: *timings, bindings: BTreeMap::new() }, &p.catalog).unwrap();
+        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), timings: *timings, bindings: BTreeMap::new() }).unwrap();
         assert!(matches!(prepared, PreparedCommand::Plan { .. }));
         assert!(p.catalog.shape("preview", &InputId::Number(0)).is_err());
         assert!(matches!(p.feed("plan p from /nonexistent/plan.ddp"), Some((_, Err(e))) if e.starts_with("plan: cannot read")));
@@ -1292,7 +1387,7 @@ mod tests {
         ]);
         let [(_, Ok(Cmd::Plan { name, program, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
         assert!(*timings);
-        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), timings: *timings, bindings: BTreeMap::new() }, &p.catalog).unwrap();
+        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), timings: *timings, bindings: BTreeMap::new() }).unwrap();
         assert!(matches!(prepared, PreparedCommand::Plan { timings: true, .. }));
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/plan_pairs/cases/as_of_shared.ddp");
         assert!(matches!(p.feed(&format!("plan p from {path} --timings")), Some((_, Ok(Cmd::Plan { timings: true, .. })))));
@@ -1341,7 +1436,7 @@ mod tests {
         assert!(p.feed("let rows = input 0;").is_none());
         assert!(p.feed("output \"rows\" = rows;").is_none());
         let (_, parsed) = p.feed("r0 end-load").expect("load is complete");
-        let prepared = prepare(parsed.expect("protocol parse succeeds"), &Catalog::default())
+        let prepared = prepare(parsed.expect("protocol parse succeeds"))
             .expect("DDIR parsing and lowering succeed");
         match prepared {
             PreparedCommand::Server(ServerCommand::Install { name, program, width: 1 }) => {
@@ -1477,7 +1572,7 @@ mod tests {
         assert_eq!(reqid, "r0");
         assert!(!p.awaiting_body());
 
-        let prepared = prepare(parsed.expect("protocol parse succeeds"), &Catalog::default()).unwrap();
+        let prepared = prepare(parsed.expect("protocol parse succeeds")).unwrap();
         let PreparedCommand::Server(ServerCommand::FeedBatch {
             prog,
             input,
@@ -1578,7 +1673,7 @@ mod tests {
         let catalog = Catalog::default();
         let program = "let e = input \"edges\" : ((int), (int));\nlet r = input \"roots\" : ((int), ());\noutput \"reach\" = r | join(e, (_, ((), d)) -> (d, ()));";
         let load = Cmd::Load { width: 1, id_hint: "g".into(), bindings: BTreeMap::new(), program: program.into(), explain: None };
-        prepare(load, &catalog).expect("the program lowers");
+        queue_load(load, &catalog);
         let mut p = LineParser::new(catalog);
         let got = feed_all(&mut p, &["r0 feed g roots time=0 1", "r1 feed g::edges time=0 1 val=2", "r2 feed g 1 time=0 1", "r3 feed g::e time=0 1"]);
         let named = |input: &InputId, name: &str| *input == InputId::Name(name.into());
@@ -1596,7 +1691,7 @@ mod tests {
         let text = "let edges = input \"edges\" : ((int), (int));\nlet roots = input \"roots\" : ((int), ());\noutput \"hop\" = roots | join(edges, (_, ((), d)) -> ((d), ()));";
         let bindings: BTreeMap<String, String> = [("edges".to_string(), "g::edges".to_string())].into();
         let load = Cmd::Load { width: 1, id_hint: "q".into(), bindings, program: text.into(), explain: None };
-        let Ok(PreparedCommand::Server(ServerCommand::Install { program, .. })) = prepare(load, &catalog) else { panic!("the program lowers") };
+        let program = queue_load(load, &catalog);
         let edges = program.root.imports.iter().find(|i| i.name == "edges").expect("an import named edges");
         assert_eq!(edges.from, Source::Trace("g::edges".into()));
         assert!(edges.shape.is_some(), "the input's declared shape is checked against the trace's");
@@ -1606,6 +1701,6 @@ mod tests {
         assert!(matches!(&got[1].1, Err(e) if e.contains("no input named \"edges\"")), "{:?}", got[1]);
         let bindings: BTreeMap<String, String> = [("paths".to_string(), "g::edges".to_string())].into();
         let load = Cmd::Load { width: 1, id_hint: "r".into(), bindings, program: text.into(), explain: None };
-        assert!(matches!(prepare(load, &Catalog::default()), Err(e) if e.contains("binding names no input \"paths\"")));
+        assert!(matches!(prepare(load), Err(e) if e.contains("binding names no input \"paths\"")));
     }
 }

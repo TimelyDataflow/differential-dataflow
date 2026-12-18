@@ -710,6 +710,9 @@ fn refused_loads_do_not_redirect_named_inputs() {
     request(&mut writer, &mut reader, "l1", &format!("l1 load g begin\n{}\nl1 end-load\n", program("a", "b")));
     let refused = framed(&mut writer, &mut reader, "l2", &format!("l2 load g begin\n{}\nl2 end-load\n", program("b", "a")), &[]);
     assert!(matches!(&refused, Err(e) if e.contains("already installed")), "{refused:?}");
+    // A refused load with different labels must also leave the parser able to decode a.
+    let relabeled = framed(&mut writer, &mut reader, "l3", &format!("l3 load g begin\n{}\nl3 end-load\n", program("x", "y")), &[]);
+    assert!(matches!(&relabeled, Err(e) if e.contains("already installed")), "{relabeled:?}");
     request(&mut writer, &mut reader, "f", "f feed g a time=0 7\n");
     seal_inputs(&mut writer, &mut reader, &["g a", "g b"], 1);
     assert_eq!(request(&mut writer, &mut reader, "p", "p peek g::a\n"), ["tuple(7)"]);
@@ -726,6 +729,8 @@ fn loads_bind_inputs_to_published_outputs() {
     let (server, mut writer, mut reader) = start_server(2);
     request(&mut writer, &mut reader, "g", "g load g begin\nlet e = input \"e\" : ((int), (int));\noutput \"edges\" = e | arrange;\ng end-load\n");
     request(&mut writer, &mut reader, "q", "q load q edges=g::edges begin\nlet edges = input \"edges\" : ((int), (int));\nlet roots = input \"roots\" : ((int), ());\noutput \"hop\" = roots | join(edges, (_, ((), d)) -> ((d), ()));\nq end-load\n");
+    let refused = framed(&mut writer, &mut reader, "d", "d drop g\n", &[]);
+    assert!(matches!(&refused, Err(e) if e.contains("live importer")), "{refused:?}");
     request(&mut writer, &mut reader, "f", "f feed g e time=0 begin\n1 val=2\n1 val=3\n4 val=5\nf end-feed\n");
     request(&mut writer, &mut reader, "r", "r feed q roots time=0 1\n");
     seal_inputs(&mut writer, &mut reader, &["g e", "q roots"], 1);
