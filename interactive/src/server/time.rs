@@ -24,9 +24,20 @@ pub fn parse_width(text: &str) -> Result<usize, String> {
 /// A scalar denotes the first coordinate. A vector names a point in product time.
 pub fn parse_point(text: &str) -> Result<HostTime, String> {
     if let Ok(t) = text.parse() { return Ok(host_time(t)); }
-    let coords: Vec<u64> = serde_json::from_str(text).map_err(|_| format!("invalid point {text:?}"))?;
-    if !(1..=MAX_LANES).contains(&(coords.len() as u64)) { return Err(format!("a point needs 1 to {MAX_LANES} coordinates")); }
-    Ok(HostTime::new(coords.into()))
+    // Bracketed coordinates retain the JSON integer syntax of frontier points.
+    const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    let invalid = || format!("invalid point {text:?}");
+    let bad_width = || format!("a point needs 1 to {MAX_LANES} coordinates");
+    let inner = text.trim_matches(SPACE).strip_prefix('[').and_then(|s| s.strip_suffix(']')).ok_or_else(invalid)?;
+    if inner.trim_matches(SPACE).is_empty() { return Err(bad_width()); }
+    let mut coords = smallvec::SmallVec::new();
+    for field in inner.split(',') {
+        if coords.len() == MAX_LANES as usize { return Err(bad_width()); }
+        let field = field.trim_matches(SPACE);
+        if field.starts_with('+') || (field.len() > 1 && field.starts_with('0')) { return Err(invalid()); }
+        coords.push(field.parse().map_err(|_| invalid())?);
+    }
+    Ok(HostTime::new(coords))
 }
 
 /// Build a dataflow rooted directly at [`HostTime`], which refines `()`.
@@ -35,4 +46,22 @@ pub fn host_dataflow<R>(
     build: impl FnOnce(timely::dataflow::Scope<'_, HostTime>) -> R,
 ) -> R {
     worker.dataflow::<HostTime, _, _>(build)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_and_product_points() {
+        assert_eq!(parse_point("5").unwrap(), parse_point("[5,0]").unwrap());
+        assert_eq!(&parse_point(" [0, 18446744073709551615] ").unwrap()[..], &[0, u64::MAX]);
+        for text in ["[]", "[1,]", "[,1]", "1,2", "[[1]]", "[-1]", "[+1]", "[01]", "[1.0]", "[18446744073709551616]"] {
+            assert!(parse_point(text).is_err(), "{text}");
+        }
+        // Count coordinates before trimming trailing zeros.
+        let zeros = vec!["0"; MAX_LANES as usize].join(",");
+        assert_eq!(parse_point(&format!("[{zeros}]")).unwrap(), host_time(0));
+        assert!(parse_point(&format!("[{zeros},0]")).is_err());
+    }
 }
