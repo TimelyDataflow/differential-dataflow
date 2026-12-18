@@ -8,6 +8,7 @@ pub mod projection;
 pub(crate) mod reduce_demand;
 mod as_of;
 mod timing;
+pub mod unique;
 pub use timing::{Measurement, Pass, Timings};
 
 use std::time::Instant;
@@ -59,6 +60,8 @@ pub struct Config {
     pub hoist_invariant: bool,
     /// Compose adjacent maps, drop identity maps, cancel paired negations.
     pub compose_maps: bool,
+    /// Remove reductions that return their input, such as `distinct` of a set.
+    pub redundant_reduces: bool,
     /// Replace fields nothing reads by `()`.
     pub projection: bool,
     /// Drop updates at the as-of time that only strict half joins would read.
@@ -71,10 +74,10 @@ impl Default for Config {
 
 impl Config {
     /// The names `parse` takes, in reporting order.
-    pub const NAMES: [&'static str; 7] = ["dead-code", "structural", "collapse-parent-arranges", "hoist-invariant", "compose-maps", "projection", "as-of-drop"];
+    pub const NAMES: [&'static str; 8] = ["dead-code", "structural", "collapse-parent-arranges", "hoist-invariant", "compose-maps", "redundant-reduces", "projection", "as-of-drop"];
 
-    pub fn all() -> Self { Self { structural: true, collapse_parent_arranges: true, hoist_invariant: true, compose_maps: true, dead_code: true, projection: true, as_of_drop: true } }
-    pub fn none() -> Self { Self { structural: false, collapse_parent_arranges: false, hoist_invariant: false, compose_maps: false, dead_code: false, projection: false, as_of_drop: false } }
+    pub fn all() -> Self { Self { structural: true, collapse_parent_arranges: true, hoist_invariant: true, compose_maps: true, redundant_reduces: true, dead_code: true, projection: true, as_of_drop: true } }
+    pub fn none() -> Self { Self { structural: false, collapse_parent_arranges: false, hoist_invariant: false, compose_maps: false, redundant_reduces: false, dead_code: false, projection: false, as_of_drop: false } }
 
     /// Start from the default passes and apply comma-separated words in order: `all`, `none`, a pass
     /// name to turn it on, or `-name` to turn it off. So `none`, `-projection` and
@@ -96,7 +99,7 @@ impl Config {
 
     /// The passes switched off, by name, in schedule order.
     pub fn off(&self) -> Vec<&'static str> {
-        let on = [self.dead_code, self.structural, self.collapse_parent_arranges, self.hoist_invariant, self.compose_maps, self.projection, self.as_of_drop];
+        let on = [self.dead_code, self.structural, self.collapse_parent_arranges, self.hoist_invariant, self.compose_maps, self.redundant_reduces, self.projection, self.as_of_drop];
         Self::NAMES.into_iter().zip(on).filter(|(_, on)| !on).map(|(name, _)| name).collect()
     }
 
@@ -107,6 +110,7 @@ impl Config {
             "hoist-invariant" | "hoist-arranges" => Some(&mut self.hoist_invariant),
             "compose-maps" => Some(&mut self.compose_maps),
             "dead-code" => Some(&mut self.dead_code),
+            "redundant-reduces" => Some(&mut self.redundant_reduces),
             "projection" => Some(&mut self.projection),
             "as-of-drop" => Some(&mut self.as_of_drop),
             _ => None,
@@ -173,7 +177,7 @@ pub fn run(
         if count > 0 { changes.push(Change::Rewritten { pass, count }); }
     }
     timings.optimizer.record(start.elapsed(), changes.iter().map(Change::count).sum());
-    for (on, name) in [(config.dead_code, "dead-code"), (config.structural, "structural"), (config.collapse_parent_arranges, "collapse-parent-arranges"), (config.hoist_invariant, "hoist-invariant"), (config.compose_maps, "compose-maps")] {
+    for (on, name) in [(config.dead_code, "dead-code"), (config.structural, "structural"), (config.collapse_parent_arranges, "collapse-parent-arranges"), (config.hoist_invariant, "hoist-invariant"), (config.compose_maps, "compose-maps"), (config.redundant_reduces, "redundant-reduces")] {
         if !on { changes.push(Change::Off(name)); }
     }
     timings.observe("after optimizer", program, &changes, observe);
@@ -272,6 +276,14 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
         // Import slots name edges, not distinct computations. Keep them interned even
         // with optional rewrites off, including programs supplied directly as IR.
         changed |= timings.pass_mut(Pass::MergeImports).rewrites(|| structural::merge_imports(&mut program.root));
+        // Last, and only once the rest are done: it reads every lambda in the program, and what
+        // it removes lets the others go on.
+        if !changed && config.redundant_reduces {
+            let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+            let before = timings.pass(Pass::RedundantReduces).changes;
+            timings.pass_mut(Pass::RedundantReduces).observed(observe, |observe| unique::run(program, &shapes, &|_| unique::Facts::default(), observe));
+            changed = timings.pass(Pass::RedundantReduces).changes != before;
+        }
         if !changed { break; }
     }
 }

@@ -1335,10 +1335,10 @@ fn parse_case(text: &str) -> Case {
 /// Draw independently of generation, so minimization and new generator draws keep the subset.
 fn subset(seed: u64) -> Config {
     if let Ok(text) = std::env::var("DIFFTEST_PASSES") { return Config::parse(&text).unwrap(); }
-    let bits = Rng(seed ^ 0x7061_7373_6573).below(128);
+    let bits = Rng(seed ^ 0x7061_7373_6573).below(256);
     Config { structural: bits & 1 != 0, compose_maps: bits & 2 != 0,
         dead_code: bits & 4 != 0, projection: bits & 8 != 0, as_of_drop: bits & 16 != 0,
-        collapse_parent_arranges: bits & 32 != 0, hoist_invariant: bits & 64 != 0 }
+        collapse_parent_arranges: bits & 32 != 0, hoist_invariant: bits & 64 != 0, redundant_reduces: bits & 128 != 0 }
 }
 
 fn pass_names(config: Config) -> String {
@@ -1666,4 +1666,247 @@ fn difftest() {
     println!("seeds {seed}..{end}: {passed} passed, {refused} refused, {failed} failed; elapsed {:.3}s", started.elapsed().as_secs_f64());
     for (why, n) in &refusals { println!("  refused {n}: {why}"); }
     assert_eq!(failed, 0, "differential sweep found failures; see the saved cases");
+}
+
+// ===== Keys =====
+
+/// The fields of a value as feeds write it: `tuple(a,b)` has two, and anything else is whole.
+fn text_field<'a>(mut v: &'a str, path: &[usize]) -> &'a str {
+    for &i in path {
+        let inner = v.strip_prefix("tuple(").and_then(|v| v.strip_suffix(')')).unwrap_or_else(|| panic!("{v} is no tuple"));
+        let (mut depth, mut start, mut parts) = (0, 0, Vec::new());
+        for (j, c) in inner.char_indices() {
+            match c { '(' => depth += 1, ')' => depth -= 1, ',' if depth == 0 => { parts.push(&inner[start..j]); start = j + 1; } _ => {} }
+        }
+        parts.push(&inner[start..]);
+        v = parts[i];
+    }
+    v
+}
+
+/// Drop feeds that would give an input a second copy of a row or, when `keyed`, of a key.
+fn as_sets(epochs: &mut [BTreeMap<usize, Vec<String>>], keyed: bool) {
+    let mut live: BTreeMap<(usize, String), String> = BTreeMap::new();
+    for epoch in epochs {
+        for (input, lines) in epoch.iter_mut() {
+            lines.retain(|line| {
+                let (row, diff) = line.rsplit_once(" diff=").unwrap_or((line, "1"));
+                let id = (*input, if keyed { row.split(" val=").next().unwrap() } else { row }.to_string());
+                match diff {
+                    "1" => if let std::collections::btree_map::Entry::Vacant(e) = live.entry(id) { e.insert(row.into()); true } else { false },
+                    "-1" => if live.get(&id).map(String::as_str) == Some(row) { live.remove(&id); true } else { false },
+                    _ => false,
+                }
+            });
+        }
+        epoch.retain(|_, lines| !lines.is_empty());
+    }
+}
+
+/// Programs whose keys need more than one operator's reasoning, over `(id, (kind, parent))` and
+/// pairs, with how many reductions to expect removed when the inputs are keyed, and are sets.
+const KEYED: [(&str, usize, usize); 7] = [
+    // Each thread member reached once: posts and replies have different ids, as kinds differ.
+    (r#"let m = input 0 : (int, (int, int)); let unused = input 1 : (int, int);
+        let posts = m | filter((_, (kind, _)) -> (kind, 0) eq) | map((id, _) -> ((id, id), ()));
+        let replies = m | filter((_, (kind, _)) -> (kind, 1) eq) | map((id, (_, parent)) -> (parent, id));
+        t: { let below = thread | map(((m, root), ()) -> (m, root)) | join(replies, (_, (root, child)) -> ((child, root), ()));
+             set thread = posts + below | distinct; }
+        output "c0" = t::thread;"#, 1, 0),
+    // A difference that removes only rows of the minuend, then both halves back together.
+    (r#"let m = input 0 : (int, (int, int)); let gone = input 1 : (int, int);
+        let dead = gone | map((k, _) -> (k, ())) | distinct;
+        let hit = m | join(dead, (id, (v, ())) -> (id, v));
+        let kept = m - hit;
+        output "c0" = kept | distinct;
+        output "c1" = hit | distinct;
+        output "c2" = (kept | map((id, (a, b)) -> (id, (a, b, 0)))) + (hit | map((id, (a, b)) -> (id, (a, b, 1)))) | distinct;
+        output "c3" = kept + hit | distinct;"#, 4, 3),
+    // A left join, by variants.
+    (r#"enum Name = Known int | Unknown;
+        let orders = input 0 : (int, (int, int)); let names = input 1 : (int, int);
+        let by = orders | map((o, (c, _)) -> (c, o));
+        let matched = by | join(names, (c, (o, n)) -> (o, (c, n inject Known)));
+        let missing = by - (by | join(names, (c, (o, _)) -> (c, o)));
+        output "c0" = matched + (missing | map((c, o) -> (o, (c, () inject Unknown)))) | distinct;"#, 1, 0),
+    // Arithmetic that is one to one, constants, and a least value per key.
+    (r#"let m = input 0 : (int, (int, int)); let e = input 1 : (int, int);
+        output "c0" = m | map((id, (a, b)) -> (((id, 3) add, 7), (b, a))) | distinct;
+        output "c1" = m | filter((_, (kind, p)) -> ((kind, 1) eq, (p, 2) eq) all) | map((id, _) -> (id, ())) | distinct;
+        output "c2" = e | min | map((k, v) -> (v, k)) | distinct;
+        output "c3" = e | filter((k, _) -> (k, 1) eq) | map((_, v) -> (v, ())) | distinct;
+        output "c4" = m | map((id, (a, _)) -> ((id, a) add, ())) | distinct;
+        output "c5" = e | min | map((k, v) -> ((k neg, k), v)) | min;"#, 6, 5),
+    // Feedback at the root steps time itself, so last round's kinds say nothing of this one's.
+    (r#"let m = input 0 : (int, (int, int)); let unused = input 1 : (int, int);
+        let zero = m | filter((_, (kind, _)) -> (kind, 0) eq) | map((id, _) -> (id, ()));
+        let one = m | filter((_, (kind, _)) -> (kind, 1) eq) | map((id, _) -> (id, ()));
+        var s : (int, ());
+        set s = one;
+        output "c0" = zero + s | distinct;
+        output "c1" = zero + one | distinct;"#, 1, 0),
+    // Two tagged copies are a set together, but only while the tag is there.
+    (r#"let m = input 0 : (int, (int, int)); let e = input 1 : (int, int);
+        let both = (e | map((k, v) -> (k, (v, 0)))) + (e | map((k, v) -> (k, (v, 1))));
+        output "c0" = both | distinct;
+        output "c1" = both | map((k, (v, _)) -> (k, v)) | distinct;"#, 1, 1),
+    // Equal fields, and a difference from a loop's result.
+    (r#"let m = input 0 : (int, (int, int)); let e = input 1 : (int, int);
+        t: { set r = (e | map((k, v) -> ((k, v), ()))) + (r | map(((k, v), ()) -> ((v, k), ()))) | distinct; }
+        let hit = t::r | join(e | map((k, v) -> ((k, v), ())), (r, _) -> (r, ()));
+        output "c0" = t::r | filter(((x, y), ()) -> (x, y) eq) | map(((x, _), ()) -> (x, ())) | distinct;
+        output "c1" = t::r - hit | distinct;
+        output "c2" = t::r | filter(((x, y), ()) -> (x, y) le) | map(((x, _), ()) -> (x, ())) | distinct;"#, 2, 2),
+];
+
+/// Feeds for [`KEYED`], over few values so that keys move between kinds.
+fn keyed_feeds(seed: u64) -> Vec<BTreeMap<usize, Vec<String>>> {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9) ^ 0x1234_5678);
+    let mut live: [Vec<String>; 2] = Default::default();
+    (0..4 + rng.below(6)).map(|_| (0..2).map(|input| {
+        let mut lines = Vec::new();
+        for _ in 0..rng.below(4) {
+            if live[input].is_empty() { break; }
+            let at = rng.below(live[input].len());
+            lines.push(format!("{} diff=-1", live[input].swap_remove(at)));
+        }
+        for _ in 0..rng.below(8) {
+            let k = rng.below(7);
+            let row = if input == 0 { format!("{k} val={},{}", rng.below(2), rng.below(7)) } else { format!("{k} val={}", rng.below(4)) };
+            live[input].push(row.clone());
+            lines.push(format!("{row} diff=1"));
+        }
+        (input, lines)
+    }).filter(|(_, lines): &(usize, Vec<String>)| !lines.is_empty()).collect()).collect()
+}
+
+/// Every key claimed for a collection holds of its contents after each epoch, and the program
+/// without its redundant reductions gives the same answers. `DIFFTEST_SEED`, `DIFFTEST_CASES`.
+#[test]
+#[ignore]
+fn claimed_keys_hold() {
+    use interactive::{passes::unique, scope_ir::Source, shapes};
+    let env = |n: &str, d: u64| std::env::var(n).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+    let (start, cases) = (env("DIFFTEST_SEED", 0), env("DIFFTEST_CASES", 300));
+    let (mut ran, mut claims, mut tested, mut removed, mut elided) = (0, 0, 0, 0, 0);
+    let without = Config { redundant_reduces: false, projection: false, as_of_drop: false, ..Config::all() };
+    for seed in start..start + cases {
+        // Half the cases are generated, and half are the programs of `KEYED`.
+        let written = (seed % 2 == 1).then(|| KEYED[(seed / 2 % 7) as usize]);
+        let mode = if written.is_some() { 1 + seed / 14 % 2 } else { seed / 2 % 3 };
+        let mut case = match written {
+            Some((text, _, _)) => Case { seed, stmts: Vec::new(), raw: Some(text.into()), epochs: keyed_feeds(seed), explainable: false, timed: true },
+            None => generate(seed),
+        };
+        if mode > 0 { as_sets(&mut case.epochs, mode == 2); }
+        // Publish every named collection, so that every claim about one is tested.
+        let named: Vec<String> = case.stmts.iter().filter_map(|s| match s { Stmt::Let(l) => Some(l.name.clone()), _ => None }).collect();
+        for (i, n) in named.iter().enumerate() { case.stmts.push(Stmt::Export { name: format!("c{i}"), value: n.clone() }); }
+        let src = case.render(false);
+        // Lowered, and optimized as an install would: the analysis must hold of both.
+        for optimize in [false, true] {
+            let Ok(mut p) = program(&src, false) else { continue };
+            if optimize { interactive::passes::run(&mut p, &|_| None, &without, &server::host_time(0), &mut |_, _, _| {}); }
+            let (s, problems) = shapes::infer(&p, &|_| None);
+            if !problems.conflicts.is_empty() || !problems.unknown.is_empty() { continue; }
+            let declared = |source: &Source| {
+                let shape = p.root.imports.iter().find(|i| i.from == *source).and_then(|i| i.shape.clone());
+                match (mode, shape) {
+                    (1, Some((k, v))) => unique::Facts::new(vec![unique::row_fields(&k, &v)]),
+                    (2, Some((k, _))) => unique::Facts::new(vec![unique::row_fields(&k, &corgi::Shape::Unit)]),
+                    _ => unique::Facts::default(),
+                }
+            };
+            let facts = unique::analyze(&p, &s, &declared);
+            let all = RunOptions { ahead: false, cycle: None, passes: Config::none() };
+            let Ok(base) = run_with_options(&[("p".to_string(), p.clone(), 0)], 1, &case, all) else { continue };
+            ran += 1;
+            for (e, f) in p.root.exports.iter().zip(&facts.exports) {
+                for (at, epoch) in base.iter().enumerate() {
+                    let Some(rows) = epoch.get(&e.name) else { continue };
+                    let Some(f) = f else { assert!(rows.is_empty(), "seed {seed}: {} claimed empty\n{src}", e.name); continue };
+                    for key in &f.keys {
+                        claims += 1;
+                        tested += (rows.len() > 1) as usize;
+                        let mut seen = std::collections::BTreeSet::new();
+                        for (k, v, d) in rows {
+                            assert_eq!(*d, if f.negative { -1 } else { 1 }, "seed {seed} epoch {at}: {} key {key:?} row {k} {v}\n{src}", e.name);
+                            let fields: Vec<&str> = key.iter().map(|p| text_field(if p[0] == 0 { k } else { v }, &p[1..])).collect();
+                            assert!(seen.insert(fields), "seed {seed} epoch {at}: {} key {key:?} row {k} {v}\n{src}", e.name);
+                        }
+                    }
+                }
+            }
+            let mut q = p.clone();
+            let gone = unique::elide(&mut q, &s, &declared);
+            if let (Some((text, keyed, sets)), true) = (written, optimize) { assert_eq!(gone, if mode == 2 { keyed } else { sets }, "mode {mode}, optimize {optimize}\n{text}"); }
+            if gone > 0 {
+                removed += gone;
+                elided += 1;
+                for workers in [1, 2] {
+                    let passes = if workers == 1 { Config::none() } else { Config::all() };
+                    let other = run_with_options(&[("p".to_string(), q.clone(), 0)], workers, &case, RunOptions { ahead: false, cycle: None, passes }).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{src}"));
+                    if let Some(d) = differ(&base, &other) { panic!("seed {seed}: removing {gone} reductions: {d}\n{src}"); }
+                }
+            }
+        }
+    }
+    println!("ran {ran}, key claims checked {claims} ({tested} on two or more rows), programs with removals {elided}, reductions removed {removed}");
+}
+
+/// Every export of `p` after each epoch. The query is asked from the start.
+fn explained(p: &Program, case: &Case, query: &str, passes: Config) -> Vec<Exports> {
+    let (p, epochs, query) = (p.clone(), case.epochs.clone(), query.to_string());
+    timely::execute_directly(move |worker| {
+        let mut server = Server::new();
+        server.set_passes(passes);
+        server.install(worker, "p", &p).unwrap();
+        let used: Vec<usize> = p.root.imports.iter().filter_map(|i| match i.from { interactive::scope_ir::Source::Input(server::InputId::Number(n)) => Some(n), _ => None }).collect();
+        server.feed("p", &server::InputId::Name("query".into()), &query, 0).unwrap();
+        epochs.iter().enumerate().map(|(e, epoch)| {
+            for (input, lines) in epoch.iter().filter(|(i, _)| used.contains(i)) { server.feed("p", &(*input).into(), &lines.join("\n"), e as u64).unwrap(); }
+            let frontier = Antichain::from_elem(server::host_time(e as u64 + 1));
+            for q in server.program_info() { for input in q.inputs { server.seal(&q.name, &input.into(), &frontier).unwrap(); } }
+            server.spin(worker);
+            p.root.exports.iter().map(|x| (x.name.clone(), sorted(server.snapshot(worker, &server::output_name("p", &x.name)).unwrap().rows()))).collect()
+        }).collect()
+    })
+}
+
+/// An explanation without its redundant reductions gives the same answers, after every epoch.
+/// `DIFFTEST_SEED`, `DIFFTEST_CASES`.
+#[test]
+#[ignore]
+fn explanations_without_redundant_reductions() {
+    use interactive::scope_ir::{Item, Node, Scope};
+    let env = |n: &str, d: u64| std::env::var(n).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+    let (start, cases) = (env("DIFFTEST_SEED", 0), env("DIFFTEST_CASES", 100));
+    let (mut ran, mut kept, mut removed) = (0, 0, 0);
+    fn count(s: &Scope) -> usize {
+        s.items.iter().map(|i| match i { Item::Sub(c) => count(c), Item::Op(Node::Reduce { .. }) => 1, _ => 0 }).sum()
+    }
+    let without = Config { redundant_reduces: false, ..Config::all() };
+    for seed in start..start + cases {
+        let case = generate(seed);
+        if !case.explainable { continue; }
+        let Ok(lowered) = program(&case.render(false), false) else { continue };
+        let Ok(base) = run(&lowered, 1, &case) else { continue };
+        // Ask for a few rows of the result.
+        let query: Vec<String> = base.last().unwrap()["result"].iter().filter(|(k, v, _)| finite(k) && finite(v)).take(3)
+            .enumerate().map(|(q, (k, v, _))| format!("{k} val=tuple({v},{q})")).collect();
+        if query.is_empty() { continue; }
+        let Ok(p) = quietly(|| explain::explain(&lowered)) else { continue };
+        let [with, plain] = [Config::all(), without].map(|config| {
+            let mut p = p.clone();
+            interactive::passes::run(&mut p, &|_| None, &config, &server::host_time(0), &mut |_, _, _| {});
+            count(&p.root)
+        });
+        let [before, after] = [without, Config::all()].map(|config| explained(&p, &case, &query.join("\n"), config));
+        if let Some(d) = differ(&before, &after) { panic!("seed {seed}: {d}"); }
+        assert!(before.last().unwrap().iter().any(|(n, r)| n.starts_with("demand") && !r.is_empty()), "seed {seed}: the query demands nothing");
+        ran += 1;
+        kept += with;
+        removed += plain - with;
+    }
+    println!("explanations {ran}, reductions kept {kept}, removed {removed}");
 }
