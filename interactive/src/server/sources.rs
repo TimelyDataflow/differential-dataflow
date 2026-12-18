@@ -43,10 +43,6 @@ impl ServerInput {
     }
 
     /// Add fed `columns` at `time`. Their shapes must be the input's, as its declaration says.
-    pub(super) fn give_columns(&mut self, columns: Updates, time: OuterTime) -> Result<(), String> {
-        self.give_columns_at(columns, &host_time(time))
-    }
-
     pub(super) fn give_columns_at(&mut self, columns: Updates, time: &HostTime) -> Result<(), String> {
         let shape = (columns.keys.root().shape(), columns.vals.root().shape());
         if shape != self.shape {
@@ -54,7 +50,7 @@ impl ServerInput {
         }
         let Updates { keys, vals, diffs } = columns;
         let n = diffs.len();
-        let times = crate::runtime::col_times::ColTimes::from_raw_lanes((0..self.width).map(|j| vec![time.get(j).copied().unwrap_or(0); n]).collect(), n);
+        let times = crate::runtime::col_times::ColTimes::from_raw_lanes((0..self.width).map(|j| vec![time.get(j).copied().map_or(0, u64::from); n]).collect(), n);
         self.give(InputContainer { keys, vals, times, diffs });
         Ok(())
     }
@@ -115,7 +111,7 @@ impl Server {
         self.traces.insert(name.to_string(), trace);
         let input = ServerInput::new(handle, shape.clone(), 1);
         self.shapes.insert(name.to_string(), shape);
-        self.outputs.insert(name.to_string(), Output { width: 1, owner: name.to_string(), probe: probe.clone(), since: Antichain::from_elem(host_time(self.diagnostics_epoch)) });
+        self.outputs.insert(name.to_string(), Output { width: 1, owner: name.to_string(), probe: probe.clone(), since: Antichain::from_elem(HostTime::from(self.diagnostics_epoch)) });
         (input, dataflow_id, probe)
     }
 }
@@ -145,7 +141,7 @@ mod tests {
                 ServerInput::new(handle, shape.clone(), 2)
             });
             let x = host_time(2);
-            let y = HostTime::new(smallvec::smallvec![0, 2]);
+            let y = host_point([0, 2]).unwrap();
             let frontier = [x.clone(), y.clone()].into_iter().collect();
             handle.advance_to_frontier(&frontier);
             let mut rows = crate::runtime::feed::FeedDecoder::new(&shape.0, &shape.1);

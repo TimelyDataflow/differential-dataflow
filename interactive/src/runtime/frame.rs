@@ -93,7 +93,8 @@ fn bounded(bytes: &[u8], max_rows: u64) -> Result<(Updates, Vec<Vec<u64>>), Stri
         words
     };
     let diffs: Vec<Diff> = column()?.into_iter().map(|w| w as Diff).collect();
-    let times = (0..lanes).map(|_| column()).collect::<Result<_, _>>()?;
+    let times = (0..lanes).map(|_| column()).collect::<Result<Vec<_>, _>>()?;
+    crate::coordinate::check_lanes(&times)?;
     Ok((Updates { keys, vals, diffs }, times))
 }
 
@@ -127,7 +128,8 @@ mod tests {
         decoder.push("tuple(-7,list())", Some("inject(1,tuple())"), -1).unwrap();
         let updates = decoder.finish();
         assert_eq!(decode(&encode(&updates, &[])).unwrap(), (updates.clone(), vec![]));
-        let lanes = vec![vec![4, 9]];
+        let lanes = vec![vec![4, i64::MAX as u64]];
+        assert!(decode(&encode(&updates, &[vec![4, 1 << 63]])).is_err());
         assert_eq!(decode(&encode(&updates, &lanes)).unwrap(), (updates.clone(), lanes));
         let mut short = encode(&updates, &[]);
         let mut odd = vec![0];

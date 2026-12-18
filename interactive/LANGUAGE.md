@@ -408,6 +408,7 @@ With a scalar root time, `low` has time `(epoch)` and `scheduled` observes `(epo
 Publishing `low` reuses the index built by `min`.
 The loop drops its round coordinate on exit, but the copy in the value survives.
 
+Each time coordinate is a nonnegative Corgi integer, from zero through `9223372036854775807`.
 In DDP, `delay` and `join_function` write the same tuple that `lift` reads.
 At width zero, `lift` produces `(k, (v, ()))` and `delay((_, _) -> ())` leaves the time unchanged.
 At width one, `lift` produces `(k, (v, (t)))` and `delay((_, _) -> (5))` advances a row to at least time five.
@@ -434,6 +435,7 @@ Prioritized iteration uses `delay` to hold some rows back to later rounds, so th
 It can make the first computation much faster, and some later edits slower.
 
 Feedback advances the **last time coordinate** by one.
+An update at the maximum of that coordinate has no successor and contributes nothing through feedback.
 For example, at time `(a, b + 1)` the variable holds the value of its `set` at `(a, b)`.
 At `(a, 0)` it is empty.
 A region can declare its own `var` and `set` and uses the same coordinates as its parent.

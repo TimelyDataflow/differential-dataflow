@@ -4,14 +4,14 @@ use super::*;
 
 /// A time as a client writes it: its first coordinate alone when the others are zero.
 pub(super) fn coordinates(time: &HostTime) -> String {
-    if time.len() <= 1 { time.get(0).copied().unwrap_or(0).to_string() } else { format!("[{}]", time.iter().map(u64::to_string).collect::<Vec<_>>().join(",")) }
+    if time.len() <= 1 { time.first().copied().unwrap_or_default().to_string() } else { format!("[{}]", time.iter().map(Coord::to_string).collect::<Vec<_>>().join(",")) }
 }
 
 pub(super) fn frontier_text<'a>(times: impl Iterator<Item = &'a HostTime>) -> String {
     let points: Vec<_> = times.collect();
     match points.as_slice() {
         [t] => coordinates(t),
-        ts => format!("[{}]", ts.iter().map(|t| format!("[{}]", t.iter().map(u64::to_string).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",")),
+        ts => format!("[{}]", ts.iter().map(|t| format!("[{}]", t.iter().map(Coord::to_string).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",")),
     }
 }
 

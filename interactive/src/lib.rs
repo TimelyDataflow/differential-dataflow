@@ -9,6 +9,8 @@
 #![warn(unreachable_pub)]
 
 // The IR's vocabulary, and the expression language its slots are written in.
+// Time coordinates, exposed through the server.
+mod coordinate;
 // `Lambda`, `LinearOp`, `Reducer`, `Diff`.
 pub mod ir;
 // `Lambda`, and the registry of host functions: `Function`, `register`, `lookup`.

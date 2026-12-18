@@ -1,6 +1,8 @@
 //! Per-tuple times for `CorgiChunk`, stored as lanes of integers.
 //!
-//! Every DDIR time is a product of integers: an epoch and one coordinate per enclosing scope.
+//! Every DDIR time is a product of nonnegative integers, with one extra coordinate per loop.
+//! Raw lanes share the wire format. DDIR checks each incoming word fits a Corgi integer,
+//! and feedback applies the same checked summary as Timely.
 //! A column of them is `width` lanes of `u64`, one lane per coordinate, `width` the most
 //! coordinates any row carries; shorter rows are padded with zero, each coordinate's minimum.
 //! The chunk's time operations are then lane-wise passes over integers, and a timestamp is only
@@ -10,13 +12,14 @@
 //! a `PointStamp` strips trailing zeros, and a shorter prefix sorts first just as zero padding does.
 //! The partial order and the lattice operations are lane-wise, as a product of chains is distributive.
 
+use crate::coordinate::Coord;
 use std::cmp::Ordering;
 use std::marker::PhantomData;
 
 use differential_dataflow::dynamic::pointstamp::{PointStamp, PointStampSummary};
 use differential_dataflow::lattice::Lattice;
 use timely::progress::frontier::AntichainRef;
-use timely::progress::Timestamp;
+use timely::progress::{PathSummary, Timestamp};
 
 /// A timestamp that is a sequence of integer coordinates, each with minimum zero.
 /// Absent trailing coordinates are zero.
@@ -32,10 +35,12 @@ impl Lanes for u64 {
     fn from_coordinates(mut coords: impl Iterator<Item = u64>) -> Self { coords.next().unwrap_or(0) }
 }
 
-impl<const N: usize> Lanes for PointStamp<u64, N> {
-    fn coordinates(&self) -> impl Iterator<Item = u64> + '_ { self.iter().copied() }
+impl<const N: usize> Lanes for PointStamp<Coord, N> {
+    fn coordinates(&self) -> impl Iterator<Item = u64> + '_ { self.iter().copied().map(u64::from) }
     // `new` strips trailing zeros, which is the canonical form.
-    fn from_coordinates(coords: impl Iterator<Item = u64>) -> Self { PointStamp::new(coords.collect()) }
+    fn from_coordinates(coords: impl Iterator<Item = u64>) -> Self {
+        PointStamp::new(coords.map(|x| Coord::try_from(x).expect("invalid time lane")).collect())
+    }
 }
 
 /// A timestamp usable as a lane column: DD's time algebra plus [`Lanes`].
@@ -46,15 +51,18 @@ impl<T: Timestamp + Lattice + Lanes> ColTime for T {}
 /// `adds[j]` to lane `j`, where lanes beyond the column's width start at zero. A result that
 /// overflows does not exist, as the owned summary's `None`.
 pub trait LaneSummary {
-    fn lane_steps(&self) -> (Option<usize>, Vec<u64>);
+    type Step: PathSummary<Self::Step> + TryFrom<u64> + Into<u64>;
+    fn lane_steps(&self) -> (Option<usize>, &[Self::Step]);
 }
 
 impl LaneSummary for u64 {
-    fn lane_steps(&self) -> (Option<usize>, Vec<u64>) { (None, vec![*self]) }
+    type Step = u64;
+    fn lane_steps(&self) -> (Option<usize>, &[u64]) { (None, std::slice::from_ref(self)) }
 }
 
-impl LaneSummary for PointStampSummary<u64> {
-    fn lane_steps(&self) -> (Option<usize>, Vec<u64>) { (self.retain, self.actions.clone()) }
+impl LaneSummary for PointStampSummary<Coord> {
+    type Step = Coord;
+    fn lane_steps(&self) -> (Option<usize>, &[Coord]) { (self.retain, &self.actions) }
 }
 
 /// Time as data. A fieldless product has no lane from which to infer its row count.
@@ -258,11 +266,6 @@ impl<T> ColTimes<T> {
         minimal
     }
 
-    /// Coordinate `k` of every row, zero where the column is narrower.
-    pub(crate) fn lane(&self, k: usize) -> Vec<u64> {
-        self.lanes.get(k).cloned().unwrap_or_else(|| vec![0; self.len])
-    }
-
     /// Raise coordinate `k` of each row to at least `values[i]`: the join with a time that is
     /// `values[i]` at coordinate `k` and zero elsewhere.
     pub(crate) fn lane_max(&mut self, k: usize, values: &[u64]) {
@@ -284,11 +287,12 @@ impl<T> ColTimes<T> {
         self.widen(adds.len());
         let len = self.len;
         let mut alive: Option<Vec<bool>> = None;
-        for (lane, &add) in self.lanes.iter_mut().zip(&adds) {
-            if add == 0 { continue; }
+        for (lane, add) in self.lanes.iter_mut().zip(adds) {
+            if *add == S::Step::default() { continue; }
             for (i, x) in lane.iter_mut().enumerate() {
-                match x.checked_add(add) {
-                    Some(y) => *x = y,
+                let coord = S::Step::try_from(*x).ok().expect("invalid time lane");
+                match add.results_in(&coord) {
+                    Some(y) => *x = y.into(),
                     None => alive.get_or_insert_with(|| vec![true; len])[i] = false,
                 }
             }
@@ -307,6 +311,16 @@ impl<T> ColTimes<T> {
     pub fn from_raw_lanes(lanes: Vec<Vec<u64>>, len: usize) -> Self {
         assert!(lanes.iter().all(|lane| lane.len() == len), "every lane must hold {len} rows");
         ColTimes { lanes, len, _t: PhantomData }
+    }
+}
+
+impl ColTimes<crate::ir::Time> {
+    /// Coordinate `k` of every row for Corgi, zero where the column is narrower.
+    pub(crate) fn lane(&self, k: usize) -> Vec<i64> {
+        match self.lanes.get(k) {
+            Some(lane) => lane.iter().map(|&x| i64::try_from(x).expect("invalid time lane")).collect(),
+            None => vec![0; self.len],
+        }
     }
 }
 
@@ -334,7 +348,7 @@ mod tests {
     type T = crate::ir::Time;
 
     fn t(outer: u64, coords: &[u64]) -> T {
-        T::new(std::iter::once(outer).chain(coords.iter().copied()).collect())
+        crate::server::host_point(std::iter::once(outer).chain(coords.iter().copied())).unwrap()
     }
 
     #[test]
@@ -386,7 +400,6 @@ mod tests {
     #[test]
     fn edge_operations_match_owned_times() {
         use differential_dataflow::dynamic::pointstamp::PointStampSummary;
-        use timely::progress::PathSummary;
         let times: Vec<T> = vec![t(0, &[]), t(0, &[2]), t(1, &[1, 1]), t(2, &[0, 3]), t(3, &[4]), t(1, &[5, 0, 2])];
         let col: ColTimes<T> = times.iter().cloned().collect();
         let steps = [
@@ -394,8 +407,11 @@ mod tests {
             PointStampSummary { retain: Some(2), actions: vec![1] },
             PointStampSummary { retain: Some(1), actions: vec![0, 7] },
             PointStampSummary { retain: None, actions: vec![0, 0, 0, 0, 1] },
-            PointStampSummary { retain: None, actions: vec![0, u64::MAX - 3] },
-        ];
+            PointStampSummary { retain: None, actions: vec![0, u64::from(Coord::MAX) - 3] },
+        ].map(|step| PointStampSummary {
+            retain: step.retain,
+            actions: step.actions.into_iter().map(|x| Coord::try_from(x).unwrap()).collect(),
+        });
         for step in &steps {
             let mut out = col.clone();
             let keep = out.results_in(step);

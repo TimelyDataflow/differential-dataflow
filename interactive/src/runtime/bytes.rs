@@ -160,7 +160,7 @@ mod test {
     }
 
     fn time(outer: u64, coords: &[u64]) -> Time {
-        crate::ir::Time::new(std::iter::once(outer).chain(coords.iter().copied()).collect())
+        crate::server::host_point(std::iter::once(outer).chain(coords.iter().copied())).unwrap()
     }
 
     /// One batch per key/value shape family. A corgi column is homogeneous — every row of a

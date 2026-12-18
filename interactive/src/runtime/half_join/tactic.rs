@@ -787,7 +787,7 @@ mod tests {
                     let ss: Vec<(i64, i64)> = (0..n).map(|_| (rng.below(4) as i64, rng.below(3) as i64)).collect();
                     let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
                     // A time as data is at or beyond the update's own time.
-                    let ss: Vec<(i64, i64)> = ss.iter().zip(&ts).map(|(s, t)| (s.0.max(t.first().copied().unwrap_or(0) as i64), s.1.max(t.get(1).copied().unwrap_or(0) as i64))).collect();
+                    let ss: Vec<(i64, i64)> = ss.iter().zip(&ts).map(|(s, t)| (s.0.max(t.first().copied().map_or(0, i64::from)), s.1.max(t.get(1).copied().map_or(0, i64::from)))).collect();
                     let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
                     // The updates as several runs, of random lengths, as one extraction releases them.
                     let mut runs = Vec::new();
@@ -804,7 +804,7 @@ mod tests {
                         for (k2, v1, t2, d2) in arranged_rows.iter() {
                             if *k2 != ks[i] || !(*t2 < ts[i] || (!strict && *t2 == ts[i])) { continue; }
                             // The data time: the update's, joined with the arranged row's time.
-                            let joined = [ss[i].0, ss[i].1].into_iter().enumerate().map(|(lane, s)| s.max(t2.get(lane).copied().unwrap_or(0) as i64));
+                            let joined = [ss[i].0, ss[i].1].into_iter().enumerate().map(|(lane, s)| s.max(t2.get(lane).copied().map_or(0, i64::from)));
                             let s = tup(joined.map(int).collect());
                             expect.push(((key_val(ks[i]), tup(vec![tup(vec![int(vs[i]), int(*v1)]), s])), ts[i].clone(), ds[i] * d2));
                         }

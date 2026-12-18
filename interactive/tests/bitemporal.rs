@@ -25,10 +25,10 @@ const EXPORTS: [&str; 4] = ["balance", "owner_total", "owner_min", "reach"];
 type Point = (u64, u64);
 
 fn at((s, e): Point) -> HostTime {
-    HostTime::new(smallvec::smallvec![s, e])
+    interactive::server::host_point([s, e]).unwrap()
 }
 
-fn lane(time: &HostTime, lane: usize) -> u64 { time.get(lane).copied().unwrap_or(0) }
+fn lane(time: &HostTime, lane: usize) -> u64 { time.get(lane).copied().map_or(0, u64::from) }
 
 /// One client action.
 #[derive(Clone, Debug)]
@@ -198,7 +198,7 @@ fn run(steps: Vec<Step>, workers: usize, shared: bool) -> usize {
             // time.
             let now = server.input_time("bank", &0.into()).unwrap().clone();
             let s = lane(&now, 0);
-            let mut points: Vec<Point> = (0..=max_event + 1).chain([u64::MAX]).flat_map(|ev| [(s.saturating_sub(1), ev), (s, ev)]).collect();
+            let mut points: Vec<Point> = (0..=max_event + 1).chain([i64::MAX as u64]).flat_map(|ev| [(s.saturating_sub(1), ev), (s, ev)]).collect();
             points.retain(|p| !now.less_equal(&at(*p))
                 && server.trace_since("bank::balance").unwrap().less_equal(&at(*p)));
             for point in points {
@@ -371,8 +371,8 @@ fn bitemporal_demo() {
         // rows[system][event] per export, kept as read: a closed system time's row never changes.
         let mut grid: BTreeMap<&str, Vec<Vec<Rows>>> = DEMO_EXPORTS.iter().map(|e| (*e, Vec::new())).collect();
         let mut json_steps: Vec<String> = Vec::new();
-        let events: Vec<Point> = (0..=DEMO_EVENTS).map(|e| (0, e)).chain([(0, u64::MAX)]).collect();
-        let event_label = |e: u64| if e == u64::MAX { "all".to_string() } else { e.to_string() };
+        let events: Vec<Point> = (0..=DEMO_EVENTS).map(|e| (0, e)).chain([(0, i64::MAX as u64)]).collect();
+        let event_label = |e: u64| if e == i64::MAX as u64 { "all".to_string() } else { e.to_string() };
         for (label, steps) in demo_scenario() {
             let mut fed_json = Vec::new();
             for step in &steps {
@@ -431,7 +431,7 @@ fn bitemporal_demo() {
                         format!("\"{export}\": [{}]", rows.join(", "))
                     }).collect();
                     let changed = s > 0 && DEMO_EXPORTS.iter().any(|export| grid[export][s][j] != grid[export][s - 1][j]);
-                    let event = if e == u64::MAX { "\"all\"".to_string() } else { e.to_string() };
+                    let event = if e == i64::MAX as u64 { "\"all\"".to_string() } else { e.to_string() };
                     points.push(format!("{{\"system\": {s}, \"event\": {event}, \"changed\": {changed}, \"answers\": {{{}}}}}", answers.join(", ")));
                 }
             }
@@ -485,12 +485,12 @@ fn independent_inputs_and_time_shapes() {
             assert_eq!(server.input_time("split", &0.into()).unwrap(), &at((5, 0)));
             assert_eq!(server.input_time("split", &1.into()).unwrap(), &at((0, 0)), "a rejected seal leaves the other input alone");
             assert!(server.feed_at("split", &0.into(), "9 val=1", &at((1, 5))).is_err());
-            assert!(server.feed_at("split", &0.into(), "9 val=1", &HostTime::new(smallvec::smallvec![2, 0, 1])).is_err());
+            assert!(server.feed_at("split", &0.into(), "9 val=1", &interactive::server::host_point([2, 0, 1]).unwrap()).is_err());
             if worker.index() == 0 { server.feed_at("split", &1.into(), "7 val=2", &at((0, 0))).unwrap(); }
             server.seal("split", &1.into(), &Antichain::from_elem(at((2, 0)))).unwrap();
             for export in ["split::left", "split::seen", "split::delta"] { server.wait_for(worker, export, &at((2, 0))).unwrap(); }
-            let left = server.snapshot_as_of(worker, "split::left", &at((0, u64::MAX))).unwrap();
-            let seen = server.snapshot_as_of(worker, "split::seen", &at((0, u64::MAX))).unwrap();
+            let left = server.snapshot_as_of(worker, "split::left", &at((0, i64::MAX as u64))).unwrap();
+            let seen = server.snapshot_as_of(worker, "split::seen", &at((0, i64::MAX as u64))).unwrap();
             let keyed = server.peek_as_of(worker, "split::left", Some("7"), &at((0, 0))).unwrap();
             if worker.index() == 0 {
                 assert_eq!(left.len(), 2);
@@ -498,7 +498,7 @@ fn independent_inputs_and_time_shapes() {
                 let rows: Rows = seen.rows().into_iter().map(|(k, v, d)| (numbers(&k), numbers(&v), d)).collect();
                 assert_eq!(sorted(rows), vec![(vec![7], vec![0, 0, 256], 1), (vec![8], vec![0, 5, 256], 1)]);
             }
-            let delta = server.snapshot_as_of(worker, "split::delta", &at((0, u64::MAX))).unwrap();
+            let delta = server.snapshot_as_of(worker, "split::delta", &at((0, i64::MAX as u64))).unwrap();
             if worker.index() == 0 {
                 let rows: Rows = delta.rows().into_iter().map(|(k, v, d)| (numbers(&k), numbers(&v), d)).collect();
                 assert_eq!(rows, vec![(vec![7], vec![1, 2, 0, 0], 1)]);
@@ -515,7 +515,7 @@ fn independent_inputs_and_time_shapes() {
             assert!(server.install_at(worker, "wide", &import, at((0, 0))).is_err());
             server.install_at(worker, "wide", &import, at((0, 3))).unwrap();
             server.wait_for(worker, "wide::wide", &at((2, 0))).unwrap();
-            let wide = server.snapshot_as_of(worker, "wide::wide", &HostTime::new(smallvec::smallvec![0, 5, 0])).unwrap();
+            let wide = server.snapshot_as_of(worker, "wide::wide", &interactive::server::host_point([0, 5, 0]).unwrap()).unwrap();
             if worker.index() == 0 {
                 let rows: Rows = wide.rows().into_iter().map(|(k, v, d)| (numbers(&k), numbers(&v), d)).collect();
                 assert_eq!(sorted(rows), vec![(vec![7], vec![1, 0, 3, 0], 1), (vec![8], vec![1, 0, 5, 0], 1)]);
@@ -531,7 +531,7 @@ fn independent_inputs_and_time_shapes() {
                 server.install_at(worker, &name, &consumer, at((0, 0))).unwrap();
                 server.seal(&name, &0.into(), &Antichain::from_elem(at((3, 0)))).unwrap();
                 server.spin(worker);
-                let point = if width == 1 { at((2, 0)) } else { at((2, u64::MAX)) };
+                let point = if width == 1 { at((2, 0)) } else { at((2, i64::MAX as u64)) };
                 let error = server.snapshot_as_of(worker, &format!("{name}::{name}"), &point).unwrap_err();
                 assert!(error.contains("not closed") && error.contains("input/import frontier"), "{error}");
                 assert_eq!(server.peek_as_of(worker, &format!("{name}::{name}"), None, &point).unwrap_err(), error);

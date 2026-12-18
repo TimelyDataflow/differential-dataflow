@@ -33,7 +33,7 @@ struct Tail {
 }
 
 fn wire_time(point: &HostTime) -> String {
-    if point.len() <= 1 { point.first().copied().unwrap_or(0).to_string() }
+    if point.len() <= 1 { point.first().copied().unwrap_or_default().to_string() }
     else { serde_json::to_string(&point[..]).expect("u64 coordinates serialize") }
 }
 
@@ -582,7 +582,7 @@ fn progress_bytes(frontier: &[HostTime], width: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(frontier.len() * width * 8);
     for time in frontier {
         assert!(time.len() <= width);
-        for x in time.iter() { bytes.extend_from_slice(&x.to_le_bytes()); }
+        for x in time.iter() { bytes.extend_from_slice(&u64::from(*x).to_le_bytes()); }
         bytes.resize(bytes.len() + (width - time.len()) * 8, 0);
     }
     bytes
@@ -858,7 +858,7 @@ mod tests {
                 assert_eq!((lanes[0][i], lanes[1][i]), (times[0][rows[i]], times[1][rows[i]]));
             }
             assert_eq!(width, 2);
-            assert_eq!(least, [HostTime::new([0, 7].into_iter().collect()), host_time(8)]);
+            assert_eq!(least, [interactive::server::host_point([0, 7]).unwrap(), host_time(8)]);
         }
     }
 }

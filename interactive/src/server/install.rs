@@ -24,7 +24,7 @@ impl Server {
                 if let Some(since) = self.trace_since(name) {
                     floor = floor.join(since);
                 } else if !self.is_published(name) && crate::diag::is_source(name) {
-                    floor = floor.join(&host_time(self.diagnostics_epoch));
+                    floor = floor.join(&HostTime::from(self.diagnostics_epoch));
                 }
             }
         }
@@ -87,7 +87,7 @@ impl Server {
                             name, imp.name, t
                         ));
                     }
-                    if !host_time(self.diagnostics_epoch).less_equal(&as_of) {
+                    if !HostTime::from(self.diagnostics_epoch).less_equal(&as_of) {
                         return Err(format!("as-of {} is before diagnostic source {key:?}'s compaction frontier", progress::coordinates(&as_of)));
                     }
                     diagnostics.push(key.clone());

@@ -1,5 +1,5 @@
 //! Feedback advances the last time coordinate, including at the root and inside regions.
-use interactive::{lower, parse, server::{host_time, HostTime, Server}};
+use interactive::{lower, parse, server::{host_time, Server}};
 use timely::progress::Antichain;
 
 /// `seen` and `fresh` after each epoch, the epoch's rows fed at it and the input sealed past it.
@@ -94,7 +94,7 @@ fn feedback_requires_a_coordinate_even_in_a_region() {
 
 fn check_product_time(src: &'static str) {
     timely::execute_directly(move |worker| {
-        let at = |a, b| HostTime::new(smallvec::smallvec![a, b]);
+        let at = |a, b| interactive::server::host_point([a, b]).unwrap();
         let program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
         let report = interactive::plan::report_program(program.clone(), &|_| None, &Default::default()).unwrap();
         assert!(report.print().contains("feedback advances scope lane 1 by 1"));

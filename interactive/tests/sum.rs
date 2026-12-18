@@ -15,7 +15,7 @@ fn signed_sums_at_product_times() {
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
         interactive::passes::optimize(&mut program);
         server.install(worker, "p", &program).unwrap();
-        let time = |a, b| HostTime::new(smallvec::smallvec![a, b]);
+        let time = |a, b| interactive::server::host_point([a, b]).unwrap();
         server.feed_at("p", &"amounts".into(), "1 val=5 diff=2\n2 val=-3\n3 val=0", &time(0, 1)).unwrap();
         server.feed_at("p", &"amounts".into(), "1 val=10 diff=-1\n2 val=-3 diff=-2", &time(1, 0)).unwrap();
         server.feed_at("p", &"amounts".into(), "1 val=4", &time(2, 1)).unwrap();

@@ -114,7 +114,7 @@ mod test_util {
     use super::*;
 
     /// The time `[outer, inner]`, at scope depth one.
-    pub(super) fn t(outer: u64, inner: u64) -> Time { Time::new(smallvec::smallvec![outer, inner]) }
+    pub(super) fn t(outer: u64, inner: u64) -> Time { crate::server::host_point([outer, inner]).unwrap() }
     pub(super) fn ints(xs: &[i64]) -> Root { f::ints(xs.iter().copied()) }
     pub(super) fn lifted(s: &[(i64, i64)]) -> Root { f::product(vec![ints(&s.iter().map(|p| p.0).collect::<Vec<_>>()), ints(&s.iter().map(|p| p.1).collect::<Vec<_>>())]) }
     pub(super) fn container(keys: &[i64], vals: &[i64], s: &[(i64, i64)], times: &[Time], diffs: &[Diff]) -> CC {

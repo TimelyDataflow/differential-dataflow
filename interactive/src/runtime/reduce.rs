@@ -1024,7 +1024,7 @@ mod tests {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (state >> 33) % n
         };
-        (0..count).map(|_| (next(keys), (next(3), next(3)), Time::new([next(3), next(side), next(side)].into_iter().collect()), [1, -1, 2][next(3) as usize])).collect()
+        (0..count).map(|_| (next(keys), (next(3), next(3)), crate::server::host_point([next(3), next(side), next(side)]).unwrap(), [1, -1, 2][next(3) as usize])).collect()
     }
 
     /// One batch of the rows, with keys `(k, 7k)` identified by their hash, or forged to `k % 2`.
@@ -1084,7 +1084,7 @@ mod tests {
                     let since = if late { crate::server::host_time(1) } else { Time::minimum() };
                     // The retires: each one's novel rows, and its bounds.
                     let retires: Vec<(Vec<&Row>, Antichain<Time>)> = ((late as u64)..3).map(|outer| {
-                        let novel = rows.iter().filter(|r| r.2.iter().next().copied().unwrap_or(0).max(late as u64) == outer).collect();
+                        let novel = rows.iter().filter(|r| r.2.first().copied().map_or(0, u64::from).max(late as u64) == outer).collect();
                         (novel, if outer == 2 { Antichain::new() } else { Antichain::from_elem(crate::server::host_time(outer + 1)) })
                     }).collect();
                     // Drive a tactic through the retires, holding what it asks and what the next
@@ -1150,7 +1150,7 @@ mod tests {
                 }
                 // Some keys here have several times in the first retire, and are replayed.
                 let mut times = BTreeMap::<u64, std::collections::BTreeSet<&Time>>::new();
-                for row in rows.iter().filter(|r| r.2.iter().next().copied().unwrap_or(0) == 0) { times.entry(row.0).or_default().insert(&row.2); }
+                for row in rows.iter().filter(|r| r.2.first().copied().map_or(0, u64::from) == 0) { times.entry(row.0).or_default().insert(&row.2); }
                 replayed |= times.values().any(|times| times.len() > 1);
             }
         }
