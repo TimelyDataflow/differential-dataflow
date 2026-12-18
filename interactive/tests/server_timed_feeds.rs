@@ -50,7 +50,7 @@ fn stepping_and_spinning_an_ordinary_program() {
         assert_eq!(server.snapshot_as_of(worker, trace, &host_time(4)).unwrap().len(), 2);
 
         // The host can give up old reads independently of either writer.
-        server.trim(worker, trace, Some(&host_time(1))).unwrap();
+        server.trim(trace, Some(&host_time(1))).unwrap();
         assert!(server.snapshot_as_of(worker, trace, &host_time(0)).is_err());
         assert_eq!(server.snapshot_as_of(worker, trace, &host_time(1)).unwrap().len(), 1);
         assert_eq!(server.input_time("p", &0.into()).map(first), Ok(10));

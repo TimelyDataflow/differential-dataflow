@@ -118,19 +118,13 @@ impl Server {
         self.compact_to(trace, Antichain::from_elem(since.clone()))
     }
 
-    /// Advance the published read floor after this output reaches the point. Its inputs and
-    /// imports must already have promised enough progress. None releases this handle immediately.
-    pub fn trim(&mut self, worker: &mut Worker, trace: &str, since: Option<&HostTime>) -> Result<(), String> {
-        if let Some(point) = since {
-            let target = self.target(trace)?;
-            if !target.iter().all(|t| point.less_equal(t)) {
-                return Err(format!("cannot trim trace {trace:?} to {}: commanded write frontier is {}; seal its contributing inputs first",
-                    coordinates(point), frontier_text(target.iter())));
-            }
-            self.wait_for(worker, trace, point)?;
-            self.compact(trace, point)
-        } else {
-            self.compact_to(trace, Antichain::new())
+    /// Advance the published read floor, without waiting for the output. The floor may be ahead
+    /// of the output's progress, or incomparable with its write frontier, as when a wider program
+    /// imports a narrower trace. None releases this handle immediately.
+    pub fn trim(&mut self, trace: &str, since: Option<&HostTime>) -> Result<(), String> {
+        match since {
+            Some(point) => self.compact(trace, point),
+            None => self.compact_to(trace, Antichain::new()),
         }
     }
 
@@ -210,7 +204,7 @@ mod tests {
             }
             let probe = server.outputs["p::x"].probe.with_frontier(|f| f.to_owned());
             assert_eq!(probe, Antichain::from_elem(host_time(2)), "the probe should trail the upper");
-            server.trim(worker, "p::x", Some(&host_time(1))).unwrap();
+            server.trim("p::x", Some(&host_time(1))).unwrap();
             server.spin(worker);
             assert_eq!(server.load(worker, "p", &1.into(), "p::x", 1), Ok(0));
         });

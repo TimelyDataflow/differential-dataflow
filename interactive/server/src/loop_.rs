@@ -428,7 +428,7 @@ fn execute(
                 };
                 Ok(format!("sealed {prog:?} input {input} to {text}"))
             }),
-            ServerCommand::Trim { trace, frontier } => server.trim(worker, &trace, frontier.as_ref()).map(|()| format!("trimmed {trace:?}")),
+            ServerCommand::Trim { trace, frontier } => server.trim(&trace, frontier.as_ref()).map(|()| format!("trimmed {trace:?}")),
             // Collective: outputs and tails must reach or pass their commanded targets.
             ServerCommand::Spin => {
                 server.spin(worker);

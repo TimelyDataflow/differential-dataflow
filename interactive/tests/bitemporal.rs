@@ -188,7 +188,7 @@ fn run(steps: Vec<Step>, workers: usize, shared: bool) -> usize {
                     server.spin(worker);
                     let floor = at((next.0.saturating_sub(1), 0));
                     for export in EXPORTS {
-                        server.trim(worker, &format!("bank::{export}"), Some(&floor)).unwrap();
+                        server.trim(&format!("bank::{export}"), Some(&floor)).unwrap();
                     }
                 }
             }
@@ -390,7 +390,7 @@ fn bitemporal_demo() {
                         for input in 0..3 { server.seal("bank", &input.into(), &frontier).unwrap(); }
                         server.spin(worker);
                         for export in EXPORTS {
-                            server.trim(worker, &format!("bank::{export}"), Some(&at((day, 0)))).unwrap();
+                            server.trim(&format!("bank::{export}"), Some(&at((day, 0)))).unwrap();
                         }
                     }
                     other => panic!("not in the demo: {other:?}"),
@@ -503,13 +503,11 @@ fn independent_inputs_and_time_shapes() {
                 let rows: Rows = delta.rows().into_iter().map(|(k, v, d)| (numbers(&k), numbers(&v), d)).collect();
                 assert_eq!(rows, vec![(vec![7], vec![1, 2, 0, 0], 1)]);
             }
-            // Both contributing input frontiers must dominate the new read floor.
-            assert!(server.trim(worker, "split::left", Some(&at((0, 3)))).is_err());
             server.seal("split", &0.into(), &Antichain::from_elem(at((5, 3)))).unwrap();
             server.seal("split", &1.into(), &Antichain::from_elem(at((2, 3)))).unwrap();
-            server.trim(worker, "split::left", Some(&at((0, 3)))).unwrap();
+            server.trim("split::left", Some(&at((0, 3)))).unwrap();
             assert!(server.snapshot_as_of(worker, "split::left", &at((0, 2))).is_err());
-            assert!(server.trim(worker, "split::left", Some(&at((0, 1)))).is_err());
+            assert!(server.trim("split::left", Some(&at((0, 1)))).is_err());
             let mut import = lower::lower_tree_at_width(parse::pipe::parse(r#"output "wide" = input "left" : (int, int) | lift;"#), [], 3).unwrap();
             import.bind([("left", "split::left")]).unwrap();
             assert!(server.install_at(worker, "wide", &import, at((0, 0))).is_err());
