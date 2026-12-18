@@ -209,7 +209,7 @@ fn run(steps: Vec<Step>, workers: usize) -> Checks {
                             assert!(error.contains("read floor"), "{error}");
                             if w0 { checks.refused_reads += 2; }
                         }
-                        assert!(server.compact(export, &at([1, 1, 1])).is_err());
+                        assert!(server.trim(export, Some(&at([1, 1, 1]))).is_err());
                     }
                     compacted = true;
                 }

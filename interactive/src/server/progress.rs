@@ -110,20 +110,17 @@ impl Server {
         for trace in &installed.imports { self.collect_frontier(&self.outputs[trace].owner, seen, frontier); }
     }
 
-    /// Discard distinctions before this point in one published trace. Collective and monotone.
-    /// This low-level logical hold can move ahead of writes. Physical compaction is limited
-    /// to batches already in the trace. Readers and importers retain their own holds.
-    pub fn compact(&mut self, trace: &str, since: &HostTime) -> Result<(), String> {
-        self.output(trace, since)?;
-        self.compact_to(trace, Antichain::from_elem(since.clone()))
-    }
-
-    /// Advance the published read floor, without waiting for the output. The floor may be ahead
-    /// of the output's progress, or incomparable with its write frontier, as when a wider program
-    /// imports a narrower trace. None releases this handle immediately.
+    /// Advance the published read floor, discarding distinctions before it in one published
+    /// trace. Collective and monotone. It does not wait for the output: the floor may be ahead
+    /// of writes, or incomparable with the write frontier, as when a wider program imports a
+    /// narrower trace. Physical compaction is limited to batches already in the trace. Readers
+    /// and importers retain their own holds. None releases this handle immediately.
     pub fn trim(&mut self, trace: &str, since: Option<&HostTime>) -> Result<(), String> {
         match since {
-            Some(point) => self.compact(trace, point),
+            Some(point) => {
+                self.output(trace, point)?;
+                self.compact_to(trace, Antichain::from_elem(point.clone()))
+            }
             None => self.compact_to(trace, Antichain::new()),
         }
     }
