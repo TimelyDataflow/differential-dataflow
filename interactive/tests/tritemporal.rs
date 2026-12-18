@@ -157,10 +157,10 @@ fn run(steps: Vec<Step>, workers: usize) -> Checks {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
         let allow = lower::lower_tree(parse::pipe::parse(r#"output "allowed" = input 0 : (int, ());"#));
-        let mut program = lower::lower_tree(parse::pipe::parse(PROGRAM));
+        let mut program = lower::lower_tree_at_width(parse::pipe::parse(PROGRAM), [], 3).unwrap();
         program.bind([("allowed", "allow::allowed")]).unwrap();
         server.install(worker, "allow", &allow).unwrap();
-        server.install_with_root(worker, "graph", &program, 3, at([0, 0, 0])).unwrap();
+        server.install(worker, "graph", &program).unwrap();
         assert_eq!(server.trace_width("allow::allowed"), Some(1));
         for export in EXPORTS { assert_eq!(server.trace_width(export), Some(3)); }
         let w0 = worker.index() == 0;

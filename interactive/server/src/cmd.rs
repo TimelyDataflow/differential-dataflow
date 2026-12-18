@@ -34,7 +34,7 @@ use interactive::runtime::container::Updates;
 use interactive::runtime::feed::FeedDecoder;
 use interactive::ir::Diff;
 use interactive::scope_ir::Source;
-use interactive::server::{Command as ServerCommand, host_time, FeedTimes, HostTime, InputId, RowShape};
+use interactive::server::{Command as ServerCommand, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, RowShape};
 
 use timely::progress::Antichain;
 
@@ -269,14 +269,10 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
             // The rewrite precedes the passes, which install runs (its rules assume single-op Linears).
             if let Some(debug) = explain {
                 let options = interactive::explain::Options { debug_inspects: debug };
-                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::explain_at_width(&program, options, width)))
-                    .map_err(panic_message)?;
+                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::try_explain_with(&program, options)))
+                    .map_err(panic_message)??;
             }
-            ServerCommand::Install {
-                name: id_hint,
-                width,
-                program,
-            }
+            ServerCommand::Install { name: id_hint, program }
         }
         Cmd::Plan { name, program, width, timings, bindings } => return Ok(PreparedCommand::Plan { name, program, width, timings, bindings }),
         Cmd::Drop { name } => ServerCommand::Drop { name },
@@ -796,19 +792,12 @@ fn read_format<'a, 'b>(args: &'a [&'b str]) -> (&'a [&'b str], ReadFormat) {
     }
 }
 
-/// A scalar denotes the first coordinate. A vector names a point in product time.
-fn parse_point(text: &str) -> Result<HostTime, String> {
-    if let Ok(t) = text.parse() { return Ok(host_time(t)); }
-    let coords: Vec<u64> = serde_json::from_str(text).map_err(|_| format!("invalid point {text:?}"))?;
-    if !(1..=64).contains(&coords.len()) { return Err("a point needs 1 to 64 coordinates".into()); }
-    Ok(HostTime::new(coords.into()))
-}
-
 fn write_frontier(text: &str) -> Result<Antichain<HostTime>, String> {
     if text == "[]" { return Ok(Antichain::new()); }
     if text.starts_with("[[") {
         let points: Vec<Vec<u64>> = serde_json::from_str(text).map_err(|_| format!("invalid frontier {text:?}"))?;
-        if points.iter().any(|p| !(1..=64).contains(&p.len())) { return Err("a frontier point needs 1 to 64 coordinates".into()); }
+        let limit = interactive::runtime::frame::MAX_LANES as usize;
+        if points.iter().any(|p| !(1..=limit).contains(&p.len())) { return Err(format!("a frontier point needs 1 to {limit} coordinates")); }
         return Ok(points.into_iter().map(|coords| HostTime::new(coords.into())).collect());
     }
     parse_point(text).map(Antichain::from_elem)
@@ -861,9 +850,9 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                     ));
                 };
                 if k == "width" && v.bytes().all(|c| c.is_ascii_digit()) {
-                    let limit = interactive::runtime::frame::MAX_LANES as usize;
-                    let Some(n) = v.parse::<usize>().ok().filter(|n| (1..=limit).contains(n)) else {
-                        return ParseOutcome::Err(format!("{cmd}: width must be in 1..={limit}"));
+                    let n = match parse_width(v) {
+                        Ok(n) => n,
+                        Err(e) => return ParseOutcome::Err(format!("{cmd}: {e}")),
                     };
                     if width.replace(n).is_some() { return ParseOutcome::Err(format!("{cmd}: duplicate width")); }
                     continue;
@@ -1384,6 +1373,16 @@ mod tests {
     }
 
     #[test]
+    fn explain_reports_the_original_time_error() {
+        let load = Cmd::Load {
+            id_hint: "p".into(), width: 1, bindings: BTreeMap::new(), explain: Some(false),
+            program: "output out = input 0 : (int, int) | delay((_, _) -> 5);".into(),
+        };
+        let error = prepare(load).unwrap_err();
+        assert!(error.contains("one-coordinate time tuple"), "{error}");
+    }
+
+    #[test]
     fn multiline_load() {
         let mut p = LineParser::new(Catalog::default());
         let got = feed_all(
@@ -1428,7 +1427,8 @@ mod tests {
         let prepared = prepare(parsed.expect("protocol parse succeeds"))
             .expect("DDIR parsing and lowering succeed");
         match prepared {
-            PreparedCommand::Server(ServerCommand::Install { name, program, width: 1 }) => {
+            PreparedCommand::Server(ServerCommand::Install { name, program }) => {
+                assert_eq!(program.root_width(), 1);
                 assert_eq!(name, "world");
                 assert_eq!(program.root.exports[0].name, "rows");
             }

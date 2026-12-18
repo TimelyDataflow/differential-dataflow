@@ -33,7 +33,6 @@ pub struct Report {
 
 /// One scope tree and its inferred shapes, before rendering.
 pub struct Stage {
-    width: usize,
     pub name: &'static str,
     pub program: Program,
     pub shapes: ScopeShapes,
@@ -95,7 +94,7 @@ pub fn report_at_width(
         let mut context_time = Measurement::default();
         context_time.record(start.elapsed(), 0);
         let as_of = read_floor(&program)?;
-        let mut report = build_report(program, context, source, passes, width, as_of)?;
+        let mut report = build_report(program, context, source, passes, as_of)?;
         report.parsing = parsing;
         report.timings.lowering = lowering;
         report.context_time = context_time;
@@ -106,12 +105,12 @@ pub fn report_at_width(
 /// Prepare an already lowered program, such as an explanation rewrite.
 /// Parsed syntax is unavailable for this entry point.
 pub fn report_program(program: Program, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config) -> Result<Report, String> {
-    report_program_at(program, source, passes, 0)
+    report_program_at(program, source, passes, host_time(0))
 }
 
 /// Prepare an already lowered program with an explicit root as-of time.
-pub fn report_program_at(program: Program, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: u64) -> Result<Report, String> {
-    caught_report(|| build_report(program, ddp::Context::for_program(), source, passes, 1, host_time(as_of)))
+pub fn report_program_at(program: Program, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: HostTime) -> Result<Report, String> {
+    caught_report(|| build_report(program, ddp::Context::for_program(), source, passes, as_of))
 }
 
 fn caught_report(build: impl FnOnce() -> Result<Report, String>) -> Result<Report, String> {
@@ -127,7 +126,8 @@ pub fn emit_ddp(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &
     report(text, source, passes)?.emit_ddp()
 }
 
-fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, width: usize, as_of: HostTime) -> Result<Report, String> {
+fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: HostTime) -> Result<Report, String> {
+    let width = program.root_width();
     if as_of.len() > width { return Err("root width must contain the as-of point".into()); }
     let mut catalog = BTreeMap::new();
     let mut unresolved = Vec::new();
@@ -155,8 +155,8 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
         _ => None,
     };
     let mut stages: Vec<Stage> = Vec::new();
-    let timings = crate::passes::run(&mut program, &resolve, passes, &as_of, width, &mut |name, program, changes| {
-        let mut next = stage(name, program.clone(), &resolve, width);
+    let timings = crate::passes::run(&mut program, &resolve, passes, &as_of, &mut |name, program, changes| {
+        let mut next = stage(name, program.clone(), &resolve);
         next.changes = stage_changes(name, changes, stages.last(), &next);
         stages.push(next);
     });
@@ -212,14 +212,14 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
     result
 }
 
-fn stage(name: &'static str, program: Program, source: &dyn Fn(&Source) -> Option<RowShape>, width: usize) -> Stage {
-    let (shapes, mut problems) = shapes::infer(&program, source, width);
+fn stage(name: &'static str, program: Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> Stage {
+    let (shapes, mut problems) = shapes::infer(&program, source);
     if let Err(e) = program.root.check_indexes(None) { problems.conflicts.push(e); }
     let unresolved = program.root.imports.iter().filter_map(|import| match &import.from {
         Source::Trace(name) if source(&import.from).is_none() => Some(name.clone()),
         _ => None,
     }).collect();
-    Stage { width, name, program, shapes, changes: Vec::new(), problems: problems.conflicts.into_iter().chain(problems.unknown).collect(), unresolved }
+    Stage { name, program, shapes, changes: Vec::new(), problems: problems.conflicts.into_iter().chain(problems.unknown).collect(), unresolved }
 }
 
 /// Display options. Evaluation is opt-in because registered words can be expensive.
@@ -328,7 +328,7 @@ impl Stage {
         out.push_str("Trace imports share the producer's arrangement. Row readers can share a conversion.\n");
         let mut slots = Slots { options, counts: LambdaCounts::default(), notes: Vec::new() };
         let unresolved = self.unresolved.iter().cloned().collect();
-        print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, crate::level::Level::root(self.width), "root", &mut slots, &mut out);
+        print_scope(&self.program.root, &self.shapes, None, &unresolved, 0, crate::level::Level::root(self.program.root_width()), "root", &mut slots, &mut out);
         for note in slots.notes { writeln!(out, "{note}").unwrap(); }
         writeln!(out, "Lambdas: {}", slots.counts.line()).unwrap();
         PrintedPlan { text: out, lambdas: slots.counts }

@@ -821,7 +821,7 @@ pub fn demand_graph(
     program: &st::Program,
     source: &dyn Fn(&Source) -> Option<st::RowShape>,
 ) -> Result<DemandGraph, String> {
-    let (shapes, problems) = shapes::infer(program, source, 1);
+    let (shapes, problems) = shapes::infer(program, source);
     if !problems.conflicts.is_empty() {
         return Err(problems.conflicts.join("; "));
     }
@@ -829,7 +829,7 @@ pub fn demand_graph(
         return Err(problems.unknown.join("; "));
     }
     let mut builder = Builder::default();
-    let plan = build_scope(&mut builder, &program.root, &shapes, None, Level::root(1))?;
+    let plan = build_scope(&mut builder, &program.root, &shapes, None, Level::root(program.root_width()))?;
     for export in &plan.exports {
         builder.graph.seeds.extend(export.all());
     }
@@ -845,17 +845,17 @@ pub fn pushdown(
     program: &mut st::Program,
     source: &dyn Fn(&Source) -> Option<st::RowShape>,
 ) -> Result<usize, String> {
-    pushdown_timed(program, source, 1, &mut super::Measurement::default())
+    pushdown_timed(program, source, &mut super::Measurement::default())
 }
 
 pub(super) fn pushdown_timed(
     program: &mut st::Program,
     source: &dyn Fn(&Source) -> Option<st::RowShape>,
-    root: usize,
     inference: &mut super::Measurement,
 ) -> Result<usize, String> {
+    let root = program.root_width();
     let original = program.clone();
-    let (mut shapes, problems) = inference.infer(program, source, root);
+    let (mut shapes, problems) = inference.infer(program, source);
     if !problems.conflicts.is_empty() || !problems.unknown.is_empty() {
         return Ok(0);
     }
@@ -863,7 +863,7 @@ pub(super) fn pushdown_timed(
     let mut changed = 0;
     for _ in 0..16 {
         let fused = fuse_reduce_maps(&mut program.root, &shapes, Level::root(root));
-        let (checked, problems) = inference.infer(program, source, root);
+        let (checked, problems) = inference.infer(program, source);
         if !problems.conflicts.is_empty() || !problems.unknown.is_empty() || checked.exports != exports { break; }
         let mut builder = Builder::default();
         let Ok(plan) = build_scope(&mut builder, &program.root, &checked, None, Level::root(root)) else { break };
@@ -872,7 +872,7 @@ pub(super) fn pushdown_timed(
         }
         let live = builder.graph.closure();
         let masked = rewrite_scope(&mut program.root, &plan, &live);
-        let (checked, problems) = inference.infer(program, source, root);
+        let (checked, problems) = inference.infer(program, source);
         if !problems.conflicts.is_empty() || !problems.unknown.is_empty() || checked.exports != exports { break; }
         changed += fused + masked;
         if fused + masked == 0 { return Ok(changed); }
@@ -894,12 +894,12 @@ mod tests {
             let dead = rows | map((k,v) -> ((k,v),v)) | distinct;
             output "out" = rows;"#;
         let mut program = lower::lower_tree(parse::pipe::parse(text));
-        let exports = shapes::infer(&program, &|_| None, 1).0.exports;
+        let exports = shapes::infer(&program, &|_| None).0.exports;
         assert!(pushdown(&mut program, &|_| None).unwrap() > 0);
         let once = format!("{program:?}");
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 0);
         assert_eq!(once, format!("{program:?}"));
-        assert_eq!(exports, shapes::infer(&program, &|_| None, 1).0.exports);
+        assert_eq!(exports, shapes::infer(&program, &|_| None).0.exports);
     }
 
     #[test]
@@ -912,7 +912,7 @@ mod tests {
         // The unrelated map can still be masked; violating the feedback declaration
         // would reject the whole candidate, including the unrelated field masks.
         assert!(pushdown(&mut program, &|_| None).unwrap() > 0);
-        let (shapes, problems) = shapes::infer(&program, &|_| None, 1);
+        let (shapes, problems) = shapes::infer(&program, &|_| None);
         assert!(problems.conflicts.is_empty() && problems.unknown.is_empty());
         let ItemShapes::Sub(child) = &shapes.items[0] else { panic!("expected child") };
         let shape = child.vars[0].as_ref().unwrap();
@@ -1045,7 +1045,7 @@ mod tests {
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
         assert!(pushdown(&mut program, &|_| None).unwrap() >= 2);
-        let (_, check) = shapes::infer(&program, &|_| None, 1);
+        let (_, check) = shapes::infer(&program, &|_| None);
         assert!(check.conflicts.is_empty(), "{:?}", check.conflicts);
         assert!(check.unknown.is_empty(), "{:?}", check.unknown);
     }
@@ -1081,7 +1081,7 @@ mod tests {
         // Count needs neither the payload nor the joined data time in the output.
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 5);
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 0);
-        let (_, check) = shapes::infer(&program, &|_| None, 1);
+        let (_, check) = shapes::infer(&program, &|_| None);
         assert!(check.conflicts.is_empty(), "{:?}", check.conflicts);
     }
 

@@ -21,7 +21,7 @@ pub(super) struct Pending {
     calls: Vec<(Vec<usize>, String, String)>,
 }
 
-pub(super) fn definitions(stmts: &mut Vec<Stmt>) -> Result<Functions, String> {
+pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functions, String> {
     let mut funcs = Functions::new();
     if !stmts.iter().any(|s| matches!(s, Stmt::Func { .. })) {
         return Ok(funcs);
@@ -69,7 +69,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>) -> Result<Functions, String> {
             args.push(Stmt::Let(label, Expr::TypedSource(Box::new(input), key, val)));
         }
         args.append(&mut body);
-        let (mut program, work) = lower_body(args, &funcs);
+        let (mut program, work) = lower_body(args, &funcs, width);
         program.root.name = name.clone();
         let root = &mut program.root;
         if root.exports.is_empty() {
@@ -79,7 +79,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>) -> Result<Functions, String> {
             return Err(format!("function `{name}` needs an explicit loop for feedback variable `{}`", var.name));
         }
         prepare_body(root, &name)?;
-        let (inferred, problems) = shapes::infer(&program, &|_| None, 1);
+        let (inferred, problems) = shapes::infer(&program, &|_| None);
         work.check_calls(&funcs, &inferred, &params).map_err(|e| format!("function `{name}`: {e}"))?;
         if let Some(issue) = problems.conflicts.first().or(problems.unknown.first()) {
             let issue = issue.strip_prefix("root: ").unwrap_or(issue);

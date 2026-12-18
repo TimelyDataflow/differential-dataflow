@@ -87,7 +87,7 @@ mod time;
 mod progress;
 
 pub use self::evaluate::{evaluate, evaluate_labelled};
-pub use self::time::{host_dataflow, host_time, HostTime, OuterTime};
+pub use self::time::{host_dataflow, host_time, parse_point, parse_width, HostTime, OuterTime};
 use self::sources::{InputContainer, ServerInput, COLUMN_BATCH};
 
 /// The name an installed program's output is published under: `<program>::<output>`. Every
@@ -166,7 +166,7 @@ pub enum FeedTimes {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Command {
     /// Install `program` under `name`.
-    Install { name: String, program: st::Program, width: usize },
+    Install { name: String, program: st::Program },
     /// Update `input` of `prog` with one row, read into columns, at
     /// `time` (`None` for `time=now`).
     Feed {

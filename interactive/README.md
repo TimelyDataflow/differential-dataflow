@@ -325,7 +325,8 @@ Leaving a loop drops the round coordinate and produces rows.
 The host publishes the join result by building a separate index.
 
 1. Parsing expands join fragments into ordinary expressions.
-2. `lower_tree_with_bindings` resolves dependencies into an ordered scope tree and applies the load's bindings.
+2. `lower_tree_at_width` resolves dependencies into an ordered scope tree and applies the load's bindings.
+   The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
    `reducers::finish_lowering` expands shape-dependent operations and supplies the indexes each reader requires.
    For example, a unit-valued `distinct` ends in an indexed reduce, while a whole-record `distinct` ends in a map back to the original key.
 3. The server checks the submitted tree, runs `passes::run`, and checks the result.
@@ -413,13 +414,26 @@ I would not recommend relying on any of this yet.
 
 ## Plan without running
 
-`cargo run -p interactive --bin ddir-plan -- [--bind label=trace ...] [name=]file.ddp [[--bind label=trace ...] [name=]more.ddp ...]` prints
-lowering, optimization, projection, and as-of-drop stages. `--passes LIST` switches
-passes off as the server's `DDIR_PASSES` does; a switched-off stage is shown unchanged. Earlier files supply
-their inferred output shapes to later files, as `<name>::<output>`, where `name` is given or is the file's stem.
-`--bind label=trace` binds an input of the next file to such a trace, as a load does. No dataflow or generated source is
-installed. A missing provider is unresolved even though the bound input declares a shape;
-the tool prints the partial report and exits unsuccessfully.
+Run `cargo run -p interactive --bin ddir-plan -- file.ddp` to print the lowering, optimization, projection, and as-of-drop stages.
+`--passes LIST` switches passes off as the server's `DDIR_PASSES` does.
+A switched-off stage is shown unchanged.
+
+Earlier files supply their inferred output shapes and root widths to later files as `<name>::<output>`.
+Use `name=file.ddp` to override the file stem.
+`--bind label=trace` and `--width N` apply to the next file.
+Each file defaults to one root coordinate.
+For example, `ddir-plan p=p.ddp --width 2 --bind edges=p::edges q.ddp` plans a two-coordinate consumer of a one-coordinate trace.
+A wider trace cannot be imported into a narrower program.
+A missing provider is unresolved even though the bound input declares a shape.
+The tool prints the partial report and exits unsuccessfully.
+It installs no dataflow or generated source.
+
+`--as-of T` supplies the import read floor for the whole invocation.
+It must fit every file.
+For example, `ddir-plan --width 2 --as-of '[7,3]' q.ddp` uses two coordinates.
+The declared width determines the shape of `lift` even when the floor ends in zeros.
+When reloading emitted DDP, supply the same width and bindings.
+`--check-roundtrip` does this automatically.
 
 `ddir-plan --timings file.ddp` adds wall times, call counts, rewrite counts, and
 fixed-point rounds. The table separates parsing, lowering, preparation stages,
@@ -442,7 +456,15 @@ supplies the lowering measurement. `report_program` leaves parse and lowering
 counts at zero. Collection uses clocks around calls, never around individual items.
 
 Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
-Both take an explicit pass configuration and default to the as-of time of a fresh server.
+Both take an explicit pass configuration and default to one root coordinate and the as-of time of a fresh server.
+Use `plan::report_at_width` to choose the width and supply a read floor.
+
+In Rust, choose the root width once with `lower::lower_tree_at_width(stmts, bindings, width)`.
+The shorthand `lower_tree` and `lower_tree_with_bindings` use one coordinate.
+Inference, optimization, explanation, planning and installation read `Program::root_width()`.
+Use `Server::install` for the read floor implied by the imports or `Server::install_at` to supply a point.
+To run the same source at another width, lower it again.
+
 `Report::print` prints diagnostics for all stages and `Stage::print` prints one.
 Renderer notes describe known storage conversions.
 Use `--emit-ddp-stage` for DDP at the parsed, lowered, optimized, projected or as-of stage.

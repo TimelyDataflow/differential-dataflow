@@ -58,6 +58,8 @@ fn emitted_strict_join_keeps_updates_after_a_fresh_servers_as_of() {
     let emitted = emit(&[]);
     assert!(emitted.contains("(t0, 0) ne"));
     assert!(emit(&["--as-of", "7"]).contains("(t0, 7) ne"));
+    let wide = emit(&["--width", "2", "--as-of", "[7,3]"]);
+    assert!(wide.contains("(t0, 7) ne") && wide.contains("(t1, 3) ne"), "{wide}");
     std::fs::remove_file(path).unwrap();
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
@@ -122,4 +124,21 @@ fn a_missing_index_is_rejected_before_rewriting_or_installation() {
         assert_eq!(worker.next_dataflow_index(), before);
         assert!(server.trace_shape("p::rows").is_none());
     });
+}
+
+#[test]
+fn standalone_planner_checks_import_widths_before_trimming_zeros() {
+    let dir = std::env::temp_dir().join(format!("ddir-width-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("source.ddp"), "output rows = input 0 : (int, int);").unwrap();
+    std::fs::write(dir.join("consumer.ddp"), r#"output out = input "x" : (int, int) | lift;"#).unwrap();
+    let plan = |args: &[&str]| std::process::Command::new(env!("CARGO_BIN_EXE_ddir-plan"))
+        .current_dir(&dir).args(["--emit-ddp", "--check-roundtrip"]).args(args).output().unwrap();
+    let wide = plan(&["source.ddp", "--width", "2", "--bind", "x=source::rows", "consumer.ddp"]);
+    let narrow = plan(&["--width", "2", "source.ddp", "--bind", "x=source::rows", "consumer.ddp"]);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(wide.status.success(), "{}", String::from_utf8_lossy(&wide.stderr));
+    assert!(String::from_utf8_lossy(&wide.stdout).contains("G = [0, 0]"));
+    assert!(!narrow.status.success());
+    assert!(String::from_utf8_lossy(&narrow.stderr).contains("of width 2 into width 1"));
 }

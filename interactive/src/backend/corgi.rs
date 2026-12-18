@@ -149,21 +149,14 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                     h.release(elems);
                     for (d, factor) in c.diffs.iter_mut().zip(h.ints(&diff).iter()) { *d *= factor; }
                     h.release(diff);
-                    // A single coordinate can be bare. Negative coordinates clamp to
-                    // zero, the minimum, which lane_max leaves alone.
-                    let lanes = match h.logical_shape(&time) {
-                        Shape::Prod(fs) => {
-                            let lanes = (0..fs.len()).map(|i| h.field_of(&time, i)).collect();
-                            h.release(time);
-                            lanes
-                        }
-                        _ => vec![time],
-                    };
-                    for (j, lane) in lanes.into_iter().enumerate() {
+                    // Negative coordinates clamp to zero, the minimum, which lane_max leaves alone.
+                    for j in 0..level.width() {
+                        let lane = h.field_of(&time, j);
                         let values: Vec<_> = h.ints(&lane).iter().map(|&x| x.max(0) as u64).collect();
                         c.times.lane_max(j, &values);
                         h.release(lane);
                     }
+                    h.release(time);
                     row
                 } else { elems };
                 (keys, vals) = h.unpair(row);
@@ -388,18 +381,18 @@ pub(crate) enum CorgiImport<'s> {
 /// export that is already an arrangement is returned as it is. Shape ascriptions are the
 /// driver's to check, before it renders.
 pub(crate) fn render_program<'s>(
-    s: &st::Scope,
+    program: &st::Program,
     scope: Scope<'s, Time>,
     imports: Vec<CorgiImport<'s>>,
     shapes: &crate::shapes::ScopeShapes,
-    root: usize,
 ) -> Vec<Arranged<'s, ExportTrace>> {
+    let s = &program.root;
     assert_eq!(s.imports.len(), imports.len());
     let imports = imports.into_iter().map(|imp| match imp {
         CorgiImport::Columns(c) => crate::backend::Rendered::Collection(c),
         CorgiImport::Export(a) => crate::backend::Rendered::Arrangement(a),
     }).collect();
-    let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, Level::root(root), imports, shapes);
+    let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, Level::root(program.root_width()), imports, shapes);
     // An export that is not already an arrangement is arranged here, after its statement has
     // rendered: label those operators with the export, for diagnostics.
     let logger = scope.worker().logger_for::<crate::backend::LabelEventBuilder>("ddir/labels");
