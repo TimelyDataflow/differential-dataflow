@@ -34,11 +34,14 @@ fn call_contracts_use_the_ambient_width() {
         } else {
             format!("{call} output out = result;")
         };
-        commands.push_str(&format!(
-            "{id} load {id} width={width} begin\n\
-             func id<K> {{ input x : (K, (int, ({signature}))); output result = x; }}\n\
-             let a = input 0 : (int,int);\n{body}\n{id} end-load\n"
-        ));
+        for command in ["plan", "load"] {
+            let req = format!("{command}{id}");
+            commands.push_str(&format!(
+                "{req} {command} {id} width={width} begin\n\
+                 func id<K> {{ input x : (K, (int, ({signature}))); output result = x; }}\n\
+                 let a = input 0 : (int,int);\n{body}\n{req} end-{command}\n"
+            ));
+        }
     }
     for id in ["r22", "n3"] {
         commands.push_str(&format!(
@@ -47,13 +50,37 @@ fn call_contracts_use_the_ambient_width() {
     }
     let out = session(&commands, "all");
     for id in ["r11", "r22", "n3"] {
-        assert!(out.contains(&format!("{id} ok installed")), "{out}");
+        assert!(out.contains(&format!("plan{id} ok planned \"{id}\" (4 stages)")), "{out}");
+        assert!(out.contains(&format!("load{id} ok installed")), "{out}");
     }
     for id in ["r12", "r21", "n2"] {
-        assert!(out.contains(&format!("{id} err call `")), "{out}");
+        for command in ["plan", "load"] {
+            assert!(out.contains(&format!("{command}{id} err call `")), "{out}");
+        }
     }
     assert!(out.contains("qr22 data 9 val=tuple(8,tuple(2,3))\n"), "{out}");
     assert!(out.contains("qn3 data 9 val=tuple(8,tuple(2,3,0))\n"), "{out}");
+}
+
+#[test]
+fn plan_uses_the_declared_trace_width_and_full_read_floor() {
+    // At first the floor is zero, so its stored length cannot reveal the trace width.
+    let commands = r#"a load provider width=2 begin
+output rows = input 0 : (int,int);
+a end-load
+b plan bad rows=provider::rows begin
+output out = input "rows" : (int,int);
+b end-plan
+s seal provider 0 []
+t trim provider::rows [2,3]
+p plan preview width=2 rows=provider::rows begin
+output out = input "rows" : (int,int) | lift;
+p end-plan
+"#;
+    let out = session(commands, "all");
+    assert!(out.contains("b err cannot import trace \"provider::rows\" of width 2 into width 1"), "{out}");
+    assert!(out.contains("p data Imported histories advance to G = [2, 3]"), "{out}");
+    assert!(out.contains("p ok planned \"preview\" (4 stages)"), "{out}");
 }
 
 #[test]

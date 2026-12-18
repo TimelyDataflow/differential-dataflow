@@ -485,14 +485,17 @@ fn execute(
                 Ok("bye".into())
             }
         },
-        Ok(PreparedCommand::Plan { name, program, timings, bindings }) => {
+        Ok(PreparedCommand::Plan { name, program, width, timings, bindings }) => {
             // Only the responding worker needs the report. It reads the catalog in command
             // order, including successful loads and drops from this or other sessions.
             if let Some(response) = response.as_ref() {
                 let bindings: Vec<(&str, &str)> = bindings.iter().map(|(label, trace)| (label.as_str(), trace.as_str())).collect();
-                interactive::plan::report_with_read_floor(
-                    &program, &bindings, &|trace| server.source_shape(trace), &server.passes(),
-                    |program| server.install_read_floor(program).first().copied().unwrap_or(0),
+                interactive::plan::report_at_width(
+                    &program, &bindings, &|trace| server.source_shape(trace), &server.passes(), width,
+                    |program| {
+                        server.check_root_width(&name, program, width)?;
+                        Ok(server.install_read_floor(program))
+                    },
                 ).and_then(|report| {
                     let printed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         report.print_with(interactive::plan::PrintOptions { timings, ..Default::default() })
