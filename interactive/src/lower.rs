@@ -343,7 +343,7 @@ pub fn lower_tree_with_bindings<'a>(
     let funcs = functions::definitions(&mut stmts)?;
     let (mut program, pending) = lower_body(stmts, &funcs);
     let (shapes, _) = crate::shapes::infer(&program, &|_| None, 1);
-    pending.check_calls(&funcs, &shapes)?;
+    pending.check_calls(&funcs, &shapes, &[])?;
     program.bind(bindings)?;
     crate::reducers::finish_lowering(&mut program.root, &shapes, &pending.by_shape, &mut Vec::new(), None);
     if !funcs.is_empty() {

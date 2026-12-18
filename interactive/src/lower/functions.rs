@@ -80,18 +80,31 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>) -> Result<Functions, String> {
         }
         prepare_body(root, &name)?;
         let (inferred, problems) = shapes::infer(&program, &|_| None, 1);
-        work.check_calls(&funcs, &inferred)?;
+        work.check_calls(&funcs, &inferred, &params).map_err(|e| format!("function `{name}`: {e}"))?;
         if let Some(issue) = problems.conflicts.first().or(problems.unknown.first()) {
-            return Err(format!(
-                "function `{name}` ({}): {issue}",
-                params.iter().enumerate().map(|(i, p)| format!("T{i} = {p}")).collect::<Vec<_>>().join(", ")
-            ));
+            let issue = issue.strip_prefix("root: ").unwrap_or(issue);
+            return Err(format!("function `{name}`: {}", name_shapes(issue, &params)));
         }
         let template = Template { root: program.root, params, reducers: work.by_shape };
-        template.check_inputs(&name, &inferred)?;
+        template.check_inputs(&format!("function `{name}`"), &inferred, &template.params)?;
         funcs.insert(name, template);
     }
     Ok(funcs)
+}
+
+// Corgi spells opaque shapes T0, T1, etc. in its error strings.
+// Translate once because a parameter may itself be named T0.
+// Keep backticks and path separators attached to identifiers.
+fn name_shapes(text: &str, params: &[String]) -> String {
+    let mut out = String::new();
+    let separators = [' ', '(', ')', '{', '}', '<', '>', ',', '.'];
+    for part in text.split_inclusive(separators) {
+        let token = part.trim_end_matches(separators);
+        let name = token.strip_prefix('T').and_then(|i| i.parse::<usize>().ok()).and_then(|i| params.get(i));
+        out.push_str(name.map_or(token, String::as_str));
+        out.push_str(&part[token.len()..]);
+    }
+    out
 }
 
 fn prepare_body(scope: &mut st::Scope, name: &str) -> Result<(), String> {
@@ -113,12 +126,23 @@ fn prepare_body(scope: &mut st::Scope, name: &str) -> Result<(), String> {
                 prepare_body(child, name)?;
             }
             st::Item::Op(st::Node::HalfJoin { .. }) => {
-                return Err(format!("function `{name}`: half_join observes caller time"))
+                return Err(format!(
+                    "function `{name}`: `half_join` uses the caller's timestamp order to decide which updates match. Move it to the caller."
+                ));
             }
-            st::Item::Op(st::Node::Linear { ops, .. })
-                if ops.iter().any(|op| matches!(op, LinearOp::Lift | LinearOp::JoinFunction(_))) =>
-            {
-                return Err(format!("function `{name}`: lift and join_function observe caller time"))
+            st::Item::Op(st::Node::Linear { ops, .. }) => {
+                for op in ops {
+                    let reason = match op {
+                        LinearOp::Lift => "`lift` adds a timestamp to each value, including when used by `sum`",
+                        LinearOp::JoinFunction(_) => {
+                            "`join_function` must emit a timestamp for each update, including when used by `delay`"
+                        }
+                        _ => continue,
+                    };
+                    return Err(format!(
+                        "function `{name}`: {reason}. Each enclosing loop adds a coordinate, so the signature cannot fix the timestamp width. Move the operator to the caller."
+                    ));
+                }
             }
             _ => {}
         }
@@ -169,14 +193,14 @@ impl Template {
 
     // Bind only parameters in the signature. An argument may itself be rigid
     // when checking a call inside another function.
-    fn check_inputs(&self, at: &str, shapes: &ScopeShapes) -> Result<(), String> {
+    fn check_inputs(&self, at: &str, shapes: &ScopeShapes, caller: &[String]) -> Result<(), String> {
         let mut bindings = vec![None; self.params.len()];
         for (port, shape) in self.root.imports.iter().zip(&shapes.imports) {
             let here = format!("{at}, input `{}`", port.name);
             let actual = shape.as_ref().ok_or_else(|| format!("{here}: cannot infer the argument shape"))?;
             let (k, v) = port.shape.as_ref().unwrap();
             for (expected, got) in [(k, &actual.key), (v, &actual.val)] {
-                match_shape(expected, got, &self.params, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
+                match_shape(expected, got, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
             }
         }
         if let Some(i) = bindings.iter().position(Option::is_none) {
@@ -190,29 +214,43 @@ fn match_shape<'a>(
     formal: &Shape,
     actual: &'a Shape,
     params: &[String],
+    caller: &[String],
     bound: &mut [Option<&'a Shape>],
 ) -> Result<(), String> {
     match (formal, actual) {
         (Shape::Opaque(i), _) => match bound[*i] {
-            Some(old) if old != actual => return Err(format!("parameter `{}` was {old}, got {actual}", params[*i])),
+            Some(old) if old != actual => {
+                return Err(format!(
+                    "parameter `{}` was {}, got {}",
+                    params[*i],
+                    name_shapes(&old.to_string(), caller),
+                    name_shapes(&actual.to_string(), caller)
+                ))
+            }
             _ => bound[*i] = Some(actual),
         },
-        (Shape::List(a), Shape::List(b)) => match_shape(a, b, params, bound)?,
+        (Shape::List(a), Shape::List(b)) => match_shape(a, b, params, caller, bound)?,
         (Shape::Prod(a), Shape::Prod(b)) | (Shape::Sum(a), Shape::Sum(b)) if a.len() == b.len() => {
             for (x, y) in a.iter().zip(b) {
-                match_shape(x, y, params, bound)?;
+                match_shape(x, y, params, caller, bound)?;
             }
         }
         _ if formal == actual => (),
-        _ => return Err(format!("expected {formal}, got {actual}")),
+        _ => {
+            return Err(format!(
+                "expected {}, got {}",
+                name_shapes(&formal.to_string(), params),
+                name_shapes(&actual.to_string(), caller)
+            ))
+        }
     }
     Ok(())
 }
 
 impl Pending {
-    pub(super) fn check_calls(&self, funcs: &Functions, shapes: &ScopeShapes) -> Result<(), String> {
+    pub(super) fn check_calls(&self, funcs: &Functions, shapes: &ScopeShapes, caller: &[String]) -> Result<(), String> {
         for (path, name, func) in &self.calls {
-            funcs[func].check_inputs(&format!("call `{name}` to `{func}`"), shapes.at(path))?;
+            funcs[func].check_inputs(&format!("call `{name}` to `{func}`"), shapes.at(path), caller)?;
         }
         Ok(())
     }

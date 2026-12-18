@@ -140,9 +140,8 @@ fn arguments_match_the_whole_signature_even_if_unused() {
 #[test]
 fn errors_in_unused_definitions_are_reported() {
     let def = |body: &str| format!("func f<T> {{ input x : (T,()); {body} }}");
-    reject(&def("output y = x | map((k,v) -> ((k,1) add,v));"), "T0 = T");
+    reject(&def("output y = x | map((k,v) -> ((k,1) add,v));"), "got (T, Int)");
     reject(&def("let r = region { output hidden = x; }; output y = x;"), "function root");
-    reject(&def("output y = x | lift;"), "caller time");
     reject(&def("set y = x; output z = y;"), "explicit loop");
     reject(&def("let again = call f { x = x }; output y = again::y;"), "recursive function");
     reject(&def("output y = x;").replace("<T>", "<T,U>"), "parameter `U`");
@@ -151,6 +150,34 @@ fn errors_in_unused_definitions_are_reported() {
     reject(&format!("let outside = input 0 : (int, ()); {}", def("output y = outside;")), "unresolved name");
     reject(&REACH.replace("plain::vertices", "plain::seeds"), "does not define field");
     reject(&PAIRS.replace("input 1 : (int,", "input 1 : (float,"), "parameter `K`");
+}
+
+#[test]
+fn diagnostics_use_the_parameter_names_in_each_signature() {
+    // Parameter names can themselves look like opaque indices.
+    reject(
+        "func f<T1,T0> { input x : (T1,T0); output T0 : (T0,T1) = x; }",
+        "function `f`: output `T0` is declared (T0, T1) but is (T1, T0)",
+    );
+    let nested = "
+        func f<T> { input x : (T,List(T)); output y = x; }
+        func nested<A,B> { input u : (A,B); let q = call f { x = u }; output z = q::y; }
+    ";
+    reject(nested, "function `nested`: call `q` to `f`, input `x`: expected List<T>, got B");
+    reject(&nested.replace("List(T)", "T"), "parameter `T` was A, got B");
+}
+
+#[test]
+fn diagnostics_explain_which_part_of_caller_time_is_needed() {
+    for (op, reason) in [
+        ("lift", "`lift` adds a timestamp"),
+        ("sum", "`sum`. Each enclosing loop adds a coordinate"),
+        ("join_function((k,v) -> ((k,v),(1),1) enlist)", "`join_function` must emit a timestamp"),
+        ("delay((k,v) -> (1))", "`delay`. Each enclosing loop adds a coordinate"),
+        ("half_join(x, 0)", "`half_join` uses the caller's timestamp order"),
+    ] {
+        reject(&format!("func f<K> {{ input x : (K,()); output y = x | {op}; }}"), reason);
+    }
 }
 
 #[test]
