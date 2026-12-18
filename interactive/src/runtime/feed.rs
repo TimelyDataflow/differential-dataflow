@@ -27,6 +27,7 @@ impl std::fmt::Debug for Column<'_> {
         let v = self.0;
         let children = |n: usize| (0..n).map(|i| Column(v.child(i).unwrap())).collect::<Vec<_>>();
         match v.shape() {
+            Shape::Opaque(_) => unreachable!("data frames have concrete shapes"),
             Shape::Int => write!(f, "Int({:?})", v.ints()),
             Shape::Float => write!(f, "FloatBits({:?})", v.floats().iter().map(|x| x.to_bits()).collect::<Vec<_>>()),
             Shape::Unit => write!(f, "Unit({})", v.len()),
@@ -136,6 +137,7 @@ enum Col {
 impl Col {
     fn new(shape: &Shape) -> Col {
         match shape {
+            Shape::Opaque(_) => panic!("cannot feed data at unresolved shape {shape}"),
             Shape::Int => Col::Int(Vec::new()),
             Shape::Float => Col::Float(Vec::new()),
             Shape::Unit => Col::Unit(0),
@@ -255,6 +257,7 @@ pub(crate) fn print(v: &Root) -> Vec<String> {
     fn column(v: Field, shape: &Shape) -> Vec<String> {
         let child = |i, s| column(v.child(i).unwrap(), s);
         match shape {
+            Shape::Opaque(_) => unreachable!("data frames have concrete shapes"),
             Shape::Int => v.ints().iter().map(ToString::to_string).collect(),
             Shape::Float => v.floats().iter().map(|x| format!("{x:?}")).collect(),
             Shape::Unit => vec!["tuple()".into(); v.len()],

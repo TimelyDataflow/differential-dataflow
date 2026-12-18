@@ -82,6 +82,7 @@ struct Printer {
 impl Printer {
     fn shape(&mut self, shape: &Shape) -> Result<String, String> {
         Ok(match shape {
+            Shape::Opaque(_) => return Err(format!("cannot print an unresolved type parameter {shape}")),
             Shape::Unit => "()".into(), Shape::Int => "int".into(), Shape::Float => "float".into(),
             Shape::Prod(fs) => tuple(fs.iter().map(|s| self.shape(s)).collect::<Result<Vec<_>, _>>()?),
             Shape::List(elem) => format!("List({})", self.shape(elem)?),
@@ -325,6 +326,7 @@ impl Printer {
         if field.len() == 0 { return Ok(Vec::new()); }
         let child = |i| field.child(i).expect("field matches its shape");
         Ok(match shape {
+            Shape::Opaque(_) => unreachable!("literal values are concrete"),
             Shape::Int => field.ints().iter().map(i64::to_string).collect(),
             Shape::Float => field.floats().iter().map(|&x| {
                 if graph && !x.is_finite() { Ok(format!("float_bits(0x{:016x})", x.to_bits())) }
@@ -489,6 +491,7 @@ fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
         let parsed = corgi::compile(parsed.clone(), shape)?;
         let parsed = parsed.graph();
         if corgi::compile(original.clone(), shape)?.graph() == parsed { return Ok(Check::Exact); }
+        if !shape.is_concrete() { return Ok(Check::Unchecked("sampling requires a concrete shape".into())); }
         let mut seed = 0x5eed_d1ff_c0de_2026;
         for rows in [0, 1, 17, 64] {
             let mut h = Heap::new();
@@ -521,6 +524,7 @@ pub(crate) fn generated(h: &mut Heap, shape: &Shape, rows: usize, seed: &mut u64
         *seed ^= *seed << 13; *seed ^= *seed >> 7; *seed ^= *seed << 17; *seed
     }
     match shape {
+        Shape::Opaque(_) => unreachable!("sampling requires a concrete shape"),
         Shape::Int => h.i64((0..rows).map(|_| (next(seed) % 12) as i64 - 3).collect()),
         Shape::Float => h.f64((0..rows).map(|_| ((next(seed) % 25) as f64 - 12.0) / 4.0).collect()),
         Shape::Unit => h.unit(rows),

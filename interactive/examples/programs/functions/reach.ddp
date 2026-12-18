@@ -1,0 +1,25 @@
+-- Follow edges in either graph, keeping each vertex once.
+func reach<K> {
+    input seeds : (K, ());
+    input edges : (K, K);
+
+    let traversal = loop {
+        let next = seen | join(edges, (_, (_, dst)) -> (dst, ()));
+        set seen = seeds + next | distinct;
+    };
+    output vertices = traversal::seen;
+}
+
+let roots = input 0 : (int, ());
+let links = input 1 : (int, int);
+let plain = call reach { seeds = roots, edges = links };
+output "reachable" = plain::vertices;
+
+-- Keep the graph ID in each vertex so the traversal cannot cross graphs.
+let starts = input 2 : ((int, int), ());
+let labeled = input 3 : ((int, int), int);
+let grouped = call reach {
+    seeds = starts,
+    edges = labeled | map(((graph, src), dst) -> ((graph, src), (graph, dst)))
+};
+output "by_graph" = grouped::vertices;

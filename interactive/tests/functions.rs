@@ -1,0 +1,294 @@
+//! Type-check the definition even when no call would expose its mistake.
+use corgi::Shape::*;
+use interactive::plan::ddp::DdpStage;
+use interactive::{lower, parse, passes::Config, plan, server::evaluate};
+
+const PAIRS: &str = include_str!("../examples/programs/functions/pairs.ddp");
+const REACH: &str = include_str!("../examples/programs/functions/reach.ddp");
+
+fn reject(text: &str, why: &str) {
+    let Err(e) = plan::report(text, &|_| None, &Config::none()) else { panic!("accepted {text}") };
+    assert!(e.contains(why), "expected {why} in {e}");
+}
+
+fn roundtrip(text: &str) {
+    for config in [Config::none(), Config::all()] {
+        let first = plan::report(text, &|_| None, &config).unwrap();
+        let parsed = first.emit_ddp_at(DdpStage::Parsed).unwrap().text;
+        assert_eq!(parsed.contains("func "), text.contains("func "));
+        let reparsed = plan::report(&parsed, &|_| None, &config).unwrap();
+        assert!(first.compare_final(&reparsed).is_empty(), "{parsed}");
+        let explicit = first.emit_ddp().unwrap().text;
+        assert!(!explicit.contains("func "));
+        let second = plan::report(&explicit, &|_| None, &Config::none()).unwrap();
+        let diff = first.compare_final(&second);
+        assert!(diff.is_empty(), "{explicit}: {diff:?}");
+        assert_eq!(explicit, second.emit_ddp().unwrap().text);
+    }
+}
+
+#[test]
+fn collection_calls_require_a_contextual_keyword() {
+    reject(&PAIRS.replace("call pair_up", "pair_up"), "let matches = call pair_up");
+    let src = r#"
+        func loop<K> {
+            input rows : (K, ());
+            output result = rows;
+        }
+        let call = input 0 : (int, ());
+        let copy = call;
+        let r = call loop { rows = copy };
+        output "out" = r::result;
+    "#;
+    roundtrip(src);
+}
+
+#[test]
+fn outputs_infer_independently_and_reuse_indexes() {
+    let p = plan::report(PAIRS, &|_| None, &Config::none()).unwrap();
+    assert_eq!(p.exports["pairs"], (Int, Prod(vec![Int, List(Box::new(Int))])));
+    assert_eq!(p.exports["counts"], (Int, Int));
+    roundtrip(PAIRS);
+
+    let trace = PAIRS.replace("input 0", "input \"p\"").replace("input 1", "input \"a\"");
+    let p = plan::report_bound(
+        &trace,
+        &[("p", "people::by_id"), ("a", "address::by_id")],
+        &|t| Some((Int, if t == "people::by_id" { Int } else { List(Box::new(Int)) })),
+        &Config::none(),
+    )
+    .unwrap();
+    // The remaining index is the one for count.
+    assert_eq!(p.emit_ddp().unwrap().text.matches("| arrange").count(), 1);
+}
+
+#[test]
+fn one_loop_body_at_two_key_types() {
+    roundtrip(REACH);
+    let prog = lower::lower_tree(parse::pipe::parse(REACH));
+    let inputs = [
+        vec!["1".into()],
+        vec!["1 val=2".into(), "2 val=3".into(), "3 val=1".into(), "4 val=5".into()],
+        vec!["8,1".into(), "9,2".into()],
+        vec!["8,1 val=2".into(), "8,2 val=3".into(), "9,1 val=7".into(), "9,2 val=4".into()],
+    ];
+    for workers in [1, 2] {
+        let out = evaluate(timely::Config::process(workers), &prog, &inputs);
+        let keys = |n: &str| {
+            let mut keys: Vec<_> = out[n]
+                .rows()
+                .into_iter()
+                .map(|(k, _, d)| {
+                    assert_eq!(d, 1);
+                    k
+                })
+                .collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys("reachable"), ["1", "2", "3"]);
+        assert_eq!(keys("by_graph"), ["tuple(8,1)", "tuple(8,2)", "tuple(8,3)", "tuple(9,2)", "tuple(9,4)"]);
+    }
+}
+
+#[test]
+fn composition_rebinds_parameters_and_keeps_the_callers_time() {
+    let src = r#"
+        func forward<B, A> {
+            input x : (A, B);
+            let inner = call flip { rows = x };
+            output swapped = inner::result;
+        }
+        func flip<X,Y> {
+            input rows : (X,Y);
+            output result = rows | map((x,y) -> (y,x));
+        }
+        let answers = loop {
+            let call = call forward { x = data };
+            let tagged = call::swapped | lift;
+        };
+        let data = input 0 : (int, List(int));
+        output "out" = answers::tagged;
+    "#;
+    let p = plan::report(src, &|_| None, &Config::none()).unwrap();
+    assert_eq!(p.exports["out"], (List(Box::new(Int)), Prod(vec![Int, Prod(vec![Int, Int])])));
+    roundtrip(src);
+}
+
+#[test]
+fn arguments_match_the_whole_signature_even_if_unused() {
+    let src = r#"
+        func choose<K,V> {
+            input first : ((K, List(V)), Option(K));
+            input second : (K,V);
+            output result = second;
+        }
+        let c = call choose {second = b, first = a};
+        let a = input 0 : ((int, List(float)), Option(int));
+        let b = input 1 : (int,float);
+        output "answer" = c::result;
+    "#;
+    roundtrip(src);
+    reject(&src.replace("Option(int)", "Option(float)"), "parameter `K`");
+    reject(&src.replace("input 1 : (int,float)", "input 1 : (int,int)"), "parameter `V`");
+    reject(&src.replace("List(float)", "float"), "expected List");
+    reject(&src.replace(", first = a", ""), "missing input");
+    reject(&src.replace(", first = a", ", extra = a, first = a"), "unknown input");
+    reject(&src.replace(", first = a", ", first = a, first = b"), "duplicate argument");
+}
+
+#[test]
+fn errors_in_unused_definitions_are_reported() {
+    let def = |body: &str| format!("func f<T> {{ input x : (T,()); {body} }}");
+    reject(&def("output y = x | map((k,v) -> ((k,1) add,v));"), "got (T, Int)");
+    reject(&def("let r = region { output hidden = x; }; output y = x;"), "function root");
+    reject(&def("set y = x; output z = y;"), "explicit loop");
+    reject(&def("let again = call f { x = x }; output y = again::y;"), "recursive function");
+    reject(&def("output y = x;").replace("<T>", "<T,U>"), "parameter `U`");
+    reject(&def("output y = x;").replace("<T>", "<T,T>"), "duplicate type parameter");
+    reject(&def("output y = x;").replace("(T,())", "(int,())"), "does not occur");
+    reject(&format!("let outside = input 0 : (int, ()); {}", def("output y = outside;")), "unresolved name");
+    reject(&REACH.replace("plain::vertices", "plain::seeds"), "does not define field");
+    reject(&PAIRS.replace("input 1 : (int,", "input 1 : (float,"), "parameter `K`");
+}
+
+#[test]
+fn diagnostics_use_the_parameter_names_in_each_signature() {
+    // Parameter names can themselves look like opaque indices.
+    reject(
+        "func f<T1,T0> { input x : (T1,T0); output T0 : (T0,T1) = x; }",
+        "function `f`: output `T0` is declared (T0, T1) but is (T1, T0)",
+    );
+    let nested = "
+        func f<T> { input x : (T,List(T)); output y = x; }
+        func nested<A,B> { input u : (A,B); let q = call f { x = u }; output z = q::y; }
+    ";
+    reject(nested, "function `nested`: call `q` to `f`, input `x`: expected List<T>, got B");
+    reject(&nested.replace("List(T)", "T"), "parameter `T` was A, got B");
+}
+
+#[test]
+fn diagnostics_explain_which_part_of_caller_time_is_needed() {
+    for (op, reason) in [
+        ("lift", "`lift` adds a timestamp"),
+        ("sum", "`sum`. Each enclosing loop adds a coordinate"),
+        ("join_function((k,v) -> ((k,v),(1),1) enlist)", "`join_function` must emit a timestamp"),
+        ("delay((k,v) -> (1))", "`delay`. Each enclosing loop adds a coordinate"),
+        ("half_join(x, 0)", "`half_join` uses the caller's timestamp order"),
+    ] {
+        reject(&format!("func f<K> {{ input x : (K,()); output y = x | {op}; }}"), reason);
+    }
+}
+
+#[test]
+fn caller_and_function_names_are_independent() {
+    roundtrip(&REACH.replace("plain", "traversal"));
+    reject(&REACH.replace("output vertices =", "let vertices = edges; output vertices ="), "defined twice");
+    reject(
+        &REACH.replace("output vertices =", "output traversal =").replace("::vertices", "::traversal"),
+        "both a let and child scope",
+    );
+}
+
+#[test]
+fn deep_exports_are_relative_to_the_instance() {
+    roundtrip(
+        r#"
+        func deep<K> {
+            input x : (K, ());
+            let outer = region {
+                let nested = region {
+                    let a = x | negate;
+                };
+            };
+            output y = outer::nested::a;
+        }
+        let outer = call deep { x = input 0 : (int,()) };
+        output "a" = outer::y;
+    "#,
+    );
+}
+
+#[test]
+fn generic_reductions_follow_updates_and_retractions() {
+    use interactive::server::{host_time, Server};
+    use timely::progress::Antichain;
+    let src = r#"
+        func summarize<K,V> {
+            input x : (K,V);
+            output rows = x | distinct;
+            output counts = x | count;
+        }
+        let a = call summarize { x = input 0 : (int,()) };
+        let b = call summarize { x = input 1 : (int,int) };
+        output "a" = a::rows;
+        output "b" = b::rows;
+        output "ac" = a::counts;
+        output "bc" = b::counts;
+    "#;
+    roundtrip(src);
+    let printed = plan::report(src, &|_| None, &Config::none()).unwrap().emit_ddp().unwrap().text;
+    assert!(printed.contains("let b = region"), "{printed}");
+    let prog = lower::lower_tree(parse::pipe::parse(src));
+    timely::execute_directly(move |worker| {
+        let mut s = Server::new();
+        s.install(worker, "f", &prog).unwrap();
+        for (epoch, diff, count) in [(0, 2, 2), (1, -1, 1), (2, -1, 0)] {
+            s.feed("f", &0.into(), &format!("7 diff={diff}"), epoch).unwrap();
+            s.feed("f", &1.into(), &format!("7 val=4 diff={diff}"), epoch).unwrap();
+            for i in [0, 1] {
+                s.seal("f", &i.into(), &Antichain::from_elem(host_time(epoch + 1))).unwrap();
+            }
+            s.spin(worker);
+            for (name, value) in
+                [("a", "tuple()".into()), ("b", "4".into()), ("ac", count.to_string()), ("bc", count.to_string())]
+            {
+                let rows = s.snapshot(worker, &format!("f::{name}")).unwrap().rows();
+                let expected = if count == 0 { vec![] } else { vec![("7".into(), value, 1)] };
+                assert_eq!(rows, expected, "{name} at {epoch}");
+            }
+        }
+    });
+}
+
+#[test]
+fn outputs_are_local_in_functions_and_programs() {
+    let reversed = PAIRS.replace(
+        "    output pairs = left | join(right);\n    output counts = pairs | count;",
+        "    output counts = pairs | count;\n    output pairs = left | join(right);",
+    );
+    assert_ne!(PAIRS, reversed);
+    roundtrip(&reversed);
+    let source = r#"
+        output counts : (int, int) = pairs | count;
+        let r = region { let copy = ::pairs; };
+        output pairs = left | join(right);
+        output "copy" = r::copy;
+        let left = input 0 : (int,int);
+        let right = input 1 : (int,int);
+    "#;
+    roundtrip(source);
+    let report = plan::report(source, &|_| None, &Config::none()).unwrap();
+    assert_eq!(report.exports["pairs"], report.exports["copy"]);
+    let parsed = report.emit_ddp_at(DdpStage::Parsed).unwrap().text;
+    assert!(parsed.contains("output pairs = ") && parsed.contains("output \"copy\" = "));
+    assert_eq!(report.emit_ddp().unwrap().text.matches("| join(").count(), 1);
+    reject("output a = b; output b = a;", "cycle");
+    reject("func f { output a = b; output b = a; }", "cycle");
+    reject("output a = input 0 : (int, ()); output \"a\" = a;", "defined twice");
+    reject("let r = region { output a = x; };", "program or function root");
+}
+
+#[test]
+fn quoted_exports_do_not_bind_or_shadow_locals() {
+    let src = r#"
+        let top = input 0 : (int,float);
+        output "top" = top | count;
+        output "original" = top;
+    "#;
+    roundtrip(src);
+    let p = plan::report(src, &|_| None, &Config::none()).unwrap();
+    assert_eq!(p.exports["top"], (Int, Int));
+    assert_eq!(p.exports["original"], (Int, Float));
+    reject(r#"output "top" = input 0 : (int, ()); output y = top;"#, "unresolved name");
+}

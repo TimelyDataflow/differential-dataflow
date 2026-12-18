@@ -47,6 +47,8 @@ enum ListUse { Input, Vals, Mapped, Other }
 /// The compiled input must be `(key, List<(value, Int-diff)>)`.
 pub(crate) fn projection(compiled: &corgi::Compiled) -> Option<Demand> {
     let input = compiled.input();
+    // The disappearing-group test below constructs a real key.
+    if !input.is_concrete() { return None; }
     let Shape::Prod(root_shape) = input else { return None };
     let [key, Shape::List(element)] = root_shape.as_slice() else { return None };
     let Shape::Prod(pair_shape) = &**element else { return None };

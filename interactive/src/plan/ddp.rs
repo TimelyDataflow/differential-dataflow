@@ -84,7 +84,7 @@ impl Report {
 
     /// Emit one whole program. The parsed view walks the AST; the others walk the actual IR.
     pub fn emit_ddp_at(&self, view: DdpStage) -> Result<Emitted, String> {
-        let mut printer = Printer { as_of: self.as_of, context: &self.context, types: self.context.types.clone(), counts: LambdaCounts::default() };
+        let mut printer = Printer { params: None, as_of: self.as_of, context: &self.context, types: self.context.types.clone(), counts: LambdaCounts::default() };
         let mut body = String::new();
         if let Some(index) = view.ir_index() {
             let stage = self.stages.get(index).ok_or("missing preparation stage")?;
@@ -110,6 +110,7 @@ impl Report {
 }
 
 struct Printer<'a> {
+    params: Option<Vec<String>>,
     as_of: u64,
     context: &'a Context,
     types: Vec<(String, Vec<(String, Shape)>)>,
@@ -269,6 +270,12 @@ impl Printer<'_> {
 
     fn shape(&mut self, shape: &Shape) -> Result<String, String> {
         Ok(match shape {
+            Shape::Opaque(i) => self.params.as_ref().and_then(|p| p.get(*i)).cloned()
+                .ok_or_else(|| format!("cannot emit an unresolved type parameter {shape}"))?,
+            Shape::Sum(parts) if !shape.is_concrete() => match parts.as_slice() {
+                [a,b] => format!("Result({}, {})", self.shape(a)?, self.shape(b)?),
+                _ => return Err("unknown parameterized sum".into()),
+            },
             Shape::Unit => "()".into(), Shape::Int => "int".into(), Shape::Float => "float".into(),
             Shape::Prod(fields) => format!("({})", fields.iter().map(|s| self.shape(s)).collect::<Result<Vec<_>, _>>()?.join(", ")),
             Shape::List(s) => format!("List({})", self.shape(s)?),
@@ -663,7 +670,7 @@ mod tests {
     #[test]
     fn graph_wins_over_stale_source_and_uses_declared_sums() {
         let report = plan("enum Member = User int | Group int; let x = input 0 : (int, Member); output \"out\" = x | map((k, v) -> (k inject Group, v));");
-        let mut printer = Printer { as_of: report.as_of, context: &report.context, types: report.context.types.clone(), counts: LambdaCounts::default() };
+        let mut printer = Printer { params: None, as_of: report.as_of, context: &report.context, types: report.context.types.clone(), counts: LambdaCounts::default() };
         let mut lambda = Lambda::new("let (k, v) = input in (k inject Group, v)".into(), &report.context.scope);
         lambda.src = "let (k, v) = input in (k, v)".into();
         let text = printer.lambda(&lambda, Some(Shape::Prod(vec![Shape::Int, Shape::Sum(vec![Shape::Int, Shape::Int])]))).unwrap();

@@ -56,12 +56,18 @@ pub enum Expr {
 
 #[derive(Debug)]
 pub enum Stmt {
+    /// A closed collection program. Type parameter IDs are local to this definition.
+    Func { name: String, params: Vec<String>, inputs: Vec<(String, crate::scope_ir::RowShape)>, body: Vec<Stmt> },
+    /// A region whose visible bindings are the function's named outputs.
+    Call { name: String, func: String, args: Vec<(String, Expr)> },
     Let(String, Expr),
     /// Optional feedback declaration: `var name;` or `var name : (k, v);`.
     Var(String, Option<crate::scope_ir::RowShape>),
     /// Feedback binding: `set name = expr;`.
     Set(String, Expr),
     Scope(String, crate::scope_ir::ScopeKind, Vec<Stmt>),
+    /// `output name = expr;` binds a local name like a let and exports that binding.
+    PublicLet(String, Option<crate::scope_ir::RowShape>, Expr),
     /// `output "name" = expr;` — registers a named output in the program, with
     /// an optional declared shape as for `var`. Only valid at the root scope.
     Output(String, Option<crate::scope_ir::RowShape>, Expr),
