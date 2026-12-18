@@ -52,7 +52,7 @@
 //! published-trace handle [`Published`], and program teardown ([`Server::drop_program`]).
 //! The rest is one file per concern, each adding methods to [`Server`]:
 //!
-//! - `time`: scalar and product timestamps ([`OuterTime`], [`HostTime`], [`host_dataflow`]);
+//! - `time`: scalar and product timestamps ([`Coord`], [`HostTime`], [`host_dataflow`]);
 //! - `sources`: program inputs and diagnostic sources;
 //! - `install`: installing a program;
 //! - `feed`: feeding and loading inputs;
@@ -88,7 +88,7 @@ mod progress;
 
 pub use self::evaluate::{evaluate, evaluate_labelled};
 pub use crate::coordinate::Coord;
-pub use self::time::{host_dataflow, host_point, host_time, parse_point, parse_width, HostTime, OuterTime};
+pub use self::time::{host_dataflow, host_point, host_time, parse_point, parse_width, HostTime};
 use self::sources::{InputContainer, ServerInput, COLUMN_BATCH};
 
 /// The name an installed program's output is published under: `<program>::<output>`. Every
@@ -262,7 +262,7 @@ pub struct Server {
     /// The passes install runs on programs installed afterwards (default all except projection).
     passes: crate::passes::Config,
     /// Next epoch for a sample of worker diagnostics.
-    diagnostics_epoch: OuterTime,
+    diagnostics_epoch: Coord,
     /// This worker's diagnostics, when they are on: the source of the `diag.*` collections.
     diagnostics: Option<Rc<RefCell<crate::diag::Diagnostics>>>,
 }
@@ -279,7 +279,7 @@ impl Server {
             shapes: HashMap::new(),
             importers: HashMap::new(),
             passes: crate::passes::Config::default(),
-            diagnostics_epoch: 0,
+            diagnostics_epoch: Coord::ZERO,
             diagnostics: None,
         }
     }

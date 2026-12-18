@@ -3,18 +3,19 @@
 use super::*;
 use crate::runtime::frame::MAX_LANES;
 
-/// A point on a scalar input or output.
-pub type OuterTime = u64;
-
 /// The time programs and published traces run at: the first `k` coordinates are the root,
 /// followed by one per loop. Scalar inputs use `k = 1`. Trailing zeros are trimmed.
 pub type HostTime = crate::ir::Time;
 
+impl From<Coord> for HostTime {
+    fn from(epoch: Coord) -> Self { Self::new(smallvec::smallvec![epoch]) }
+}
+
 /// Epoch `e` as a program time, with trailing zeros trimmed.
 /// Panics if the epoch exceeds the maximum coordinate.
-/// Use [`host_point`] for untrusted input.
-pub fn host_time(e: OuterTime) -> HostTime {
-    host_point([e]).expect("invalid epoch")
+/// Use [`host_point`] for untrusted input or `HostTime::from(coord)` for a checked [`Coord`].
+pub fn host_time(e: u64) -> HostTime {
+    Coord::try_from(e).expect("invalid epoch").into()
 }
 
 /// A product time with each coordinate checked against the Corgi integer range.

@@ -115,7 +115,7 @@ impl Server {
         let Some(&epoch) = upper.first() else { return Ok(None); };
         // A program that imports other traces starts where they are read from, and has
         // nothing complete to read until its own inputs have moved past that.
-        let latest = HostTime::new(smallvec::smallvec![epoch.predecessor()]);
+        let latest = HostTime::from(epoch.predecessor());
         Ok(output.since.less_equal(&latest).then_some(latest))
     }
 

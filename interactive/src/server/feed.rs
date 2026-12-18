@@ -10,7 +10,7 @@ impl Server {
     /// shapes as a feed reads them ([`crate::runtime::feed`]); blank lines and `#` comments are
     /// skipped. Nothing is staged if any row is not of those shapes. The rows take effect once the
     /// output's write frontier advances past `time`.
-    pub fn feed(&mut self, prog: &str, input: &InputId, rows: &str, time: OuterTime) -> Result<(), String> {
+    pub fn feed(&mut self, prog: &str, input: &InputId, rows: &str, time: u64) -> Result<(), String> {
         self.feed_at(prog, input, rows, &host_point([time])?)
     }
 
@@ -36,7 +36,7 @@ impl Server {
     /// Stage rows already read into columns at `time`, each with
     /// its own multiplicity. Their shapes must be the input's declared shapes; nothing is staged
     /// otherwise.
-    pub fn feed_columns(&mut self, prog: &str, input: &InputId, columns: Updates, time: OuterTime) -> Result<(), String> {
+    pub fn feed_columns(&mut self, prog: &str, input: &InputId, columns: Updates, time: u64) -> Result<(), String> {
         self.feed_columns_at(prog, input, columns, &host_point([time])?)
     }
 
@@ -56,7 +56,7 @@ impl Server {
     /// root coordinate. Every time must be at or after the input's frontier; nothing is staged
     /// otherwise, nor if the shapes are not the input's declared ones. The rows of a time take
     /// effect once the input moves past it, by [`Server::seal`].
-    pub fn feed_timed(&mut self, prog: &str, input: &InputId, columns: Updates, times: Vec<OuterTime>) -> Result<(), String> {
+    pub fn feed_timed(&mut self, prog: &str, input: &InputId, columns: Updates, times: Vec<u64>) -> Result<(), String> {
         let n = times.len();
         let Updates { keys, vals, diffs } = columns;
         let times = crate::runtime::col_times::ColTimes::from_raw_lanes(vec![times], n);
