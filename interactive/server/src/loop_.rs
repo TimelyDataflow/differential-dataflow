@@ -277,6 +277,7 @@ pub fn run_worker(
         }
 
         worker.step_or_park(None);
+        server.follow_physical();
     }
 
     drop(work_input);

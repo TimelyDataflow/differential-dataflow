@@ -132,14 +132,32 @@ impl Server {
         trace.set_logical_compaction(frontier.borrow());
         // A new join starts by replaying the committed batches. Its physical hold must
         // never pass their upper, even when a Rust caller moves its logical hold ahead.
+        // The read floor itself needs no batch boundary; see `follow_physical`.
         let mut physical = Antichain::new();
-        if let [floor] = frontier.elements() {
+        if !frontier.is_empty() {
             trace.read_upper(&mut physical);
-            physical.insert(floor.clone());
         }
         trace.set_physical_compaction(physical.borrow());
         output.since = frontier;
         Ok(())
+    }
+
+    /// Advance each published trace's physical hold to the meet of its upper and its output's
+    /// frontier, so that a held read floor does not stop the trace from merging its batches.
+    ///
+    /// No server read needs a batch boundary at the read floor. A peek replays every batch and
+    /// keeps the updates at or before its point. `snapshot_local` reads batches through the
+    /// output's frontier. A join built later inherits the hold and asserts that it is at or
+    /// before the upper it has replayed. A handle released with `trim []` stays released.
+    pub fn follow_physical(&mut self) {
+        let mut hold = Antichain::new();
+        for (name, trace) in self.traces.iter_mut() {
+            trace.read_upper(&mut hold);
+            self.outputs[name].probe.with_frontier(|frontier| for time in frontier.iter() { hold.insert(time.clone()); });
+            if !PartialOrder::less_equal(&hold.borrow(), &trace.get_physical_compaction()) {
+                trace.set_physical_compaction(hold.borrow());
+            }
+        }
     }
 
     /// The declared width and readable history are independent of the stored point's length.
