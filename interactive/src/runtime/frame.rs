@@ -7,7 +7,8 @@
 //! Every quantity is little-endian. `keys` and `vals` are each one column in corgi's
 //! self-describing encoding (`CORGIAR1`), so a decoder reads their shapes from the bytes.
 //! The times are `lanes` columns of `rows` words, one per coordinate. A timestamped feed
-//! supplies one point per row. Scalar tails use one lane. Snapshots and time=now use zero.
+//! supplies one point per row. Tails use the declared width, at least one lane.
+//! Snapshots and time=now use zero.
 //! Every section is a whole number of 64-bit words.
 
 use corgi::{Limits, Shape, ValidatedValue};
@@ -21,14 +22,21 @@ pub const MAX_LANES: u64 = 64;
 /// `updates`, each at its time in `lanes` (one column per time coordinate; none for no times), as
 /// a frame's payload.
 pub fn encode(updates: &Updates, lanes: &[Vec<u64>]) -> Vec<u8> {
+    encode_at_width(updates, lanes, lanes.len())
+}
+
+/// Write the declared number of time coordinates, padding omitted trailing lanes directly in the frame.
+pub fn encode_at_width(updates: &Updates, lanes: &[Vec<u64>], width: usize) -> Vec<u8> {
     let rows = updates.len();
-    assert!(lanes.len() as u64 <= MAX_LANES, "a frame holds at most {MAX_LANES} time lanes");
+    assert!(lanes.len() <= width, "time exceeds frame width");
+    assert!(width as u64 <= MAX_LANES, "a frame holds at most {MAX_LANES} time lanes");
     assert!(lanes.iter().all(|lane| lane.len() == rows), "every time lane has a time per update");
     assert_eq!((updates.keys.len(), updates.vals.len()), (rows, rows));
     let keys = updates.keys.encoded().expect("serializable keys");
     let vals = updates.vals.encoded().expect("serializable values");
-    let mut bytes = Vec::with_capacity(32 + keys.len() + vals.len() + 8 * rows * (1 + lanes.len()));
-    for count in [rows, lanes.len(), keys.len(), vals.len()] {
+    let len = 32 + keys.len() + vals.len() + 8 * rows * (1 + width);
+    let mut bytes = Vec::with_capacity(len);
+    for count in [rows, width, keys.len(), vals.len()] {
         bytes.extend_from_slice(&(count as u64).to_le_bytes());
     }
     bytes.extend_from_slice(&keys);
@@ -39,6 +47,7 @@ pub fn encode(updates: &Updates, lanes: &[Vec<u64>]) -> Vec<u8> {
     for time in lanes.iter().flatten() {
         bytes.extend_from_slice(&time.to_le_bytes());
     }
+    bytes.resize(len, 0);
     bytes
 }
 

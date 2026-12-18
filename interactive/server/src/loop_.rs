@@ -11,9 +11,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use differential_dataflow::operators::arrange::ShutdownButton;
 use interactive::runtime::container::Updates;
 use interactive::runtime::exchange::GatherPact;
-use interactive::runtime::feed::{Column, render_rows};
+use interactive::runtime::feed::{Column, render_rows, render_rows_with};
 use interactive::runtime::frame;
-use interactive::server::{Command as ServerCommand, FeedTimes, HostContainer, HostTime, OuterTime, Server};
+use interactive::server::{Command as ServerCommand, FeedTimes, HostContainer, HostTime, Server};
 use timely::dataflow::channels::pact::Pipeline;
 use timely::dataflow::operators::generic::operator::Operator;
 use timely::dataflow::operators::probe::Handle as ProbeHandle;
@@ -566,10 +566,32 @@ fn execute(
 /// growing server memory.
 const TAIL_PENDING_BYTES: usize = 256 << 20;
 
+/// Write a feed-compatible time from the stored lanes without constructing a PointStamp.
+fn write_tail_time(out: &mut String, lanes: &[Vec<u64>], width: usize, row: usize) {
+    use std::fmt::Write;
+    if width > 1 { out.push('['); }
+    for j in 0..width {
+        if j > 0 { out.push(','); }
+        write!(out, "{}", lanes.get(j).map_or(0, |lane| lane[row])).unwrap();
+    }
+    if width > 1 { out.push(']'); }
+}
+
+/// One full point after another. No points means the tail is complete.
+fn progress_bytes(frontier: &[HostTime], width: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(frontier.len() * width * 8);
+    for time in frontier {
+        assert!(time.len() <= width);
+        for x in time.iter() { bytes.extend_from_slice(&x.to_le_bytes()); }
+        bytes.resize(bytes.len() + (width - time.len()) * 8, 0);
+    }
+    bytes
+}
+
 /// Subscribe the session to `name`'s changes. Every worker reads its share of the trace and sends
 /// it whole to worker 0, which writes one text line per row (or a column dump), or with `as corgi`
 /// as a `data` frame after one `schema` frame, and then a `progress` frame whenever the
-/// subscription's frontier advances: every change before that time has been sent.
+/// subscription's frontier advances. All changes at times closed by that frontier have been sent.
 #[allow(clippy::too_many_arguments)]
 fn start_tail(
     connection: ConnectionId,
@@ -592,13 +614,14 @@ fn start_tail(
     let mut trace = server
         .published(name)
         .ok_or_else(|| format!("no trace {:?}", name))?;
-    if server.trace_width(name).is_some_and(|w| w > 1) {
-        return Err("tail requires scalar time; use peek as-of with a point for this trace".into());
-    }
+    // A frame with no time lanes is an untimed feed. Encode the unit point as scalar zero.
+    let width = server.trace_width(name).expect("a published trace has a width").max(1);
     let as_of = server.trace_since(name).ok_or("trace history released")?.clone();
     if let (Some(response), ReadFormat::Corgi) = (response.as_ref(), format) {
         let (k, v) = server.trace_shape(name).expect("a published trace has a shape");
-        send_frame(response, reqid, "schema", format!("trace={name} key={k} val={v}").into_bytes(), None);
+        let mut schema = format!("trace={name} key={k} val={v}");
+        if width > 1 { schema.push_str(&format!(" width={width}")); }
+        send_frame(response, reqid, "schema", schema.into_bytes(), None);
     }
     let dataflow_id = worker.next_dataflow_index();
     let tag = reqid.to_string();
@@ -606,7 +629,8 @@ fn start_tail(
     let shutdown = interactive::server::host_dataflow(worker, |scope| {
         let (containers, shutdown) = trace.import_containers(scope, "TailImport", as_of);
         let pending = Arc::new(AtomicUsize::new(0));
-        let (mut last_frontier, mut dropped) = (None, false);
+        let mut last_frontier: Option<timely::progress::Antichain<HostTime>> = None;
+        let mut dropped = false;
         containers
             .inner
             .unary_frontier::<CapacityContainerBuilder<Vec<()>>, _, _, _>(GatherPact, "Tail", move |capability, _info| {
@@ -630,31 +654,33 @@ fn start_tail(
                     input.for_each(|_time, data| {
                         let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
                         let updates = Updates { keys, vals, diffs };
-                        // Each change carries the scalar time at which it took effect.
-                        // Times that are all zero are stored as no lane; the frame still says them.
-                        let zeros;
-                        let epochs = match times.raw_lanes() {
-                            [] => { zeros = [vec![0; times.len()]]; &zeros[..] }
-                            lanes => &lanes[..1],
-                        };
+                        // Stored times can omit trailing zeros. Every change on the wire carries its full time.
+                        let lanes = times.raw_lanes();
                         match format {
-                            ReadFormat::Corgi => out("data", frame::encode(&updates, epochs)),
+                            ReadFormat::Corgi => out("data", frame::encode_at_width(&updates, lanes, width)),
                             ReadFormat::Columns => {
-                                let epochs: Vec<OuterTime> = (0..times.len()).map(|i| times.get(i).first().copied().unwrap_or(0)).collect();
-                                send(response, &tag, "data", format!("times={:?} diffs={:?} keys={:?} vals={:?}", epochs, updates.diffs, Column(updates.keys.root()), Column(updates.vals.root())));
+                                let mut points = String::from("[");
+                                for i in 0..times.len() {
+                                    if i > 0 { points.push_str(", "); }
+                                    write_tail_time(&mut points, lanes, width, i);
+                                }
+                                points.push(']');
+                                send(response, &tag, "data", format!("times={points} diffs={:?} keys={:?} vals={:?}", updates.diffs, Column(updates.keys.root()), Column(updates.vals.root())));
                             }
                             ReadFormat::Rows => {
-                                for line in render_rows(&updates, Some(&epochs[0])) {
-                                    send(response, &tag, "data", line);
-                                }
+                                let lines = render_rows_with(&updates, |line, i| {
+                                    line.push_str(" time=");
+                                    write_tail_time(line, lanes, width, i);
+                                });
+                                for line in lines { send(response, &tag, "data", line); }
                             }
                         }
                     });
                     if format == ReadFormat::Corgi {
-                        let upper = frontier.frontier().iter().map(|t| t.first().copied().unwrap_or(0)).min();
-                        if last_frontier != Some(upper) {
-                            last_frontier = Some(upper);
-                            out("progress", upper.map(|t| t.to_le_bytes().to_vec()).unwrap_or_default());
+                        let upper = frontier.frontier();
+                        if last_frontier.as_ref().map(|f| f.borrow()) != Some(upper) {
+                            out("progress", progress_bytes(&upper, width));
+                            last_frontier = Some(upper.to_owned());
                         }
                     }
                 }
