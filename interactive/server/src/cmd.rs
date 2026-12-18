@@ -262,8 +262,8 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
             explain,
         } => {
             let mut program = catch_unwind(AssertUnwindSafe(|| {
-                interactive::lower::lower_tree_with_bindings(interactive::parse::pipe::parse(&program),
-                    bindings.iter().map(|(label, trace)| (label.as_str(), trace.as_str())))
+                interactive::lower::lower_tree_at_width(interactive::parse::pipe::parse(&program),
+                    bindings.iter().map(|(label, trace)| (label.as_str(), trace.as_str())), width)
             }))
             .map_err(panic_message)??;
             // The rewrite precedes the passes, which install runs (its rules assume single-op Linears).
