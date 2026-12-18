@@ -34,7 +34,7 @@ use interactive::runtime::container::Updates;
 use interactive::runtime::feed::FeedDecoder;
 use interactive::ir::Diff;
 use interactive::scope_ir::Source;
-use interactive::server::{Command as ServerCommand, host_time, FeedTimes, HostTime, InputId, RowShape};
+use interactive::server::{Command as ServerCommand, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, RowShape};
 
 use timely::progress::Antichain;
 
@@ -792,19 +792,12 @@ fn read_format<'a, 'b>(args: &'a [&'b str]) -> (&'a [&'b str], ReadFormat) {
     }
 }
 
-/// A scalar denotes the first coordinate. A vector names a point in product time.
-fn parse_point(text: &str) -> Result<HostTime, String> {
-    if let Ok(t) = text.parse() { return Ok(host_time(t)); }
-    let coords: Vec<u64> = serde_json::from_str(text).map_err(|_| format!("invalid point {text:?}"))?;
-    if !(1..=64).contains(&coords.len()) { return Err("a point needs 1 to 64 coordinates".into()); }
-    Ok(HostTime::new(coords.into()))
-}
-
 fn write_frontier(text: &str) -> Result<Antichain<HostTime>, String> {
     if text == "[]" { return Ok(Antichain::new()); }
     if text.starts_with("[[") {
         let points: Vec<Vec<u64>> = serde_json::from_str(text).map_err(|_| format!("invalid frontier {text:?}"))?;
-        if points.iter().any(|p| !(1..=64).contains(&p.len())) { return Err("a frontier point needs 1 to 64 coordinates".into()); }
+        let limit = interactive::runtime::frame::MAX_LANES as usize;
+        if points.iter().any(|p| !(1..=limit).contains(&p.len())) { return Err(format!("a frontier point needs 1 to {limit} coordinates")); }
         return Ok(points.into_iter().map(|coords| HostTime::new(coords.into())).collect());
     }
     parse_point(text).map(Antichain::from_elem)
@@ -857,9 +850,9 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                     ));
                 };
                 if k == "width" && v.bytes().all(|c| c.is_ascii_digit()) {
-                    let limit = interactive::runtime::frame::MAX_LANES as usize;
-                    let Some(n) = v.parse::<usize>().ok().filter(|n| (1..=limit).contains(n)) else {
-                        return ParseOutcome::Err(format!("{cmd}: width must be in 1..={limit}"));
+                    let n = match parse_width(v) {
+                        Ok(n) => n,
+                        Err(e) => return ParseOutcome::Err(format!("{cmd}: {e}")),
                     };
                     if width.replace(n).is_some() { return ParseOutcome::Err(format!("{cmd}: duplicate width")); }
                     continue;

@@ -414,13 +414,26 @@ I would not recommend relying on any of this yet.
 
 ## Plan without running
 
-`cargo run -p interactive --bin ddir-plan -- [--bind label=trace ...] [name=]file.ddp [[--bind label=trace ...] [name=]more.ddp ...]` prints
-lowering, optimization, projection, and as-of-drop stages. `--passes LIST` switches
-passes off as the server's `DDIR_PASSES` does; a switched-off stage is shown unchanged. Earlier files supply
-their inferred output shapes to later files, as `<name>::<output>`, where `name` is given or is the file's stem.
-`--bind label=trace` binds an input of the next file to such a trace, as a load does. No dataflow or generated source is
-installed. A missing provider is unresolved even though the bound input declares a shape;
-the tool prints the partial report and exits unsuccessfully.
+Run `cargo run -p interactive --bin ddir-plan -- file.ddp` to print the lowering, optimization, projection, and as-of-drop stages.
+`--passes LIST` switches passes off as the server's `DDIR_PASSES` does.
+A switched-off stage is shown unchanged.
+
+Earlier files supply their inferred output shapes and root widths to later files as `<name>::<output>`.
+Use `name=file.ddp` to override the file stem.
+`--bind label=trace` and `--width N` apply to the next file.
+Each file defaults to one root coordinate.
+For example, `ddir-plan p=p.ddp --width 2 --bind edges=p::edges q.ddp` plans a two-coordinate consumer of a one-coordinate trace.
+A wider trace cannot be imported into a narrower program.
+A missing provider is unresolved even though the bound input declares a shape.
+The tool prints the partial report and exits unsuccessfully.
+It installs no dataflow or generated source.
+
+`--as-of T` supplies the import read floor for the whole invocation.
+It must fit every file.
+For example, `ddir-plan --width 2 --as-of '[7,3]' q.ddp` uses two coordinates.
+The declared width determines the shape of `lift` even when the floor ends in zeros.
+When reloading emitted DDP, supply the same width and bindings.
+`--check-roundtrip` does this automatically.
 
 `ddir-plan --timings file.ddp` adds wall times, call counts, rewrite counts, and
 fixed-point rounds. The table separates parsing, lowering, preparation stages,
