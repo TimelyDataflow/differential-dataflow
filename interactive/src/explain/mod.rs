@@ -741,6 +741,25 @@ pub fn explain(p: &Program) -> Program {
     explain_with(p, Options::default())
 }
 
+/// Mark the root imports read through an index anywhere in the original tree.
+fn mark_index_readers(root: &Scope, scope: &Scope, path: &mut Vec<usize>, needed: &mut [bool]) {
+    for (i, item) in scope.items.iter().enumerate() {
+        match item {
+            Item::Sub(child) => {
+                path.push(i);
+                mark_index_readers(root, child, path, needed);
+                path.pop();
+            }
+            Item::Op(node) => {
+                for (r, access) in node.inputs() {
+                    if access != crate::scope_ir::Access::Index { continue; }
+                    if let Target::Source(k) = resolve(root, path, r) { needed[k] = true; }
+                }
+            }
+        }
+    }
+}
+
 /// Rewrite each root `join_function` that writes a bare integer time to write the one-coordinate tuple that explain reads.
 /// This includes regions outside loops.
 /// A site whose shapes are unknown is left as it is.
@@ -776,6 +795,7 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
 pub fn explain_at_width(p: &Program, options: Options, width: usize) -> Program {
     assert!(p.root.root_feedback().is_none(), "explain does not cover feedback variables at a program's root");
     let (shapes, _) = crate::shapes::infer(p, &|_| None, width);
+    // Only scalar roots admit bare integer times. Wider roots need no copy.
     let mut normalized;
     let p = if width == 1 {
         normalized = p.clone();
@@ -830,16 +850,7 @@ pub fn explain_at_width(p: &Program, options: Options, width: usize) -> Program 
     // Follow the original readers through imports and re-exports, so all
     // readers of the same restricted source share one explicit arrangement.
     let mut needs_index = vec![false; n_sources];
-    for addr in witness.keys() {
-        let Site::Op(i) = addr.site else { continue };
-        let (scope, _) = scope_at(&p.root, &addr.path);
-        let Item::Op(node) = &scope.items[i] else { unreachable!() };
-        for (r, access) in node.inputs() {
-            if access == crate::scope_ir::Access::Index {
-                if let Target::Source(k) = resolve(&p.root, &addr.path, r) { needs_index[k] = true; }
-            }
-        }
-    }
+    mark_index_readers(&p.root, &p.root, &mut Vec::new(), &mut needs_index);
     let fwd_inputs: Vec<Ref> = (0..n_sources).map(|k| {
         let rows = ex.restrict(ex_src[k].clone(), dsets[k].clone());
         if needs_index[k] { ex.op(Node::Arrange(rows)) } else { rows }
