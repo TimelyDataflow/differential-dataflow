@@ -269,14 +269,10 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
             // The rewrite precedes the passes, which install runs (its rules assume single-op Linears).
             if let Some(debug) = explain {
                 let options = interactive::explain::Options { debug_inspects: debug };
-                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::try_explain_at_width(&program, options, width)))
+                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::try_explain_with(&program, options)))
                     .map_err(panic_message)??;
             }
-            ServerCommand::Install {
-                name: id_hint,
-                width,
-                program,
-            }
+            ServerCommand::Install { name: id_hint, program }
         }
         Cmd::Plan { name, program, width, timings, bindings } => return Ok(PreparedCommand::Plan { name, program, width, timings, bindings }),
         Cmd::Drop { name } => ServerCommand::Drop { name },
@@ -1438,7 +1434,8 @@ mod tests {
         let prepared = prepare(parsed.expect("protocol parse succeeds"))
             .expect("DDIR parsing and lowering succeed");
         match prepared {
-            PreparedCommand::Server(ServerCommand::Install { name, program, width: 1 }) => {
+            PreparedCommand::Server(ServerCommand::Install { name, program }) => {
+                assert_eq!(program.root_width(), 1);
                 assert_eq!(name, "world");
                 assert_eq!(program.root.exports[0].name, "rows");
             }

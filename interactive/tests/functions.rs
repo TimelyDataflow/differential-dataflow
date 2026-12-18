@@ -292,3 +292,19 @@ fn quoted_exports_do_not_bind_or_shadow_locals() {
     assert_eq!(p.exports["original"], (Int, Float));
     reject(r#"output "top" = input 0 : (int, ()); output y = top;"#, "unresolved name");
 }
+
+/// A call signature disappears at lowering, but the time tuple it checked must survive.
+#[test]
+fn lowered_program_keeps_its_root_width() {
+    let src = r#"
+        func id<K> { input x : (K, (int, (int, int))); output result = x; }
+        let a = input 0 : (int, int);
+        let f = call id { x = a | lift };
+        output out = f::result;
+    "#;
+    let program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
+    let report = plan::report_program(program, &|_| None, &Config::all()).unwrap();
+    assert_eq!(report.exports["out"], (Int, Prod(vec![Int, Prod(vec![Int, Int])])));
+    assert!(report.stages.iter().all(|s| s.program.root_width() == 2));
+    assert!(report.print().contains("G = [0, 0]"));
+}

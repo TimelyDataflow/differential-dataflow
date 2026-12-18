@@ -15,6 +15,9 @@ impl Report {
             differences.push("cannot compare unresolved imports".into());
         }
         let (a, b) = (self.stages.last().unwrap(), other.stages.last().unwrap());
+        if a.program.root_width() != b.program.root_width() {
+            differences.push(format!("root time width {} differs from {}", a.program.root_width(), b.program.root_width()));
+        }
         if !a.problems.is_empty() || !b.problems.is_empty() { differences.push("cannot compare invalid shapes".into()); }
         compare(&a.program.root, &a.shapes, &b.program.root, &b.shapes, None, "root", &mut differences);
         differences

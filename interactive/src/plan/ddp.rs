@@ -91,7 +91,7 @@ impl Report {
             if !self.unresolved.is_empty() || !stage.problems.is_empty() {
                 return Err(format!("incomplete plan: unresolved imports {:?}; problems {:?}", self.unresolved, stage.problems));
             }
-            printer.scope(&stage.program.root, &stage.shapes, None, 0, crate::level::Level::root(stage.width), &mut body)?;
+            printer.scope(&stage.program.root, &stage.shapes, None, 0, crate::level::Level::root(stage.program.root_width()), &mut body)?;
         } else {
             printer.statements(self.context.parsed.as_deref().ok_or("parsed syntax unavailable for a program supplied as IR")?, 0, &mut body)?;
         }

@@ -72,8 +72,8 @@ fn one_container_can_use_incomparable_capabilities() {
     let point = |x, y| HostTime::new(smallvec::smallvec![x, y]);
     let guards = timely::execute(timely::Config::process(3), move |worker| {
         let mut server = Server::new();
-        let p = program(r#"output "rows" = input 0 : ((int), (int));"#);
-        server.install_with_root(worker, "p", &p, 2, point(0, 0)).unwrap();
+        let p = lower::lower_tree_at_width(parse::pipe::parse(r#"output "rows" = input 0 : ((int), (int));"#), [], 2).unwrap();
+        server.install_at(worker, "p", &p, point(0, 0)).unwrap();
         let split = [point(2, 0), point(0, 2)].into_iter().collect();
         server.seal("p", &0.into(), &split).unwrap();
         assert!(server.feed_now("p", &0.into(), "1 val=1").is_err());

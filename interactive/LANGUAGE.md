@@ -372,8 +372,11 @@ Integers are signed 64-bit; arithmetic takes its kind from its operands, so `(1,
 
 ## Time and scopes
 
-A program's root time is one integer by default, the time the client gives each feed.
-A program loaded with `width=N` has root times of `N` coordinates, written `[x,y]` in commands, compared coordinate by coordinate.
+A program loaded with `width=N` has root times of `N` integer coordinates, compared coordinate by coordinate.
+The default width is one.
+The width is fixed when the program is lowered.
+At width two, the command point `[5,0]` and its shorthand `5` both give the DDP tuple `(5, 0)` when lifted.
+At width one, the same shorthand gives `(5)`.
 The client advances an input's time with `seal`; a read at time `t` is complete once every input it depends on, fed or bound, is past `t`.
 
 A region groups statements into a named timely region.

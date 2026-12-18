@@ -325,7 +325,8 @@ Leaving a loop drops the round coordinate and produces rows.
 The host publishes the join result by building a separate index.
 
 1. Parsing expands join fragments into ordinary expressions.
-2. `lower_tree_with_bindings` resolves dependencies into an ordered scope tree and applies the load's bindings.
+2. `lower_tree_at_width` resolves dependencies into an ordered scope tree and applies the load's bindings.
+   The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
    `reducers::finish_lowering` expands shape-dependent operations and supplies the indexes each reader requires.
    For example, a unit-valued `distinct` ends in an indexed reduce, while a whole-record `distinct` ends in a map back to the original key.
 3. The server checks the submitted tree, runs `passes::run`, and checks the result.
@@ -442,7 +443,15 @@ supplies the lowering measurement. `report_program` leaves parse and lowering
 counts at zero. Collection uses clocks around calls, never around individual items.
 
 Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
-Both take an explicit pass configuration and default to the as-of time of a fresh server.
+Both take an explicit pass configuration and default to one root coordinate and the as-of time of a fresh server.
+Use `plan::report_at_width` to choose the width and supply a read floor.
+
+In Rust, choose the root width once with `lower::lower_tree_at_width(stmts, bindings, width)`.
+The shorthand `lower_tree` and `lower_tree_with_bindings` use one coordinate.
+Inference, optimization, explanation, planning and installation read `Program::root_width()`.
+Use `Server::install` for the read floor implied by the imports or `Server::install_at` to supply a point.
+To run the same source at another width, lower it again.
+
 `Report::print` prints diagnostics for all stages and `Stage::print` prints one.
 Renderer notes describe known storage conversions.
 Use `--emit-ddp-stage` for DDP at the parsed, lowered, optimized, projected or as-of stage.

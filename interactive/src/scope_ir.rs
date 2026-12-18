@@ -369,14 +369,49 @@ pub struct Scope {
     pub exports: Vec<Export>,
 }
 
-/// A program is its root scope: root imports are the external sources, root
-/// exports are the program's outputs.
+/// The root scope imports the program's external sources and exports its outputs.
+/// Lowering fixes the number of root time coordinates before erasing call signatures.
+/// A stored timestamp can omit trailing zeros, so it cannot supply this width.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     pub root: Scope,
+    root_width: usize,
 }
 
 impl Program {
+    /// Build a program with this many root time coordinates.
+    pub fn new(root: Scope, root_width: usize) -> Self {
+        assert!(root_width > 0);
+        Self { root, root_width }
+    }
+
+    /// The arity of the root time tuple, independent of its stored coordinates.
+    pub fn root_width(&self) -> usize { self.root_width }
+
+    /// Check the root time requirements shared by planning and installation.
+    /// A trace can have more coordinates than its current read floor.
+    pub fn check_root_width(&self, name: &str, trace_width: impl Fn(&str) -> Option<usize>) -> Result<(), String> {
+        let root_width = self.root_width();
+        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
+        // held at t - 1, so a program can carry state from one time to the next. The step is
+        // defined only when the root time has one coordinate.
+        if let Some(var) = self.root.root_feedback() {
+            if root_width != 1 {
+                return Err(format!(
+                    "program {:?} has feedback variable `{}` at its root; a root variable steps a scalar time, and this root time has width {root_width}",
+                    name, var.name
+                ));
+            }
+        }
+        for imp in &self.root.imports {
+            let Source::Trace(key) = &imp.from else { continue };
+            if let Some(width) = trace_width(key).filter(|&width| width > root_width) {
+                return Err(format!("cannot import trace {key:?} of width {width} into width {root_width}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Bind root inputs to published traces, as a load does: each `(label, trace)` makes the input
     /// with that label read the trace instead of being fed. A bound input keeps the shape it
     /// declares, which install checks against the trace's.
@@ -543,7 +578,7 @@ mod tests {
             exports: vec![Export { name: "result".into(), value: Ref::ChildExport(0, 0), shape: None }],
             ..Scope::new(ScopeKind::Region, "root")
         };
-        let prog = Program { root };
+        let prog = Program::new(root, 1);
 
         assert_eq!(prog.root.items.len(), 1);
         assert!(matches!(prog.root.items[0], Item::Sub(_)));

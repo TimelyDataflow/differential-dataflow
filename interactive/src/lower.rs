@@ -352,9 +352,9 @@ pub fn lower_tree_at_width<'a>(
     width: usize,
 ) -> Result<st::Program, String> {
     if width == 0 { return Err("root width must be positive".into()); }
-    let funcs = functions::definitions(&mut stmts)?;
-    let (mut program, pending) = lower_body(stmts, &funcs);
-    let (shapes, _) = crate::shapes::infer(&program, &|_| None, width);
+    let funcs = functions::definitions(&mut stmts, width)?;
+    let (mut program, pending) = lower_body(stmts, &funcs, width);
+    let (shapes, _) = crate::shapes::infer(&program, &|_| None);
     pending.check_calls(&funcs, &shapes, &[])?;
     program.bind(bindings)?;
     crate::reducers::finish_lowering(&mut program.root, &shapes, &pending.by_shape, &mut Vec::new(), None);
@@ -366,7 +366,7 @@ pub fn lower_tree_at_width<'a>(
 
 // A function body uses the same lowering as a program, up to the point where
 // the caller's input shapes and indexes determine the final arrangements.
-fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions) -> (st::Program, Pending) {
+fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions, width: usize) -> (st::Program, Pending) {
     let mut scopes = HashMap::new();
     // The program root has no source-level name; `::` is its only explicit anchor.
     let mut visible = HashMap::new();
@@ -376,7 +376,7 @@ fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions) -> (st::Program, Pending)
     let empty = HashMap::new();
     let mut pending = Pending::default();
     let root = lower_scope_tree(&[], &stmts, &empty, &[], &plan, st::ScopeKind::Region, funcs, &mut pending);
-    (st::Program { root }, pending)
+    (st::Program::new(root, width), pending)
 }
 
 /// Expr-lowering state for one scope. Resolves names to scope-local `Ref`s and

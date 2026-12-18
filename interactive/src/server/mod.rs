@@ -166,7 +166,7 @@ pub enum FeedTimes {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Command {
     /// Install `program` under `name`.
-    Install { name: String, program: st::Program, width: usize },
+    Install { name: String, program: st::Program },
     /// Update `input` of `prog` with one row, read into columns, at
     /// `time` (`None` for `time=now`).
     Feed {

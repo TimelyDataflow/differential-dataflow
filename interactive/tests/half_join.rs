@@ -200,8 +200,8 @@ fn projection_sees_joined_data_time_at_the_stream_timestamp() {
         let point = |x, y| HostTime::new(smallvec::smallvec![x, y]);
         let mut server = Server::new();
         server.set_passes(interactive::passes::Config::all());
-        let program = lower::lower_tree(parse::pipe::parse(src));
-        server.install_with_width(worker, "p", &program, 2).unwrap();
+        let program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
+        server.install(worker, "p", &program).unwrap();
         server.feed_at("p", &0.into(), "7 val=10 diff=2", &point(1, 0)).unwrap();
         server.feed_at("p", &1.into(), "7 val=20 diff=-3", &point(0, 2)).unwrap();
         for input in [0, 1] { server.seal("p", &input.into(), &Antichain::new()).unwrap(); }

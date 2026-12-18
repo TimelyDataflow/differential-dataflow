@@ -12,9 +12,9 @@ fn signed_sums_at_product_times() {
             nested: { set total = sum | sum; }
             output "nested" = nested::total;
         "#;
-        let mut program = lower::lower_tree(parse::pipe::parse(src));
+        let mut program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
         interactive::passes::optimize(&mut program);
-        server.install_with_width(worker, "p", &program, 2).unwrap();
+        server.install(worker, "p", &program).unwrap();
         let time = |a, b| HostTime::new(smallvec::smallvec![a, b]);
         server.feed_at("p", &"amounts".into(), "1 val=5 diff=2\n2 val=-3\n3 val=0", &time(0, 1)).unwrap();
         server.feed_at("p", &"amounts".into(), "1 val=10 diff=-1\n2 val=-3 diff=-2", &time(1, 0)).unwrap();

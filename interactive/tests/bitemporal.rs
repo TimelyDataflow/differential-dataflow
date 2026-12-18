@@ -145,14 +145,14 @@ impl Fed {
 fn run(steps: Vec<Step>, workers: usize, shared: bool) -> usize {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let text = if shared { PROGRAM.replace("let owners = input 1 : (int, int);", "let owners = (input 1 : (int, int)) + (input \"seed_owners\" : (int, int));") } else { PROGRAM.to_string() };
-        let mut program = lower::lower_tree(parse::pipe::parse(&text));
+        let mut program = lower::lower_tree_at_width(parse::pipe::parse(&text), [], 2).unwrap();
         if shared { program.bind([("seed_owners", "seed::seed_owners")]).unwrap(); }
         let mut server = Server::new();
         if shared {
             let seed = lower::lower_tree(parse::pipe::parse(r#"output "seed_owners" = input 0 : (int, int);"#));
             server.install(worker, "seed", &seed).unwrap();
         }
-        server.install_with_root(worker, "bank", &program, 2, at((0, 0))).unwrap();
+        server.install_at(worker, "bank", &program, at((0, 0))).unwrap();
         let w0 = worker.index() == 0;
         let mut fed = Fed::default();
         let mut checks = 0;
@@ -364,9 +364,9 @@ fn cell(export: &str, rows: &Rows) -> String {
 #[ignore]
 fn bitemporal_demo() {
     timely::execute_directly(|worker| {
-        let program = lower::lower_tree(parse::pipe::parse(PROGRAM));
+        let program = lower::lower_tree_at_width(parse::pipe::parse(PROGRAM), [], 2).unwrap();
         let mut server = Server::new();
-        server.install_with_root(worker, "bank", &program, 2, at((0, 0))).unwrap();
+        server.install_at(worker, "bank", &program, at((0, 0))).unwrap();
         let mut fed = Fed::default();
         // rows[system][event] per export, kept as read: a closed system time's row never changes.
         let mut grid: BTreeMap<&str, Vec<Vec<Rows>>> = DEMO_EXPORTS.iter().map(|e| (*e, Vec::new())).collect();
@@ -454,7 +454,7 @@ fn independent_inputs_and_time_shapes() {
         let guards = timely::execute(timely::Config::process(workers), |worker| {
             let mut server = Server::new();
             server.set_passes(interactive::passes::Config::all());
-            let program = lower::lower_tree(parse::pipe::parse(r#"
+            let program = lower::lower_tree_at_width(parse::pipe::parse(r#"
                 let a = input 0 : (int, int);
                 let b = input 1 : (int, int);
                 s: {
@@ -466,8 +466,8 @@ fn independent_inputs_and_time_shapes() {
                 output "seen" = s::seen;
                 output "delta" = (a | lift | half_join(b, 0))
                                + (b | lift | half_join(a, 1, (k, ((y, x), t)) -> (k, ((x, y), t))));
-            "#));
-            server.install_with_root(worker, "split", &program, 2, at((0, 0))).unwrap();
+            "#), [], 2).unwrap();
+            server.install_at(worker, "split", &program, at((0, 0))).unwrap();
             if worker.index() == 0 {
                 server.feed_at("split", &0.into(), "7 val=1", &at((0, 0))).unwrap();
                 server.feed_at("split", &0.into(), "8 val=1", &at((0, 5))).unwrap();
@@ -510,10 +510,10 @@ fn independent_inputs_and_time_shapes() {
             server.trim(worker, "split::left", Some(&at((0, 3)))).unwrap();
             assert!(server.snapshot_as_of(worker, "split::left", &at((0, 2))).is_err());
             assert!(server.trim(worker, "split::left", Some(&at((0, 1)))).is_err());
-            let mut import = lower::lower_tree(parse::pipe::parse(r#"output "wide" = input "left" : (int, int) | lift;"#));
+            let mut import = lower::lower_tree_at_width(parse::pipe::parse(r#"output "wide" = input "left" : (int, int) | lift;"#), [], 3).unwrap();
             import.bind([("left", "split::left")]).unwrap();
-            assert!(server.install_with_root(worker, "wide", &import, 3, at((0, 0))).is_err());
-            server.install_with_root(worker, "wide", &import, 3, at((0, 3))).unwrap();
+            assert!(server.install_at(worker, "wide", &import, at((0, 0))).is_err());
+            server.install_at(worker, "wide", &import, at((0, 3))).unwrap();
             server.wait_for(worker, "wide::wide", &at((2, 0))).unwrap();
             let wide = server.snapshot_as_of(worker, "wide::wide", &HostTime::new(smallvec::smallvec![0, 5, 0])).unwrap();
             if worker.index() == 0 {
@@ -526,9 +526,9 @@ fn independent_inputs_and_time_shapes() {
             server.install(worker, "producer", &producer).unwrap();
             for width in [1, 2] {
                 let name = format!("consumer{width}");
-                let mut consumer = lower::lower_tree(parse::pipe::parse(&format!("output \"{name}\" = (input 0 : (int, int)) + (input \"lagging\" : (int, int));")));
+                let mut consumer = lower::lower_tree_at_width(parse::pipe::parse(&format!("output \"{name}\" = (input 0 : (int, int)) + (input \"lagging\" : (int, int));")), [], width).unwrap();
                 consumer.bind([("lagging", "producer::lagging")]).unwrap();
-                server.install_with_root(worker, &name, &consumer, width, at((0, 0))).unwrap();
+                server.install_at(worker, &name, &consumer, at((0, 0))).unwrap();
                 server.seal(&name, &0.into(), &Antichain::from_elem(at((3, 0)))).unwrap();
                 server.spin(worker);
                 let point = if width == 1 { at((2, 0)) } else { at((2, u64::MAX)) };
@@ -570,8 +570,8 @@ fn regions_keep_both_root_coordinates_and_only_loops_add_rounds() {
     "#;
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
-        let p = lower::lower_tree(parse::pipe::parse(src));
-        server.install_with_width(worker, "p", &p, 2).unwrap();
+        let p = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
+        server.install(worker, "p", &p).unwrap();
         server.feed_at("p", &0.into(), "7 val=3", &at((1, 2))).unwrap();
         server.seal("p", &0.into(), &Antichain::new()).unwrap();
         server.spin(worker);

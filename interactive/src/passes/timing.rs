@@ -38,9 +38,9 @@ impl Measurement {
         changes > 0
     }
 
-    pub(super) fn infer(&mut self, program: &Program, source: &dyn Fn(&Source) -> Option<RowShape>, root: usize) -> (ScopeShapes, Problems) {
+    pub(super) fn infer(&mut self, program: &Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> (ScopeShapes, Problems) {
         let start = Instant::now();
-        let result = shapes::infer(program, source, root);
+        let result = shapes::infer(program, source);
         self.record(start.elapsed(), 0);
         result
     }

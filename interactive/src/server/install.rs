@@ -11,12 +11,7 @@ impl Server {
     ///
     /// Diagnostic imports are installed on demand. Other imports need a published trace.
     pub fn install(&mut self, worker: &mut Worker, name: &str, prog: &st::Program) -> Result<(), String> {
-        self.install_with_width(worker, name, prog, 1)
-    }
-
-    /// Install with this many root coordinates, starting at the imports’ read floors.
-    pub fn install_with_width(&mut self, worker: &mut Worker, name: &str, prog: &st::Program, width: usize) -> Result<(), String> {
-        self.install_with_root(worker, name, prog, width, self.install_read_floor(prog))
+        self.install_at(worker, name, prog, self.install_read_floor(prog))
     }
 
     /// Join the retained read floors of the program's imports. A new diagnostic
@@ -36,36 +31,14 @@ impl Server {
         floor
     }
 
-    /// Check the root time requirements shared by planning and installation.
-    /// A trace can have more coordinates than its current read floor.
-    pub fn check_root_width(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(), String> {
-        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
-        // held at t - 1, so a program can carry state from one time to the next. The step is
-        // defined only when the root time has one coordinate.
-        if let Some(var) = prog.root.root_feedback() {
-            if root_width != 1 {
-                return Err(format!(
-                    "program {:?} has feedback variable `{}` at its root; a root variable steps a scalar time, and this root time has width {root_width}",
-                    name, var.name
-                ));
-            }
-        }
-        for imp in &prog.root.imports {
-            let st::Source::Trace(key) = &imp.from else { continue };
-            if let Some(width) = self.trace_width(key).filter(|&width| width > root_width) {
-                return Err(format!("cannot import trace {key:?} of width {width} into width {root_width}"));
-            }
-        }
-        Ok(())
-    }
-
-    /// Install with `root_width` root coordinates and an explicit import/read floor.
+    /// Install at an explicit import/read floor within the program’s root time.
     /// Wider imports are refused; narrower imports share their trace unchanged.
     /// New inputs start at `as_of`.
-    pub fn install_with_root(
+    pub fn install_at(
         &mut self, worker: &mut Worker, name: &str, prog: &st::Program,
-        root_width: usize, as_of: HostTime,
+        as_of: HostTime,
     ) -> Result<(), String> {
+        let root_width = prog.root_width();
         if root_width == 0 || as_of.len() > root_width {
             return Err("root width must be positive and contain the as-of point".into());
         }
@@ -82,7 +55,7 @@ impl Server {
         if let Some(e) = prog.root.exports.iter().find(|e| !outputs.insert(&e.name)) {
             return Err(format!("program {name:?} has two outputs named {:?}", e.name));
         }
-        self.check_root_width(name, prog, root_width)?;
+        prog.check_root_width(name, |key| self.trace_width(key))?;
         // An input is fed from outside, so it says what it holds, as a table declares its columns.
         for imp in &prog.root.imports {
             if let (st::Source::Input(written), None) = (&imp.from, &imp.shape) {
@@ -121,7 +94,7 @@ impl Server {
                 }
             }
         }
-        self.check_program(name, prog, root_width)?;
+        self.check_program(name, prog)?;
         // Validate the submitted program before any pass can remove an invalid binding.
         // Workers have the current provider shapes and as-of. A pass panic must return
         // an install error, before creating sources or changing the server's catalog.
@@ -130,10 +103,10 @@ impl Server {
             crate::passes::run(&mut optimized, &|source| match source {
                 st::Source::Trace(t) => self.source_shape(t),
                 _ => None,
-            }, &self.passes, &as_of, root_width, &mut |_, _, _| {});
+            }, &self.passes, &as_of, &mut |_, _, _| {});
         })).map_err(|_| format!("program {:?} panicked during preparation", name))?;
         let prog = &optimized;
-        let (scope_shapes, export_shapes) = self.check_program(name, prog, root_width)?;
+        let (scope_shapes, export_shapes) = self.check_program(name, prog)?;
         for key in diagnostics {
             if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
         }
@@ -196,7 +169,7 @@ impl Server {
                     .collect();
 
                 // Each export is published as the arrangement the program built, or arranged once.
-                let exports = crate::backend::corgi::render_program(root, scope, imports, &scope_shapes, root_width);
+                let exports = crate::backend::corgi::render_program(prog, scope, imports, &scope_shapes);
                 let published: Vec<_> = root
                     .exports
                     .iter()
@@ -251,7 +224,7 @@ impl Server {
     /// takes the shape it is published at; a declared import must match it. Returns the shapes,
     /// for rendering, and the shape of each export; or the conflicts that leave the program
     /// without meaning, or the collections whose shape nothing determines.
-    fn check_program(&self, name: &str, prog: &st::Program, root_width: usize) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
+    fn check_program(&self, name: &str, prog: &st::Program) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
         prog.root.check_indexes(None)?;
         let published = |t: &str| self.source_shape(t);
         for imp in &prog.root.imports {
@@ -269,7 +242,7 @@ impl Server {
         let (shapes, problems) = crate::shapes::infer(prog, &|src| match src {
             st::Source::Trace(t) => published(t),
             _ => None,
-        }, root_width);
+        });
         if !problems.conflicts.is_empty() {
             return Err(format!("program {:?} has conflicting shapes: {}", name, problems.conflicts.join("; ")));
         }

@@ -362,8 +362,8 @@ fn execute(
     match command {
         Err(error) => Err(error),
         Ok(PreparedCommand::Server(command)) => match command {
-            ServerCommand::Install { name, program, width } => {
-                let result = server.install_with_width(worker, &name, &program, width);
+            ServerCommand::Install { name, program } => {
+                let result = server.install(worker, &name, &program);
                 if let Some(catalog) = catalog { catalog.loaded(&name, result.is_ok()); }
                 result.map(|()| format!("installed {name:?} ({} ops)", program.op_count()))
             }
@@ -493,7 +493,7 @@ fn execute(
                 interactive::plan::report_at_width(
                     &program, &bindings, &|trace| server.source_shape(trace), &server.passes(), width,
                     |program| {
-                        server.check_root_width(&name, program, width)?;
+                        program.check_root_width(&name, |key| server.trace_width(key))?;
                         Ok(server.install_read_floor(program))
                     },
                 ).and_then(|report| {

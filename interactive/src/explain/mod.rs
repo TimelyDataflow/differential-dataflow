@@ -67,8 +67,8 @@ pub fn clone_identity(p: &Program) -> Program {
         ..Scope::new(ScopeKind::Region, &p.root.name)
     };
     let import_map: Vec<Ref> = (0..out.imports.len()).map(Ref::Import).collect();
-    let _visible = clone_into(&p.root, &mut out, &import_map, 1);
-    Program { root: out }
+    let _visible = clone_into(&p.root, &mut out, &import_map, p.root_width());
+    Program::new(out, p.root_width())
 }
 
 fn map_ref(r: &Ref, locals: &[Option<Ref>], subs: &[Option<usize>], import_map: &[Ref], var_base: usize) -> Ref {
@@ -762,20 +762,16 @@ fn mark_index_readers(root: &Scope, scope: &Scope, path: &mut Vec<usize>, needed
 
 /// [`explain`], with [`Options`].
 pub fn explain_with(p: &Program, options: Options) -> Program {
-    explain_at_width(p, options, 1)
-}
-
-/// Rewrite at the original program's root width. The explanation loop
-/// inserts one coordinate between the root coordinates and all user loops.
-pub fn explain_at_width(p: &Program, options: Options, width: usize) -> Program {
-    try_explain_at_width(p, options, width).unwrap_or_else(|e| panic!("{e}"))
+    try_explain_with(p, options).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Report shape conflicts in the original program before rewriting it.
-/// As in [`explain_at_width`], unsupported operators can still panic.
-pub fn try_explain_at_width(p: &Program, options: Options, width: usize) -> Result<Program, String> {
+/// The explanation loop inserts one coordinate between the root coordinates and all user loops.
+/// As in [`explain_with`], unsupported operators can still panic.
+pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String> {
+    let width = p.root_width();
     assert!(p.root.root_feedback().is_none(), "explain does not cover feedback variables at a program's root");
-    let (shapes, problems) = crate::shapes::infer(p, &|_| None, width);
+    let (shapes, problems) = crate::shapes::infer(p, &|_| None);
     // Otherwise a bad time can appear as a missing shape on the generated query input.
     if !problems.conflicts.is_empty() { return Err(format!("explain: {}", problems.conflicts.join("; "))); }
     let n_sources = p.root.imports.len();
@@ -905,7 +901,7 @@ pub fn try_explain_at_width(p: &Program, options: Options, width: usize) -> Resu
     for (name, j) in demand_exports {
         root.export(name, Ref::ChildExport(ex_idx, j));
     }
-    Ok(Program { root: root.s })
+    Ok(Program::new(root.s, width))
 }
 
 /// State for the reverse walk: demand refs per site, contributions per target.

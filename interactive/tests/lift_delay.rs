@@ -143,3 +143,15 @@ fn ill_shaped_times_are_refused_at_install() {
         }
     });
 }
+
+#[test]
+fn projection_and_explanation_keep_the_time_tuple() {
+    let src = "output rows = input 0 : (int, int) | delay((_, d) -> (0, d));";
+    let mut p = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
+    interactive::passes::projection::demand_graph(&p, &|_| None).unwrap();
+    interactive::passes::projection::pushdown(&mut p, &|_| None).unwrap();
+    let ex = interactive::explain::explain(&p);
+    assert_eq!(ex.root_width(), 2);
+    let (_, problems) = interactive::shapes::infer(&ex, &|_| None);
+    assert!(problems.conflicts.is_empty() && problems.unknown.is_empty(), "{problems:?}");
+}

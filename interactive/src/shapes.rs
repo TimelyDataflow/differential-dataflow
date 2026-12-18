@@ -95,10 +95,9 @@ pub struct Problems {
 }
 
 /// Infer the shapes of `program`'s collections. `source` supplies the shape of a root source
-/// that carries no ascription. Times have `root` root coordinates, then one per loop.
-pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shape, Shape)>, root: usize) -> (ScopeShapes, Problems) {
-    assert!(root > 0);
-    let level = Level::root(root);
+/// that carries no ascription. Each loop adds one coordinate to the program’s root time.
+pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shape, Shape)>) -> (ScopeShapes, Problems) {
+    let level = Level::root(program.root_width());
     let imports: Vec<Option<CollShape>> = program.root.imports.iter().map(|imp| {
         imp.shape.clone().or_else(|| source(&imp.from)).map(|(k, v)| CollShape::new(k, v, level))
     }).collect();
@@ -380,7 +379,7 @@ mod tests {
     fn shapes_of(src: &str) -> (ScopeShapes, Problems) {
         let mut p = lower::lower_tree(parse::pipe::parse(src));
         crate::passes::optimize(&mut p);
-        infer(&p, &|_| None, 1)
+        infer(&p, &|_| None)
     }
 
     const REACH: &str = r#"
