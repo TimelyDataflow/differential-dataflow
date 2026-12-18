@@ -67,7 +67,11 @@ fn request(
 fn frame_rows(bytes: &[u8]) -> Vec<String> {
     let (updates, lanes) = interactive::runtime::frame::decode(bytes).unwrap();
     updates.rows().into_iter().enumerate().map(|(i, (key, val, diff))| {
-        let time = lanes.first().map_or(String::new(), |lane| format!("time={} ", lane[i]));
+        let time = match lanes.as_slice() {
+            [] => String::new(),
+            [lane] => format!("time={} ", lane[i]),
+            lanes => format!("time=[{}] ", lanes.iter().map(|lane| lane[i].to_string()).collect::<Vec<_>>().join(",")),
+        };
         format!("{time}diff={diff} key={key} val={val}")
     }).collect()
 }
@@ -1142,5 +1146,88 @@ fn source_loads_stamp_the_destination_independently_of_the_source_cut() {
     std::fs::remove_file(file).unwrap();
     drop(reader);
     drop(writer);
+    server.stop();
+}
+
+/// The second seal changes one branch without moving the minimum first coordinate.
+/// A scalar progress message would lose the entire advance.
+#[test]
+fn product_tail_reports_each_branch_after_its_data() {
+    let (server, mut writer, mut reader) = start_server(3);
+    request(&mut writer, &mut reader, "l", "l load p width=2 begin\noutput rows = input 0 : (int, int);\nl end-load\n");
+    request(&mut writer, &mut reader, "s", "a feed p 0 7 val=10 time=[1,0]\nb feed p 0 8 val=20 time=[0,1]\ns seal p 0 [[2,0],[0,2]]\n");
+    let mut upper: Option<Vec<[u64; 2]>> = None;
+    let mut through = |id, command: &str, expected: &[[u64; 2]]| {
+        let mut frames = Vec::new();
+        request_observing(&mut writer, &mut reader, id, command, |line, payload| keep_frame(&mut frames, "w", line, payload));
+        if id == "w" {
+            assert_eq!(frames[0].0, "schema");
+            assert!(std::str::from_utf8(&frames[0].1).unwrap().contains("width=2"));
+        }
+        let mut rows = Vec::new();
+        for (kind, bytes) in &frames {
+            match kind.as_str() {
+                "data" => {
+                    let (data, lanes) = interactive::runtime::frame::decode(bytes).unwrap();
+                    assert_eq!(lanes.len(), 2);
+                    for (i, (k, v, d)) in data.rows().into_iter().enumerate() {
+                        let time = [lanes[0][i], lanes[1][i]];
+                        if let Some(ref frontier) = upper {
+                            assert!(frontier.iter().any(|&[a, b]| a <= time[0] && b <= time[1]));
+                        }
+                        rows.push((k, v, d, time));
+                    }
+                }
+                "progress" => {
+                    assert_eq!(bytes.len() % 16, 0);
+                    let mut points: Vec<_> = bytes.chunks_exact(16).map(|p| [
+                        u64::from_le_bytes(p[..8].try_into().unwrap()),
+                        u64::from_le_bytes(p[8..].try_into().unwrap()),
+                    ]).collect();
+                    points.sort();
+                    assert_ne!(upper.as_ref(), Some(&points));
+                    upper = Some(points);
+                }
+                "schema" => {}
+                _ => panic!("unexpected frame {kind}"),
+            }
+        }
+        assert_eq!(upper.as_deref(), Some(expected));
+        rows.sort();
+        rows
+    };
+    assert_eq!(through("w", "w tail p::rows as corgi\n", &[[0, 2], [2, 0]]), [
+        ("7".into(), "10".into(), 1, [1, 0]),
+        ("8".into(), "20".into(), 1, [0, 1]),
+    ]);
+    let retract = "c feed p 0 7 val=10 time=[2,1] diff=-1\ns seal p 0 [[3,0],[0,2]]\nt spin\n";
+    assert_eq!(through("t", retract, &[[0, 2], [3, 0]]), [("7".into(), "10".into(), -1, [2, 1])]);
+    assert!(through("t", "s seal p 0 []\nt spin\n", &[]).is_empty());
+    request(&mut writer, &mut reader, "x", "x stop w\n");
+    server.stop();
+}
+
+#[test]
+fn product_tail_pads_imported_times_and_replays_at_the_read_floor() {
+    let (server, mut writer, mut reader) = start_server(1);
+    request(&mut writer, &mut reader, "l", "l load p width=0 begin\noutput rows = input 0 : (int, ());\nl end-load\n");
+    request(&mut writer, &mut reader, "s", "f feed p 0 7 time=()\ns seal p 0 []\n");
+    request(&mut writer, &mut reader, "q", "q load q width=3 x=p::rows begin\noutput out = input \"x\" : (int, ());\nq end-load\n");
+    for (name, width) in [("p::rows", 1), ("q::out", 3)] {
+        let mut frames = Vec::new();
+        let command = format!("w tail {name} as corgi\n");
+        request_observing(&mut writer, &mut reader, "w", &command, |line, payload| keep_frame(&mut frames, "w", line, payload));
+        let schema = std::str::from_utf8(&frames[0].1).unwrap();
+        assert_eq!(schema.contains(" width="), width > 1);
+        let bytes = &frames.iter().find(|f| f.0 == "data").unwrap().1;
+        assert_eq!(interactive::runtime::frame::decode(bytes).unwrap().1, vec![vec![0]; width]);
+        assert_eq!(frames.last().unwrap(), &("progress".into(), Vec::new()));
+        request(&mut writer, &mut reader, "x", "x stop w\n");
+    }
+    request(&mut writer, &mut reader, "t", "t trim q::out [0,4,0]\n");
+    assert_eq!(request(&mut writer, &mut reader, "r", "r tail q::out\n"), ["7 time=[0,4,0]"]);
+    assert_eq!(request(&mut writer, &mut reader, "c", "c tail q::out as columns\n"),
+        ["times=[[0,4,0]] diffs=[1] keys=Int([7]) vals=Unit(1)"]);
+    request(&mut writer, &mut reader, "x", "stop1 stop r\nx stop c\n");
     server.stop();
 }

@@ -39,8 +39,15 @@ impl std::fmt::Debug for Column<'_> {
 }
 
 /// Render a batch in the spelling accepted by single-row feed commands.
-/// A tail supplies epochs. The caller adds request ids and the data prefix.
+/// The caller can supply scalar epochs and adds request ids and the data prefix.
 pub fn render_rows(updates: &Updates, times: Option<&[u64]>) -> Vec<String> {
+    render_rows_with(updates, |line, i| {
+        if let Some(times) = times { line.push_str(&format!(" time={}", times[i])); }
+    })
+}
+
+/// Render rows with a caller-supplied timestamp spelling between the value and the diff.
+pub fn render_rows_with(updates: &Updates, mut write_time: impl FnMut(&mut String, usize)) -> Vec<String> {
     let mut lines = print(&updates.keys);
     if updates.vals.root().shape() != Shape::Unit {
         for (line, val) in lines.iter_mut().zip(print(&updates.vals)) {
@@ -49,7 +56,7 @@ pub fn render_rows(updates: &Updates, times: Option<&[u64]>) -> Vec<String> {
         }
     }
     for (i, line) in lines.iter_mut().enumerate() {
-        if let Some(times) = times { line.push_str(&format!(" time={}", times[i])); }
+        write_time(line, i);
         if updates.diffs[i] != 1 { line.push_str(&format!(" diff={}", updates.diffs[i])); }
     }
     lines
