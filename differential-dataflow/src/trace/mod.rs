@@ -159,9 +159,9 @@ pub trait TraceReader {
 
     /// Reads the upper frontier of committed times.
     ///
-    ///
+    /// The default walks the spans. A trace that records its upper can report it directly.
     #[inline]
-    fn read_upper(&mut self, target: &mut Antichain<Self::Time>) {
+    fn read_upper(&self, target: &mut Antichain<Self::Time>) {
         target.clear();
         target.insert(<Self::Time as timely::progress::Timestamp>::minimum());
         self.map_spans(|span| {
