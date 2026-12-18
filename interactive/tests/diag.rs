@@ -113,3 +113,18 @@ fn views_see_programs_and_state_stays_bounded() {
         assert_eq!(diagnostics.borrow().unbalanced_records, 0, "DD's drop events retract every record");
     });
 }
+
+/// The first import creates the diagnostic trace, whose sampling time already needs a coordinate.
+#[test]
+fn diagnostic_sources_have_a_width_before_publication() {
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        server.set_diagnostics(diag::register(worker));
+        let text = r#"output rows = input "time" : ((int, int), ());"#;
+        let mut program = lower::lower_tree_at_width(parse::pipe::parse(text), [], 0).unwrap();
+        diag::bind_sources(&mut program).unwrap();
+        let error = server.install(worker, "p", &program).unwrap_err();
+        assert!(error.contains("width 1 into width 0"), "{error}");
+        assert!(server.published("diag.time").is_none());
+    });
+}

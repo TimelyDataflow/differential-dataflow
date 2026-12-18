@@ -289,7 +289,7 @@ fn part<'a>(found: &'a [(usize, Range<usize>)], window: &Range<usize>) -> &'a [(
 
 /// The most coordinates any time read here has.
 fn width<T: ColTime>(chunks: &[Vec<&CorgiChunk<T, Diff>>; 2], floor: &[u64]) -> usize {
-    chunks.iter().flatten().map(|chunk| chunk.times().width()).chain([floor.len(), 1]).max().unwrap_or(1)
+    chunks.iter().flatten().map(|chunk| chunk.times().width()).fold(floor.len(), usize::max)
 }
 
 impl Side {

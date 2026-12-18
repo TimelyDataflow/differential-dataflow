@@ -375,6 +375,7 @@ Integers are signed 64-bit; arithmetic takes its kind from its operands, so `(1,
 A program loaded with `width=N` has root times of `N` integer coordinates, compared coordinate by coordinate.
 The default width is one.
 The width is fixed when the program is lowered.
+At width zero there is exactly one time, `()`.
 At width two, the command point `[5,0]` and its shorthand `5` both give the DDP tuple `(5, 0)` when lifted.
 At width one, the same shorthand gives `(5)`.
 The client advances an input's time with `seal`; a read at time `t` is complete once every input it depends on, fed or bound, is past `t`.
@@ -384,6 +385,8 @@ Its bindings are available as `name::binding`.
 The enclosing scope orders the region as a unit, so a cycle of ordinary dependencies across its boundary is an error.
 A region keeps the same time as its parent.
 Each loop adds a coordinate for its round, even if it contains no feedback.
+With `width=0`, a row has time `()` outside the loop and `(round)` inside it.
+Leaving the loop removes the round and returns to `()`.
 
 ```
 let rows = input 0 : (int, int);
@@ -402,6 +405,7 @@ Publishing `low` reuses the index built by `min`.
 The loop drops its round coordinate on exit, but the copy in the value survives.
 
 In DDP, `delay` and `join_function` write the same tuple that `lift` reads.
+At width zero, `lift` produces `(k, (v, ()))` and `delay((_, _) -> ())` leaves the time unchanged.
 At width one, `lift` produces `(k, (v, (t)))` and `delay((_, _) -> (5))` advances a row to at least time five.
 The parentheses in `(5)` construct a one-field tuple.
 To add one to the current time, write `lift | delay((_, (_, (t))) -> ((t, 1) add))`.
@@ -425,12 +429,18 @@ A recursion that never stops changing never finishes, and holds up every program
 Prioritized iteration uses `delay` to hold some rows back to later rounds, so that work likely to be undone waits ([`connected_components`](examples/recipes/connected_components.ddp)).
 It can make the first computation much faster, and some later edits slower.
 
-A region can declare its own `var` and `set`.
-They advance the round of the innermost enclosing loop.
-Outside any loop, including inside regions at root time, `var` and `set` carry state from one time to the next instead.
-A root variable is empty at first, and at each time `t` holds what its `set` held at `t - 1`.
-Nothing iterates, and anything may feed the `set`, as the cycle passes through the step ([`upsert`](examples/recipes/upsert.ddp)).
-Root variables need a one-coordinate root time.
+Feedback advances the **last time coordinate** by one.
+For example, at time `(a, b + 1)` the variable holds the value of its `set` at `(a, b)`.
+At `(a, 0)` it is empty.
+A region can declare its own `var` and `set` and uses the same coordinates as its parent.
+Inside a loop, the last coordinate is the innermost loop's round.
+At width zero, feedback needs an enclosing loop to supply a coordinate.
+
+Outside loops each step is visible, so a reader can observe the state at a particular step without waiting for a fixed point ([`upsert`](examples/recipes/upsert.ddp)).
+Consider `set s = x + s;` with a single insertion in `x` at `(0, 0)`.
+At `(0, 5)` the inserted row has multiplicity five in `s`.
+Sealing the input to `[[1,0],[0,6]]` lets `spin` finish after those first steps.
+Sealing to `[1,0]` alone asks `spin` to finish every step at first coordinate zero, while this recurrence keeps producing updates.
 
 A `set` breaks a dependency cycle in the scope that owns the variable.
 For example, the parent can read a region's output to update a variable that the region reads.

@@ -493,7 +493,7 @@ fn execute(
                 interactive::plan::report_at_width(
                     &program, &bindings, &|trace| server.source_shape(trace), &server.passes(), width,
                     |program| {
-                        program.check_root_width(&name, |key| server.trace_width(key))?;
+                        program.check_root_width(&name, |key| server.source_width(key))?;
                         Ok(server.install_read_floor(program))
                     },
                 ).and_then(|report| {

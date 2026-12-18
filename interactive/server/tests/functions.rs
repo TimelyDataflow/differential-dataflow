@@ -21,6 +21,9 @@ fn session(commands: &str, passes: &str) -> String {
 fn call_contracts_use_the_ambient_width() {
     let mut commands = String::new();
     for (id, width, signature, nested) in [
+        ("r00", 0, "", false),
+        ("r01", 0, "int", false),
+        ("n1", 0, "int", true),
         ("r11", 1, "int", false),
         ("r12", 1, "int,int", false),
         ("r21", 2, "int", false),
@@ -43,21 +46,28 @@ fn call_contracts_use_the_ambient_width() {
             ));
         }
     }
+    for id in ["r00", "n1"] {
+        commands.push_str(&format!(
+            "w feed {id} 0 9 val=8 time=()\ns seal {id} 0 []\nq{id} peek {id}::out\n"
+        ));
+    }
     for id in ["r22", "n3"] {
         commands.push_str(&format!(
             "w feed {id} 0 9 val=8 time=[2,3]\ns seal {id} 0 []\nq{id} peek {id}::out as-of [2,3]\n"
         ));
     }
     let out = session(&commands, "all");
-    for id in ["r11", "r22", "n3"] {
+    for id in ["r00", "n1", "r11", "r22", "n3"] {
         assert!(out.contains(&format!("plan{id} ok planned \"{id}\" (4 stages)")), "{out}");
         assert!(out.contains(&format!("load{id} ok installed")), "{out}");
     }
-    for id in ["r12", "r21", "n2"] {
+    for id in ["r01", "r12", "r21", "n2"] {
         for command in ["plan", "load"] {
             assert!(out.contains(&format!("{command}{id} err call `")), "{out}");
         }
     }
+    assert!(out.contains("qr00 data 9 val=tuple(8,tuple())\n"), "{out}");
+    assert!(out.contains("qn1 data 9 val=tuple(8,tuple(0))\n"), "{out}");
     assert!(out.contains("qr22 data 9 val=tuple(8,tuple(2,3))\n"), "{out}");
     assert!(out.contains("qn3 data 9 val=tuple(8,tuple(2,3,0))\n"), "{out}");
 }

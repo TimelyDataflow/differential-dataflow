@@ -39,8 +39,8 @@ impl Server {
         as_of: HostTime,
     ) -> Result<(), String> {
         let root_width = prog.root_width();
-        if root_width == 0 || as_of.len() > root_width {
-            return Err("root width must be positive and contain the as-of point".into());
+        if as_of.len() > root_width {
+            return Err("root width must contain the as-of point".into());
         }
         if self.programs.contains_key(name) {
             return Err(format!("a program named {:?} is already installed", name));
@@ -55,7 +55,7 @@ impl Server {
         if let Some(e) = prog.root.exports.iter().find(|e| !outputs.insert(&e.name)) {
             return Err(format!("program {name:?} has two outputs named {:?}", e.name));
         }
-        prog.check_root_width(name, |key| self.trace_width(key))?;
+        prog.check_root_width(name, |key| self.source_width(key))?;
         // An input is fed from outside, so it says what it holds, as a table declares its columns.
         for imp in &prog.root.imports {
             if let (st::Source::Input(written), None) = (&imp.from, &imp.shape) {

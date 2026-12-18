@@ -57,6 +57,11 @@ impl LaneSummary for PointStampSummary<u64> {
     fn lane_steps(&self) -> (Option<usize>, Vec<u64>) { (self.retain, self.actions.clone()) }
 }
 
+/// Time as data. A fieldless product has no lane from which to infer its row count.
+pub(crate) fn time_column(h: &mut corgi::Heap, lanes: Vec<corgi::Handle>, rows: usize) -> corgi::Handle {
+    if lanes.is_empty() { h.unit(rows) } else { h.prod(lanes) }
+}
+
 /// A column of times as lanes: `lanes[j][i]` is coordinate `j` of row `i`.
 pub struct ColTimes<T> {
     lanes: Vec<Vec<u64>>,

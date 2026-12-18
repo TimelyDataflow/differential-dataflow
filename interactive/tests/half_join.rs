@@ -221,3 +221,51 @@ fn projection_sees_joined_data_time_at_the_stream_timestamp() {
         }
     });
 }
+
+/// With one possible time, only the non-strict half contributes at the root.
+/// The same delta join inside the reachability loop still sees successive rounds.
+#[test]
+fn delta_join_with_no_outer_coordinates() {
+    timely::execute(timely::Config::process(2), |worker| {
+        let mut server = Server::new();
+        let program = lower::lower_tree_at_width(parse::pipe::parse(PROGRAM), [], 0).unwrap();
+        server.install(worker, "p", &program).unwrap();
+        if worker.index() == 0 {
+            server.feed_now("p", &0.into(), "1,9").unwrap();
+        } else {
+            server.feed_now("p", &1.into(), "1,2\n2,3\n3,1").unwrap();
+        }
+        server.seal("p", &0.into(), &Antichain::new()).unwrap();
+        assert_eq!(server.latest_readable("p::join").unwrap(), None);
+        server.seal("p", &1.into(), &Antichain::new()).unwrap();
+        let [delta, join, reach_delta, reach_join] = ["delta", "join", "reach_delta", "reach_join"]
+            .map(|name| server.snapshot(worker, &format!("p::{name}")).unwrap().rows());
+        if worker.index() == 0 {
+            assert_eq!(join.len(), 1);
+            assert_eq!(reach_join.len(), 3);
+            assert_eq!(delta, join);
+            assert_eq!(reach_delta, reach_join);
+        }
+    }).unwrap().join().into_iter().for_each(|result| result.unwrap());
+}
+
+/// Both sides of a half join must preserve the empty time tuple through upstream operators.
+#[test]
+fn join_and_reduce_preserve_zero_width() {
+    timely::execute_directly(|worker| {
+        let text = r#"
+            let a = input 0 : (int, int);
+            let b = a | join(a, (k, (v, _)) -> (k, v));
+            let c = a | min;
+            output rows = b | lift | half_join(c, 0, (k, ((v, w), ())) -> (k, (v, w)));
+        "#;
+        let program = lower::lower_tree_at_width(parse::pipe::parse(text), [], 0).unwrap();
+        let mut server = Server::new();
+        server.install(worker, "p", &program).unwrap();
+        server.feed_now("p", &0.into(), "1 val=2\n1 val=3").unwrap();
+        server.seal("p", &0.into(), &Antichain::new()).unwrap();
+        let mut rows = server.snapshot(worker, "p::rows").unwrap().rows();
+        rows.sort();
+        assert_eq!(rows, [("1".into(), "tuple(2,2)".into(), 2), ("1".into(), "tuple(3,2)".into(), 2)]);
+    });
+}

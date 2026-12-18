@@ -129,10 +129,9 @@ fn dead_on(u: Use, covered: &[bool]) -> bool {
 /// A filter on a lifted row, `(key, (val, time))`, keeping it unless its time is `lanes`.
 fn not_at(lanes: &[u64]) -> Lambda {
     let names: Vec<String> = (0..lanes.len()).map(|j| format!("t{j}")).collect();
-    let mut body = format!("({}, {}) ne", names[0], lanes[0]);
-    for (name, lane) in names.iter().zip(lanes).skip(1) {
-        body = format!("({body}, ({name}, {lane}) ne) or");
-    }
+    let body = names.iter().zip(lanes).map(|(name, lane)| format!("({name}, {lane}) ne"))
+        .reduce(|a, b| format!("({a}, {b}) or"))
+        .unwrap_or_else(|| "0".into());
     let mut lambda = Lambda::new(format!("let (_, (_, ({}))) = input in {body}", names.join(", ")), &corgi::Scope::default());
     lambda.added_by = Some("as-of drop");
     lambda

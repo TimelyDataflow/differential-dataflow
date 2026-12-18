@@ -114,8 +114,10 @@ From outside the scope, a path `scope::name` references the fixed point of the c
 If any recursive definitions fail to reach a fixed point the computation diverges (please avoid doing this).
 All cycles of definitions must include at least one variable.
 
-At a program's root, `var` and `set` carry state from one time to the next instead.
-A root variable is empty at first, and at each time t holds what its `set` held at t - 1, so nothing iterates and there is no fixed point to reach.
+Feedback advances the last timestamp coordinate by one.
+At a program's root, each step is visible to readers.
+For example, at `(a, 0)` a variable is empty, and at `(a, b + 1)` it holds what its `set` held at `(a, b)`.
+A region preserves the enclosing coordinates, and a loop adds a round as the last coordinate.
 Anything may feed the `set`, as the cycle passes through the step.
 To see what a variable is about to become, bind the `set` value with a `let` and read that.
 
@@ -422,6 +424,7 @@ Earlier files supply their inferred output shapes and root widths to later files
 Use `name=file.ddp` to override the file stem.
 `--bind label=trace` and `--width N` apply to the next file.
 Each file defaults to one root coordinate.
+Use `--width 0` to plan a program whose only time outside loops is `()`.
 For example, `ddir-plan p=p.ddp --width 2 --bind edges=p::edges q.ddp` plans a two-coordinate consumer of a one-coordinate trace.
 A wider trace cannot be imported into a narrower program.
 A missing provider is unresolved even though the bound input declares a shape.
