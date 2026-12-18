@@ -564,7 +564,7 @@ impl Unit {
                     data[rs[pair]][us[pair]].max(theirs as i64)
                 }).collect())
             }).collect();
-            let time = h.prod(lanes);
+            let time = crate::runtime::col_times::time_column(&mut h, lanes, rows);
             h.project(dt, time).expect("the joined data time's demand")
         };
         let input = h.prod([keys, vals, arranged, time]);

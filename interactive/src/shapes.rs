@@ -245,7 +245,7 @@ fn infer_variables(s: &st::Scope, imports: &[Option<CollShape>], vars: Vec<Optio
 
 /// The shape of a time carried as data, with one integer per coordinate.
 pub(crate) fn time_shape(width: usize) -> Shape {
-    Shape::Prod(vec![Shape::Int; width])
+    if width == 0 { Shape::Unit } else { Shape::Prod(vec![Shape::Int; width]) }
 }
 
 /// The shapes a linear chain at `level` sees: before each op, then after the last.

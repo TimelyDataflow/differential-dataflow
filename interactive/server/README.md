@@ -17,7 +17,7 @@ For a first session, load a program, feed timestamped updates, seal the contribu
 | `seal P I F` | Advance one input’s write frontier. Every new frontier element must be reachable from the old frontier. A scalar seal to 8 still permits writes at 8. `[]` finishes the input permanently. The reply acknowledges the promise immediately. |
 | `spin` | Wait for each output and active tail to reach or pass the meet of its program’s input and import write frontiers. An open input can limit this target. Use this to flush active tails, measure completion time, or sequence work across outputs. A peek waits for its own read. |
 | `peek P::OUT [KEY] [as-of T]` | Return a consolidated snapshot of the updates through T, optionally filtered to one key. T must be complete and retained. A successful read replies `ok as-of=T`, even for zero rows. A default scalar peek selects the latest complete retained time, or reports `err` if none exists. After all contributing inputs finish, a default scalar peek reads at `18446744073709551615` (the largest scalar timestamp). The returned point can be supplied to another peek. Multidimensional outputs require a point. |
-| `tail P::OUT` | Subscribe to a scalar output. Replay starts at its retained read floor and continues with timestamped changes, including retractions. Use `as corgi` for binary data and progress frames. |
+| `tail P::OUT` | Subscribe to an output with zero or one time coordinate. Replay starts at its retained read floor and continues with timestamped changes, including retractions. Use `as corgi` for binary data and progress frames. |
 | `stop ID` | Cancel the tail started under request ID on this connection. |
 | `open` … `shut` | Run the commands between as one request, back to back, with one answer. A group holds `feed`, `seal`, `trim` and `spin`. [Groups](#groups-open-and-shut) |
 | `trim P::OUT T` | The floor T must be at or before every point of the output’s commanded write frontier. Seal the contributing inputs first. While a narrower import is open, the wider program sees zeros in the coordinates absent from that import, so the floor can advance only in coordinates the import shares. The server waits for this output to reach T, then releases reads before T. Existing importers retain independent holds. `[]` releases all future reads through this handle. |
@@ -287,6 +287,23 @@ trim u::both 4
 
 The first spin returns with `b` still at zero because the union can still receive an update at zero. Sealing `b` to 5 makes the read at 4 complete and empty. The read at 7 returns 42. After trimming, a read at 2 is
 refused and time 4 is still available. [TCP regression test](tests/multiworker.rs)
+
+With `load p width=0 begin`, all writes have the same time, `()`.
+The point `()` and the empty frontier `[]` mean different things.
+For example, given `output rows = input 0 : (int, ());`, these commands leave one copy of 42.
+
+```
+feed p 0 42 time=()
+feed p 0 42 time=now
+feed p 0 42 time=() diff=-1
+seal p 0 []
+peek p::rows
+```
+
+The input can receive more updates until the seal.
+Once every contributing input is sealed to `[]`, the only point is complete.
+As at other widths, the protocol accepts and prints `0` as shorthand for the minimum point.
+A `tail` uses the existing scalar encoding with time zero.
 
 For two-dimensional inputs, `load p width=2 begin` sets the root timestamp width.
 `seal p 0 [[2,0],[0,2]]` permits writes at either point and at times reachable

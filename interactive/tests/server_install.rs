@@ -134,9 +134,12 @@ fn standalone_planner_checks_import_widths_before_trimming_zeros() {
     std::fs::write(dir.join("consumer.ddp"), r#"output out = input "x" : (int, int) | lift;"#).unwrap();
     let plan = |args: &[&str]| std::process::Command::new(env!("CARGO_BIN_EXE_ddir-plan"))
         .current_dir(&dir).args(["--emit-ddp", "--check-roundtrip"]).args(args).output().unwrap();
+    let unit = plan(&["--as-of", "()", "--width", "0", "source.ddp", "--width", "0", "--bind", "x=source::rows", "consumer.ddp"]);
     let wide = plan(&["source.ddp", "--width", "2", "--bind", "x=source::rows", "consumer.ddp"]);
     let narrow = plan(&["--width", "2", "source.ddp", "--bind", "x=source::rows", "consumer.ddp"]);
     std::fs::remove_dir_all(dir).unwrap();
+    assert!(unit.status.success(), "{}", String::from_utf8_lossy(&unit.stderr));
+    assert!(String::from_utf8_lossy(&unit.stdout).contains("G = []"));
     assert!(wide.status.success(), "{}", String::from_utf8_lossy(&wide.stderr));
     assert!(String::from_utf8_lossy(&wide.stdout).contains("G = [0, 0]"));
     assert!(!narrow.status.success());

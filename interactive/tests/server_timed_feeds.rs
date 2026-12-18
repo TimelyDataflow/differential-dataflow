@@ -106,3 +106,23 @@ fn one_container_can_use_incomparable_capabilities() {
     }).unwrap();
     for result in guards.join() { result.unwrap(); }
 }
+
+/// An all-zero lane on the wire is padding, even when the point has no coordinates.
+#[test]
+fn padded_times_at_width_zero() {
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        let text = r#"
+            let a = input 0 : ((int), (int));
+            output pairs = a | lift | half_join(a, 0);
+        "#;
+        let p = lower::lower_tree_at_width(parse::pipe::parse(text), [], 0).unwrap();
+        server.install(worker, "p", &p).unwrap();
+        let (rows, times) = batch(&[(1, 10, 0, 1), (2, 20, 1, 1)]);
+        assert!(server.feed_timed("p", &0.into(), rows, times).is_err());
+        let (rows, times) = batch(&[(1, 10, 0, 1), (2, 20, 0, 1)]);
+        server.feed_timed("p", &0.into(), rows, times).unwrap();
+        server.seal("p", &0.into(), &Antichain::new()).unwrap();
+        assert_eq!(server.snapshot(worker, "p::pairs").unwrap().len(), 2);
+    });
+}

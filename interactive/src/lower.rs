@@ -351,7 +351,6 @@ pub fn lower_tree_at_width<'a>(
     bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
     width: usize,
 ) -> Result<st::Program, String> {
-    if width == 0 { return Err("root width must be positive".into()); }
     let funcs = functions::definitions(&mut stmts, width)?;
     let (mut program, pending) = lower_body(stmts, &funcs, width);
     let (shapes, _) = crate::shapes::infer(&program, &|_| None);

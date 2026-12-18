@@ -17,12 +17,14 @@ pub fn host_time(e: OuterTime) -> HostTime {
 
 /// Parse the root time width accepted by the server and the standalone planner.
 pub fn parse_width(text: &str) -> Result<usize, String> {
-    text.parse().ok().filter(|n| (1..=MAX_LANES as usize).contains(n))
-        .ok_or_else(|| format!("width must be in 1..={MAX_LANES}"))
+    text.parse().ok().filter(|n| (0..=MAX_LANES as usize).contains(n))
+        .ok_or_else(|| format!("width must be in 0..={MAX_LANES}"))
 }
 
 /// A scalar denotes the first coordinate. A vector names a point in product time.
+/// `()` is the empty tuple. The command language reserves `[]` for the empty frontier.
 pub fn parse_point(text: &str) -> Result<HostTime, String> {
+    if text == "()" { return Ok(HostTime::default()); }
     if let Ok(t) = text.parse() { return Ok(host_time(t)); }
     // Bracketed coordinates retain the JSON integer syntax of frontier points.
     const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];

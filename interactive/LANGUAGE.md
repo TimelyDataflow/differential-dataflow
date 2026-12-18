@@ -375,6 +375,7 @@ Integers are signed 64-bit; arithmetic takes its kind from its operands, so `(1,
 A program loaded with `width=N` has root times of `N` integer coordinates, compared coordinate by coordinate.
 The default width is one.
 The width is fixed when the program is lowered.
+At width zero there is exactly one time, `()`.
 At width two, the command point `[5,0]` and its shorthand `5` both give the DDP tuple `(5, 0)` when lifted.
 At width one, the same shorthand gives `(5)`.
 The client advances an input's time with `seal`; a read at time `t` is complete once every input it depends on, fed or bound, is past `t`.
@@ -384,6 +385,8 @@ Its bindings are available as `name::binding`.
 The enclosing scope orders the region as a unit, so a cycle of ordinary dependencies across its boundary is an error.
 A region keeps the same time as its parent.
 Each loop adds a coordinate for its round, even if it contains no feedback.
+With `width=0`, a row has time `()` outside the loop and `(round)` inside it.
+Leaving the loop removes the round and returns to `()`.
 
 ```
 let rows = input 0 : (int, int);
@@ -402,6 +405,7 @@ Publishing `low` reuses the index built by `min`.
 The loop drops its round coordinate on exit, but the copy in the value survives.
 
 In DDP, `delay` and `join_function` write the same tuple that `lift` reads.
+At width zero, `lift` produces `(k, (v, ()))` and `delay((_, _) -> ())` leaves the time unchanged.
 At width one, `lift` produces `(k, (v, (t)))` and `delay((_, _) -> (5))` advances a row to at least time five.
 The parentheses in `(5)` construct a one-field tuple.
 To add one to the current time, write `lift | delay((_, (_, (t))) -> ((t, 1) add))`.

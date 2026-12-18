@@ -4,8 +4,8 @@ use super::*;
 use timely::PartialOrder;
 
 impl Server {
-    /// This worker's share of a width-one trace, consolidated at its latest readable point, read
-    /// from its batches without a dataflow. Uses the same read checks as [`Server::snapshot`].
+    /// Read this worker's share of a trace with at most one time coordinate directly from its batches.
+    /// Consolidate at its latest readable point using the same read checks as [`Server::snapshot`].
     pub(crate) fn snapshot_local(&self, name: &str) -> Result<Updates, String> {
         use differential_dataflow::trace::TraceReader;
         let point = self.latest_readable(name)?;
@@ -27,7 +27,7 @@ impl Server {
         Ok(Updates::consolidate(parts, &self.shapes[name]))
     }
 
-    /// Return the latest complete, retained scalar snapshot, consolidated on worker 0.
+    /// Return the latest complete, retained snapshot, consolidated on worker 0.
     /// Programs wider than one coordinate must name a point with [`Server::snapshot_as_of`].
     pub fn snapshot(&mut self, worker: &mut Worker, name: &str) -> Result<Updates, String> {
         self.peek(worker, name, None)
@@ -39,7 +39,7 @@ impl Server {
         self.peek_as_of(worker, name, None, point)
     }
 
-    /// Read the latest scalar snapshot, optionally looking up one key in the arrangement.
+    /// Read the latest complete snapshot, optionally looking up one key in the arrangement.
     pub fn peek(&mut self, worker: &mut Worker, name: &str, key: Option<&str>) -> Result<Updates, String> {
         let point = self.latest_readable(name)?;
         self.read_snapshot(worker, name, key, point.as_ref())
@@ -100,7 +100,7 @@ impl Server {
         Ok(Updates::consolidate(parts, &shape))
     }
 
-    /// Most recent complete, retained scalar point under the commanded input frontiers.
+    /// Most recent complete, retained point under the commanded input frontiers.
     pub fn latest_readable(&self, name: &str) -> Result<Option<HostTime>, String> {
         let output = self.outputs.get(name).ok_or_else(|| format!("no trace {name:?}"))?;
         if output.since.is_empty() { return Err(format!("trace {name:?} has released its history")); }
@@ -108,10 +108,11 @@ impl Server {
             return Err(format!("trace {name:?} has root width {}; name a point with snapshot_as_of or peek_as_of", output.width));
         }
         let frontier = self.target(name)?;
-        let Some(epoch) = frontier.elements().first().map(|t| t.get(0).copied().unwrap_or(0)) else {
-            return Ok(Some(host_time(OuterTime::MAX)));
+        let Some(upper) = frontier.elements().first() else {
+            // With no future writes, the greatest point is the tuple of coordinate maxima.
+            return Ok(Some(HostTime::new(smallvec::smallvec![OuterTime::MAX; output.width])));
         };
-        if epoch == 0 { return Ok(None); }
+        let Some(&epoch) = upper.first() else { return Ok(None); };
         // A program that imports other traces starts where they are read from, and has
         // nothing complete to read until its own inputs have moved past that.
         if !output.since.less_equal(&host_time(epoch - 1)) { return Ok(None); }

@@ -132,7 +132,7 @@ fn stage_rows(stage: Vec<CC>, width: usize) -> Option<TimeChunk> {
     };
     let lanes: Vec<_> = (0..width).map(|k| h.i64(stage.iter().flat_map(|c| c.times.lane(k)).map(|x| x as i64).collect())).collect();
     let diffs: Vec<Diff> = stage.iter().flat_map(|c| c.diffs.iter().copied()).collect();
-    let time = h.prod(lanes);
+    let time = crate::runtime::col_times::time_column(&mut h, lanes, diffs.len());
     let rows = h.prod([time, keys, vals]);
     TimeChunk::form(&mut h, rows, diffs)
 }

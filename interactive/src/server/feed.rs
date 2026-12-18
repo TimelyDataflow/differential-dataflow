@@ -65,7 +65,7 @@ impl Server {
 
     /// Admit one container with arbitrary row times under the input’s full capability set.
     /// Validate all columns and times before handing anything to Timely.
-    pub fn feed_container(&mut self, prog: &str, input: &InputId, container: HostContainer) -> Result<(), String> {
+    pub fn feed_container(&mut self, prog: &str, input: &InputId, mut container: HostContainer) -> Result<(), String> {
         let handle = self.writable_input(prog, input)?;
         let n = container.diffs.len();
         if container.times.len() != n || container.keys.len() != n || container.vals.len() != n {
@@ -78,6 +78,8 @@ impl Server {
         if container.times.raw_lanes().iter().skip(handle.width).flatten().any(|&coord| coord != 0) {
             return Err(format!("feed: a row time exceeds the input width {}", handle.width));
         }
+        // Extra zero lanes denote the same points, but operators expect at most the declared width.
+        container.times.truncate(handle.width);
         let frontier: Antichain<_> = handle.frontier().cloned().collect();
         if let Some(i) = container.times.beyond(frontier.borrow()).iter().position(|valid| !valid) {
             return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&container.times.get(i)), progress::frontier_text(frontier.iter())));

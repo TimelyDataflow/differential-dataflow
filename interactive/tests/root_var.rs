@@ -76,8 +76,12 @@ fn feedback_in_regions_advances_the_epoch() {
     let epochs = vec![vec!["1", "2"], vec![], vec!["1 diff=-1", "3"], vec![]];
     assert_eq!(run(nested, epochs.clone()), run(REMEMBER, epochs));
     timely::execute_directly(move |worker| {
-        let program = lower::lower_tree_at_width(parse::pipe::parse(nested), [], 2).unwrap();
-        let error = Server::new().install(worker, "p", &program).unwrap_err();
-        assert!(error.contains("seen") && error.contains("width 2"), "{error}");
+        for width in [0, 2] {
+            let program = lower::lower_tree_at_width(parse::pipe::parse(nested), [], width).unwrap();
+            let error = Server::new().install(worker, "p", &program).unwrap_err();
+            assert!(error.contains("seen") && error.contains(&format!("width {width}")), "{error}");
+            let report = interactive::plan::report_program(program, &|_| None, &Default::default());
+            assert!(matches!(report, Err(e) if e.contains("seen")));
+        }
     });
 }

@@ -422,6 +422,7 @@ Earlier files supply their inferred output shapes and root widths to later files
 Use `name=file.ddp` to override the file stem.
 `--bind label=trace` and `--width N` apply to the next file.
 Each file defaults to one root coordinate.
+Use `--width 0` to plan a program whose only time outside loops is `()`.
 For example, `ddir-plan p=p.ddp --width 2 --bind edges=p::edges q.ddp` plans a two-coordinate consumer of a one-coordinate trace.
 A wider trace cannot be imported into a narrower program.
 A missing provider is unresolved even though the bound input declares a shape.

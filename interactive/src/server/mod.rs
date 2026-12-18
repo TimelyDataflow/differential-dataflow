@@ -319,6 +319,11 @@ impl Server {
         self.trace_shape(name).or_else(|| crate::diag::shape(name))
     }
 
+    /// The time width of the same sources as [`Server::source_shape`].
+    pub fn source_width(&self, name: &str) -> Option<usize> {
+        self.trace_width(name).or_else(|| crate::diag::is_source(name).then_some(1))
+    }
+
     /// Whether `prog` has an input labelled `input`.
     pub fn has_input(&self, prog: &str, input: &InputId) -> Result<(), String> {
         let installed = self.programs.get(prog).ok_or_else(|| format!("no program {prog:?}"))?;

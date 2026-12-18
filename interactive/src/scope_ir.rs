@@ -381,28 +381,34 @@ pub struct Program {
 impl Program {
     /// Build a program with this many root time coordinates.
     pub fn new(root: Scope, root_width: usize) -> Self {
-        assert!(root_width > 0);
         Self { root, root_width }
     }
 
     /// The arity of the root time tuple, independent of its stored coordinates.
     pub fn root_width(&self) -> usize { self.root_width }
 
+    /// Check the feedback step even when planning a program without a trace catalog.
+    pub(crate) fn check_feedback(&self) -> Result<(), String> {
+        let width = self.root_width();
+        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
+        // held at t - 1, so a program can carry state from one time to the next. The step is
+        // defined only when the root time has one coordinate.
+        if width != 1 {
+            if let Some(var) = self.root.root_feedback() {
+                return Err(format!(
+                    "feedback variable `{}` needs a single time coordinate outside loops, but the program has width {width}. Use a loop to introduce a round",
+                    var.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Check the root time requirements shared by planning and installation.
     /// A trace can have more coordinates than its current read floor.
     pub fn check_root_width(&self, name: &str, trace_width: impl Fn(&str) -> Option<usize>) -> Result<(), String> {
         let root_width = self.root_width();
-        // A feedback variable at the root is not a loop: at each time t it holds what its `set`
-        // held at t - 1, so a program can carry state from one time to the next. The step is
-        // defined only when the root time has one coordinate.
-        if let Some(var) = self.root.root_feedback() {
-            if root_width != 1 {
-                return Err(format!(
-                    "program {:?} has feedback variable `{}` at its root; a root variable steps a scalar time, and this root time has width {root_width}",
-                    name, var.name
-                ));
-            }
-        }
+        self.check_feedback().map_err(|e| format!("program {name:?}: {e}"))?;
         for imp in &self.root.imports {
             let Source::Trace(key) = &imp.from else { continue };
             if let Some(width) = trace_width(key).filter(|&width| width > root_width) {

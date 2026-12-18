@@ -130,7 +130,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             // lanes, zero where the column is narrower.
             LinearOp::Lift => {
                 let lanes: Vec<_> = (0..level.width()).map(|j| h.i64(c.times.lane(j).into_iter().map(|x| x as i64).collect())).collect();
-                let time = h.prod(lanes);
+                let time = crate::runtime::col_times::time_column(&mut h, lanes, c.times.len());
                 vals = h.prod([vals, time]);
             }
             LinearOp::JoinFunction(_) | LinearOp::FlatMap(_) => {
