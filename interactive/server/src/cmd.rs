@@ -848,8 +848,9 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
             for tok in options {
                 match *tok {
                     "--timings" if plan => { timings = true; continue; }
-                    "explain" if !plan => { explain = Some(false); continue; }
-                    "explain=debug" if !plan => { explain = Some(true); continue; }
+                    "explain" | "explain=debug" if plan => return ParseOutcome::Err("plan: explain is only available on load".into()),
+                    "explain" => { explain = Some(false); continue; }
+                    "explain=debug" => { explain = Some(true); continue; }
                     _ => {}
                 }
                 let Some((k, v)) = tok.split_once('=') else {
@@ -1355,6 +1356,11 @@ mod tests {
         assert!(matches!(prepared, PreparedCommand::Plan { width: 1, .. }));
         assert!(p.catalog.shape("preview", &InputId::Number(0)).is_err());
         assert!(matches!(p.feed("plan p from /nonexistent/plan.ddp"), Some((_, Err(e))) if e.starts_with("plan: cannot read")));
+        for option in ["explain", "explain=debug"] {
+            assert!(matches!(p.feed(&format!("plan p {option} begin")), Some((_, Err(e))) if e.contains("only available on load")));
+        }
+        assert!(p.feed("plan p explain=prod::rows begin").is_none());
+        assert!(matches!(p.feed("p end-plan"), Some((_, Ok(Cmd::Plan { bindings, .. }))) if bindings["explain"] == "prod::rows"));
         let mut p = LineParser::with_cap(8);
         assert!(p.feed("plan p begin").is_none());
         assert!(p.feed("output \"out\" = input 0;").is_none());
