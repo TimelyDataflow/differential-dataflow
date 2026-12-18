@@ -34,7 +34,7 @@ static GLOBAL: MiMalloc = MiMalloc;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, sync_channel, SendError, Sender};
+use std::sync::mpsc::{channel, sync_channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -56,8 +56,8 @@ struct ControlHandle {
 }
 
 impl ControlHandle {
-    fn send(&self, event: ControlEvent) -> Result<(), SendError<ControlEvent>> {
-        self.events.send(event)?;
+    fn send(&self, event: ControlEvent) -> Result<(), ()> {
+        self.catalog.enqueue(event, &self.events)?;
         // The empty path schedules no operator. It exists only to make
         // `step_or_park` return so the outer control loop can drain `events`.
         let _ = self.activations.activate(Vec::new());
@@ -86,7 +86,7 @@ fn dispatch(
 ) -> Dispatch {
     let (reqid, kind) = parsed;
     let is_exit = matches!(kind, Ok(cmd::Cmd::Exit));
-    let kind = kind.and_then(|command| prepare(command, &control.catalog));
+    let kind = kind.and_then(prepare);
     let req = Request {
         reqid,
         kind,
@@ -131,7 +131,9 @@ fn main() {
     // `execute` invokes one shared closure on every worker. Only worker 0
     // takes the control receiver; the mutex preserves that unique ownership.
     let event_rx = Arc::new(Mutex::new(Some(event_rx)));
+    let catalog = Catalog::default();
     let guards = {
+        let catalog = catalog.clone();
         let event_rx = event_rx.clone();
         timely::execute(timely::Config::process(workers), move |worker| {
             let events = if worker.index() == 0 {
@@ -148,7 +150,7 @@ fn main() {
             } else {
                 None
             };
-            control_loop::run_worker(worker, events);
+            control_loop::run_worker(worker, events, &catalog);
 
             // The live server intentionally keeps installed dataflows
             // around. Once every worker observes shutdown, remove
@@ -164,7 +166,7 @@ fn main() {
         activations: activation_rx
             .recv()
             .expect("worker exited before publishing its activator"),
-        catalog: Catalog::default(),
+        catalog,
     };
 
     // TCP listener: each accepted connection spawns its own reader and

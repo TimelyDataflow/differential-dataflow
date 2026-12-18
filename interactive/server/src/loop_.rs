@@ -22,7 +22,7 @@ use timely::dataflow::operators::core::UnorderedInput;
 use timely::dataflow::operators::{CapabilitySet, Exchange, Probe};
 use timely::worker::Worker;
 
-use crate::cmd::{ConnectionId, Out, PreparedCommand, ReadFormat, Request};
+use crate::cmd::{Catalog, ConnectionId, Out, PreparedCommand, ReadFormat, Request};
 use crate::ControlEvent;
 
 struct Tail {
@@ -132,6 +132,7 @@ pub fn passes_from_env() -> Result<interactive::passes::Config, String> {
 pub fn run_worker(
     worker: &mut Worker,
     events: Option<Receiver<ControlEvent>>,
+    catalog: &Catalog,
 ) {
     // With DDIR_DIAGNOSTICS=1 diagnostics own the worker's loggers, registered before any dataflow
     // is built so that every operator is seen. Their events are only folded in at `diag`, so an
@@ -198,6 +199,7 @@ pub fn run_worker(
                         connection_id,
                         &reqid,
                         response,
+                        (worker.index() == 0).then_some(catalog),
                         &mut server,
                         &mut tails,
                         worker,
@@ -290,13 +292,14 @@ fn dispatch(
     connection_id: ConnectionId,
     reqid: &str,
     response: Option<Sender<Out>>,
+    catalog: Option<&Catalog>,
     server: &mut Server,
     tails: &mut HashMap<TailKey, Tail>,
     worker: &mut Worker,
     shutdown: &mut bool,
     logical_count: Option<usize>,
 ) {
-    let result = execute(command, connection_id, reqid, response.clone(), server, tails, worker, shutdown, logical_count);
+    let result = execute(command, connection_id, reqid, response.clone(), catalog, server, tails, worker, shutdown, logical_count);
     answer(response.as_ref(), reqid, result);
 }
 
@@ -322,7 +325,7 @@ fn execute_group(
             ServerCommand::Spin => "spin",
             _ => "command",
         };
-        if let Err(error) = execute(Ok(PreparedCommand::Server(command)), connection_id, reqid, None, server, tails, worker, shutdown, logical_count) {
+        if let Err(error) = execute(Ok(PreparedCommand::Server(command)), connection_id, reqid, None, None, server, tails, worker, shutdown, logical_count) {
             failures.push(format!("command {} ({word}): {error}", position + 1));
         }
     }
@@ -349,6 +352,7 @@ fn execute(
     connection_id: ConnectionId,
     reqid: &str,
     response: Option<Sender<Out>>,
+    catalog: Option<&Catalog>,
     server: &mut Server,
     tails: &mut HashMap<TailKey, Tail>,
     worker: &mut Worker,
@@ -358,8 +362,11 @@ fn execute(
     match command {
         Err(error) => Err(error),
         Ok(PreparedCommand::Server(command)) => match command {
-            ServerCommand::Install { name, program, width } => server.install_with_width(worker, &name, &program, width)
-                .map(|()| format!("installed {name:?} ({} ops)", program.op_count())),
+            ServerCommand::Install { name, program, width } => {
+                let result = server.install_with_width(worker, &name, &program, width);
+                if let Some(catalog) = catalog { catalog.loaded(&name, result.is_ok()); }
+                result.map(|()| format!("installed {name:?} ({} ops)", program.op_count()))
+            }
             ServerCommand::Drop { name } => {
                 if tails.values().any(|tail| {
                     server
@@ -377,9 +384,9 @@ fn execute(
                     // does not physically rendezvous. The typed process
                     // allocator safely orphans any in-flight channel data;
                     // re-check this assumption for zero-copy allocators.
-                    server
-                        .drop_program(worker, &name)
-                        .map(|()| format!("dropped {:?}", name))
+                    server.drop_program(worker, &name)?;
+                    if let Some(catalog) = catalog { catalog.dropped(&name); }
+                    Ok(format!("dropped {:?}", name))
                 }
             }
             ServerCommand::Feed { prog, input, columns, time }
@@ -723,7 +730,7 @@ fn send_frame(sender: &Sender<Out>, reqid: &str, kind: &str, bytes: Vec<u8>, pen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::{prepare, Catalog, Cmd};
+    use crate::cmd::{prepare, Cmd};
     use interactive::runtime::feed::FeedDecoder;
     use interactive::server::{host_time, InputId};
 
@@ -746,6 +753,7 @@ mod tests {
                 report: false, zerocopy: false,
             };
             let guards = timely::execute(config, |worker| {
+                let catalog = Catalog::default();
                 let (tx, rx) = channel();
                 let (resp, replies) = channel();
                 if worker.index() == 0 {
@@ -757,14 +765,14 @@ mod tests {
                             id_hint: name.into(), width: 1,
                             bindings: Default::default(), program: program.into(), explain: None,
                         };
-                        tx.send(ControlEvent::Request(Request {
+                        catalog.enqueue(ControlEvent::Request(Request {
                             reqid: "load".into(), connection_id: 0, resp: resp.clone(),
-                            kind: prepare(load, &Catalog::default()),
-                        })).unwrap();
+                            kind: prepare(load),
+                        }), &tx).unwrap();
                     }
                 }
                 drop(tx);
-                run_worker(worker, (worker.index() == 0).then_some(rx));
+                run_worker(worker, (worker.index() == 0).then_some(rx), &catalog);
                 assert!(worker.next_dataflow_index() > 1, "only the control flow ran");
                 if worker.index() == 0 {
                     for _ in 0..2 {
@@ -808,7 +816,7 @@ mod tests {
         };
         let work = Work::Request {
             token: 0, reqid: "f".into(), connection_id: 0, logical_count: None,
-            command: prepare(command, &Catalog::default()),
+            command: prepare(command),
         };
         for (target, work) in work.distribute(3) {
             let Work::Request { logical_count: Some(4), command: Ok(PreparedCommand::Server(

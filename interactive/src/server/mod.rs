@@ -388,6 +388,7 @@ impl Server {
             }
         }
         for ex in &installed.exports {
+            self.importers.remove(ex);
             self.traces.remove(ex);
             self.outputs.remove(ex);
             self.shapes.remove(ex);
