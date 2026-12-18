@@ -2,8 +2,9 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-fn session(commands: &str) -> String {
+fn session(commands: &str, passes: &str) -> String {
     let mut server = Command::new(env!("CARGO_BIN_EXE_ddir_server"))
+        .env("DDIR_PASSES", passes)
         .env("DDIR_BIND", "127.0.0.1:0")
         .env("DDIR_WS_BIND", "127.0.0.1:0")
         .stdin(Stdio::piped())
@@ -44,7 +45,7 @@ fn call_contracts_use_the_ambient_width() {
             "w feed {id} 0 9 val=8 time=[2,3]\ns seal {id} 0 []\nq{id} peek {id}::out as-of [2,3]\n"
         ));
     }
-    let out = session(&commands);
+    let out = session(&commands, "all");
     for id in ["r11", "r22", "n3"] {
         assert!(out.contains(&format!("{id} ok installed")), "{out}");
     }
@@ -53,4 +54,35 @@ fn call_contracts_use_the_ambient_width() {
     }
     assert!(out.contains("qr22 data 9 val=tuple(8,tuple(2,3))\n"), "{out}");
     assert!(out.contains("qn3 data 9 val=tuple(8,tuple(2,3,0))\n"), "{out}");
+}
+
+#[test]
+fn explain_reindexes_restricted_trace_for_a_call() {
+    let commands = r#"p load prod begin
+output rows = input 0 : (int,int);
+p end-load
+l load why x=prod::rows explain begin
+func pick<K,V> {
+    input rows : (K,V);
+    output counts = rows | count;
+    output least = rows | min;
+}
+let r = region { let rows = x; };
+let x = input "x" : (int,int);
+let p = call pick { rows = r::rows };
+output answer = p::least;
+l end-load
+w feed prod 0 1 val=9 time=0
+v feed prod 0 1 val=3 time=0
+s seal prod 0 []
+q feed why query 1 val=3,42 time=0
+e seal why query []
+f peek why::demand:x as-of 0
+"#;
+    for passes in ["none", "all"] {
+        let out = session(commands, passes);
+        assert!(!out.contains(" err "), "{out}");
+        let demand: Vec<_> = out.lines().filter(|line| line.starts_with("f data ")).collect();
+        assert_eq!(demand, ["f data 1 val=3"], "{out}");
+    }
 }

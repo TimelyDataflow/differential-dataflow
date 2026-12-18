@@ -822,7 +822,24 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
         if let Ref::Var(i) = v { ex.s.vars[i].shape = p.root.imports[k].shape.clone(); }
         v
     }).collect();
-    let fwd_inputs: Vec<Ref> = (0..n_sources).map(|k| ex.restrict(ex_src[k].clone(), dsets[k].clone())).collect();
+    // Restrict returns rows, even when the original input supplied an index.
+    // Follow the original readers through imports and re-exports, so all
+    // readers of the same restricted source share one explicit arrangement.
+    let mut needs_index = vec![false; n_sources];
+    for addr in witness.keys() {
+        let Site::Op(i) = addr.site else { continue };
+        let (scope, _) = scope_at(&p.root, &addr.path);
+        let Item::Op(node) = &scope.items[i] else { unreachable!() };
+        for (r, access) in node.inputs() {
+            if access == crate::scope_ir::Access::Index {
+                if let Target::Source(k) = resolve(&p.root, &addr.path, r) { needs_index[k] = true; }
+            }
+        }
+    }
+    let fwd_inputs: Vec<Ref> = (0..n_sources).map(|k| {
+        let rows = ex.restrict(ex_src[k].clone(), dsets[k].clone());
+        if needs_index[k] { ex.op(Node::Arrange(rows)) } else { rows }
+    }).collect();
     let fwd_env: Vec<Ref> = fwd_inputs.iter().map(|r| { let env = ex.project(r.clone(), envelope()); ex.presence(env) }).collect();
     let forward: BTreeMap<Addr, Ref> = clone_forward(&p.root, &mut ex.s, &fwd_inputs).into_iter()
         .map(|(a, r)| { let host = if a.path.is_empty() { ex.project(r, envelope()) } else { r }; (a, ex.presence(host)) })
@@ -831,14 +848,12 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
 
     // Pre-allocated demand variables for the original feedback vars (forward
     // cycles induce backward cycles that need a Variable to close).
-    let mut var_addrs: Vec<Addr> = Vec::new();
-    collect_var_addrs(&p.root, &[], &mut var_addrs);
     let mut demand: BTreeMap<Addr, Ref> = BTreeMap::new();
     // A demand variable no query reaches is bound only to demand derived from itself, which says
     // nothing of its shape: it declares the shape of the variable's rows as demand,
     // `(K, (V, chain…, q))`, with a coordinate per loop enclosing it.
     let (shapes, _) = crate::shapes::infer(p, &|_| None, 1);
-    for a in &var_addrs {
+    for a in witness.keys().filter(|a| matches!(a.site, Site::Var(_))) {
         let dv = ex.variable(&format!("demand_var_{:?}_{:?}", a.path, a.site));
         if let (Ref::Var(i), Site::Var(v)) = (&dv, &a.site) {
             if let Some(user) = shapes.at(&a.path).vars[*v].clone() {
@@ -900,19 +915,6 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
         root.export(name, Ref::ChildExport(ex_idx, j));
     }
     Program { root: root.s }
-}
-
-fn collect_var_addrs(s: &Scope, path: &[usize], out: &mut Vec<Addr>) {
-    for v in 0..s.vars.len() {
-        out.push(Addr { path: path.to_vec(), site: Site::Var(v) });
-    }
-    for (i, item) in s.items.iter().enumerate() {
-        if let Item::Sub(c) = item {
-            let mut cp = path.to_vec();
-            cp.push(i);
-            collect_var_addrs(c, &cp, out);
-        }
-    }
 }
 
 /// State for the reverse walk: demand refs per site, contributions per target.
