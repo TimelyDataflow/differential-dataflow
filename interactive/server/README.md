@@ -20,7 +20,7 @@ For a first session, load a program, feed timestamped updates, seal the contribu
 | `tail P::OUT` | Subscribe to an output at any time width. Replay starts at its retained read floor and continues with timestamped changes, including retractions. Use `as corgi` for binary data and progress frames. |
 | `stop ID` | Cancel the tail started under request ID on this connection. |
 | `open` … `shut` | Run the commands between as one request, back to back, with one answer. A group holds `feed`, `seal`, `trim` and `spin`. [Groups](#groups-open-and-shut) |
-| `trim P::OUT T` | The floor T must be at or before every point of the output’s commanded write frontier. Seal the contributing inputs first. While a narrower import is open, the wider program sees zeros in the coordinates absent from that import, so the floor can advance only in coordinates the import shares. The server waits for this output to reach T, then releases reads before T. Existing importers retain independent holds. `[]` releases all future reads through this handle. |
+| `trim P::OUT T` | Release reads before T. The server does not wait for the output to reach T. T may be ahead of the output's progress, or incomparable with its write frontier, as when a wider program imports a narrower trace whose changes arrive with zeros in the coordinates it lacks. Reads at or after T still see every update, including ones written later at times before T. Existing importers retain independent holds. `[]` releases all future reads through this handle. |
 | `feed P I time=T from SOURCE [diff=D]` | Stamp the file rows or latest complete scalar trace snapshot with destination time T. T can be a product point. |
 | `feed P I time=now …` | Stage an untimed row, batch, zero-lane frame, or `from SOURCE` load at the input’s sole frontier element. With zero or multiple capabilities there is no unique write time and the command fails. |
 
@@ -268,7 +268,7 @@ g shut
 
 The commands between `open` and `shut` reach the workers as one request and run back to back.
 A group may hold `feed`, `seal`, `trim` and `spin`.
-No other session's command runs between them, and no worker steps its dataflows between them, other than where a command waits (`spin`, `trim`, `feed … from` a trace).
+No other session's command runs between them, and no worker steps its dataflows between them, other than where a command waits (`spin`, `feed … from` a trace).
 The group answers once, on the reqid of its `open`, with `ok ran N commands`.
 Its commands' own reqids receive no answer.
 A `shut` may repeat the reqid of its `open`.

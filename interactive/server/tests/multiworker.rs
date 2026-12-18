@@ -942,19 +942,21 @@ fn a_bound_consumer_follows_its_producer() {
     server.stop();
 }
 
+/// `trim` sets the read floor and returns, even ahead of the output's commanded write frontier.
 #[test]
-fn trim_waits_for_the_export_and_refuses_uncommanded_progress() {
+fn trim_sets_the_floor_without_waiting() {
     let programs = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/server/programs");
     for workers in [1, 3] {
         let (server, mut writer, mut reader) = start_server(workers);
         request(&mut writer, &mut reader, "l", &format!("l load prod from {programs}/producer.ddp\n"));
         request(&mut writer, &mut reader, "f", "f feed prod 0 1,2 time=0\n");
 
-        let error = framed(&mut writer, &mut reader, "t", "t trim prod::edges 3\n", &[]).unwrap_err();
-        assert!(error.contains("commanded write frontier is 0"), "{error}");
-        let error = framed(&mut writer, &mut reader, "t", "s seal prod 0 4\nt trim prod::edges 9\n", &[]).unwrap_err();
-        assert!(error.contains("commanded write frontier is 4"), "{error}");
-        assert_eq!(request(&mut writer, &mut reader, "p", "p peek prod::edges as-of 0\n"), ["1 val=2"]);
+        // The input can still write at 0, and the trim returns without waiting for it.
+        request(&mut writer, &mut reader, "t", "t trim prod::edges 3\n");
+        let error = framed(&mut writer, &mut reader, "p", "p peek prod::edges as-of 0\n", &[]).unwrap_err();
+        assert!(error.contains("read floor"), "{error}");
+        request(&mut writer, &mut reader, "s", "s seal prod 0 4\n");
+        assert_eq!(request(&mut writer, &mut reader, "p", "p peek prod::edges as-of 3\n"), ["1 val=2"]);
 
         // Send the seal, trim and joining import together, without an intervening peek or spin.
         request(&mut writer, &mut reader, "l", &format!("l load fresh from {programs}/producer.ddp\n"));
@@ -967,6 +969,51 @@ fn trim_waits_for_the_export_and_refuses_uncommanded_progress() {
         request(&mut writer, &mut reader, "f", "f feed reach roots 1 time=3\n");
         request(&mut writer, &mut reader, "s", "s seal reach roots 4\n");
         assert_eq!(request(&mut writer, &mut reader, "p", "p peek reach::result as-of 3\n"), ["1", "2"]);
+        server.stop();
+    }
+}
+
+/// A wider program reads a scalar trace at pinned points, as `[pin, seq]`. The scalar import enters
+/// at `[s, 0]`, so the output never passes a floor with a positive sequence. Trim sets that floor
+/// anyway, releasing answered requests, and a program loaded afterwards imports what remains.
+#[test]
+fn trim_releases_answered_requests_past_a_scalar_import() {
+    fn run(writer: &mut TcpStream, reader: &mut BufReader<TcpStream>, command: &str) -> Vec<String> {
+        request(writer, reader, "r", &format!("r {command}\n"))
+    }
+    // Each request is asked at [pin, seq] and retracted at the next sequence number.
+    fn ask(writer: &mut TcpStream, reader: &mut BufReader<TcpStream>, pin: u64, seq: u64) -> Vec<String> {
+        let next = seq + 1;
+        run(writer, reader, &format!("open\nfeed lookup ask {seq} val=1 time=[{pin},{seq}]\nfeed lookup ask {seq} val=1 diff=-1 time=[{pin},{next}]\nseal lookup ask [0,{next}]\nr shut"));
+        run(writer, reader, &format!("peek lookup::answers as-of [{pin},{seq}]"))
+    }
+    for workers in [1, 3] {
+        let (server, mut writer, mut reader) = start_server(workers);
+        let (w, r) = (&mut writer, &mut reader);
+        run(w, r, "load base begin\noutput \"rows\" = input \"rows\" : (int, int);\nr end-load");
+        run(w, r, "feed base rows 1 val=4 time=0");
+        run(w, r, "seal base rows 1");
+        run(w, r, "load lookup width=2 rows=base::rows begin\nlet rows = input \"rows\" : (int, int);\nlet ask = input \"ask\" : (int, int);\noutput \"answers\" = ask(seq, key) * rows(key, value) |- (seq, value);\nr end-load");
+        assert_eq!(ask(w, r, 0, 1), ["1 val=4"]);
+        run(w, r, "open\nfeed base rows 1 val=4 diff=-1 time=1\nfeed base rows 1 val=5 time=1\nseal base rows 2\nr shut");
+        assert_eq!(ask(w, r, 1, 2), ["2 val=5"]);
+        assert_eq!(ask(w, r, 0, 3), ["3 val=4"]);
+
+        // Every later request has a sequence number of at least 4.
+        run(w, r, "trim lookup::answers [0,4]");
+        let error = framed(w, r, "p", "p peek lookup::answers as-of [0,3]\n", &[]).unwrap_err();
+        assert!(error.contains("read floor"), "{error}");
+        assert_eq!(ask(w, r, 1, 4), ["4 val=5"]);
+        assert_eq!(ask(w, r, 0, 5), ["5 val=4"]);
+        run(w, r, "open\nfeed base rows 1 val=5 diff=-1 time=2\nfeed base rows 1 val=6 time=2\nseal base rows 3\nr shut");
+        assert_eq!(ask(w, r, 2, 6), ["6 val=6"]);
+
+        // A program loaded now starts at the floor and replays the retained answers.
+        run(w, r, "load later width=2 answers=lookup::answers begin\noutput \"seen\" = input \"answers\" : (int, int);\nr end-load");
+        for point in ["[0,4]", "[1,4]", "[0,5]", "[2,6]"] {
+            let answers = run(w, r, &format!("peek lookup::answers as-of {point}"));
+            assert_eq!(run(w, r, &format!("peek later::seen as-of {point}")), answers, "at {point} on {workers} workers");
+        }
         server.stop();
     }
 }

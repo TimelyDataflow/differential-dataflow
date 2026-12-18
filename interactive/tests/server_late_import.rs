@@ -73,7 +73,7 @@ fn run(late: u64) -> Vec<(String, String, i64)> {
             }
             server.spin(worker);
             for export in ["producer::seeds", "producer::edges"] {
-                server.trim(worker, export, Some(&host_time(epoch))).unwrap();
+                server.trim(export, Some(&host_time(epoch))).unwrap();
             }
         }
         server.snapshot(worker, "consumer::result").unwrap().rows()
@@ -152,7 +152,7 @@ fn run_arranged(late: u64) -> (Vec<(String, String, i64)>, Vec<(String, String, 
             }
             server.spin(worker);
             for export in ["producer::pairs", "producer::weights"] {
-                server.trim(worker, export, Some(&host_time(epoch))).unwrap();
+                server.trim(export, Some(&host_time(epoch))).unwrap();
             }
         }
         (server.snapshot(worker, "consumer::result").unwrap().rows(), server.snapshot(worker, "consumer::least").unwrap().rows())
@@ -194,7 +194,7 @@ fn run_consumer(consumer: &'static str, late: u64) -> (Vec<(String, String, i64)
             }
             server.spin(worker);
             for export in ["producer::pairs", "producer::weights"] {
-                server.trim(worker, export, Some(&host_time(epoch))).unwrap();
+                server.trim(export, Some(&host_time(epoch))).unwrap();
             }
         }
         (server.snapshot(worker, "consumer::result").unwrap().rows(), server.snapshot(worker, "consumer::least").unwrap().rows())
@@ -284,7 +284,7 @@ fn run_triple(consumer: &'static str, late: u64) -> Vec<(String, String, i64)> {
             }
             server.spin(worker);
             for export in ["producer::a", "producer::b", "producer::c"] {
-                server.trim(worker, export, Some(&host_time(epoch))).unwrap();
+                server.trim(export, Some(&host_time(epoch))).unwrap();
             }
         }
         server.snapshot(worker, "consumer::r").unwrap().rows()

@@ -83,7 +83,7 @@ fn scenario(passes: Config) -> Vec<Snapshot> {
             server.seal(name, &0.into(), &Antichain::from_elem(host_time(3))).unwrap();
         }
         server.spin(worker);
-        server.trim(worker, "prod::edges", Some(&host_time(2))).unwrap();
+        server.trim("prod::edges", Some(&host_time(2))).unwrap();
         take(&mut server, worker, &exports, &mut snapshots);
 
         // An importer installed after the trace has history.

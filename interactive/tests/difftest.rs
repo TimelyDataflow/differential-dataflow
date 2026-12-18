@@ -965,7 +965,7 @@ fn run_with_options(programs: &[(String, Program, usize)], workers: usize, case:
             }
             server.spin(worker);
             for (trace, _) in server.trace_info() {
-                server.trim(worker, &trace, Some(&server::host_time(e as u64)))?;
+                server.trim(&trace, Some(&server::host_time(e as u64)))?;
             }
             let mut now = Exports::new();
             for name in &exports {

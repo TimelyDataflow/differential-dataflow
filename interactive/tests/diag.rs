@@ -94,7 +94,7 @@ fn views_see_programs_and_state_stays_bounded() {
             server.spin(worker);
             for (trace, _) in server.trace_info() {
                 if trace.starts_with("diag.") || trace.starts_with("diag::") {
-                    server.trim(worker, &trace, Some(&host_time(upper - 1))).unwrap();
+                    server.trim(&trace, Some(&host_time(upper - 1))).unwrap();
                 }
             }
             if round == 9 || round == 29 {

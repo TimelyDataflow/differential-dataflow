@@ -197,11 +197,9 @@ fn run(steps: Vec<Step>, workers: usize) -> Checks {
                 }
                 Step::Compact(since) => {
                     for export in EXPORTS {
-                        // A scalar import can only promise [s, 0, 0]. The wire-style trim
-                        // refuses a floor with positive event coordinates. Exercise the
-                        // independent logical hold through the lower-level Rust API.
-                        assert!(server.trim(worker, export, Some(&at(*since))).is_err());
-                        server.compact(export, &at(*since)).unwrap();
+                        // A scalar import can only promise [s, 0, 0], which is incomparable with
+                        // this floor. Trim sets the floor without waiting for the output to pass it.
+                        server.trim(export, Some(&at(*since))).unwrap();
                         assert_eq!(server.trace_since(export), Some(&at(*since)));
                         // Below the floor in each coordinate, plus an incomparable point.
                         for point in [[1, 1, 1], [2, 0, 1], [2, 1, 0], [5, 0, 3]] {
@@ -211,7 +209,7 @@ fn run(steps: Vec<Step>, workers: usize) -> Checks {
                             assert!(error.contains("read floor"), "{error}");
                             if w0 { checks.refused_reads += 2; }
                         }
-                        assert!(server.compact(export, &at([1, 1, 1])).is_err());
+                        assert!(server.trim(export, Some(&at([1, 1, 1]))).is_err());
                     }
                     compacted = true;
                 }

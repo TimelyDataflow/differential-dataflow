@@ -168,7 +168,7 @@ fn delta_joins_of_late_imports_are_joins() {
                 }
                 server.spin(worker);
                 if trim {
-                    for export in ["producer::a", "producer::b"] { server.trim(worker, export, Some(&host_time(tick))).unwrap(); }
+                    for export in ["producer::a", "producer::b"] { server.trim(export, Some(&host_time(tick))).unwrap(); }
                 }
                 if tick >= late {
                     let [delta, join] = ["delta", "join"].map(|name| server.snapshot(worker, &format!("consumer::{name}")).unwrap().rows());
