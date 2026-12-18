@@ -79,6 +79,33 @@ q feed why query 1 val=3,42 time=0
 e seal why query []
 f peek why::demand:x as-of 0
 "#;
+    assert_minimum_demand(commands);
+}
+
+#[test]
+fn explain_inserts_its_round_after_the_whole_root_time() {
+    // The second root coordinate (5) exceeds the user round (2). Using
+    // that coordinate as the round in the reverse walk loses the demand.
+    let commands = r#"l load why width=2 explain begin
+func pick<K,V> { input rows : (K,V); output least = rows | min; }
+let x = input "x" : (int,int);
+let rounds = loop {
+    let p = call pick { rows = x | delay((_,_) -> (0,5,2)) };
+    let found = p::least;
+};
+output answer = rounds::found;
+l end-load
+w feed why x 1 val=9 time=[2,1]
+v feed why x 1 val=3 time=[2,1]
+s seal why x []
+q feed why query 1 val=3,42 time=[2,5]
+e seal why query []
+f peek why::demand:x as-of [2,5]
+"#;
+    assert_minimum_demand(commands);
+}
+
+fn assert_minimum_demand(commands: &str) {
     for passes in ["none", "all"] {
         let out = session(commands, passes);
         assert!(!out.contains(" err "), "{out}");

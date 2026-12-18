@@ -269,7 +269,7 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
             // The rewrite precedes the passes, which install runs (its rules assume single-op Linears).
             if let Some(debug) = explain {
                 let options = interactive::explain::Options { debug_inspects: debug };
-                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::explain_with(&program, options)))
+                program = catch_unwind(AssertUnwindSafe(|| interactive::explain::explain_at_width(&program, options, width)))
                     .map_err(panic_message)?;
             }
             ServerCommand::Install {
