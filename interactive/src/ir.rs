@@ -35,6 +35,8 @@ pub enum LinearOp {
     Filter(Lambda),
     /// Negate the diff.
     Negate,
+    /// Keep the key and time, take (value, factor) to value and multiply the diff by factor.
+    Scale,
     /// Each row becomes the lambda's list of complete `(key, val)` rows.
     FlatMap(Lambda),
     /// Pair each value with its whole time: `(key, val)` becomes `(key, (val, time))`.

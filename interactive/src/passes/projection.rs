@@ -206,6 +206,13 @@ impl Builder {
         }
     }
 
+    fn scale(&mut self, from: &Site, input: &Site) {
+        self.key_identity(from, input);
+        // The factor affects multiplicity even when the output value is unread.
+        for id in from.all() { self.edge(id, input.val[1]); }
+        for &id in &from.val { self.edge(id, input.val[0]); }
+    }
+
     fn lift(&mut self, from: &Site, input: &Site) {
         self.key_identity(from, input);
         if let Some(&value) = from.val.first() {
@@ -483,6 +490,7 @@ fn build_scope(
                                     builder.scalar_lambda(&after, &[&before], lambda);
                                 }
                                 LinearOp::Negate => builder.identity(&after, &before),
+                                LinearOp::Scale => builder.scale(&after, &before),
                                 LinearOp::Lift => builder.lift(&after, &before),
                                 LinearOp::FlatMap(lambda) => {
                                     builder.presence(&after, &before);

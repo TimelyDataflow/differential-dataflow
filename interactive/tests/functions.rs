@@ -171,7 +171,6 @@ fn diagnostics_use_the_parameter_names_in_each_signature() {
 fn diagnostics_explain_which_part_of_caller_time_is_needed() {
     for (op, reason) in [
         ("lift", "`lift` adds a timestamp"),
-        ("sum", "`sum`. Each enclosing loop adds a coordinate"),
         ("join_function((k,v) -> ((k,v),(1),1) enlist)", "`join_function` must emit a timestamp"),
         ("delay((k,v) -> (1))", "`delay`. Each enclosing loop adds a coordinate"),
         ("half_join(x, 0)", "`half_join` uses the caller's timestamp order"),
@@ -207,6 +206,26 @@ fn deep_exports_are_relative_to_the_instance() {
         output "a" = outer::y;
     "#,
     );
+}
+
+#[test]
+fn sum_in_a_function_lowers_without_time() {
+    let src = r#"
+        func totals<K> {
+            input rows : (K, int);
+            output total = rows | sum;
+        }
+        let t = call totals { rows = input 0 : ((int, int), int) };
+        output result = t::total;
+    "#;
+    for passes in [Config::none(), Config::all()] {
+        let plan = plan::report(src, &|_| None, &passes).unwrap();
+        let text = plan.emit_ddp().unwrap().text;
+        assert!(text.contains("| scale"), "{text}");
+        assert!(!text.contains("lift") && !text.contains("join_function"), "{text}");
+        let again = plan::report(&text, &|_| None, &passes).unwrap();
+        assert!(plan.compare_final(&again).is_empty(), "{text}");
+    }
 }
 
 #[test]

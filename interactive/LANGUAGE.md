@@ -169,7 +169,7 @@ Use an explicit `loop` inside the function for feedback.
 Recursive calls and feedback at the function root are rejected.
 For now, let DDIR infer any loop variable whose shape involves a type parameter.
 The prototype excludes `lift`, `delay`, `join_function`, and `half_join` throughout the body.
-This also excludes `sum`, which expands to time operations.
+Both `scale` and `sum` work inside functions because neither needs to know the timestamp width.
 
 Run `ddir-plan --emit-ddp-stage parsed` to see the definitions and calls, or `ddir-plan --emit-ddp` to see the expanded plan.
 See [pairs.ddp](examples/programs/functions/pairs.ddp) for this example and [reach.ddp](examples/programs/functions/reach.ddp) for one traversal applied to two vertex shapes.
@@ -198,11 +198,15 @@ The expansions below assume a single coordinate.
 | `map((k, v) -> (k2, v2))` | `join_function((k, v) -> ((k2, v2), (0), 1) enlist)` |
 | `filter((k, v) -> mask)` | `join_function((k, v) -> (mask, ((k, v), (0), 1)) enlist filter)` |
 | `flatmap((k, v) -> rows)` | `join_function((k, v) -> rows map (r -> (r, (0), 1)))` |
+| `scale` | `join_function((k, (v, r)) -> ((k, v), (0), r) enlist)` |
 | `negate` | `join_function((k, v) -> ((k, v), (0), -1) enlist)` |
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
 At greater widths, replace `(0)` with a tuple of zeros, such as `(0, 0)` one loop down.
+
+The `scale` operator takes `(k, (v, r))` to `(k, v)` at the same time and multiplies the diff by the integer `r`.
+For example, retracting two copies of `(k, (v, 3))` retracts six copies of `(k, v)`.
 
 `delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
@@ -279,13 +283,13 @@ It groups rows by key.
 |---|---|---|
 | `min` | the least value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
 | `count` | the sum of the diffs | `map((k, _) -> (k, ())) \| reduce((k, vals) -> (vals head .1, 1) enlist)` |
-| `sum` | the sum of the integer values, each weighted by its diff | `lift \| join_function((k, (v, t)) -> ((k, ()), t, v) enlist) \| count` |
+| `sum` | the sum of the integer values, each weighted by its diff | `map((k, v) -> (k, ((), v))) \| scale \| count` |
 | `distinct` | each present value once | `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` |
 | `collect` | a `List` of the values, each repeated by its count | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten .1, 1) enlist)` |
 
 When the value is not `()`, `count` drops it first and `distinct` keys by the whole record, so neither reduce reads a key's values together.
 
-`sum` moves each value into its diff and counts, so it costs what `count` costs. Its `lift` only hands `join_function` each row's own time, which leaves the time as it is at any depth ([`sum`](examples/recipes/sum.ddp)).
+[`sum`](examples/recipes/sum.ddp) uses each value as a factor and counts the resulting diffs by key.
 A key whose diffs sum to zero has no row, so a total of zero is absent.
 There is no `max` or top-k operator; negate the value and use `min` or `reduce(limit n, ...)`, through a tree of groups for large inputs ([`top_k`](examples/recipes/top_k.ddp)).
 

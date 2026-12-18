@@ -32,7 +32,7 @@ pub(super) fn drop_dead_as_of(prog: &mut Program, as_of: &Time) -> usize {
 /// half join that makes its updates at the as-of time dead.
 fn keeps_times(op: &LinearOp) -> bool {
     match op {
-        LinearOp::Project(_) | LinearOp::Filter(_) | LinearOp::Negate | LinearOp::FlatMap(_) | LinearOp::Lift => true,
+        LinearOp::Project(_) | LinearOp::Filter(_) | LinearOp::Negate | LinearOp::FlatMap(_) | LinearOp::Scale | LinearOp::Lift => true,
         LinearOp::JoinFunction(_) => false,
     }
 }

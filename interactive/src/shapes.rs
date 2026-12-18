@@ -262,6 +262,12 @@ pub(crate) fn linear_shapes(ops: &[LinearOp], key: Shape, val: Shape, level: Lev
                 s => return Err(format!("predicate of shape {s}, not an integer")),
             },
             LinearOp::Negate => {}
+            LinearOp::Scale => {
+                v = match v {
+                    Shape::Prod(mut fields) if fields.len() == 2 && fields[1] == Shape::Int => fields.swap_remove(0),
+                    other => return Err(format!("scale: expected a value of shape (value, Int), got {other}")),
+                };
+            }
             LinearOp::FlatMap(t) => match slot_shape(t, &env)? {
                 Shape::List(e) => (k, v) = row_shape(*e)?,
                 s => return Err(format!("flatmap of shape {s}, not a list")),

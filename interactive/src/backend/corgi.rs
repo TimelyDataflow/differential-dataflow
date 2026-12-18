@@ -65,7 +65,7 @@ impl Plan {
             LinearOp::Filter(cond) => ("filter", Some(compile_predicate(cond, k, v))),
             LinearOp::FlatMap(list) => ("flatmap", Some(compile_flatmap(list, k, v))),
             LinearOp::JoinFunction(lambda) => ("join_function", Some(compile_join_function(lambda, k, v, level.width()))),
-            LinearOp::Negate | LinearOp::Lift => ("", None),
+            LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => ("", None),
         };
         let graph = graph.map(|g| g.unwrap_or_else(|e| panic!("{what}: type error at shapes ({kshape}, {vshape}): {e}")));
         Plan { shape: (kshape, vshape), graph }
@@ -77,6 +77,12 @@ impl Plan {
         assert!(k == kshape && v == vshape, "a batch of shape ({kshape}, {vshape}) reached an operator compiled at ({k}, {v})");
         self.graph.as_ref().expect("an op that compiles a graph")
     }
+}
+
+/// Apply the integer factors from `scale` or `join_function` to the corresponding updates.
+fn scale_diffs(diffs: &mut [Diff], factors: &[Diff]) {
+    debug_assert_eq!(diffs.len(), factors.len());
+    for (d, factor) in diffs.iter_mut().zip(factors) { *d *= factor; }
 }
 
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
@@ -126,6 +132,12 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 c.diffs = keep.iter().map(|&i| c.diffs[i]).collect();
             }
             LinearOp::Negate => for d in &mut c.diffs { *d = -*d; },
+            LinearOp::Scale => {
+                let (values, factors) = h.unpair(vals);
+                scale_diffs(&mut c.diffs, &h.ints(&factors));
+                h.release(factors);
+                vals = values;
+            }
             // A time as data is the root coordinates and one per loop: level.width()
             // lanes, zero where the column is narrower.
             LinearOp::Lift => {
@@ -147,7 +159,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                     let time = h.field_of(&elems, 1);
                     let diff = h.field_of(&elems, 2);
                     h.release(elems);
-                    for (d, factor) in c.diffs.iter_mut().zip(h.ints(&diff).iter()) { *d *= factor; }
+                    scale_diffs(&mut c.diffs, &h.ints(&diff));
                     h.release(diff);
                     // Negative coordinates clamp to zero, the minimum, which lane_max leaves alone.
                     for j in 0..level.width() {

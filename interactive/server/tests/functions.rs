@@ -150,3 +150,25 @@ fn assert_minimum_demand(commands: &str) {
         assert_eq!(demand, ["f data 1 val=3"], "{out}");
     }
 }
+
+#[test]
+fn explain_scale_traces_nonzero_factors() {
+    let commands = r#"l load why width=2 explain begin
+output answer = input "x" : (int,(int,int)) | scale;
+l end-load
+a feed why x 1 val=tuple(6,9) time=[2,1]
+b feed why x 1 val=tuple(6,-3) time=[2,1]
+c feed why x 1 val=tuple(6,0) time=[2,1]
+d feed why x 1 val=tuple(7,1) time=[2,1]
+s seal why x []
+q feed why query 1 val=6,42 time=[2,5]
+e seal why query []
+f peek why::demand:x as-of [2,5]
+"#;
+    for passes in ["none", "all"] {
+        let out = session(commands, passes);
+        assert!(!out.contains(" err "), "{out}");
+        let demand: Vec<_> = out.lines().filter(|line| line.starts_with("f data ")).collect();
+        assert_eq!(demand, ["f data 1 val=tuple(6,-3)", "f data 1 val=tuple(6,9)"], "{out}");
+    }
+}

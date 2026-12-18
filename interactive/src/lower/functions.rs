@@ -133,7 +133,7 @@ fn prepare_body(scope: &mut st::Scope, name: &str) -> Result<(), String> {
             st::Item::Op(st::Node::Linear { ops, .. }) => {
                 for op in ops {
                     let reason = match op {
-                        LinearOp::Lift => "`lift` adds a timestamp to each value, including when used by `sum`",
+                        LinearOp::Lift => "`lift` adds a timestamp to each value",
                         LinearOp::JoinFunction(_) => {
                             "`join_function` must emit a timestamp for each update, including when used by `delay`"
                         }

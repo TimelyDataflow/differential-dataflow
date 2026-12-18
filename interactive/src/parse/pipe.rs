@@ -49,6 +49,7 @@
 //! - `| flatmap((k, v) -> list)` — any number of complete `(key, val)` rows.
 //!   For positions, write `((0, l len) range, l) zip`; keys are chosen by the lambda.
 //! - `| negate` · `| arrange` · `| inspect(label)`.
+//! - `| scale` — take `(key, (value, factor))` to `(key, value)`, multiplying the diff by the integer factor.
 //! - `| lift` — pair each value with its whole time, `(key, (val, time))`, the time a tuple
 //!   of the root coordinates and every enclosing loop coordinate.
 //! - `| join_function((k, v) -> list)` — replace each row by the lambda's list of
@@ -869,14 +870,9 @@ impl Parser {
             Token::Collect => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Collect) },
             Token::Ident(name) if name == "sum" => {
                 self.next();
-                // Move the integer value into the diff before arranging by key. Joining the
-                // update's time with itself preserves every coordinate, including inside loops.
-                let weight = Lambda::new(
-                    "let (k, (v, t)) = input in ((k, ()), t, v) enlist".into(),
-                    &corgi::Scope::default(),
-                );
-                let timed = Expr::Lift(Box::new(lhs));
-                let weighted = Expr::JoinFunction(Box::new(timed), weight);
+                // Move the integer value into the diff before arranging by key.
+                let weight = Lambda::new("let (k, v) = input in (k, ((), v))".into(), &corgi::Scope::default());
+                let weighted = Expr::Scale(Box::new(Expr::Map(Box::new(lhs), weight)));
                 Expr::Reduce(Box::new(weighted), Reducer::Count)
             },
             Token::Ident(name) if name == "reduce" => {
@@ -899,6 +895,7 @@ impl Parser {
             Token::Arrange => { self.next(); Expr::Arrange(Box::new(lhs)) },
             Token::Negate => { self.next(); Expr::Negate(Box::new(lhs)) },
             Token::Filter => { self.next(); Expr::Filter(Box::new(lhs), self.slot()) },
+            Token::Ident(name) if name == "scale" => { self.next(); Expr::Scale(Box::new(lhs)) },
             Token::Ident(name) if name == "lift" => { self.next(); Expr::Lift(Box::new(lhs)) },
             Token::Ident(name) if name == "half_join" => {
                 self.next(); self.expect(&Token::LParen);
