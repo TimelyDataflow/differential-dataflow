@@ -1036,10 +1036,15 @@ impl<'a> Reverse<'a> {
                         let contrib = ex.emit_lookup_join_function(dep, &side, out_len, lambda, self.root_width);
                         self.contribs.entry(target).or_default().push(contrib);
                     }
-                    LinearOp::FlatMap(list) => {
+                    LinearOp::FlatMap(_) | LinearOp::Scale => {
                         let target = resolve(self.orig, path, input);
                         let side = self.side(&target);
-                        let list = slot(2, &[(list, tup(vec![f(0, 0), var(1)]))], |out| out[0].clone());
+                        // The lookup supplies ((key, hash), value). A zero factor contributes nothing.
+                        let list = if let LinearOp::FlatMap(list) = op {
+                            slot(2, &[(list, tup(vec![f(0, 0), var(1)]))], |out| out[0].clone())
+                        } else {
+                            slot(2, &[], |_| "(v.1, (k.0, v.0)) enlist filter".into())
+                        };
                         let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
                         let contrib = ex.emit_lookup_flatmap(dep, &side, out_len, &list);
                         self.contribs.entry(target).or_default().push(contrib);

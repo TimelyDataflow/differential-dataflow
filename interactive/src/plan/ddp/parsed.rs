@@ -107,8 +107,8 @@ impl Printer<'_> {
                     format!("{input} | reduce({}{lambda})", super::limit_text(reducer.limit()))
                 }
             }
-            Expr::Negate(input) | Expr::Lift(input) | Expr::Arrange(input) => {
-                let word = match expr { Expr::Negate(_) => "negate", Expr::Lift(_) => "lift", _ => "arrange" };
+            Expr::Negate(input) | Expr::Scale(input) | Expr::Lift(input) | Expr::Arrange(input) => {
+                let word = match expr { Expr::Negate(_) => "negate", Expr::Scale(_) => "scale", Expr::Lift(_) => "lift", _ => "arrange" };
                 format!("{} | {word}", self.expression(input)?)
             }
             Expr::Inspect(input, label) => format!("{} | inspect({label})", self.expression(input)?),

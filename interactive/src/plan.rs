@@ -418,6 +418,7 @@ fn linear(op: &LinearOp) -> String {
         LinearOp::Project(l) => format!("map({})", source_lambda(l)),
         LinearOp::Filter(l) => format!("filter({})", source_lambda(l)),
         LinearOp::Negate => "negate".into(),
+        LinearOp::Scale => "scale".into(),
         LinearOp::FlatMap(l) => format!("flatmap({})", source_lambda(l)),
         LinearOp::Lift => "lift".into(),
         LinearOp::JoinFunction(l) => format!("join_function({})", source_lambda(l)),
@@ -455,7 +456,7 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::
                 let name = match op {
                     LinearOp::Project(_) => "map", LinearOp::Filter(_) => "filter",
                     LinearOp::FlatMap(_) => "flatmap", LinearOp::JoinFunction(_) => "join_function",
-                    LinearOp::Negate => "negate", LinearOp::Lift => "lift",
+                    LinearOp::Negate => "negate", LinearOp::Scale => "scale", LinearOp::Lift => "lift",
                 };
                 printed.push(match op {
                     LinearOp::Project(l) | LinearOp::Filter(l) | LinearOp::FlatMap(l) | LinearOp::JoinFunction(l) =>
