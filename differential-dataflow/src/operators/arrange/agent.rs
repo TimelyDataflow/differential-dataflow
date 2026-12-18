@@ -130,7 +130,10 @@ impl<Tr: TraceReader> TraceAgent<Tr> {
 
         // wraps the queue in a ref-counted ref cell and enqueue/return it.
         if let Some(queue) = self.queues.upgrade() {
-            queue.borrow_mut().push(Rc::downgrade(&reference));
+            let mut queue = queue.borrow_mut();
+            // The writer prunes dropped listeners only when it inserts a span; prune here too, so an idle trace with many short-lived readers stays bounded.
+            queue.retain(|listener| listener.strong_count() > 0);
+            queue.push(Rc::downgrade(&reference));
         }
         reference.0.activate();
         reference
