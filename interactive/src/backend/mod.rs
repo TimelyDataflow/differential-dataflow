@@ -256,9 +256,11 @@ pub(crate) fn render_tree<'s, B: Backend>(
                         Rendered::Collection(B::linear(c, ops.clone(), level, shape_of(input)))
                     },
                     st::Node::Concat(refs) => {
-                        let mut c = resolve(&items, &imports, &var_cols, &refs[0]).collection();
-                        for r in &refs[1..] { c = c.concat(resolve(&items, &imports, &var_cols, r).collection()); }
-                        Rendered::Collection(c)
+                        let collection = |r| resolve(&items, &imports, &var_cols, r).collection();
+                        Rendered::Collection(match refs.as_slice() {
+                            [one] => collection(one),
+                            _ => differential_dataflow::collection::concatenate(scope, refs.iter().map(collection)),
+                        })
                     },
                     st::Node::Arrange(r) => resolve(&items, &imports, &var_cols, r).ensure_index(),
                     st::Node::Join { left, right, projection } => {

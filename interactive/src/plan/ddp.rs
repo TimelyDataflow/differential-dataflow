@@ -616,6 +616,20 @@ mod tests {
     }
 
     #[test]
+    fn concat_flattens_private_inputs_and_keeps_shared_ones() {
+        let text = roundtrip(r#"
+            let a = input 0 : (int, ());
+            let b = input 1 : (int, ());
+            let shared = a + b;
+            let part = b + shared;
+            let more = part + a;
+            output rows = a + more + shared;
+        "#);
+        assert!(text.contains("let shared = a + b;"), "{text}");
+        assert!(text.contains("a + b + shared + a + shared;"), "{text}");
+    }
+
+    #[test]
     fn fused_names_and_generated_names_do_not_collide() {
         let output = roundtrip(r#"
             let x = input 0 : (int, int);
