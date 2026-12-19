@@ -21,7 +21,9 @@ use std::rc::Rc;
 
 use differential_dataflow::trace::chunk::ChunkBatch;
 
-use corgi::{Root, publish, Field, Heap};
+use corgi::{publish, Field, Heap};
+#[cfg(test)]
+use corgi::Root;
 
 use crate::runtime::chunk::{present_key, CorgiChunk, Key};
 use crate::runtime::col_times::ColTimes;
@@ -37,28 +39,10 @@ pub(crate) use tactic::CorgiHalfJoinTactic;
 type CC = CorgiContainer<Time, Diff>;
 type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time, Diff>>>;
 
-/// A run of released updates, as the batcher hands them to the tactic: in the order the batcher
-/// held them, with keys as [`present_key`] presents them. One extraction releases several runs.
-/// Runs are not consolidated: what one extraction releases from different chains may repeat a
-/// row.
-#[cfg_attr(test, derive(Clone))]
-pub(crate) struct Run {
-    keys: Key,
-    vals: Root,
-    times: ColTimes<Time>,
-    diffs: Vec<Diff>,
-}
-
-impl Run {
-    /// These updates as one run.
-    pub(crate) fn new(keys: Root, vals: Root, times: ColTimes<Time>, diffs: Vec<Diff>) -> Self {
-        Run { keys: Key::admit(keys), vals, times, diffs }
-    }
-    pub(crate) fn keys(&self) -> &Root { &self.keys.data }
-    pub(crate) fn vals(&self) -> &Root { &self.vals }
-    pub(crate) fn times(&self) -> &ColTimes<Time> { &self.times }
-    pub(crate) fn diffs(&self) -> &[Diff] { &self.diffs }
-}
+/// Released updates in the order the batcher held them. Identifiers can
+/// be out of order and updates from different chains can repeat. One
+/// extraction can release several runs.
+pub(crate) type Run = super::chunk::Indexed<Time, Diff>;
 
 /// Rows `rows` of released columns, from a time chunk.
 struct Part<'a> {
@@ -83,12 +67,11 @@ impl Part<'_> {
             let keys = h.gather_rows(&k, &rows);
             let keys = present_key(&mut h, keys);
             let vals = h.gather_rows(&v, &rows);
-            out.push(Run {
-                keys: Key::split(&mut h, keys),
-                vals: publish(&mut h, vals).unwrap(),
-                times: ColTimes::from_raw_lanes(lanes, rows.len()),
-                diffs: rows.iter().map(|&i| self.diffs[i]).collect(),
-            });
+            out.push(Run::from_key(
+                Key::split(&mut h, keys), publish(&mut h, vals).unwrap(),
+                ColTimes::from_raw_lanes(lanes, rows.len()),
+                rows.iter().map(|&i| self.diffs[i]).collect(),
+            ));
         }
     }
 }

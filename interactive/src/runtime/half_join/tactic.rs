@@ -263,7 +263,7 @@ impl Unit {
         let lanes = own.iter().map(|own| own.len()).max().unwrap_or(0);
         let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize].get(lane).map_or(0, |lane| lane[row.2 as usize]);
         let by_time = |a: &(i64, u32, u32), b: &(i64, u32, u32)| (0..lanes).map(|lane| time(a, lane).cmp(&time(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
-        let hashed = runs.first().is_some_and(|run| run.keys.hashes.is_some());
+        let hashed = runs.first().is_some_and(|run| run.ids_are_hashes());
         assert!(lanes <= width, "half_join: a time wider than its scope");
         // Each run's time as data, by lane, if the projection reads any of it.
         let data: Vec<Vec<std::borrow::Cow<[i64]>>> = if *dt == Demand::None { Vec::new() } else {
@@ -276,7 +276,7 @@ impl Unit {
             let mut rows = Vec::new();
             let (mut run, mut row) = self.next;
             while run < runs.len() && rows.len() < PASS {
-                let ids = runs[run].keys.ids();
+                let ids = runs[run].ids();
                 let end = ids.len().min(row + (PASS - rows.len()));
                 rows.extend((row..end).map(|row| (ids[row], run as u32, row as u32)));
                 (run, row) = if end == ids.len() { (run + 1, 0) } else { (run, end) };
@@ -364,7 +364,7 @@ impl Unit {
         let (mut rs, mut us, mut cs, mut js, mut ds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<Diff>::new());
         let own: Vec<&[Vec<u64>]> = runs.iter().map(|run| run.times().raw_lanes()).collect();
         // Under hashed identifiers, a pair must also be of one real key.
-        let hashed = runs.first().is_some_and(|run| run.keys.hashes.is_some());
+        let hashed = runs.first().is_some_and(|run| run.ids_are_hashes());
         // A chunk row's time as read, by lane.
         let read = |stored: &[Vec<u64>], j: usize, lane: usize| stored.get(lane).map_or(0, |lane| lane[j]).max(since.get(lane).copied().unwrap_or(0));
         // Whether a chunk's row `j`, as read, is before a released row.
@@ -700,12 +700,10 @@ mod tests {
             (0..4).flat_map(|_| [1, -1, 2]).collect(),
         )]));
         let update_keys: Vec<i64> = (0..6).collect();
-        let updates = Run {
-            keys: keys(&update_keys),
-            vals: f::product(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
-            times: (0..6).map(|_| t(1, 0)).collect(),
-            diffs: vec![2, -1, 2, -1, 2, -1],
-        };
+        let updates = Run::from_key(
+            keys(&update_keys), f::product(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
+            (0..6).map(|_| t(1, 0)).collect(), vec![2, -1, 2, -1, 2, -1],
+        );
         for strict in [false, true] {
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
             let mut tactic = tactic(strict, [pair, Shape::Int, Shape::Int]);
@@ -739,12 +737,10 @@ mod tests {
             (0..8).map(|_| t(0, 0)).collect(), vec![1; 8],
         )]))).collect();
         let update_keys: Vec<i64> = (0..5).collect();
-        let updates = Run {
-            keys: keys(&update_keys),
-            vals: f::product(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
-            times: (0..5).map(|_| t(1, 0)).collect(),
-            diffs: vec![1; 5],
-        };
+        let updates = Run::from_key(
+            keys(&update_keys), f::product(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
+            (0..5).map(|_| t(1, 0)).collect(), vec![1; 5],
+        );
         let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
         let mut tactic = tactic(true, [pair, Shape::Int, Shape::Int]);
         let got: Vec<_> = tactic.prep(vec![updates], arranged, Antichain::from_elem(t(1, 0)))

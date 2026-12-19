@@ -436,7 +436,7 @@ impl<T: ColTime> Unit<T> {
             for (key, _) in found.iter().flat_map(|found| part(found, &window)) { present[key - window.start] = true; }
             for (common, present) in common.iter_mut().zip(present) { *common &= present; }
         }
-        let colliding = if chunks.iter().flatten().any(|chunk| chunk.hashed()) {
+        let colliding = if chunks.iter().flatten().any(|chunk| chunk.ids_are_hashes()) {
             let columns: Vec<&Root> = chunks.iter().flatten().map(|chunk| chunk.keys()).collect();
             let common = &common;
             let runs = found[0].iter().chain(&found[1]).enumerate()
