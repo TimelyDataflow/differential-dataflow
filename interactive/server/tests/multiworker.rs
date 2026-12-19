@@ -1360,32 +1360,22 @@ f feed q a time=0 from p::m\ns seal q a 1\np peek q::o as-of 0\n";
     }
 }
 
-/// A feed whose scale overflows a multiplicity must not take the server with it.
 #[test]
-fn an_overflowing_scale_leaves_the_server_running() {
+fn a_trace_feed_scales_signed_multiplicities() {
+    let wire = r#"l load p begin
+output "o" = input "a" : (int, int);
+l end-load
+l load q begin
+output "o" = input "a" : (int, int);
+l end-load
+f feed p a 1 val=7 time=0 diff=-3
+s seal p a 1
+f feed q a time=0 from p::o diff=-2
+s seal q a 1
+p peek q::o as-of 0
+"#;
     for workers in [1, 4] {
-        let (server, mut writer, mut reader) = start_server(workers);
-        let (w, r) = (&mut writer, &mut reader);
-        for name in ["p", "q"] {
-            request(w, r, "l", &format!("l load {name} begin\noutput \"o\" = input \"a\" : (int, int);\nl end-load\n"));
-        }
-        // Other shards can scale their own rows but must also reject the feed.
-        for k in 2..20 {
-            request(w, r, "f", &format!("f feed p a {k} val=1 time=0\n"));
-        }
-        request(w, r, "f", "f feed p a 1 val=1 time=0 diff=5000000000000000000\n");
-        request(w, r, "s", "s seal p a 1\n");
-        let result = framed(w, r, "c", "c feed q a time=0 from p::o diff=2\n", &[]);
-        assert!(result.unwrap_err().contains("overflow"));
-
-        // Even a retraction can overflow when a multiplicity is i64::MIN.
-        request(w, r, "f", &format!("f feed p a 0 val=1 time=1 diff={}\n", i64::MIN));
-        request(w, r, "s", "s seal p a 2\n");
-        let result = framed(w, r, "c", "c feed q a time=0 from p::o diff=-1\n", &[]);
-        assert!(result.unwrap_err().contains("overflow"));
-        request(w, r, "s", "s seal q a 1\n");
-        assert!(request(w, r, "p", "p peek q::o as-of 0\n").is_empty());
-        server.stop();
+        assert_eq!(pipelined(workers, "p", wire), ["1 val=7 diff=6"]);
     }
 }
 

@@ -108,8 +108,8 @@ impl Server {
     ///
     /// A trace is read at its latest complete scalar point,
     /// each worker reading its own share of the arrangement directly.
-    /// The input's own exchange routes the rows. For scales other than zero and one,
-    /// workers agree on overflow before feeding any rows.
+    /// The input's own exchange routes the rows.
+    /// Scaling uses the same `i64` multiplication as a join.
     /// All workers must call this after sealing the source.
     /// Each worker waits for the snapshot point before scaling, so no separate spin is needed.
     /// `feed bank 0 time=now from retire diff=-1` is the maintenance idiom: a program
@@ -180,15 +180,8 @@ impl Server {
             ));
         }
         let mut updates = self.snapshot_local(worker, name)?;
-        if diff != 1 {
-            // Keep the scaled rows private until every shard can commit.
-            let overflow = updates.diffs.iter_mut().any(|d| match d.checked_mul(diff) {
-                Some(scaled) => { *d = scaled; false }
-                None => true,
-            });
-            if diff != 0 && any_overflow(worker, overflow) {
-                return Err(format!("feed from {name:?}: multiplicity overflows when scaled by {diff}"));
-            }
+        for d in updates.diffs.iter_mut() {
+            *d *= diff;
         }
         let rows = updates.len() as u64;
         self.programs
@@ -231,24 +224,4 @@ impl Server {
         }
         installed.inputs.get(input).ok_or_else(|| no_input(prog, input))
     }
-}
-
-/// A failed shard broadcasts a single flag. Completion also covers the no-failure case.
-fn any_overflow(worker: &mut Worker, overflow: bool) -> bool {
-    use std::cell::Cell;
-    use timely::dataflow::operators::{Inspect, Probe, ToStream, vec::Broadcast};
-
-    if worker.peers() == 1 { return overflow; }
-    let failed = Rc::new(Cell::new(false));
-    let id = worker.next_dataflow_index();
-    let probe = worker.dataflow::<(), _, _>(|scope| {
-        let failed = failed.clone();
-        overflow.then_some(()).into_iter().to_stream(scope)
-            .broadcast()
-            .inspect(move |_| failed.set(true))
-            .probe().0
-    });
-    while !probe.done() { worker.step_or_park(None); }
-    worker.drop_dataflow(id);
-    failed.get()
 }

@@ -13,7 +13,6 @@ impl Server {
         self.readable(name, &point)?;
         let output = &self.outputs[name];
         // The seal is shared, but probes can lag on different workers.
-        // A local refusal could strand peers in the collective overflow check.
         while output.probe.less_equal(&point) { worker.step_or_park(None); }
         let mut trace = self.traces[name].clone();
         // The probe establishes completeness at point, but can fall inside a batch
