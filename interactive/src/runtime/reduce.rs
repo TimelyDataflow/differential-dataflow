@@ -352,7 +352,7 @@ impl Held {
 /// Which of the window's identifiers hold several real keys; empty when none can.
 fn collisions<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &Matches, window: &Range<usize>) -> Vec<bool> {
     let chunks = || retire.ins.iter().chain(&retire.outs);
-    if !chunks().any(|chunk| chunk.hashed()) { return Vec::new(); }
+    if !chunks().any(|chunk| chunk.ids_are_hashes()) { return Vec::new(); }
     let columns: Vec<&Root> = chunks().map(|chunk| chunk.keys()).collect();
     let runs = in_found.iter().chain(out_found).enumerate()
         .flat_map(|(chunk, found)| part(found, window).iter().map(move |(key, rows)| (*key - window.start, chunk, rows.start, rows.end)));
@@ -524,7 +524,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let keys = if self.reads.key {
             let (tags, offsets): (Vec<_>, Vec<_>) = blocks.iter().map(|block| block.2).unzip();
             let key = h.gather(&retire.key_cols.iter().collect::<Vec<_>>(), &tags, &offsets);
-            if retire.ins[0].hashed() {
+            if retire.ins[0].ids_are_hashes() {
                 let (hashes, keys) = h.unpair(key);
                 h.release(hashes);
                 keys

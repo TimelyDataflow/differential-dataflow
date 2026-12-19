@@ -263,7 +263,7 @@ impl Unit {
         let lanes = own.iter().map(|own| own.len()).max().unwrap_or(0);
         let time = |row: &(i64, u32, u32), lane: usize| own[row.1 as usize].get(lane).map_or(0, |lane| lane[row.2 as usize]);
         let by_time = |a: &(i64, u32, u32), b: &(i64, u32, u32)| (0..lanes).map(|lane| time(a, lane).cmp(&time(b, lane))).find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
-        let hashed = runs.first().is_some_and(|run| run.hashed());
+        let hashed = runs.first().is_some_and(|run| run.ids_are_hashes());
         assert!(lanes <= width, "half_join: a time wider than its scope");
         // Each run's time as data, by lane, if the projection reads any of it.
         let data: Vec<Vec<std::borrow::Cow<[i64]>>> = if *dt == Demand::None { Vec::new() } else {
@@ -364,7 +364,7 @@ impl Unit {
         let (mut rs, mut us, mut cs, mut js, mut ds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<Diff>::new());
         let own: Vec<&[Vec<u64>]> = runs.iter().map(|run| run.times().raw_lanes()).collect();
         // Under hashed identifiers, a pair must also be of one real key.
-        let hashed = runs.first().is_some_and(|run| run.hashed());
+        let hashed = runs.first().is_some_and(|run| run.ids_are_hashes());
         // A chunk row's time as read, by lane.
         let read = |stored: &[Vec<u64>], j: usize, lane: usize| stored.get(lane).map_or(0, |lane| lane[j]).max(since.get(lane).copied().unwrap_or(0));
         // Whether a chunk's row `j`, as read, is before a released row.

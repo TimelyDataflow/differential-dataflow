@@ -1,4 +1,4 @@
-//! `CorgiChunk`: a [`Chunk`](differential_dataflow::trace::chunk::Chunk) whose key/val payload is a
+//! `CorgiChunk`: a [`Chunk`] whose key/val payload is a
 //! pair of corgi columns, with per-tuple times held as integer lanes in a [`ColTimes`] (no
 //! per-row `PointStamp`); diffs stay a `Vec`.
 //! It is a **`Chunk` but NOT `NavigableChunk`**:
@@ -11,8 +11,9 @@
 //! `Rc<Vec<row>>` swapped for corgi columns. Adopting the `Chunk` framework gives us the fueled,
 //! graded `ChunkBatchMerger` for free.
 //!
-//! Order: `(key, val)` by corgi structural order (over `Prod([keys, vals])`), then `time`
-//! by `Ord`. Any consistent total order is fine — correctness compares multisets, not DDIR's `Ord`.
+//! Chunks compare the arrangement key (see [`Indexed`]) and value in corgi
+//! structural order, then time by `Ord`. This puts each identifier's rows
+//! together, with distinct keys under the same hash in separate runs.
 //!
 //! Sorting and surveying use the same structural order, so a chunk merges in the order it was sorted.
 //! Times and diffs stay host-side in `ColTimes` and `Vec<R>`.
@@ -52,9 +53,26 @@ const TARGET: usize = 1 << 20;
 /// 2^24 sorts the whole of a large epoch's input at once.
 const INGEST: usize = 1 << 24;
 
-/// Collection columns with their arrangement identifiers prepared. Chunks and
-/// half-join runs share this layout. Only the chunk promises order and consolidation.
-/// The declared key stays in the container, so extraction drops the extra lane.
+/// Update columns with one signed `i64` identifier per row. The same row
+/// index selects the identifier, declared key, value, time and diff.
+///
+/// Use `ids()` to find candidates and `keys()` to read the declared keys.
+/// The key's shape determines both the identifier and the arrangement key
+/// that `presented()` supplies to corgi for comparison.
+///
+/// | Declared key | `ids()` | `ids_are_hashes()` | Arrangement key |
+/// | --- | --- | --- | --- |
+/// | Integer, possibly wrapped in singleton products | Integer itself | false | Declared key |
+/// | Any other shape | Routing hash | true | `(hash, declared key)` |
+///
+/// For a fixed integer key shape, equal identifiers imply equal keys.
+/// For hashed keys, compare the declared keys to distinguish collisions.
+/// Identifiers are always available. An absent hash lane never means
+/// that a caller needs to compute hashes.
+///
+/// Preparing identifiers preserves row order and multiplicity. A half-join
+/// run can contain repeats in any order. Only [`CorgiChunk`] promises sorted
+/// identifiers and consolidated updates.
 #[cfg_attr(test, derive(Clone))]
 pub struct Indexed<T, R> {
     columns: CorgiContainer<T, R>,
@@ -77,6 +95,7 @@ impl<T, R> Indexed<T, R> {
         Self { columns: CorgiContainer { keys, vals, times, diffs }, hashes }
     }
 
+    /// Borrow the full arrangement key into the heap for sorting or comparison.
     pub(super) fn presented<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
         present(h, self.keys(), self.hashes.as_deref())
     }
@@ -87,21 +106,35 @@ impl<T, R> Indexed<T, R> {
         h.prod([k, v])
     }
 
+    /// Identifiers in row order. Borrow stored hashes or dense integers,
+    /// expanding byte and formula encodings on demand.
     pub(crate) fn ids(&self) -> Cow<'_, [i64]> {
-        self.hashes.as_deref().map_or_else(|| self.keys().root().ints(), Cow::Borrowed)
+        match &self.hashes {
+            Some(hashes) => Cow::Borrowed(hashes),
+            None if self.times().is_empty() => Cow::Borrowed(&[]),
+            None => self.keys().root().ints(),
+        }
     }
-    // Admitted non-integer keys have a hash lane even for zero rows.
-    // The default empty chunk bypasses admission and has no hash lane.
-    pub(crate) fn hashed(&self) -> bool { self.hashes.is_some() }
+
+    /// Whether matching identifiers require a key comparison for collisions.
+    /// An admitted non-integer column has a hash lane even with zero rows.
+    /// The default empty chunk bypasses admission and has no hash lane.
+    pub(crate) fn ids_are_hashes(&self) -> bool { self.hashes.is_some() }
+
+    /// The declared key column, with its original shape and no hash prefix.
     pub(crate) fn keys(&self) -> &Root { &self.columns.keys }
     pub(crate) fn vals(&self) -> &Root { &self.columns.vals }
     pub(crate) fn times(&self) -> &ColTimes<T> { &self.columns.times }
     pub(crate) fn diffs(&self) -> &[R] { &self.columns.diffs }
+
+    /// Share the key and value frames, copy times and diffs, and leave any
+    /// routing hashes behind. Row positions are unchanged.
     pub(crate) fn container(&self) -> CorgiContainer<T, R> where R: Clone { self.columns.clone() }
 }
 
-/// Immutable updates sorted and consolidated by (key, val, time).
-/// The arrangement key includes the routing hash when present.
+/// Immutable updates sorted by (arrangement key, value, time), with equal
+/// triples consolidated. The identifiers described by [`Indexed`] are
+/// nondecreasing. Within a hash collision the declared key breaks ties.
 /// Cloning a chunk only increments the shared backing's `Rc` count.
 pub struct CorgiChunk<T, R>(Rc<Indexed<T, R>>);
 
@@ -823,10 +856,35 @@ mod test {
     fn lane(col: &Root) -> Vec<u64> { col.root().ints().iter().map(|&x| x as u64).collect() }
 
     #[test]
+    fn empty_identifiers_preserve_the_key_representation() {
+        let empty = CorgiChunk::<u64, i64>::default();
+        assert!(!empty.ids_are_hashes());
+        assert!(empty.ids().is_empty());
+
+        let units = Indexed::<u64, i64>::new(f::unit(0), f::unit(0), ColTimes::default(), vec![]);
+        assert!(units.ids_are_hashes());
+        assert!(units.ids().is_empty());
+    }
+
+    #[test]
+    fn chunk_orders_by_identifier_then_declared_key() {
+        // (1, 0) and (3, 0) collide. Only the repeated (3, 0) consolidates.
+        let keys = Key {
+            data: f::product(vec![f::ints([3, 1, 2, 3]), f::ints([0; 4])]),
+            hashes: Some(vec![7, 7, -1, 7]),
+        };
+        let chunk = forced(keys, f::unit(4), [0u64; 4].into_iter().collect(), vec![1; 4]);
+        assert!(chunk.ids_are_hashes());
+        assert_eq!(&*chunk.ids(), &[-1, 7, 7]);
+        assert_eq!(&*chunk.keys().root().child(0).unwrap().ints(), &[2, 1, 3]);
+        assert_eq!(chunk.diffs(), &[1, 1, 2]);
+    }
+
+    #[test]
     fn indexed_columns_round_trip_without_exposing_the_hash_lane() {
         let keys = f::product(vec![ints(vec![2, 1, 2]), ints(vec![7, 8, 9])]);
         let run = Indexed::new(keys, f::unit(3), (0u64..3).collect(), vec![1i64, -1, 2]);
-        assert!(run.hashed());
+        assert!(run.ids_are_hashes());
         let c = run.container();
         assert!(std::sync::Arc::ptr_eq(run.keys(), &c.keys));
         assert!(std::sync::Arc::ptr_eq(run.vals(), &c.vals));
@@ -986,12 +1044,12 @@ mod test {
         assert!(matches!(root.root().ints(), Cow::Owned(_)));
         let key = Indexed::new(root.clone(), f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
         assert!(std::sync::Arc::ptr_eq(key.keys(), &root));
-        assert!(key.hashes.is_none());
+        assert!(!key.ids_are_hashes());
         assert_eq!(&*key.ids(), &[9, 6, 3, 0]);
         assert!(matches!(key.ids(), Cow::Owned(_)));
         let ch = CorgiChunk::from_columns(root, f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
         assert_eq!(&*ch.ids(), &[0, 3, 6, 9]);
-        assert!(!ch.hashed());
+        assert!(!ch.ids_are_hashes());
         assert_eq!(ch.keys().root().shape(), Shape::Prod(vec![Shape::Int]));
     }
 
@@ -1012,7 +1070,7 @@ mod test {
                     let shape = key.root().shape();
                     let c = CorgiChunk::from_columns(key, f::unit(1), [0u64].into_iter().collect(), vec![1i64]);
                     assert_eq!(c.keys().root().shape(), shape);
-                    assert!(!c.hashed());
+                    assert!(!c.ids_are_hashes());
                     assert_eq!(&*c.ids(), &[x]);
                     c
                 };
@@ -1022,7 +1080,7 @@ mod test {
                 CorgiChunk::settle(&mut input, true, &mut packed);
                 assert_eq!(packed.len(), 1);
                 assert_eq!(packed[0].keys().root().shape(), shape);
-                assert!(!packed[0].hashed());
+                assert!(!packed[0].ids_are_hashes());
                 assert_eq!(&*packed[0].ids(), &[7, 255]);
             }
         }
@@ -1036,7 +1094,7 @@ mod test {
                 CorgiChunk::from_columns(keys, f::unit(n), (time..time + n as u64).collect(), vec![1i64; n])
             };
             let ids = |c: &CorgiChunk<u64, i64>, expected: &[i64]| {
-                assert!(!c.hashed());
+                assert!(!c.ids_are_hashes());
                 assert_eq!(&*c.ids(), expected);
             };
             let keys = [1, 1 + step, 1 + 2 * step, 1 + 3 * step];
@@ -1109,7 +1167,7 @@ mod test {
             let v = keys.import(&mut h);
             let presented = present_key(&mut h, v);
             let key = Indexed::from_key(Key::split(&mut h, presented), f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
-            assert!(key.hashes.is_none());
+            assert!(!key.ids_are_hashes());
             assert!(matches!(key.ids(), Cow::Owned(xs) if xs == [0, 0, 1, 1]));
             assert_eq!(key.keys(), &keys);
         }

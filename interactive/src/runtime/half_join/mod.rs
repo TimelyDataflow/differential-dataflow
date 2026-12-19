@@ -39,10 +39,9 @@ pub(crate) use tactic::CorgiHalfJoinTactic;
 type CC = CorgiContainer<Time, Diff>;
 type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time, Diff>>>;
 
-/// A run of released updates, as the batcher hands them to the tactic: in the order the batcher
-/// held them, with keys as [`present_key`] presents them. One extraction releases several runs.
-/// Runs are not consolidated: what one extraction releases from different chains may repeat a
-/// row.
+/// Released updates in the order the batcher held them. Identifiers can
+/// be out of order and updates from different chains can repeat. One
+/// extraction can release several runs.
 pub(crate) type Run = super::chunk::Indexed<Time, Diff>;
 
 /// Rows `rows` of released columns, from a time chunk.
