@@ -113,7 +113,10 @@ impl<Tr: TraceReader> TraceAgent<Tr> {
         // create a new queue for progress and batch information.
         let mut new_queue = VecDeque::new();
 
-        // add the existing batches from the trace
+        // Stamp the entire initial history, including empty spans. A late reader may
+        // inherit a physical hold at the end of this history. If the last span is empty
+        // and merges away before the reader runs, the preceding batch's upper is no
+        // longer a valid trace cut. Deliver the upper of the empty span as well.
         let mut upper = None;
         self.trace
             .borrow_mut()
@@ -310,7 +313,7 @@ impl<Tr: TraceReader+'static> TraceAgent<Tr> {
                                     capabilities.downgrade(&frontier.borrow()[..]);
                                 },
                                 TraceReplayInstruction::Span(batch, hint) => {
-                                    if !hint.is_empty() && batch.has_updates() {
+                                    if !hint.is_empty() {
                                         let delayed = capabilities.delayed_stamp(&hint);
                                         output.session(&delayed).give(batch);
                                     }
@@ -449,7 +452,7 @@ impl<Tr: TraceReader+'static> TraceAgent<Tr> {
                                         }
                                     },
                                     TraceReplayInstruction::Span(batch, hint) => {
-                                        if !hint.is_empty() && batch.has_updates() {
+                                        if !hint.is_empty() {
                                             let delayed = capabilities.delayed_stamp(&hint);
                                             let wrapped = Span::new(
                                                 batch.desc,

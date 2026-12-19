@@ -1308,3 +1308,33 @@ fn product_tail_pads_imported_times_and_replays_at_the_read_floor() {
     request(&mut writer, &mut reader, "x", "stop1 stop r\nx stop c\n");
     server.stop();
 }
+
+/// Pipeline commands and return the rows of the final request.
+fn pipelined(workers: usize, last: &str, wire: &str) -> Vec<String> {
+    let (server, mut writer, mut reader) = start_server(workers);
+    let rows = request_observing(&mut writer, &mut reader, last, wire, |line, _| {
+        assert_ne!(line.split_whitespace().nth(1), Some("err"), "{line}");
+    });
+    server.stop();
+    rows
+}
+
+/// A reduction loaded over an import may start while the imported trace is still merging, held back
+/// until then by an older importer. The reduction reads the trace at the batch bounds it was sent,
+/// which the merge must not remove. The order of events varies, so try several servers.
+#[test]
+fn a_reduction_loads_over_an_import_that_is_still_merging() {
+    let wire = |spin: &str| format!("\
+l load m begin\noutput \"o\" = input \"a\" : (int, int) | distinct;\nl end-load
+f feed m a time=0 begin\n0 val=3\n1 val=3\n2 val=3\n3 val=3\nend-feed
+s seal m a 5
+l load old a=m::o begin\nlet a = input \"a\" : (int, int);\nlet b = input \"b\" : (int, int);\noutput \"o\" = a | join(b);\nl end-load
+s spin\nf feed m a 9 val=4 time=5\ns seal m a 6\ns spin\ns seal m a 9\n{spin}\
+l load new a=m::o begin\noutput \"o\" = input \"a\" : (int, int) | min;\nl end-load
+s spin\np peek new::o as-of 8\n");
+    for _ in 0..5 {
+        for (workers, spin) in [(1, "s spin\n"), (4, "")] {
+            assert_eq!(pipelined(workers, "p", &wire(spin)), ["0 val=3", "1 val=3", "2 val=3", "3 val=3", "9 val=4"]);
+        }
+    }
+}
