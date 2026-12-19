@@ -185,8 +185,8 @@ pub enum PreparedCommand {
 }
 
 /// Input shapes shared by all sessions. Feeds can follow a load before the
-/// worker replies, so read at the newest queued load, falling back to the
-/// installed program. Workers still check each feed against the live inputs.
+/// worker replies. Replay pending loads and drops in order, keeping the current
+/// shape across a duplicate load. Workers still check feeds against live inputs.
 #[derive(Clone, Default)]
 pub struct Catalog(Arc<Mutex<Programs>>);
 
@@ -195,23 +195,29 @@ type Inputs = HashMap<InputId, RowShape>;
 #[derive(Default)]
 struct Programs {
     installed: HashMap<String, Inputs>,
-    pending: HashMap<String, VecDeque<Inputs>>,
+    // Some carries a load, None marks a drop.
+    pending: HashMap<String, VecDeque<Option<Inputs>>>,
 }
 
 impl Catalog {
-    /// Queue loads in exactly the order worker 0 will see them, even across
+    /// Queue loads and drops in exactly the order worker 0 will see them, even across
     /// sessions. Hold the lock only through the unbounded channel send.
     pub fn enqueue(&self, event: ControlEvent, tx: &Sender<ControlEvent>) -> Result<(), ()> {
-        let ControlEvent::Request(Request {
-            kind: Ok(PreparedCommand::Server(ServerCommand::Install { name, program, .. })), ..
-        }) = &event else { return tx.send(event).map_err(|_| ()) };
-
-        let mut inputs = Inputs::new();
-        for import in &program.root.imports {
-            if let (Source::Input(label), Some(shape)) = (&import.from, &import.shape) {
-                inputs.insert(label.clone(), shape.clone());
+        let ControlEvent::Request(Request { kind: Ok(PreparedCommand::Server(command)), .. }) = &event
+            else { return tx.send(event).map_err(|_| ()) };
+        let (name, inputs) = match command {
+            ServerCommand::Install { name, program } => {
+                let mut inputs = Inputs::new();
+                for import in &program.root.imports {
+                    if let (Source::Input(label), Some(shape)) = (&import.from, &import.shape) {
+                        inputs.insert(label.clone(), shape.clone());
+                    }
+                }
+                (name, Some(inputs))
             }
-        }
+            ServerCommand::Drop { name } => (name, None),
+            _ => return tx.send(event).map_err(|_| ()),
+        };
         let name = name.clone();
         let mut programs = self.0.lock().unwrap();
         tx.send(event).map_err(|_| ())?;
@@ -219,26 +225,38 @@ impl Catalog {
         Ok(())
     }
 
-    /// Worker 0 resolves each queued load before answering its client.
-    pub fn loaded(&self, name: &str, success: bool) {
+    /// Worker 0 resolves each queued load or drop before answering its client.
+    pub fn completed(&self, name: &str, success: bool) {
         let mut programs = self.0.lock().unwrap();
-        let pending = programs.pending.get_mut(name).expect("load was queued");
-        let inputs = pending.pop_front().expect("load has pending inputs");
+        let pending = programs.pending.get_mut(name).expect("catalog change was queued");
+        let inputs = pending.pop_front().expect("pending catalog change");
         if pending.is_empty() { programs.pending.remove(name); }
-        if success { programs.installed.insert(name.to_owned(), inputs); }
-    }
-
-    /// A successful drop leaves any later loads under this name intact.
-    pub fn dropped(&self, name: &str) {
-        self.0.lock().unwrap().installed.remove(name);
+        if success {
+            if let Some(inputs) = inputs { programs.installed.insert(name.to_owned(), inputs); }
+            else { programs.installed.remove(name); }
+        }
     }
 
     /// The declared shapes of `prog`'s `input`, by its label.
     fn shape(&self, prog: &str, input: &InputId) -> Result<RowShape, String> {
         let programs = self.0.lock().unwrap();
-        let inputs = programs.pending.get(prog).and_then(VecDeque::back)
-            .or_else(|| programs.installed.get(prog))
-            .ok_or_else(|| format!("no program {prog:?}"))?;
+        let mut inputs = programs.installed.get(prog);
+        if let Some(changes) = programs.pending.get(prog) {
+            // A pending drop allows a reload but can itself be refused.
+            // Keep decoding with the existing shape until a replacement arrives.
+            let mut vacant = inputs.is_none();
+            for change in changes {
+                match change {
+                    None => vacant = true,
+                    Some(load) if vacant => {
+                        inputs = Some(load);
+                        vacant = false;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let inputs = inputs.ok_or_else(|| format!("no program {prog:?}"))?;
         inputs.get(input).cloned().ok_or_else(|| interactive::server::no_input(prog, input))
     }
 
@@ -1077,14 +1095,33 @@ mod tests {
             width: 1, id_hint: "p".into(), bindings: BTreeMap::new(), explain: None,
             program: format!(r#"output "out" = input {label} : (int, ());"#),
         };
+        let queue_drop = || {
+            let request = Request {
+                reqid: "drop".into(), kind: prepare(Cmd::Drop { name: "p".into() }), connection_id: 0,
+                resp: std::sync::mpsc::channel().0,
+            };
+            let (tx, _rx) = std::sync::mpsc::channel();
+            catalog.enqueue(ControlEvent::Request(request), &tx).unwrap();
+        };
         queue_load(load(0), &catalog);
         queue_load(load(1), &catalog);
-        catalog.loaded("p", true);
-        catalog.dropped("p");
+        assert!(catalog.shape("p", &InputId::Number(0)).is_ok());
+        catalog.completed("p", true);
+        assert!(catalog.shape("p", &InputId::Number(0)).is_ok());
+        catalog.completed("p", false);
+        queue_drop();
+        queue_load(load(1), &catalog);
         assert!(catalog.shape("p", &InputId::Number(1)).is_ok());
-        catalog.loaded("p", true);
+        catalog.completed("p", true);
         assert!(catalog.shape("p", &InputId::Number(1)).is_ok());
-        catalog.dropped("p");
+        catalog.completed("p", true);
+        queue_drop();
+        // A drop can be refused while a tail is active.
+        assert!(catalog.shape("p", &InputId::Number(1)).is_ok());
+        catalog.completed("p", false);
+        assert!(catalog.shape("p", &InputId::Number(1)).is_ok());
+        queue_drop();
+        catalog.completed("p", true);
         let programs = catalog.0.lock().unwrap();
         assert!(programs.installed.is_empty() && programs.pending.is_empty());
     }

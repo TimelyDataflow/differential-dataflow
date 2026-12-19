@@ -1377,3 +1377,14 @@ fn an_overflowing_scale_leaves_the_server_running() {
         server.stop();
     }
 }
+
+/// A load that will be refused does not change how the feeds sent after it are read.
+#[test]
+fn a_feed_sent_behind_a_refused_load_reads_the_installed_program() {
+    let (server, mut writer, mut reader) = start_server(1);
+    request(&mut writer, &mut reader, "l", "l load p begin\noutput \"o\" = input \"a\" : (int, int);\nl end-load\n");
+    let lines = answers(&mut writer, &mut reader, "l load p begin\noutput \"z\" = input \"other\" : (int, int);\nl end-load\nf feed p a 1 val=1 time=0\n");
+    assert!(lines.iter().any(|line| line.starts_with("l err")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.starts_with("f ok")), "{lines:?}");
+    server.stop();
+}
