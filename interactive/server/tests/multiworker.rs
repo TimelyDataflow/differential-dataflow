@@ -1394,6 +1394,29 @@ fn a_feed_sent_behind_a_refused_load_reads_the_installed_program() {
     server.stop();
 }
 
+/// If the first install fails, a pipelined feed must use the corrected load's inputs.
+#[test]
+fn a_feed_behind_a_corrected_load_uses_the_installed_inputs() {
+    for workers in [1, 4] {
+        let (server, mut writer, mut reader) = start_server(workers);
+        let lines = answers(&mut writer, &mut reader, r#"x load p other=missing::trace begin
+output "o" = input "other" : (int, int);
+x end-load
+l load p begin
+output "o" = input "a" : (int, int);
+l end-load
+f feed p a 1 val=7 time=0
+s seal p a 1
+"#);
+        assert!(lines.iter().any(|line| line.starts_with("x err") && line.contains("unknown trace")), "{lines:?}");
+        for id in ["l", "f", "s"] {
+            assert!(lines.iter().any(|line| line.starts_with(&format!("{id} ok"))), "{lines:?}");
+        }
+        assert_eq!(request(&mut writer, &mut reader, "p", "p peek p::o as-of 0\n"), ["1 val=7"]);
+        server.stop();
+    }
+}
+
 /// A client that leaves while the server is still writing the initial tail
 /// must release the subscription even if the next write fails.
 #[test]
