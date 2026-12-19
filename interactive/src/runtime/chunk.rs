@@ -124,7 +124,7 @@ impl<T, R> Indexed<T, R> {
     /// The declared key column, with its original shape and no hash prefix.
     pub(crate) fn keys(&self) -> &Root { &self.columns.keys }
     pub(crate) fn vals(&self) -> &Root { &self.columns.vals }
-    pub(crate) fn times(&self) -> &ColTimes<T> { &self.columns.times }
+    pub fn times(&self) -> &ColTimes<T> { &self.columns.times }
     pub(crate) fn diffs(&self) -> &[R] { &self.columns.diffs }
 
     /// Share the key and value frames, copy times and diffs, and leave any
@@ -132,11 +132,18 @@ impl<T, R> Indexed<T, R> {
     pub(crate) fn container(&self) -> CorgiContainer<T, R> where R: Clone { self.columns.clone() }
 }
 
+/// Keep the information needed to plan a read alongside the resident data.
+struct Entry<T, R> {
+    rows: usize,
+    bounds: Option<(i64, i64)>,
+    data: Indexed<T, R>,
+}
+
 /// Immutable updates sorted by (arrangement key, value, time), with equal
 /// triples consolidated. The identifiers described by [`Indexed`] are
 /// nondecreasing. Within a hash collision the declared key breaks ties.
-/// Cloning a chunk only increments the shared backing's `Rc` count.
-pub struct CorgiChunk<T, R>(Rc<Indexed<T, R>>);
+/// Cloning a chunk increments the descriptor's `Rc` count without pinning it.
+pub struct CorgiChunk<T, R>(Rc<Entry<T, R>>);
 
 impl<T, R> Clone for CorgiChunk<T, R> {
     fn clone(&self) -> Self { CorgiChunk(Rc::clone(&self.0)) }
@@ -144,24 +151,55 @@ impl<T, R> Clone for CorgiChunk<T, R> {
 
 impl<T, R> Default for CorgiChunk<T, R> {
     fn default() -> Self {
-        Self(Rc::new(Indexed { columns: CorgiContainer::default(), hashes: None }))
+        Self::from_indexed(Indexed { columns: CorgiContainer::default(), hashes: None })
     }
 }
 
-impl<T, R> std::ops::Deref for CorgiChunk<T, R> {
+/// An open read. Row positions into these columns remain valid for this pin's
+/// lifetime. A subsequent keyed read may return a different subset.
+#[must_use]
+pub struct Pinned<T, R>(Rc<Entry<T, R>>);
+
+impl<T, R> std::ops::Deref for Pinned<T, R> {
     type Target = Indexed<T, R>;
-    fn deref(&self) -> &Self::Target { &self.0 }
+    fn deref(&self) -> &Self::Target { &self.0.data }
 }
 
 impl<T, R> CorgiChunk<T, R> {
-    /// The time lanes of the chunk.
-    pub fn times(&self) -> &ColTimes<T> { self.0.times() }
+    fn from_indexed(data: Indexed<T, R>) -> Self {
+        let rows = data.times().len();
+        let bounds = (rows != 0).then(|| {
+            let ids = data.ids();
+            debug_assert!(ids.is_sorted());
+            (ids[0], ids[rows - 1])
+        });
+        Self(Rc::new(Entry { rows, bounds, data }))
+    }
+
+    /// Inclusive signed identifier bounds. Only an empty chunk has no bounds.
+    pub fn bounds(&self) -> Option<(i64, i64)> { self.0.bounds }
+
+    /// Read all rows, or cover a sorted set of identifiers. A keyed read may
+    /// include extras, but must include every update for every requested id.
+    /// None as a result proves a miss. A full read always succeeds, even empty.
+    pub fn pin(&self, ids: Option<&[i64]>) -> Option<Pinned<T, R>> {
+        if let Some(ids) = ids {
+            debug_assert!(ids.is_sorted());
+            let overlaps = self.bounds().is_some_and(|(lo, hi)| {
+                ids.get(ids.partition_point(|&id| id < lo)).is_some_and(|&id| id <= hi)
+            });
+            if !overlaps { return None; }
+        }
+        Some(Pinned(Rc::clone(&self.0)))
+    }
+
+    fn full(&self) -> Pinned<T, R> { self.pin(None).unwrap() }
 
     fn from_kv(h: &mut Heap, kv: Handle, times: ColTimes<T>, diffs: Vec<R>) -> Self {
         let (k, v) = h.unpair(kv);
         let keys = Key::split(h, k);
         let vals = publish(h, v).unwrap();
-        CorgiChunk(Rc::new(Indexed::from_key(keys, vals, times, diffs)))
+        Self::from_indexed(Indexed::from_key(keys, vals, times, diffs))
     }
 }
 
@@ -170,6 +208,33 @@ where
     T: ColTime,
     R: Semigroup + Clone + 'static,
 {
+    /// Visit every batch and every covering chunk, including both sides
+    /// of shared endpoints. Results keep their order for positional reads.
+    pub(super) fn pin_batches(batches: &[Rc<ChunkBatch<Self>>], ids: Option<&[i64]>) -> Vec<Pinned<T, R>> {
+        let Some(ids) = ids else {
+            return batches.iter().flat_map(|batch| &batch.chunks).map(Self::full).collect();
+        };
+        debug_assert!(ids.is_sorted());
+        let mut pins = Vec::new();
+        for batch in batches {
+            // A batch is ordered and contains only nonempty chunks. Skip to
+            // the next candidate by the upper bound, keeping equality on both
+            // sides of a cut. Several adjacent chunks can share the same id.
+            let mut chunks = &batch.chunks[..];
+            let mut wanted = ids;
+            while let Some(&first) = wanted.first() {
+                let skip = chunks.partition_point(|ch| ch.bounds().unwrap().1 < first);
+                let Some((ch, tail)) = chunks[skip..].split_first() else { break };
+                let (lo, hi) = ch.bounds().unwrap();
+                wanted = &wanted[wanted.partition_point(|&id| id < lo)..];
+                let end = wanted.partition_point(|&id| id <= hi);
+                if end != 0 { pins.extend(ch.pin(Some(&wanted[..end]))); }
+                chunks = tail;
+            }
+        }
+        pins
+    }
+
     /// Materialize `[start, end)` of accumulated `(tag → src, off, time, diff)` into `TARGET`-sized
     /// output chunks. `srcs` are the (stable) source kv columns the tags/offs index into.
     fn emit(
@@ -201,12 +266,12 @@ where
 
     /// Concatenate a run of (globally-sorted) chunks into one combined `(kv, times, diffs)`, the
     /// key/val columns a range at a time ([`Heap::gather_spans`]).
-    fn concat<'h>(h: &mut Heap<'h>, chunks: &'h [Self]) -> (Handle, ColTimes<T>, Vec<R>) {
+    fn concat<'h>(h: &mut Heap<'h>, chunks: &'h [Pinned<T, R>]) -> (Handle, ColTimes<T>, Vec<R>) {
         let mut kvs: Vec<_> = chunks.iter().map(|ch| ch.kv(h)).collect();
-        let total: usize = chunks.iter().map(Self::len_).sum();
+        let total: usize = chunks.iter().map(|c| c.times().len()).sum();
         let (mut times, mut diffs) = (ColTimes::new(), Vec::with_capacity(total));
         for ch in chunks {
-            times.push_range(ch.times(), 0, ch.len_());
+            times.push_range(ch.times(), 0, ch.times().len());
             diffs.extend_from_slice(ch.diffs());
         }
         let kv = if total == 0 {
@@ -217,13 +282,13 @@ where
             // Each block is one run. Copy it as one range at every level that
             // allows it. A sum names rows individually and takes its run as rows.
             let tags: Vec<_> = (0..chunks.len()).collect();
-            let lengths: Vec<_> = chunks.iter().map(Self::len_).collect();
+            let lengths: Vec<_> = chunks.iter().map(|c| c.times().len()).collect();
             h.gather_spans(&kvs.iter().collect::<Vec<_>>(), &tags, &vec![0; chunks.len()], Lens::Each(&lengths))
         };
         (kv, times, diffs)
     }
 
-    fn len_(&self) -> usize { self.0.columns.times.len() }
+    fn len_(&self) -> usize { self.0.rows }
 }
 
 impl<T, R> Chunk for CorgiChunk<T, R>
@@ -234,7 +299,7 @@ where
     type Time = T;
     const TARGET: usize = TARGET;
 
-    fn len(&self) -> usize { self.0.columns.times.len() }
+    fn len(&self) -> usize { self.0.rows }
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
@@ -244,11 +309,11 @@ where
     /// hold — where consolidation can happen — are merged row by row, on their times, which corgi
     /// does not own. The shape is walked once per level per chunk, never once per row.
     fn merge(in1: &mut VecDeque<Self>, in2: &mut VecDeque<Self>, out: &mut VecDeque<Self>) {
-        let c1 = in1.pop_front().unwrap();
-        let c2 = in2.pop_front().unwrap();
+        let c1 = in1.pop_front().unwrap().full();
+        let c2 = in2.pop_front().unwrap().full();
         let mut h = Heap::new();
         let (kv1, kv2) = (c1.kv(&mut h), c2.kv(&mut h));
-        let (n1, n2) = (c1.len_(), c2.len_());
+        let (n1, n2) = (c1.times().len(), c2.times().len());
         let (t1, d1) = (c1.times(), c1.diffs());
         let (t2, d2) = (c2.times(), c2.diffs());
 
@@ -342,7 +407,8 @@ where
     ) {
         // Move whole chunks; only a split needs to gather its two payload pieces.
         let Some(chunk) = input.pop_front() else { return };
-        let times = chunk.times();
+        let read = chunk.full();
+        let times = read.times();
         if times.is_empty() { return; }
         let beyond = times.beyond(frontier);
         if beyond.iter().all(|b| !b) {
@@ -357,8 +423,8 @@ where
             return;
         }
         let mut h = Heap::new();
-        let kv = chunk.kv(&mut h);
-        let diffs = chunk.diffs();
+        let kv = read.kv(&mut h);
+        let diffs = read.diffs();
         let (mut ki, mut si) = (Vec::new(), Vec::new());
         for (i, is_beyond) in beyond.into_iter().enumerate() {
             if is_beyond { ki.push(i); } else { si.push(i); }
@@ -389,7 +455,7 @@ where
         // Concatenate the pushed-back carry with the newly-arrived chunks, then advance/consolidate
         // each *complete* `(key, val)` group; withhold the last group as the carry unless `done`.
         if input.is_empty() { return; }
-        let mut chunks: Vec<_> = input.drain(..).collect();
+        let mut chunks: Vec<_> = input.drain(..).map(|ch| ch.full()).collect();
         let mut h = Heap::new();
         // Donate the time and diff buffers when uniquely owned. The frame
         // owners remain live until the last gather from the working heap.
@@ -397,7 +463,7 @@ where
         let (ckv, mut ctimes, cdiffs) = if single {
             let ch = &mut chunks[0];
             let (t, d) = match Rc::get_mut(&mut ch.0) {
-                Some(inner) => (std::mem::take(&mut inner.columns.times), std::mem::take(&mut inner.columns.diffs)),
+                Some(inner) => (std::mem::take(&mut inner.data.columns.times), std::mem::take(&mut inner.data.columns.diffs)),
                 None => (ch.times().clone(), ch.diffs().to_vec()),
             };
             (ch.kv(&mut h), t, d)
@@ -412,8 +478,8 @@ where
         if !done && bounds.len() == 1 {
             if single {
                 let mut chunk = chunks.pop().unwrap();
-                if let Some(inner) = Rc::get_mut(&mut chunk.0) { inner.columns.times = ctimes; inner.columns.diffs = cdiffs; }
-                input.push_front(chunk);
+                if let Some(inner) = Rc::get_mut(&mut chunk.0) { inner.data.columns.times = ctimes; inner.data.columns.diffs = cdiffs; }
+                input.push_front(Self(Rc::clone(&chunk.0)));
             } else { input.push_front(Self::from_kv(&mut h, ckv, ctimes, cdiffs)); }
             return;
         }
@@ -465,7 +531,7 @@ where
     }
 
     /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns ([`Heap::gather_spans`]),
-    /// split by ranges ([`Heap::gather_spans`]), seal as a no-op (corgi chunks are never paged here).
+    /// split by ranges ([`Heap::gather_spans`]), seal as a no-op (all chunks are resident).
     fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>) {
         pack(
             input,
@@ -474,13 +540,15 @@ where
             |run| {
                 if run.len() == 1 { return run.into_iter().next().unwrap(); }
                 let mut h = Heap::new();
-                let (kv, times, diffs) = Self::concat(&mut h, &run);
+                let pins: Vec<_> = run.into_iter().map(|ch| ch.full()).collect();
+                let (kv, times, diffs) = Self::concat(&mut h, &pins);
                 Self::from_kv(&mut h, kv, times, diffs)
             },
             |chunk, m| {
                 let mut h = Heap::new();
-                let kv = chunk.kv(&mut h);
                 let n = chunk.len_();
+                let chunk = chunk.full();
+                let kv = chunk.kv(&mut h);
                 let (mut lt, mut rt) = (ColTimes::new(), ColTimes::new());
                 lt.push_range(chunk.times(), 0, m);
                 rt.push_range(chunk.times(), m, n);
@@ -536,9 +604,7 @@ where
     if od.len() * 2 < od.capacity() { od.shrink_to_fit(); }
     let kept = h.gather_rows(&kv, &rows);
     h.release(kv);
-    let chunk = CorgiChunk::from_kv(h, kept, times.gather(&rows), od);
-    debug_assert!(chunk.ids().is_sorted(), "arrangement key must lead with a sorted i64 identifier lane");
-    chunk
+    CorgiChunk::from_kv(h, kept, times.gather(&rows), od)
 }
 
 /// The times as corgi columns that sort as the times do, for [`sort_consolidate`] to sort by.
@@ -858,6 +924,7 @@ mod test {
     #[test]
     fn empty_identifiers_preserve_the_key_representation() {
         let empty = CorgiChunk::<u64, i64>::default();
+        let empty = empty.full();
         assert!(!empty.ids_are_hashes());
         assert!(empty.ids().is_empty());
 
@@ -874,6 +941,7 @@ mod test {
             hashes: Some(vec![7, 7, -1, 7]),
         };
         let chunk = forced(keys, f::unit(4), [0u64; 4].into_iter().collect(), vec![1; 4]);
+        let chunk = chunk.full();
         assert!(chunk.ids_are_hashes());
         assert_eq!(&*chunk.ids(), &[-1, 7, 7]);
         assert_eq!(&*chunk.keys().root().child(0).unwrap().ints(), &[2, 1, 3]);
@@ -892,6 +960,48 @@ mod test {
         assert_eq!(c.diffs, vec![1, -1, 2]);
         let again = Indexed::new(c.keys, c.vals, c.times, c.diffs);
         assert_eq!(again.ids(), run.ids());
+    }
+
+    #[test]
+    fn keyed_pins_check_signed_bounds_without_opening_misses() {
+        let make = |xs: &[i64]| CorgiChunk::from_columns(f::ints(xs.iter().copied()),
+            f::unit(xs.len()), (0..xs.len() as u64).collect(), vec![1i64; xs.len()]);
+        let empty = CorgiChunk::<u64, i64>::default();
+        let middle = make(&[-5, 7]);
+        assert_eq!(middle.bounds(), Some((-5, 7)));
+        assert_eq!(empty.bounds(), None);
+        assert!(empty.pin(Some(&[0])).is_none());
+        assert!(middle.pin(Some(&[])).is_none());
+        assert!(middle.pin(Some(&[i64::MIN, -6, 8, i64::MAX])).is_none());
+        assert!(empty.pin(None).is_some());
+        let batches = [Rc::new(ChunkBatch::new(vec![
+            make(&[i64::MIN, -5]), middle, make(&[7, i64::MAX]),
+        ])), Rc::new(ChunkBatch::new(vec![make(&[7])]))];
+        assert!(CorgiChunk::pin_batches(&batches, Some(&[])).is_empty());
+        let extremes = CorgiChunk::pin_batches(&batches, Some(&[i64::MIN, i64::MAX]));
+        assert_eq!(extremes.len(), 2);
+        let pins = CorgiChunk::pin_batches(&batches, Some(&[-5, 7]));
+        drop(batches); // The reads keep their columns alive independently.
+        assert_eq!(pins.len(), 4);
+        assert_eq!(pins.iter().map(|p| p.ids().iter().filter(|&&id| id == 7).count()).sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn identifiers_can_be_rebuilt_from_just_the_selected_columns() {
+        let keys = f::product(vec![ints(vec![2, 1, 2]), ints(vec![7, 8, 9])]);
+        let ch = CorgiChunk::from_columns(keys, f::unit(3), (0u64..3).collect(), vec![1i64; 3]);
+        let read = ch.full();
+        assert!(read.ids_are_hashes());
+        let ids = read.ids();
+        assert_eq!(ch.bounds(), Some((ids[0], ids[2])));
+        let row = 1;
+        let mut h = Heap::new();
+        let k = read.keys().import(&mut h);
+        let one = h.gather_rows(&k, &[row]);
+        let hydrated = Indexed::new(publish(&mut h, one).unwrap(), f::unit(1),
+            read.times().gather(&[row]), vec![read.diffs()[row]]);
+        assert_eq!(&*hydrated.ids(), &[ids[row]]);
+        assert_eq!(hydrated.keys().root().shape(), read.keys().root().shape());
     }
 
     #[test]
@@ -949,6 +1059,7 @@ mod test {
                 expected.retain(|(_, d)| *d != 0);
                 let result = CorgiChunk::from_columns(keys, vals, times.clone(), diffs);
                 assert_eq!(result.len_(), expected.len(), "n={n}, cancel={cancel_all}");
+                let result = result.full();
                 let mut h = Heap::new();
                 let actual = result.kv(&mut h);
                 let kv = kv.import(&mut h);
@@ -1022,10 +1133,11 @@ mod test {
             }
             expected.retain(|_, diff| *diff != 0);
             let result = builder.finish().unwrap();
+            let result = result.full();
             let keys = lane(result.keys());
-            let actual: BTreeMap<_, _> = (0..result.len_()).map(|i|
+            let actual: BTreeMap<_, _> = (0..result.times().len()).map(|i|
                 ((keys[i], result.times().get(i)), result.diffs()[i])).collect();
-            assert_eq!(actual.len(), result.len_(), "duplicate output triples");
+            assert_eq!(actual.len(), result.times().len(), "duplicate output triples");
             assert_eq!(actual, expected);
             assert!(builder.finish().is_none());
         }
@@ -1048,6 +1160,7 @@ mod test {
         assert_eq!(&*key.ids(), &[9, 6, 3, 0]);
         assert!(matches!(key.ids(), Cow::Owned(_)));
         let ch = CorgiChunk::from_columns(root, f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
+        let ch = ch.full();
         assert_eq!(&*ch.ids(), &[0, 3, 6, 9]);
         assert!(!ch.ids_are_hashes());
         assert_eq!(ch.keys().root().shape(), Shape::Prod(vec![Shape::Int]));
@@ -1069,19 +1182,19 @@ mod test {
                     let key = if wrapped { f::product(vec![key]) } else { key };
                     let shape = key.root().shape();
                     let c = CorgiChunk::from_columns(key, f::unit(1), [0u64].into_iter().collect(), vec![1i64]);
-                    assert_eq!(c.keys().root().shape(), shape);
-                    assert!(!c.ids_are_hashes());
-                    assert_eq!(&*c.ids(), &[x]);
+                    assert_eq!(c.full().keys().root().shape(), shape);
+                    assert!(!c.full().ids_are_hashes());
+                    assert_eq!(&*c.full().ids(), &[x]);
                     c
                 };
                 let mut input = VecDeque::from([chunk(7), chunk(255)]);
-                let shape = input[0].keys().root().shape();
+                let shape = input[0].full().keys().root().shape();
                 let mut packed = VecDeque::new();
                 CorgiChunk::settle(&mut input, true, &mut packed);
                 assert_eq!(packed.len(), 1);
-                assert_eq!(packed[0].keys().root().shape(), shape);
-                assert!(!packed[0].ids_are_hashes());
-                assert_eq!(&*packed[0].ids(), &[7, 255]);
+                assert_eq!(packed[0].full().keys().root().shape(), shape);
+                assert!(!packed[0].full().ids_are_hashes());
+                assert_eq!(&*packed[0].full().ids(), &[7, 255]);
             }
         }
     }
@@ -1094,6 +1207,7 @@ mod test {
                 CorgiChunk::from_columns(keys, f::unit(n), (time..time + n as u64).collect(), vec![1i64; n])
             };
             let ids = |c: &CorgiChunk<u64, i64>, expected: &[i64]| {
+                let c = c.full();
                 assert!(!c.ids_are_hashes());
                 assert_eq!(&*c.ids(), expected);
             };
@@ -1131,7 +1245,7 @@ mod test {
             CorgiChunk::settle(&mut input, true, &mut packed);
             assert_eq!(packed.len(), 2);
             assert_eq!(packed[0].len_(), TARGET);
-            assert!(packed[0].ids().iter().copied().eq((0..TARGET as i64).map(|i| 1 + step * i)));
+            assert!(packed[0].full().ids().iter().copied().eq((0..TARGET as i64).map(|i| 1 + step * i)));
             ids(&packed[1], &[last, last + step]);
         }
     }
@@ -1189,9 +1303,10 @@ mod test {
             CorgiChunk::merge(&mut left, &mut right, &mut output);
             assert!(left.is_empty() && right.is_empty());
             assert_eq!(output.len(), 1);
-            assert_eq!(output[0].diffs(), &[-1]);
-            assert_eq!(lane(output[0].keys()), &[rows - 1]);
-            let capacity = output[0].0.columns.diffs.capacity();
+            let read = output[0].full();
+            assert_eq!(read.diffs(), &[-1]);
+            assert_eq!(lane(read.keys()), &[rows - 1]);
+            let capacity = read.columns.diffs.capacity();
             assert_eq!(*retained_capacity.get_or_insert(capacity), capacity,
                 "one surviving row should not retain storage proportional to cancelled input");
         }
@@ -1232,9 +1347,10 @@ mod test {
                     let mut actual = BTreeMap::new();
                     let mut previous = None;
                     for chunk in output {
+                        let chunk = chunk.full();
                         let keys = lane(chunk.keys());
                         let vals = lane(chunk.vals());
-                        for i in 0..chunk.len_() {
+                        for i in 0..chunk.times().len() {
                             let key = ((keys[i], vals[i]), chunk.times().get(i));
                             assert!(previous.as_ref().is_none_or(|p| p < &key));
                             previous = Some(key.clone());
@@ -1253,6 +1369,7 @@ mod test {
         let source = CorgiChunk::from_columns(ints(vec![0, 0, 1, 1]),
             build(|h| { let v = h.i64(vec![7, 7, 8, 8]); h.list_stride(1, 4, v).unwrap() }).unwrap(),
             vec![0u64, 1, 2, 3].into_iter().collect(), vec![1i64, -1, 2, -3]);
+        let read = source.full();
         for frontier in [0, 2, 4] {
             for initial in [0, 5] {
                 let mut input = VecDeque::from([source.clone()]);
@@ -1260,7 +1377,7 @@ mod test {
                 let mut residual = Antichain::from_elem(initial);
                 let mut expected = residual.clone();
                 for row in 0..source.len_() {
-                    if source.times().get(row) >= frontier { expected.insert(source.times().get(row)); }
+                    if read.times().get(row) >= frontier { expected.insert(read.times().get(row)); }
                 }
                 CorgiChunk::extract(&mut input, AntichainRef::new(&[frontier]),
                     &mut residual, &mut keep, &mut ship);
@@ -1268,19 +1385,20 @@ mod test {
                 assert_eq!(residual, expected);
                 for (output, kept) in [(&keep, true), (&ship, false)] {
                     let selected: Vec<_> = (0..source.len_())
-                        .filter(|&row| (source.times().get(row) >= frontier) == kept).collect();
+                        .filter(|&row| (read.times().get(row) >= frontier) == kept).collect();
                     assert_eq!(output.len(), usize::from(!selected.is_empty()));
                     if let Some(chunk) = output.front() {
                         assert_eq!(chunk.len_(), selected.len());
                         let rows: Vec<_> = (0..chunk.len_()).collect();
+                        let chunk = chunk.full();
                         let mut h = Heap::new();
-                        let (a,b) = (chunk.kv(&mut h), source.kv(&mut h));
+                        let (a,b) = (chunk.kv(&mut h), read.kv(&mut h));
                         if let Some(i) = h.equal_idx(&a, &b, &rows, &selected).iter().position(|&d| d != 0) {
                             panic!("extracted row {i} differs from source row {}", selected[i]);
                         }
                         for (row, &original) in selected.iter().enumerate() {
-                            assert_eq!(chunk.times().get(row), source.times().get(original));
-                            assert_eq!(chunk.diffs()[row], source.diffs()[original]);
+                            assert_eq!(chunk.times().get(row), read.times().get(original));
+                            assert_eq!(chunk.diffs()[row], read.diffs()[original]);
                         }
                         if selected.len() == source.len_() {
                             assert!(Rc::ptr_eq(&source.0, &chunk.0));
@@ -1323,7 +1441,7 @@ mod test {
                 }
                 assert_eq!(residual, expected, "frontier={frontier:?}, size={size}");
                 for (chunks, beyond) in [(keep, true), (ship, false)] {
-                    let mut actual: Vec<T> = chunks.iter().flat_map(|c| c.times().to_vec()).collect();
+                    let mut actual: Vec<T> = chunks.iter().flat_map(|c| c.full().times().to_vec()).collect();
                     let mut expected: Vec<T> = times.iter().filter(|t| frontier.less_equal(t) == beyond).cloned().collect();
                     actual.sort(); expected.sort();
                     assert_eq!(actual, expected, "frontier={frontier:?}, size={size}, beyond={beyond}");
@@ -1348,9 +1466,10 @@ mod test {
     fn read_batch(b: &ChunkBatch<CorgiChunk<u64, i64>>) -> BTreeMap<((u64, u64), u64), i64> {
         let mut m = BTreeMap::new();
         for ch in &b.chunks {
+            let ch = ch.full();
             let ks = lane(ch.keys());
             let vs = lane(ch.vals());
-            for i in 0..ch.len_() { *m.entry(((ks[i], vs[i]), ch.times().get(i))).or_insert(0) += ch.diffs()[i]; }
+            for i in 0..ch.times().len() { *m.entry(((ks[i], vs[i]), ch.times().get(i))).or_insert(0) += ch.diffs()[i]; }
         }
         m.retain(|_, d| *d != 0);
         m

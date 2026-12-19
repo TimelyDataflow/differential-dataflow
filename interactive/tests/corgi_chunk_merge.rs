@@ -21,7 +21,7 @@ fn check_horizon(prefix: usize) {
     let right = vec![chunk(&[n, n + 2])];
     let mut output = Vec::new();
     ChunkMerger::default().merge(left, right, &mut output, &mut Vec::new());
-    let times: Vec<_> = output.iter().flat_map(|c| (0..c.times().len()).map(|i| c.times().get(i))).collect();
+    let times: Vec<_> = output.iter().flat_map(|c| c.pin(None).unwrap().times().to_vec()).collect();
     assert_eq!(times.len(), prefix + 3);
     assert_eq!(&times[prefix - 1..], [n - 1, n, n + 1, n + 2]);
     assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
