@@ -15,16 +15,6 @@ pub(super) fn frontier_text<'a>(times: impl Iterator<Item = &'a HostTime>) -> St
     }
 }
 
-/// The furthest physical compaction a published trace allows its readers: the meet of its upper
-/// and its output's frontier. A join built later replays the committed batches and asserts that
-/// the hold it inherits is at or before their upper.
-/// The trace can commit a batch before the output's probe sees that progress,
-/// so neither frontier bounds the other.
-fn physical_hold(trace: &mut crate::backend::corgi::ExportTrace, probe: &ProbeHandle<HostTime>, hold: &mut Antichain<HostTime>) {
-    trace.read_upper(hold);
-    probe.with_frontier(|frontier| for time in frontier.iter() { hold.insert(time.clone()); });
-}
-
 pub(super) fn caught_up(probe: &ProbeHandle<HostTime>, point: &HostTime) -> bool {
     probe.with_frontier(|frontier| frontier.iter().all(|t| point.less_equal(t)))
 }
@@ -131,26 +121,24 @@ impl Server {
         if !PartialOrder::less_equal(&output.since, &frontier) { return Err("compaction must advance monotonically".into()); }
         let trace = self.traces.get_mut(&name).unwrap();
         trace.set_logical_compaction(frontier.borrow());
-        // The read floor itself needs no batch boundary, even when a Rust caller moves it ahead
-        // of writes. Physical compaction follows what readers can still ask for; see `physical_hold`.
+        // The read floor needs no batch boundary, even if it is ahead of writes.
+        // A later join inherits this hold and replays up to the trace upper.
         let mut physical = Antichain::new();
         if !frontier.is_empty() {
-            physical_hold(trace, &output.probe, &mut physical);
+            trace.read_upper(&mut physical);
         }
         trace.set_physical_compaction(physical.borrow());
         output.since = frontier;
         Ok(())
     }
 
-    /// Advance each published trace's physical hold to `physical_hold`, so that a held read floor
-    /// does not stop the trace from merging its batches.
-    ///
-    /// No server read needs a batch boundary at the read floor. A peek replays every batch and
-    /// keeps the updates at or before its point. A handle released with `trim []` stays released.
+    /// Advance each published trace's physical hold to its upper so the trace can merge its batches.
+    /// Peeks and trace feeds read through the whole trace and filter updates by time.
+    /// A handle released with `trim []` stays released.
     pub fn follow_physical(&mut self) {
         let mut hold = Antichain::new();
-        for (name, trace) in self.traces.iter_mut() {
-            physical_hold(trace, &self.outputs[name].probe, &mut hold);
+        for trace in self.traces.values_mut() {
+            trace.read_upper(&mut hold);
             if !PartialOrder::less_equal(&hold.borrow(), &trace.get_physical_compaction()) {
                 trace.set_physical_compaction(hold.borrow());
             }
@@ -177,10 +165,8 @@ impl Server {
 mod tests {
     use super::*;
 
-    /// A trace can commit a batch before its output's probe sees that progress. A trim in that
-    /// window must not move physical compaction past the probe, because `load` reads the trace's
-    /// batches through the probe's frontier. Here `x` reaches 3 while the program's other input
-    /// holds its readable point at 1, so the spin before the load does not step the worker.
+    /// The trace reaches 3 while the probe is at 2 and the other input keeps the readable point at 1.
+    /// Trim can allow merges up to 3 and the load must still exclude the row at 2.
     #[test]
     fn a_trim_while_the_probe_trails_the_upper_keeps_the_trace_loadable() {
         timely::execute_directly(|worker| {
@@ -202,6 +188,7 @@ mod tests {
             let probe = server.outputs["p::x"].probe.with_frontier(|f| f.to_owned());
             assert_eq!(probe, Antichain::from_elem(host_time(2)), "the probe should trail the upper");
             server.trim("p::x", Some(&host_time(1))).unwrap();
+            assert_eq!(server.traces.get_mut("p::x").unwrap().get_physical_compaction(), upper.borrow());
             server.spin(worker);
             assert_eq!(server.load(worker, "p", &1.into(), "p::x", 1), Ok(0));
         });
