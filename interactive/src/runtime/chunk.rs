@@ -90,7 +90,8 @@ impl<T, R> Indexed<T, R> {
     pub(crate) fn ids(&self) -> Cow<'_, [i64]> {
         self.hashes.as_deref().map_or_else(|| self.keys().root().ints(), Cow::Borrowed)
     }
-    // Admission supplies hashes for every non-integer key, including empty lanes.
+    // Admitted non-integer keys have a hash lane even for zero rows.
+    // The default empty chunk bypasses admission and has no hash lane.
     pub(crate) fn hashed(&self) -> bool { self.hashes.is_some() }
     pub(crate) fn keys(&self) -> &Root { &self.columns.keys }
     pub(crate) fn vals(&self) -> &Root { &self.columns.vals }
@@ -99,7 +100,9 @@ impl<T, R> Indexed<T, R> {
     pub(crate) fn container(&self) -> CorgiContainer<T, R> where R: Clone { self.columns.clone() }
 }
 
-/// A sorted, consolidated run of shared immutable updates.
+/// Immutable updates sorted and consolidated by (key, val, time).
+/// The arrangement key includes the routing hash when present.
+/// Cloning a chunk only increments the shared backing's `Rc` count.
 pub struct CorgiChunk<T, R>(Rc<Indexed<T, R>>);
 
 impl<T, R> Clone for CorgiChunk<T, R> {
@@ -625,7 +628,6 @@ impl<T, R> Default for CorgiChunker<T, R> {
 /// The frame only holds the declared key. For non-integer keys a resident
 /// hash vector leads the temporary comparison product, with real keys breaking
 /// ties. Merge, advance and settle permute both together without rehashing.
-#[cfg_attr(test, derive(Clone))]
 pub(super) struct Key {
     pub data: Root,
     pub hashes: Option<Vec<i64>>,

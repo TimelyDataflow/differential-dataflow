@@ -319,7 +319,6 @@ fn into_runs(released: Vec<TimeChunk>, staged: Vec<CC>, width: usize) -> Vec<Run
 mod tests {
     use super::*;
     use super::super::test_util::*;
-    use crate::runtime::container::CorgiContainer;
 
     /// The batcher releases what the frontier's least element unblocks, and bounds what it keeps.
     #[test]
@@ -373,8 +372,7 @@ mod tests {
                     let lower = lower.to_owned();
                     let mut got = Vec::new();
                     for chunk in out.unwrap_or_default() {
-                        let c = CorgiContainer { keys: chunk.keys().clone(), vals: chunk.vals().clone(), times: chunk.times().clone(), diffs: chunk.diffs().to_vec() };
-                        got.extend(c.into_updates());
+                        got.extend(chunk.container().into_updates());
                     }
                     let released: Vec<_> = pending.keys().filter(|(time, _, _)| unblocked(time)).cloned().collect();
                     let mut expect = Vec::new();
