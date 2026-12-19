@@ -17,8 +17,8 @@ pub(super) fn frontier_text<'a>(times: impl Iterator<Item = &'a HostTime>) -> St
 
 /// The furthest physical compaction a published trace allows its readers: the meet of its upper
 /// and its output's frontier. A join built later replays the committed batches and asserts that
-/// the hold it inherits is at or before their upper. `snapshot_local` reads batches through the
-/// output's frontier. The trace can commit a batch before the output's probe sees that progress,
+/// the hold it inherits is at or before their upper.
+/// The trace can commit a batch before the output's probe sees that progress,
 /// so neither frontier bounds the other.
 fn physical_hold(trace: &mut crate::backend::corgi::ExportTrace, probe: &ProbeHandle<HostTime>, hold: &mut Antichain<HostTime>) {
     trace.read_upper(hold);

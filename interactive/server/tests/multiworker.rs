@@ -1338,3 +1338,19 @@ s spin\np peek new::o as-of 8\n");
         }
     }
 }
+
+/// A feed from a trace reads it as of the program's commanded frontier, here 2, while the trace has
+/// taken in a later batch that its own probe has not yet reported.
+#[test]
+fn a_trace_feeds_on_while_its_next_batch_settles() {
+    let wire = "\
+l load p begin\nlet a = input \"a\" : (int, int);\nlet b = input \"b\" : (int, int);\noutput \"m\" = a;\noutput \"n\" = b;\nl end-load
+l load q begin\noutput \"o\" = input \"a\" : (int, int);\nl end-load
+s seal p b 2\ns seal p a 7\nf feed p a 1 val=3 time=7\ns seal p a 8\ns spin
+f feed q a time=0 from p::m\ns seal q a 1\np peek q::o as-of 0\n";
+    for _ in 0..5 {
+        for workers in [1, 4] {
+            assert!(pipelined(workers, "p", wire).is_empty());
+        }
+    }
+}

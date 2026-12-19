@@ -14,8 +14,9 @@ impl Server {
         let output = &self.outputs[name];
         if output.probe.less_equal(&point) { return Err(format!("trace {name:?} is not complete at {}", progress::coordinates(&point))); }
         let mut trace = self.traces[name].clone();
-        let upper = output.probe.with_frontier(|f| f.to_owned());
-        let batches = trace.batches_through(upper.borrow()).ok_or_else(|| format!("trace {name:?} has no readable cut"))?;
+        // The probe establishes completeness at point, but can fall inside a batch
+        // already committed to the trace. Read all batches and filter by time.
+        let batches = trace.batches_through(Antichain::new().borrow()).ok_or_else(|| format!("trace {name:?} has no readable cut"))?;
         let parts = crate::backend::corgi::batch_containers(batches)
             .into_iter()
             .map(|HostContainer { keys, vals, times, diffs }| {
