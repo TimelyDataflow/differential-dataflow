@@ -231,7 +231,7 @@ fn chunk_containers<'s, T: ColTime>(
                     for batch in data.iter() {
                         let Some(payload) = batch.inner.clone() else { continue };
                         for ch in payload.chunks.iter().filter(|c| c.len() > 0) {
-                            let mut c = ch.container();
+                            let mut c = ch.pin(None).unwrap().container();
                             if let Some(since) = &since {
                                 c.times.advance_by(since.borrow(), c.times.len());
                             }
@@ -429,7 +429,7 @@ pub(crate) type ExportTap = std::rc::Rc<std::cell::RefCell<Vec<<ExportTrace as d
 /// The updates in `batches`, one container per non-empty chunk. A chunk's key and value columns
 /// are shared with the container, not copied.
 pub(crate) fn batch_containers(batches: Vec<<ExportTrace as differential_dataflow::trace::TraceReader>::Batch>) -> Vec<CC> {
-    batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0)).map(|ch| ch.container()).collect()
+    batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0)).map(|ch| ch.pin(None).unwrap().container()).collect()
 }
 
 /// Record each batch the arrangement emits into `tap`, passing the stream through.

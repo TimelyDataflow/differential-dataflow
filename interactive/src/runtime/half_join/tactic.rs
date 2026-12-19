@@ -99,8 +99,6 @@
 //!   between two of the key's times is paired as stored.
 //! * A key's early rows are sorted by value whenever it has several, though rows of one chunk
 //!   are stored in that order already.
-//! * A chunk carries no key bounds of its own: the test for skipping it reads the first and last
-//!   rows of its key column.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -112,7 +110,7 @@ use corgi::{publish, Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
 use crate::ir::{Diff, Lambda, Time};
 use crate::lambda::compile_projection;
-use crate::runtime::chunk::{CorgiChunk};
+use crate::runtime::chunk::{CorgiChunk, Pinned};
 use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::join::{gathered, Reads};
@@ -159,6 +157,9 @@ impl CorgiHalfJoinTactic {
 
 impl HalfJoinTactic<Time, NativeBatch, Run, CC> for CorgiHalfJoinTactic {
     fn prep(&mut self, runs: Vec<Run>, batches: Vec<NativeBatch>, _lower: Antichain<Time>) -> Box<dyn Iterator<Item = CC>> {
+        if batches.iter().all(|batch| batch.chunks.is_empty()) {
+            return Box::new(std::iter::empty());
+        }
         Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), runs, batches, next: (0, 0), pass: None })
     }
 }
@@ -177,6 +178,8 @@ struct Unit {
 
 /// Some released rows in key order, and how far their pairs have been yielded.
 struct Pass {
+    /// Late and netted rows name these pins across output containers.
+    chunks: Vec<Pinned<Time, Diff>>,
     /// Each row's identifier, run, and place in the run; sorted by identifier. An identifier with
     /// at least [`LONG`] rows has them in time order. Rows equal in all that is read are one row.
     rows: Vec<(i64, u32, u32)>,
@@ -244,11 +247,6 @@ fn data_time(run: &Run, width: usize) -> Field<'_> {
     let time = run.vals().root().child(1).unwrap();
     assert!(time.child(width).is_none(), "half_join: a time as data of the wrong width");
     time
-}
-
-/// The chunks of some batches that hold rows, in order.
-fn chunks_of(batches: &[NativeBatch]) -> Vec<&CorgiChunk<Time, Diff>> {
-    batches.iter().flat_map(|batch| batch.chunks.iter()).filter(|chunk| !chunk.diffs().is_empty()).collect()
 }
 
 impl Unit {
@@ -346,19 +344,23 @@ impl Unit {
                 starts.push(end);
                 start = end;
             }
-            self.pass = Some(Pass { rows, diffs, key, starts, least, meets, at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: None });
+            let ids: Vec<_> = starts[..starts.len() - 1].iter().map(|&at| rows[at].0).collect();
+            let chunks = CorgiChunk::pin_batches(&self.batches, Some(&ids));
+            if chunks.is_empty() { continue; }
+            self.pass = Some(Pass { chunks, rows, diffs, key, starts, least, meets, at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: None });
             return true;
         }
     }
 
     /// The current pass's next pairs, as a container; `None` when it has no more.
-    fn pairs(&mut self, chunks: &[&CorgiChunk<Time, Diff>]) -> Option<CC> {
+    fn pairs(&mut self) -> Option<CC> {
         let (graph, reads, width) = &*self.projection;
         let width = *width;
         let [dk, d0, d1, dt] = &reads.columns;
         let runs = &self.runs;
         let (since, strict) = (&self.since, self.strict);
         let pass = self.pass.as_mut()?;
+        let chunks = &pass.chunks;
         // Each pair: a run and a row of it, a chunk and a row of it, and the product of their
         // diffs as netted.
         let (mut rs, mut us, mut cs, mut js, mut ds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<Diff>::new());
@@ -380,7 +382,7 @@ impl Unit {
         loop {
             let (mut c, mut q, mut j) = pass.at;
             'chunks: while c < chunks.len() {
-                let chunk = chunks[c];
+                let chunk = &chunks[c];
                 let (lane, stored) = (chunk.ids(), chunk.times().raw_lanes());
                 assert!(stored.len() <= width, "half_join: a time wider than its scope");
                 // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
@@ -585,12 +587,9 @@ impl Iterator for Unit {
     type Item = CC;
 
     fn next(&mut self) -> Option<CC> {
-        // The batches are held by the unit, and outlive the borrow.
-        let batches = self.batches.clone();
-        let chunks = chunks_of(&batches);
-        if chunks.is_empty() { return None; }
         loop {
-            if let Some(container) = self.pairs(&chunks) { return Some(container); }
+            if let Some(container) = self.pairs() { return Some(container); }
+            self.pass = None;
             if !self.advance() { return None; }
         }
     }
@@ -609,6 +608,20 @@ mod tests {
     /// A half join that keeps the whole row, at these shapes.
     fn tactic(strict: bool, shapes: [Shape; 3]) -> CorgiHalfJoinTactic {
         CorgiHalfJoinTactic::new(&pairing(), 2, shapes, strict, &Time::minimum())
+    }
+
+    #[test]
+    fn empty_arrangement_releases_runs_at_prep() {
+        let mut tactic = tactic(false, [Shape::Int, Shape::Int, Shape::Int]);
+        let empty = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(Vec::new()));
+        for batches in [vec![], vec![empty]] {
+            let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
+            let keys = std::sync::Arc::downgrade(&rows.keys);
+            let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
+            let mut pairs = tactic.prep(vec![run], batches, Antichain::from_elem(t(1, 0)));
+            assert!(keys.upgrade().is_none());
+            assert!(pairs.next().is_none());
+        }
     }
 
     #[test]
