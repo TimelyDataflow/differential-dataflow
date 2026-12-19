@@ -445,8 +445,6 @@ fn execute(
                 let local = server.loads_from_trace(&source);
                 if local {
                     latest_snapshot_time(server, &source)?;
-                    // A seal may have returned before every shard reached the snapshot cut.
-                    server.wait_for_frontier(worker, &source, &server.target(&source)?)?;
                 }
                 let time = match time {
                     Some(point) => point,

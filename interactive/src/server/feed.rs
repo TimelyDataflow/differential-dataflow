@@ -90,6 +90,7 @@ impl Server {
     }
 
     /// Bulk-load at the destination input's sole frontier point (`time=now`).
+    /// Collective across workers, with the same progress requirements as [`Server::load_at`].
     pub fn load(&mut self, worker: &Worker, prog: &str, input: &InputId, source: &str, diff: Diff) -> Result<u64, String> {
         let time = self.input_time(prog, input)?.clone();
         self.load_at(worker, prog, input, source, diff, &time)
@@ -109,8 +110,8 @@ impl Server {
     /// each worker reading its own share of the arrangement directly.
     /// The input's own exchange routes the rows. For scales other than zero and one,
     /// workers agree on overflow before feeding any rows.
-    /// Call [`Server::spin`] or [`Server::wait_for_frontier`] after sealing a
-    /// source so that every shard has reached the cut before the load.
+    /// All workers must call this after sealing the source.
+    /// Each worker waits for the snapshot point before scaling, so no separate spin is needed.
     /// `feed bank 0 time=now from retire diff=-1` is the maintenance idiom: a program
     /// exports the rows it no longer needs, and the server deletes them from its
     /// input without a client round trip.
@@ -130,7 +131,7 @@ impl Server {
     ) -> Result<u64, String> {
         self.validate_feed(prog, input, time)?;
         if self.loads_from_trace(source) {
-            return self.load_trace(worker, prog, input, source, diff, time);
+            return self.load_trace(&mut worker.clone(), prog, input, source, diff, time);
         }
         let (index, peers) = (worker.index(), worker.peers());
         let mine = |e: u64| (e as usize) % peers == index;
@@ -168,7 +169,7 @@ impl Server {
 
     /// [`Server::load`] from published trace `source`: this worker's share of its contents
     /// at its latest readable point, scaled by `diff`, into its own handle for `prog`'s `input`.
-    fn load_trace(&mut self, worker: &Worker, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
+    fn load_trace(&mut self, worker: &mut Worker, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
         let name = source;
         let declared = &self.programs[prog].inputs[input].shape;
         let shape = self.shapes[name].clone();
@@ -178,7 +179,7 @@ impl Server {
                 prog, input, fmt_shape(declared), name, fmt_shape(&shape)
             ));
         }
-        let mut updates = self.snapshot_local(name)?;
+        let mut updates = self.snapshot_local(worker, name)?;
         if diff != 1 {
             // Keep the scaled rows private until every shard can commit.
             let overflow = updates.diffs.iter_mut().any(|d| match d.checked_mul(diff) {
@@ -233,13 +234,12 @@ impl Server {
 }
 
 /// A failed shard broadcasts a single flag. Completion also covers the no-failure case.
-fn any_overflow(worker: &Worker, overflow: bool) -> bool {
+fn any_overflow(worker: &mut Worker, overflow: bool) -> bool {
     use std::cell::Cell;
     use timely::dataflow::operators::{Inspect, Probe, ToStream, vec::Broadcast};
 
     if worker.peers() == 1 { return overflow; }
     let failed = Rc::new(Cell::new(false));
-    let mut worker = worker.clone();
     let id = worker.next_dataflow_index();
     let probe = worker.dataflow::<(), _, _>(|scope| {
         let failed = failed.clone();
