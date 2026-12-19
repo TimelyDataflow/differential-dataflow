@@ -106,8 +106,9 @@ impl Server {
     /// Each row enters with its multiplicity times `diff`.
     ///
     /// A trace is read at its latest complete scalar point,
-    /// each worker reading its own share of the arrangement directly, with no
-    /// dataflow and no exchange (the input's own exchange routes the rows).
+    /// each worker reading its own share of the arrangement directly.
+    /// The input's own exchange routes the rows. For scales other than zero and one,
+    /// workers agree on overflow before feeding any rows.
     /// Call [`Server::spin`] or [`Server::wait_for_frontier`] after sealing a
     /// source so that every shard has reached the cut before the load.
     /// `feed bank 0 time=now from retire diff=-1` is the maintenance idiom: a program
@@ -129,7 +130,7 @@ impl Server {
     ) -> Result<u64, String> {
         self.validate_feed(prog, input, time)?;
         if self.loads_from_trace(source) {
-            return self.load_trace(prog, input, source, diff, time);
+            return self.load_trace(worker, prog, input, source, diff, time);
         }
         let (index, peers) = (worker.index(), worker.peers());
         let mine = |e: u64| (e as usize) % peers == index;
@@ -167,7 +168,7 @@ impl Server {
 
     /// [`Server::load`] from published trace `source`: this worker's share of its contents
     /// at its latest readable point, scaled by `diff`, into its own handle for `prog`'s `input`.
-    fn load_trace(&mut self, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
+    fn load_trace(&mut self, worker: &Worker, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
         let name = source;
         let declared = &self.programs[prog].inputs[input].shape;
         let shape = self.shapes[name].clone();
@@ -178,12 +179,15 @@ impl Server {
             ));
         }
         let mut updates = self.snapshot_local(name)?;
-        // Every check above reads state all workers share, so they agree on it. Only scaling
-        // reads this worker's rows; an overflow there cannot be refused on every worker alike.
-        for d in updates.diffs.iter_mut() {
-            *d = d.checked_mul(diff).unwrap_or_else(|| {
-                panic!("feed from {name:?}: multiplicity {d} overflows when scaled by {diff}")
+        if diff != 1 {
+            // Keep the scaled rows private until every shard can commit.
+            let overflow = updates.diffs.iter_mut().any(|d| match d.checked_mul(diff) {
+                Some(scaled) => { *d = scaled; false }
+                None => true,
             });
+            if diff != 0 && any_overflow(worker, overflow) {
+                return Err(format!("feed from {name:?}: multiplicity overflows when scaled by {diff}"));
+            }
         }
         let rows = updates.len() as u64;
         self.programs
@@ -226,4 +230,25 @@ impl Server {
         }
         installed.inputs.get(input).ok_or_else(|| no_input(prog, input))
     }
+}
+
+/// A failed shard broadcasts a single flag. Completion also covers the no-failure case.
+fn any_overflow(worker: &Worker, overflow: bool) -> bool {
+    use std::cell::Cell;
+    use timely::dataflow::operators::{Inspect, Probe, ToStream, vec::Broadcast};
+
+    if worker.peers() == 1 { return overflow; }
+    let failed = Rc::new(Cell::new(false));
+    let mut worker = worker.clone();
+    let id = worker.next_dataflow_index();
+    let probe = worker.dataflow::<(), _, _>(|scope| {
+        let failed = failed.clone();
+        overflow.then_some(()).into_iter().to_stream(scope)
+            .broadcast()
+            .inspect(move |_| failed.set(true))
+            .probe().0
+    });
+    while !probe.done() { worker.step_or_park(None); }
+    worker.drop_dataflow(id);
+    failed.get()
 }
