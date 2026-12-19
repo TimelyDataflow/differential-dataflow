@@ -186,7 +186,11 @@ fn main() {
     // shared across threads (tungstenite::WebSocket isn't easily split).
     let ws_handle = {
         spawn_listener(&ws_bind, "ws", control.clone(), move |stream, control| {
-            run_ws_session(stream, control).map_err(|e| e.to_string())
+            let connection_id = alloc_connection_id();
+            // A failed write can end the session while the client still owns tails.
+            let result = run_ws_session(stream, &control, connection_id);
+            let _ = control.send(ControlEvent::SessionEnded(connection_id));
+            result.map_err(|e| e.to_string())
         })
     };
 
@@ -399,8 +403,7 @@ fn ws_message(message: Out) -> tungstenite::Message {
 /// and writes (draining the per-connection outbound channel between
 /// read attempts). tungstenite's `WebSocket` isn't easily split across
 /// threads, so this is the cleanest shape.
-fn run_ws_session(stream: TcpStream, control: ControlHandle) -> Result<(), tungstenite::Error> {
-    let connection_id = alloc_connection_id();
+fn run_ws_session(stream: TcpStream, control: &ControlHandle, connection_id: ConnectionId) -> Result<(), tungstenite::Error> {
     let peer = stream
         .peer_addr()
         .map(|a| a.to_string())
@@ -416,7 +419,6 @@ fn run_ws_session(stream: TcpStream, control: ControlHandle) -> Result<(), tungs
                 "ddir_server: ws client {} (conn={}) handshake failed: {}",
                 peer, connection_id, e
             );
-            let _ = control.send(ControlEvent::SessionEnded(connection_id));
             return Ok(());
         }
     };
@@ -455,7 +457,7 @@ fn run_ws_session(stream: TcpStream, control: ControlHandle) -> Result<(), tungs
                         parsed = parser.frame(&[]);
                     }
                     if let Some(parsed) = parsed {
-                        match dispatch(parsed, &control, &resp_tx, connection_id) {
+                        match dispatch(parsed, control, &resp_tx, connection_id) {
                             Dispatch::Continue => {}
                             Dispatch::Exit => should_exit = true,
                             Dispatch::Disconnected => {
@@ -478,7 +480,7 @@ fn run_ws_session(stream: TcpStream, control: ControlHandle) -> Result<(), tungs
                     _ => Some(("_".to_string(), Err("a binary message is a `feed <prog> <in#> frame <nbytes>` line and its bytes".to_string()))),
                 };
                 if let Some(parsed) = parsed {
-                    match dispatch(parsed, &control, &resp_tx, connection_id) {
+                    match dispatch(parsed, control, &resp_tx, connection_id) {
                         Dispatch::Continue => {}
                         Dispatch::Exit => should_exit = true,
                         Dispatch::Disconnected => should_exit = true,
@@ -516,6 +518,5 @@ fn run_ws_session(stream: TcpStream, control: ControlHandle) -> Result<(), tungs
         "ddir_server: ws client {} (conn={}) disconnected",
         peer, connection_id
     );
-    let _ = control.send(ControlEvent::SessionEnded(connection_id));
     Ok(())
 }

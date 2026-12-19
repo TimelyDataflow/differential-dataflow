@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 struct ServerProcess {
     child: Child,
+    ws: std::sync::mpsc::Receiver<String>,
     stderr: Option<thread::JoinHandle<String>>,
 }
 
@@ -142,6 +143,7 @@ fn start_server(workers: usize) -> (ServerProcess, TcpStream, BufReader<TcpStrea
         .unwrap();
     let stderr = child.stderr.take().expect("server stderr is piped");
     let (ready_tx, ready_rx) = sync_channel(1);
+    let (ws_tx, ws) = sync_channel(1);
     let stderr = thread::spawn(move || {
         let mut output = String::new();
         for line in BufReader::new(stderr).lines() {
@@ -154,6 +156,8 @@ fn start_server(workers: usize) -> (ServerProcess, TcpStream, BufReader<TcpStrea
             };
             if let Some(address) = line.strip_prefix("ddir_server: tcp listening on ") {
                 let _ = ready_tx.send(address.to_string());
+            } else if let Some(address) = line.strip_prefix("ddir_server: ws listening on ") {
+                let _ = ws_tx.send(address.to_string());
             }
             output.push_str(&line);
             output.push('\n');
@@ -162,6 +166,7 @@ fn start_server(workers: usize) -> (ServerProcess, TcpStream, BufReader<TcpStrea
     });
     let server = ServerProcess {
         child,
+        ws,
         stderr: Some(stderr),
     };
     let address = ready_rx
@@ -1386,5 +1391,32 @@ fn a_feed_sent_behind_a_refused_load_reads_the_installed_program() {
     let lines = answers(&mut writer, &mut reader, "l load p begin\noutput \"z\" = input \"other\" : (int, int);\nl end-load\nf feed p a 1 val=1 time=0\n");
     assert!(lines.iter().any(|line| line.starts_with("l err")), "{lines:?}");
     assert!(lines.iter().any(|line| line.starts_with("f ok")), "{lines:?}");
+    server.stop();
+}
+
+/// A client that leaves while the server is still writing the initial tail
+/// must release the subscription even if the next write fails.
+#[test]
+fn disconnected_websocket_releases_its_tail() {
+    let (server, mut writer, mut reader) = start_server(1);
+    let address = server.ws.recv_timeout(Duration::from_secs(10)).unwrap();
+    let rows: String = (0..60_000).map(|i| format!("{i}\n")).collect();
+    request(&mut writer, &mut reader, "s", &format!("\
+l load p begin\noutput o = input 0 : (int, ());\nl end-load
+f feed p 0 time=0 begin\n{rows}end-feed
+a seal p 0 1\ns spin\n"));
+    let socket = TcpStream::connect(&address).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{address}/"), socket).unwrap();
+    ws.send(tungstenite::Message::text("t tail p::o")).unwrap();
+    assert!(ws.read().unwrap().into_text().unwrap().starts_with("t data "));
+    drop(ws);
+
+    // The drop and the disconnect reach worker zero on independent connections.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(error) = framed(&mut writer, &mut reader, "d", "d drop p\n", &[]) {
+        assert!(error.contains("a tail is reading") && Instant::now() < deadline, "{error}");
+        thread::sleep(Duration::from_millis(10));
+    }
     server.stop();
 }
