@@ -59,6 +59,10 @@ source binding and operation (`reads_map`, `reads_idx`, then numeric suffixes).
 It follows its latest-defined input and earlier derivatives of that input.
 Unused aliases left by hoisting are removed; child export names stay reachable.
 
+`redundant-reduces` removes a reduction that returns its input, such as `distinct` of a set
+or `min` of one row per key. It infers keys from the program alone and assumes nothing of
+inputs; `src/passes/unique.rs` says what it knows. Readers move to the reduction's input arrangement.
+
 Every emitted reduction uses `reduce(...)`, including the parsed view. Parsed
 `distinct` explicitly keys by the whole record because that view has no shape
 inference. Its extra maps can differ from the optimized unit-valued form.
