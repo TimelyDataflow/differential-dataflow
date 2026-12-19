@@ -51,7 +51,7 @@ type Observe<'a> = dyn FnMut(&str, &Scope, &[usize], &'static str, usize, usize)
 pub struct Config {
     /// Remove unread computations, child exports, imports, and aliases; keep root inputs.
     pub dead_code: bool,
-    /// Collapse arranges of arrangements, fuse linear chains, merge identical operators.
+    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators.
     pub structural: bool,
     /// Remove arranges of imports that already carry arrangements.
     pub collapse_parent_arranges: bool,

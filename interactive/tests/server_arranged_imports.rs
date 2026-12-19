@@ -180,6 +180,31 @@ fn two_readers_reuse_the_producers_index() {
 }
 
 #[test]
+fn concat_reads_each_occurrence_of_an_arranged_input() {
+    let flat = "output rows = x + x + x - x;";
+    let tree = "let a = x + x; let b = x - x; output rows = a + b;";
+    for (body, passes, expected) in [
+        (flat, Config::none(), 1),
+        (tree, Config::none(), 3),
+        (tree, Config::default(), 1),
+    ] {
+        timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            install(&mut server, worker, "prod", PRODUCER);
+            server.set_passes(passes);
+            let text = format!(r#"let x = input "edges" : (int, int); {body}"#);
+            let p = lower::lower_tree_with_bindings(parse::pipe::parse(&text), [("edges", "prod::edges")]).unwrap();
+            let ops = install_operators(&mut server, worker, &p);
+            assert_eq!(ops.iter().filter(|n| *n == "Concatenate").count(), expected, "{ops:?}");
+            assert_eq!(ops.iter().filter(|n| *n == "CorgiAsCollection").count(), 1);
+            edge(&mut server, 1, 2, 1, 0);
+            server.advance_input("prod", &0.into(), &host_time(1)).unwrap();
+            assert_eq!(server.snapshot(worker, "q::rows").unwrap().rows(), [("1".into(), "2".into(), 2)]);
+        });
+    }
+}
+
+#[test]
 fn row_readers_flatten_each_index_once() {
     // Both written Arranges reuse the trace, even with passes off.
     for passes in [Config::none(), Config::all()] {

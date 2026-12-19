@@ -25,17 +25,18 @@ pub(super) fn merge_imports(scope: &mut Scope) -> usize {
 }
 
 /// Optimize this scope (and, recursively, its children) in place, iterating
-/// four rewrites to a fixed point:
+/// these rewrites to a fixed point:
 ///
 /// - collapse an `Arrange` whose input is already an arrangement
 ///   (an `Arrange` or a `Reduce`);
 /// - deduplicate structurally identical operators and child scopes;
 /// - fuse a `Linear` into its `Linear` input when it is that input's only
 ///   consumer. Deduplication comes first so fusion cannot hide shared prefixes;
+/// - flatten a `Concat` into its only consumer when that consumer is also a `Concat`;
 /// - collapse a fragment test's key set whose input is a `distinct` of unit
 ///   values, which is already that set.
 ///
-/// All four are *within-scope*: a scope boundary is a semantic barrier,
+/// All are *within-scope*: a scope boundary is a semantic barrier,
 /// so nothing merges or moves across one.
 /// Observations are made before items are removed or renumbered.
 pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super::Observe<'_>) {
@@ -50,7 +51,7 @@ pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super:
     loop {
         let changed = collapse_arranges(scope, &mut dead, &mut note)
             | dedup(scope, &mut dead, &mut note)
-            | fuse_linear(scope, &mut dead, &mut note)
+            | fuse(scope, &mut dead, &mut note)
             | collapse_key_sets(scope, &mut dead, &mut note);
         if !changed { break; }
     }
@@ -134,10 +135,38 @@ fn collapse_key_sets(scope: &mut Scope, dead: &mut [bool], note: &mut dyn FnMut(
     changed
 }
 
-/// Fuse a `Linear` into its `Linear` input when it is the only consumer.
-fn fuse_linear(scope: &mut Scope, dead: &mut [bool], note: &mut dyn FnMut(&Scope, &'static str, usize, usize)) -> bool {
+/// Fuse single-use chains of linears and trees of concats.
+fn fuse(scope: &mut Scope, dead: &mut [bool], note: &mut dyn FnMut(&Scope, &'static str, usize, usize)) -> bool {
     let counts = use_counts(scope, dead);
     let mut changed = false;
+    // Start at each tree's root so a long chain copies each leaf only once.
+    // A shared concat stays a leaf here and can still flatten its own inputs.
+    for i in (0..scope.items.len()).rev() {
+        if dead[i] { continue; }
+        let Item::Op(Node::Concat(inputs)) = &scope.items[i] else { continue };
+        let expand = |r: &Ref| {
+            let Ref::Local(j) = *r else { return None };
+            if counts[j] != 1 { return None; }
+            let Item::Op(Node::Concat(parts)) = &scope.items[j] else { return None };
+            Some((j, parts))
+        };
+        if !inputs.iter().any(|r| expand(r).is_some()) { continue; }
+        let mut pending: Vec<_> = inputs.iter().rev().collect();
+        let mut flat = Vec::new();
+        while let Some(r) = pending.pop() {
+            if let Some((j, parts)) = expand(r) {
+                note(scope, "flattened", j, i);
+                dead[j] = true;
+                pending.extend(parts.iter().rev());
+            } else {
+                flat.push(r.clone());
+            }
+        }
+        scope.items[i] = Item::Op(Node::Concat(flat));
+        changed = true;
+    }
+
+    // Fuse a `Linear` into its `Linear` input when it is the only consumer.
     for i in 0..scope.items.len() {
         if dead[i] { continue; }
         let Item::Op(Node::Linear { input: Ref::Local(j), .. }) = &scope.items[i] else { continue };
