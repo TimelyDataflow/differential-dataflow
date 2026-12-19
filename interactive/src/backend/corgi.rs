@@ -231,18 +231,10 @@ fn chunk_containers<'s, T: ColTime>(
                     for batch in data.iter() {
                         let Some(payload) = batch.inner.clone() else { continue };
                         for ch in payload.chunks.iter().filter(|c| c.len() > 0) {
-                            let mut times = ch.times().clone();
+                            let mut c = ch.container();
                             if let Some(since) = &since {
-                                times.advance_by(since.borrow(), times.len());
+                                c.times.advance_by(since.borrow(), c.times.len());
                             }
-                            let mut c = CorgiContainer {
-                                // Drop the arrangement's leading identifier lane: edges carry
-                                // the key the program wrote, so `$0` indexes what it always did.
-                                keys: ch.keys().clone(),
-                                vals: ch.vals().clone(),
-                                times,
-                                diffs: ch.diffs().to_vec(),
-                            };
                             session.give_container(&mut c);
                         }
                     }
@@ -437,12 +429,7 @@ pub(crate) type ExportTap = std::rc::Rc<std::cell::RefCell<Vec<<ExportTrace as d
 /// The updates in `batches`, one container per non-empty chunk. A chunk's key and value columns
 /// are shared with the container, not copied.
 pub(crate) fn batch_containers(batches: Vec<<ExportTrace as differential_dataflow::trace::TraceReader>::Batch>) -> Vec<CC> {
-    batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0)).map(|ch| CorgiContainer {
-        keys: ch.keys().clone(),
-        vals: ch.vals().clone(),
-        times: ch.times().clone(),
-        diffs: ch.diffs().to_vec(),
-    }).collect()
+    batches.iter().flat_map(|batch| batch.chunks.iter().filter(|c| c.len() > 0)).map(|ch| ch.container()).collect()
 }
 
 /// Record each batch the arrangement emits into `tap`, passing the stream through.

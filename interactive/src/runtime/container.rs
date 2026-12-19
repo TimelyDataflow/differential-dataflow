@@ -21,9 +21,8 @@ use crate::runtime::feed::print;
 
 /// A batch of `(key, val, time, diff)` updates: payload columnar (corgi), times as lanes, diffs native Rust.
 ///
-/// Same payload as the chunk contents in [`chunk`](crate::runtime::chunk), and the two should
-/// eventually be ONE type — see the note on the chunk's `Inner`. They now share their time
-/// storage, and differ in invariants (sorted+consolidated+shared there, raw+owned here).
+/// The resident payload of both dataflow edges and indexed runs. Arrangement
+/// identifiers and ordering guarantees belong to the enclosing run.
 pub struct CorgiContainer<T, R> {
     /// Key column (shared frame).
     pub keys: Root,

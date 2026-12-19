@@ -32,7 +32,7 @@ use differential_dataflow::difference::Semigroup;
 use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
 
 use corgi::{Handle, Heap, Lens, Run, Shape, Root, publish};
-use super::EMPTY;
+use super::{container::CorgiContainer, EMPTY};
 
 use crate::runtime::col_times::{ColTime, ColTimes};
 
@@ -52,24 +52,55 @@ const TARGET: usize = 1 << 20;
 /// 2^24 sorts the whole of a large epoch's input at once.
 const INGEST: usize = 1 << 24;
 
-/// Shared, immutable chunk contents. `Clone` of a `CorgiChunk` is an `Rc` bump.
-///
-/// Same payload as [`CorgiContainer`](crate::runtime::container::CorgiContainer), and the two
-/// should eventually be ONE type: both hold times as a `ColTimes`, and they differ only in
-/// invariants (sorted+consolidated+shared here, raw+owned there).
-struct Inner<T, R> {
-    /// Key column (corgi), aligned with `vals`/`times`/`diffs`, sorted by `(key, val, time)`.
-    keys: Key,
-    /// Val column (corgi).
-    vals: Root,
-    /// Per-update times, as integer lanes (the lattice algebra lives here; corgi never sees time).
-    times: ColTimes<T>,
-    /// Per-update diffs.
-    diffs: Vec<R>,
+/// Collection columns with their arrangement identifiers prepared. Chunks and
+/// half-join runs share this layout. Only the chunk promises order and consolidation.
+/// The declared key stays in the container, so extraction drops the extra lane.
+#[cfg_attr(test, derive(Clone))]
+pub struct Indexed<T, R> {
+    columns: CorgiContainer<T, R>,
+    hashes: Option<Vec<i64>>,
 }
 
-/// A sorted, consolidated run of `((key, val), time, diff)` with corgi-columnar key/val, shared via `Rc`.
-pub struct CorgiChunk<T, R>(Rc<Inner<T, R>>);
+impl<T, R> Indexed<T, R> {
+    /// Prepare identifiers for exactly these resident rows, in their current order.
+    pub(crate) fn new(keys: Root, vals: Root, times: ColTimes<T>, diffs: Vec<R>) -> Self {
+        Self::from_key(Key::admit(keys), vals, times, diffs)
+    }
+
+    /// Reuse identifiers already permuted along with the keys by a corgi operation.
+    pub(super) fn from_key(keys: Key, vals: Root, times: ColTimes<T>, diffs: Vec<R>) -> Self {
+        let Key { data: keys, hashes } = keys;
+        debug_assert_eq!(keys.len(), times.len());
+        debug_assert_eq!(vals.len(), times.len());
+        debug_assert_eq!(diffs.len(), times.len());
+        debug_assert!(hashes.as_ref().is_none_or(|ids| ids.len() == times.len()));
+        Self { columns: CorgiContainer { keys, vals, times, diffs }, hashes }
+    }
+
+    pub(super) fn presented<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
+        present(h, self.keys(), self.hashes.as_deref())
+    }
+
+    fn kv<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
+        let k = self.presented(h);
+        let v = self.vals().import(h);
+        h.prod([k, v])
+    }
+
+    pub(crate) fn ids(&self) -> Cow<'_, [i64]> {
+        self.hashes.as_deref().map_or_else(|| self.keys().root().ints(), Cow::Borrowed)
+    }
+    // Admission supplies hashes for every non-integer key, including empty lanes.
+    pub(crate) fn hashed(&self) -> bool { self.hashes.is_some() }
+    pub(crate) fn keys(&self) -> &Root { &self.columns.keys }
+    pub(crate) fn vals(&self) -> &Root { &self.columns.vals }
+    pub(crate) fn times(&self) -> &ColTimes<T> { &self.columns.times }
+    pub(crate) fn diffs(&self) -> &[R] { &self.columns.diffs }
+    pub(crate) fn container(&self) -> CorgiContainer<T, R> where R: Clone { self.columns.clone() }
+}
+
+/// A sorted, consolidated run of shared immutable updates.
+pub struct CorgiChunk<T, R>(Rc<Indexed<T, R>>);
 
 impl<T, R> Clone for CorgiChunk<T, R> {
     fn clone(&self) -> Self { CorgiChunk(Rc::clone(&self.0)) }
@@ -77,30 +108,25 @@ impl<T, R> Clone for CorgiChunk<T, R> {
 
 impl<T, R> Default for CorgiChunk<T, R> {
     fn default() -> Self {
-        CorgiChunk(Rc::new(Inner { keys: Key { data: EMPTY.clone(), hashes: None }, vals: EMPTY.clone(), times: ColTimes::default(), diffs: Vec::new() }))
+        Self(Rc::new(Indexed { columns: CorgiContainer::default(), hashes: None }))
     }
 }
 
-impl<T, R> CorgiChunk<T, R> {
-    pub(super) fn presented<'h>(&'h self, h: &mut Heap<'h>) -> Handle { self.0.keys.present(h) }
+impl<T, R> std::ops::Deref for CorgiChunk<T, R> {
+    type Target = Indexed<T, R>;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
 
-    fn kv<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
-        let k = self.0.keys.present(h);
-        let v = self.0.vals.import(h);
-        h.prod([k, v])
-    }
+impl<T, R> CorgiChunk<T, R> {
+    /// The time lanes of the chunk.
+    pub fn times(&self) -> &ColTimes<T> { self.0.times() }
+
     fn from_kv(h: &mut Heap, kv: Handle, times: ColTimes<T>, diffs: Vec<R>) -> Self {
         let (k, v) = h.unpair(kv);
         let keys = Key::split(h, k);
         let vals = publish(h, v).unwrap();
-        CorgiChunk(Rc::new(Inner { keys, vals, times, diffs }))
+        CorgiChunk(Rc::new(Indexed::from_key(keys, vals, times, diffs)))
     }
-    pub(crate) fn ids(&self) -> Cow<'_, [i64]> { self.0.keys.ids() }
-    pub(crate) fn hashed(&self) -> bool { self.0.keys.hashes.is_some() }
-    pub(crate) fn keys(&self) -> &Root { &self.0.keys.data }
-    pub(crate) fn vals(&self) -> &Root { &self.0.vals }
-    pub fn times(&self) -> &ColTimes<T> { &self.0.times }
-    pub(crate) fn diffs(&self) -> &[R] { &self.0.diffs }
 }
 
 impl<T, R> CorgiChunk<T, R>
@@ -161,7 +187,7 @@ where
         (kv, times, diffs)
     }
 
-    fn len_(&self) -> usize { self.0.times.len() }
+    fn len_(&self) -> usize { self.0.columns.times.len() }
 }
 
 impl<T, R> Chunk for CorgiChunk<T, R>
@@ -172,7 +198,7 @@ where
     type Time = T;
     const TARGET: usize = TARGET;
 
-    fn len(&self) -> usize { self.0.times.len() }
+    fn len(&self) -> usize { self.0.columns.times.len() }
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
@@ -335,7 +361,7 @@ where
         let (ckv, mut ctimes, cdiffs) = if single {
             let ch = &mut chunks[0];
             let (t, d) = match Rc::get_mut(&mut ch.0) {
-                Some(inner) => (std::mem::take(&mut inner.times), std::mem::take(&mut inner.diffs)),
+                Some(inner) => (std::mem::take(&mut inner.columns.times), std::mem::take(&mut inner.columns.diffs)),
                 None => (ch.times().clone(), ch.diffs().to_vec()),
             };
             (ch.kv(&mut h), t, d)
@@ -350,7 +376,7 @@ where
         if !done && bounds.len() == 1 {
             if single {
                 let mut chunk = chunks.pop().unwrap();
-                if let Some(inner) = Rc::get_mut(&mut chunk.0) { inner.times = ctimes; inner.diffs = cdiffs; }
+                if let Some(inner) = Rc::get_mut(&mut chunk.0) { inner.columns.times = ctimes; inner.columns.diffs = cdiffs; }
                 input.push_front(chunk);
             } else { input.push_front(Self::from_kv(&mut h, ckv, ctimes, cdiffs)); }
             return;
@@ -555,7 +581,7 @@ pub(super) fn batch<T: ColTime, R: Semigroup + Clone + 'static>(keys: Root, vals
 #[cfg(test)]
 pub(super) fn forced<T: ColTime>(keys: Key, vals: Root, times: ColTimes<T>, diffs: Vec<i64>) -> CorgiChunk<T,i64> {
     let mut h = Heap::new();
-    let k = keys.present(&mut h);
+    let k = present(&mut h, &keys.data, keys.hashes.as_deref());
     let v = vals.import(&mut h);
     sort_consolidate(&mut h, k, v, times, diffs)
 }
@@ -622,18 +648,6 @@ impl Key {
         Self { data, hashes: Some(hashes) }
     }
 
-    pub(super) fn ids(&self) -> Cow<'_, [i64]> {
-        self.hashes.as_deref().map_or_else(|| self.data.root().ints(), Cow::Borrowed)
-    }
-
-    pub(super) fn present<'h>(&'h self, h: &mut Heap<'h>) -> Handle {
-        let key = self.data.import(h);
-        if let Some(ids) = &self.hashes {
-            let hashes = h.borrow_i64(ids);
-            h.prod([hashes, key])
-        } else { key }
-    }
-
     pub(super) fn split(h: &mut Heap, presented: Handle) -> Self {
         if integer(&h.logical_shape(&presented)) {
             Self { data: publish(h, presented).unwrap(), hashes: None }
@@ -646,11 +660,19 @@ impl Key {
     }
 }
 
+fn present<'h>(h: &mut Heap<'h>, data: &'h Root, hashes: Option<&'h [i64]>) -> Handle {
+    let key = data.import(h);
+    if let Some(ids) = hashes {
+        let lane = h.borrow_i64(ids);
+        h.prod([lane, key])
+    } else { key }
+}
+
 /// Present an arrangement key for sorting. The leading integer is its identifier,
 /// and every chunk is sorted by that identifier.
 ///
 /// An integer, including one wrapped in singleton products, is its own identifier.
-/// A hash would cost another eight bytes per row. [`Key::ids`] reads the integer
+/// A hash would cost another eight bytes per row. [`Indexed::ids`] reads the integer
 /// lane directly, expanding byte and formula columns on demand.
 ///
 /// For any other shape, prepend the routing hash to form `(hash, key)`. Sorting
@@ -658,7 +680,7 @@ impl Key {
 /// ties. A collision therefore cannot make distinct keys equal.
 ///
 /// [`Key::split`] keeps the declared key in the frame and the hash beside it.
-/// [`Key::present`] borrows both back into the heap. Merge, advance and settle
+/// [`Indexed::presented`] borrows both back into the heap. Merge, advance and settle
 /// move them together, so the hash is computed only once, at admission.
 pub(super) fn present_key(h: &mut Heap, key: Handle) -> Handle {
     if integer(&h.logical_shape(&key)) { return key; }
@@ -797,6 +819,20 @@ mod test {
 
     /// An integer column's values.
     fn lane(col: &Root) -> Vec<u64> { col.root().ints().iter().map(|&x| x as u64).collect() }
+
+    #[test]
+    fn indexed_columns_round_trip_without_exposing_the_hash_lane() {
+        let keys = f::product(vec![ints(vec![2, 1, 2]), ints(vec![7, 8, 9])]);
+        let run = Indexed::new(keys, f::unit(3), (0u64..3).collect(), vec![1i64, -1, 2]);
+        assert!(run.hashed());
+        let c = run.container();
+        assert!(std::sync::Arc::ptr_eq(run.keys(), &c.keys));
+        assert!(std::sync::Arc::ptr_eq(run.vals(), &c.vals));
+        assert_eq!(c.times.to_vec(), vec![0, 1, 2]);
+        assert_eq!(c.diffs, vec![1, -1, 2]);
+        let again = Indexed::new(c.keys, c.vals, c.times, c.diffs);
+        assert_eq!(again.ids(), run.ids());
+    }
 
     #[test]
     fn ingest_nested_payload_matches_scalar_consolidation() {
@@ -946,8 +982,8 @@ mod test {
     fn formula_ids_keep_the_frame_and_singleton() {
         let root = formula_key(4, 9, -3);
         assert!(matches!(root.root().ints(), Cow::Owned(_)));
-        let key = Key::admit(root.clone());
-        assert!(std::sync::Arc::ptr_eq(&key.data, &root));
+        let key = Indexed::new(root.clone(), f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
+        assert!(std::sync::Arc::ptr_eq(key.keys(), &root));
         assert!(key.hashes.is_none());
         assert_eq!(&*key.ids(), &[9, 6, 3, 0]);
         assert!(matches!(key.ids(), Cow::Owned(_)));
@@ -1047,7 +1083,7 @@ mod test {
                     f::product(vec![f::product(vec![leaf])])] {
             let Cow::Borrowed(xs) = col.root().ints() else { panic!("expected dense input") };
             let pointer = xs.as_ptr();
-            let key = Key::admit(col);
+            let key = Indexed::new(col, f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
             let Cow::Borrowed(lane) = key.ids() else { panic!("expected borrowed identifiers") };
             assert_eq!(lane, &[-3, 0, 5, 9]);
             assert_eq!(lane.as_ptr(), pointer);
@@ -1070,10 +1106,10 @@ mod test {
             let mut h = Heap::new();
             let v = keys.import(&mut h);
             let presented = present_key(&mut h, v);
-            let key = Key::split(&mut h, presented);
+            let key = Indexed::from_key(Key::split(&mut h, presented), f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
             assert!(key.hashes.is_none());
             assert!(matches!(key.ids(), Cow::Owned(xs) if xs == [0, 0, 1, 1]));
-            assert_eq!(key.data, keys);
+            assert_eq!(key.keys(), &keys);
         }
     }
 
@@ -1095,7 +1131,7 @@ mod test {
             assert_eq!(output.len(), 1);
             assert_eq!(output[0].diffs(), &[-1]);
             assert_eq!(lane(output[0].keys()), &[rows - 1]);
-            let capacity = output[0].0.diffs.capacity();
+            let capacity = output[0].0.columns.diffs.capacity();
             assert_eq!(*retained_capacity.get_or_insert(capacity), capacity,
                 "one surviving row should not retain storage proportional to cancelled input");
         }
