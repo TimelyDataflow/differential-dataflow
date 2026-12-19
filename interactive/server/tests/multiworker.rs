@@ -942,6 +942,36 @@ fn a_bound_consumer_follows_its_producer() {
     server.stop();
 }
 
+/// A trace feed requires a closed, retained point even when the snapshot would be empty.
+#[test]
+fn feed_from_trace_requires_a_readable_snapshot() {
+    let copy = "c feed dst 0 time=now from src::rows\n";
+    let no_snapshot = |w: &mut TcpStream, r: &mut BufReader<TcpStream>| {
+        let error = framed(w, r, "c", copy, &[]).unwrap_err();
+        assert!(error.contains("no closed time"), "{error}");
+    };
+    for workers in [1, 3] {
+        let (server, mut writer, mut reader) = start_server(workers);
+        let (w, r) = (&mut writer, &mut reader);
+        for name in ["src", "dst"] {
+            request(w, r, "l", &format!("l load {name} begin\noutput \"rows\" = input 0 : (int, ());\nl end-load\n"));
+        }
+        no_snapshot(w, r);
+        request(w, r, "s", "s seal src 0 1\n");
+        request(w, r, "c", copy); // The snapshot at 0 exists and is empty.
+
+        request(w, r, "f", "f feed src 0 42 time=1\n");
+        request(w, r, "s", "s seal src 0 2\n");
+        request(w, r, "t", "t trim src::rows 3\n");
+        no_snapshot(w, r);
+        request(w, r, "s", "s seal src 0 4\n");
+        request(w, r, "c", copy);
+        request(w, r, "s", "s seal dst 0 1\n");
+        assert_eq!(request(w, r, "p", "p peek dst::rows\n"), ["42"]);
+        server.stop();
+    }
+}
+
 /// `trim` sets the read floor and returns, even ahead of the output's commanded write frontier.
 #[test]
 fn trim_sets_the_floor_without_waiting() {
