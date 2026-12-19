@@ -1377,6 +1377,12 @@ fn an_overflowing_scale_leaves_the_server_running() {
         request(w, r, "s", "s seal p a 1\n");
         let result = framed(w, r, "c", "c feed q a time=0 from p::o diff=2\n", &[]);
         assert!(result.unwrap_err().contains("overflow"));
+
+        // Even a retraction can overflow when a multiplicity is i64::MIN.
+        request(w, r, "f", &format!("f feed p a 0 val=1 time=1 diff={}\n", i64::MIN));
+        request(w, r, "s", "s seal p a 2\n");
+        let result = framed(w, r, "c", "c feed q a time=0 from p::o diff=-1\n", &[]);
+        assert!(result.unwrap_err().contains("overflow"));
         request(w, r, "s", "s seal q a 1\n");
         assert!(request(w, r, "p", "p peek q::o as-of 0\n").is_empty());
         server.stop();
