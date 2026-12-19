@@ -136,8 +136,11 @@ where
 
                 // Drain input batches in order, capturing capabilities and the last upper.
                 input.for_each(|capability, batches| {
-                    for capability in capability.retain_stamp(0).iter() {
-                        capabilities.insert(capability.clone());
+                    // Only spans with updates can need output at their times.
+                    if batches.iter().any(|batch| batch.has_updates()) {
+                        for capability in capability.retain_stamp(0).iter() {
+                            capabilities.insert(capability.clone());
+                        }
                     }
                     for batch in batches.drain(..) {
                         source_upper.clone_from(batch.upper());

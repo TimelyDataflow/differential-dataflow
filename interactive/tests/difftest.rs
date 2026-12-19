@@ -1487,10 +1487,13 @@ fn tick() { LAST.store(now_secs(), std::sync::atomic::Ordering::Relaxed); }
 /// converge: it read its imports' compacted history at the stored times, where a retraction
 /// advanced to the compaction frontier sits beside the insertion it retracts. Each now reads its
 /// imports as of its install.
+///
+/// In seed 40000084 a reduce advanced through an empty span before its message arrived.
+/// Retaining that message's capability then prevented the output frontier from advancing.
 #[test]
 fn late_install_regressions() {
     let oracles = [Oracle::Split, Oracle::Reinstall];
-    for seed in [40000075, 40000160, 40000519] {
+    for seed in [40000075, 40000084, 40000160, 40000519] {
         match check(&generate(seed), &oracles) {
             Outcome::Pass => {}
             Outcome::Refused(e) => panic!("seed {seed} refused: {e}"),

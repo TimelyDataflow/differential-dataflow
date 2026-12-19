@@ -91,11 +91,10 @@ fn load_trace_on(workers: usize) -> Vec<(String, i64)> {
         for name in ["world", "gone"] {
             server.seal(name, &0.into(), &Antichain::from_elem(host_time(1))).unwrap();
         }
-        server.spin(worker);
+        // Load immediately after sealing, before the source probe has caught up.
         assert!(server.loads_from_trace("gone::rows"));
         server.load(worker, "world", &0.into(), "gone::rows", -1).unwrap();
         server.seal("world", &0.into(), &Antichain::from_elem(host_time(2))).unwrap();
-        server.spin(worker);
         server.load(worker, "world", &0.into(), "world::rows", 2).unwrap();
         server.seal("world", &0.into(), &Antichain::from_elem(host_time(3))).unwrap();
         server.spin(worker);

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 struct ServerProcess {
     child: Child,
+    ws: std::sync::mpsc::Receiver<String>,
     stderr: Option<thread::JoinHandle<String>>,
 }
 
@@ -142,6 +143,7 @@ fn start_server(workers: usize) -> (ServerProcess, TcpStream, BufReader<TcpStrea
         .unwrap();
     let stderr = child.stderr.take().expect("server stderr is piped");
     let (ready_tx, ready_rx) = sync_channel(1);
+    let (ws_tx, ws) = sync_channel(1);
     let stderr = thread::spawn(move || {
         let mut output = String::new();
         for line in BufReader::new(stderr).lines() {
@@ -154,6 +156,8 @@ fn start_server(workers: usize) -> (ServerProcess, TcpStream, BufReader<TcpStrea
             };
             if let Some(address) = line.strip_prefix("ddir_server: tcp listening on ") {
                 let _ = ready_tx.send(address.to_string());
+            } else if let Some(address) = line.strip_prefix("ddir_server: ws listening on ") {
+                let _ = ws_tx.send(address.to_string());
             }
             output.push_str(&line);
             output.push('\n');
@@ -162,6 +166,7 @@ fn start_server(workers: usize) -> (ServerProcess, TcpStream, BufReader<TcpStrea
     });
     let server = ServerProcess {
         child,
+        ws,
         stderr: Some(stderr),
     };
     let address = ready_rx
@@ -1306,5 +1311,131 @@ fn product_tail_pads_imported_times_and_replays_at_the_read_floor() {
     assert_eq!(request(&mut writer, &mut reader, "c", "c tail q::out as columns\n"),
         ["times=[[0,4,0]] diffs=[1] keys=Int([7]) vals=Unit(1)"]);
     request(&mut writer, &mut reader, "x", "stop1 stop r\nx stop c\n");
+    server.stop();
+}
+
+/// Pipeline commands and return the rows of the final request.
+fn pipelined(workers: usize, last: &str, wire: &str) -> Vec<String> {
+    let (server, mut writer, mut reader) = start_server(workers);
+    let rows = request_observing(&mut writer, &mut reader, last, wire, |line, _| {
+        assert_ne!(line.split_whitespace().nth(1), Some("err"), "{line}");
+    });
+    server.stop();
+    rows
+}
+
+/// A reduction loaded over an import may start while the imported trace is still merging, held back
+/// until then by an older importer. The reduction reads the trace at the batch bounds it was sent,
+/// which the merge must not remove. The order of events varies, so try several servers.
+#[test]
+fn a_reduction_loads_over_an_import_that_is_still_merging() {
+    let wire = |spin: &str| format!("\
+l load m begin\noutput \"o\" = input \"a\" : (int, int) | distinct;\nl end-load
+f feed m a time=0 begin\n0 val=3\n1 val=3\n2 val=3\n3 val=3\nend-feed
+s seal m a 5
+l load old a=m::o begin\nlet a = input \"a\" : (int, int);\nlet b = input \"b\" : (int, int);\noutput \"o\" = a | join(b);\nl end-load
+s spin\nf feed m a 9 val=4 time=5\ns seal m a 6\ns spin\ns seal m a 9\n{spin}\
+l load new a=m::o begin\noutput \"o\" = input \"a\" : (int, int) | min;\nl end-load
+s spin\np peek new::o as-of 8\n");
+    for _ in 0..5 {
+        for (workers, spin) in [(1, "s spin\n"), (4, "")] {
+            assert_eq!(pipelined(workers, "p", &wire(spin)), ["0 val=3", "1 val=3", "2 val=3", "3 val=3", "9 val=4"]);
+        }
+    }
+}
+
+/// A feed from a trace reads it as of the program's commanded frontier, here 2, while the trace has
+/// taken in a later batch that its own probe has not yet reported.
+#[test]
+fn a_trace_feeds_on_while_its_next_batch_settles() {
+    let wire = "\
+l load p begin\nlet a = input \"a\" : (int, int);\nlet b = input \"b\" : (int, int);\noutput \"m\" = a;\noutput \"n\" = b;\nl end-load
+l load q begin\noutput \"o\" = input \"a\" : (int, int);\nl end-load
+s seal p b 2\ns seal p a 7\nf feed p a 1 val=3 time=7\ns seal p a 8\ns spin
+f feed q a time=0 from p::m\ns seal q a 1\np peek q::o as-of 0\n";
+    for _ in 0..5 {
+        for workers in [1, 4] {
+            assert!(pipelined(workers, "p", wire).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_trace_feed_scales_signed_multiplicities() {
+    let wire = r#"l load p begin
+output "o" = input "a" : (int, int);
+l end-load
+l load q begin
+output "o" = input "a" : (int, int);
+l end-load
+f feed p a 1 val=7 time=0 diff=-3
+s seal p a 1
+f feed q a time=0 from p::o diff=-2
+s seal q a 1
+p peek q::o as-of 0
+"#;
+    for workers in [1, 4] {
+        assert_eq!(pipelined(workers, "p", wire), ["1 val=7 diff=6"]);
+    }
+}
+
+/// A load that will be refused does not change how the feeds sent after it are read.
+#[test]
+fn a_feed_sent_behind_a_refused_load_reads_the_installed_program() {
+    let (server, mut writer, mut reader) = start_server(1);
+    request(&mut writer, &mut reader, "l", "l load p begin\noutput \"o\" = input \"a\" : (int, int);\nl end-load\n");
+    let lines = answers(&mut writer, &mut reader, "l load p begin\noutput \"z\" = input \"other\" : (int, int);\nl end-load\nf feed p a 1 val=1 time=0\n");
+    assert!(lines.iter().any(|line| line.starts_with("l err")), "{lines:?}");
+    assert!(lines.iter().any(|line| line.starts_with("f ok")), "{lines:?}");
+    server.stop();
+}
+
+/// If the first install fails, a pipelined feed must use the corrected load's inputs.
+#[test]
+fn a_feed_behind_a_corrected_load_uses_the_installed_inputs() {
+    for workers in [1, 4] {
+        let (server, mut writer, mut reader) = start_server(workers);
+        let lines = answers(&mut writer, &mut reader, r#"x load p other=missing::trace begin
+output "o" = input "other" : (int, int);
+x end-load
+l load p begin
+output "o" = input "a" : (int, int);
+l end-load
+f feed p a 1 val=7 time=0
+s seal p a 1
+"#);
+        assert!(lines.iter().any(|line| line.starts_with("x err") && line.contains("unknown trace")), "{lines:?}");
+        for id in ["l", "f", "s"] {
+            assert!(lines.iter().any(|line| line.starts_with(&format!("{id} ok"))), "{lines:?}");
+        }
+        assert_eq!(request(&mut writer, &mut reader, "p", "p peek p::o as-of 0\n"), ["1 val=7"]);
+        server.stop();
+    }
+}
+
+/// A client that leaves while the server is still writing the initial tail
+/// must release the subscription even if the next write fails.
+#[test]
+fn disconnected_websocket_releases_its_tail() {
+    let (server, mut writer, mut reader) = start_server(1);
+    let address = server.ws.recv_timeout(Duration::from_secs(10)).unwrap();
+    let rows: String = (0..60_000).map(|i| format!("{i}\n")).collect();
+    request(&mut writer, &mut reader, "s", &format!("\
+l load p begin\noutput o = input 0 : (int, ());\nl end-load
+f feed p 0 time=0 begin\n{rows}end-feed
+a seal p 0 1\ns spin\n"));
+    let socket = TcpStream::connect(&address).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{address}/"), socket).unwrap();
+    ws.send(tungstenite::Message::text("t tail p::o")).unwrap();
+    assert!(ws.read().unwrap().into_text().unwrap().starts_with("t data "));
+    drop(ws);
+
+    // The drop and the disconnect reach worker zero on independent connections.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(error) = framed(&mut writer, &mut reader, "d", "d drop p\n", &[]) {
+        assert!(error.contains("a tail is reading") && Instant::now() < deadline, "{error}");
+        thread::sleep(Duration::from_millis(10));
+    }
     server.stop();
 }

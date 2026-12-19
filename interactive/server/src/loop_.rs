@@ -372,11 +372,11 @@ fn execute(
         Ok(PreparedCommand::Server(command)) => match command {
             ServerCommand::Install { name, program } => {
                 let result = server.install(worker, &name, &program);
-                if let Some(catalog) = catalog { catalog.loaded(&name, result.is_ok()); }
+                if let Some(catalog) = catalog { catalog.completed(&name, result.is_ok()); }
                 result.map(|()| format!("installed {name:?} ({} ops)", program.op_count()))
             }
             ServerCommand::Drop { name } => {
-                if tails.values().any(|tail| {
+                let result = if tails.values().any(|tail| {
                     server
                         .program_info()
                         .iter()
@@ -392,10 +392,10 @@ fn execute(
                     // does not physically rendezvous. The typed process
                     // allocator safely orphans any in-flight channel data;
                     // re-check this assumption for zero-copy allocators.
-                    server.drop_program(worker, &name)?;
-                    if let Some(catalog) = catalog { catalog.dropped(&name); }
-                    Ok(format!("dropped {:?}", name))
-                }
+                    server.drop_program(worker, &name)
+                };
+                if let Some(catalog) = catalog { catalog.completed(&name, result.is_ok()); }
+                result.map(|()| format!("dropped {:?}", name))
             }
             ServerCommand::Feed { prog, input, columns, time }
             | ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::Shared(time) } => {
@@ -445,8 +445,6 @@ fn execute(
                 let local = server.loads_from_trace(&source);
                 if local {
                     latest_snapshot_time(server, &source)?;
-                    // A seal may have returned before every shard reached the snapshot cut.
-                    server.wait_for_frontier(worker, &source, &server.target(&source)?)?;
                 }
                 let time = match time {
                     Some(point) => point,

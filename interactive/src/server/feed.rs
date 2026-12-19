@@ -90,6 +90,7 @@ impl Server {
     }
 
     /// Bulk-load at the destination input's sole frontier point (`time=now`).
+    /// Collective across workers, with the same progress requirements as [`Server::load_at`].
     pub fn load(&mut self, worker: &Worker, prog: &str, input: &InputId, source: &str, diff: Diff) -> Result<u64, String> {
         let time = self.input_time(prog, input)?.clone();
         self.load_at(worker, prog, input, source, diff, &time)
@@ -106,10 +107,11 @@ impl Server {
     /// Each row enters with its multiplicity times `diff`.
     ///
     /// A trace is read at its latest complete scalar point,
-    /// each worker reading its own share of the arrangement directly, with no
-    /// dataflow and no exchange (the input's own exchange routes the rows).
-    /// Call [`Server::spin`] or [`Server::wait_for_frontier`] after sealing a
-    /// source so that every shard has reached the cut before the load.
+    /// each worker reading its own share of the arrangement directly.
+    /// The input's own exchange routes the rows.
+    /// Scaling uses the same `i64` multiplication as a join.
+    /// All workers must call this after sealing the source.
+    /// Each worker waits for the snapshot point before scaling, so no separate spin is needed.
     /// `feed bank 0 time=now from retire diff=-1` is the maintenance idiom: a program
     /// exports the rows it no longer needs, and the server deletes them from its
     /// input without a client round trip.
@@ -129,7 +131,7 @@ impl Server {
     ) -> Result<u64, String> {
         self.validate_feed(prog, input, time)?;
         if self.loads_from_trace(source) {
-            return self.load_trace(prog, input, source, diff, time);
+            return self.load_trace(&mut worker.clone(), prog, input, source, diff, time);
         }
         let (index, peers) = (worker.index(), worker.peers());
         let mine = |e: u64| (e as usize) % peers == index;
@@ -167,7 +169,7 @@ impl Server {
 
     /// [`Server::load`] from published trace `source`: this worker's share of its contents
     /// at its latest readable point, scaled by `diff`, into its own handle for `prog`'s `input`.
-    fn load_trace(&mut self, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
+    fn load_trace(&mut self, worker: &mut Worker, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
         let name = source;
         let declared = &self.programs[prog].inputs[input].shape;
         let shape = self.shapes[name].clone();
@@ -177,13 +179,9 @@ impl Server {
                 prog, input, fmt_shape(declared), name, fmt_shape(&shape)
             ));
         }
-        let mut updates = self.snapshot_local(name)?;
-        // Every check above reads state all workers share, so they agree on it. Only scaling
-        // reads this worker's rows; an overflow there cannot be refused on every worker alike.
+        let mut updates = self.snapshot_local(worker, name)?;
         for d in updates.diffs.iter_mut() {
-            *d = d.checked_mul(diff).unwrap_or_else(|| {
-                panic!("feed from {name:?}: multiplicity {d} overflows when scaled by {diff}")
-            });
+            *d *= diff;
         }
         let rows = updates.len() as u64;
         self.programs

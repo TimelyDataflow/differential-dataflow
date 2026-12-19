@@ -6,16 +6,18 @@ use timely::PartialOrder;
 impl Server {
     /// Read this worker's share of a trace with at most one time coordinate directly from its batches.
     /// Consolidate at its latest readable point using the same read checks as [`Server::snapshot`].
-    pub(crate) fn snapshot_local(&self, name: &str) -> Result<Updates, String> {
+    pub(crate) fn snapshot_local(&self, worker: &mut Worker, name: &str) -> Result<Updates, String> {
         use differential_dataflow::trace::TraceReader;
         let point = self.latest_readable(name)?;
         let Some(point) = point else { return Ok(Updates::consolidate(Vec::new(), &self.shapes[name])); };
         self.readable(name, &point)?;
         let output = &self.outputs[name];
-        if output.probe.less_equal(&point) { return Err(format!("trace {name:?} is not complete at {}", progress::coordinates(&point))); }
+        // The seal is shared, but probes can lag on different workers.
+        while output.probe.less_equal(&point) { worker.step_or_park(None); }
         let mut trace = self.traces[name].clone();
-        let upper = output.probe.with_frontier(|f| f.to_owned());
-        let batches = trace.batches_through(upper.borrow()).ok_or_else(|| format!("trace {name:?} has no readable cut"))?;
+        // The probe establishes completeness at point, but can fall inside a batch
+        // already committed to the trace. Read all batches and filter by time.
+        let batches = trace.batches_through(Antichain::new().borrow()).ok_or_else(|| format!("trace {name:?} has no readable cut"))?;
         let parts = crate::backend::corgi::batch_containers(batches)
             .into_iter()
             .map(|HostContainer { keys, vals, times, diffs }| {
