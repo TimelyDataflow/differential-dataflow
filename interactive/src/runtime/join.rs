@@ -49,7 +49,7 @@
 //!
 //! * A block holds its keys, and one row range for each key in each chunk that has it. Its keys
 //!   are at most [`BLOCK`] rows of each chunk of the input that gives them, and one key's rows
-//!   more. Nothing is held for the keys beyond the block.
+//!   more. Only the current block has match positions.
 //! * Blocks advance by identifier. Lookup positions are local to each block's pins.
 //! * A key with `n0` and `n1` rows after step 2 yields `n0 * n1` pairs.
 //!   Reading times as of `floor` collapses the history of the input that is not fresh, but the
@@ -60,6 +60,8 @@
 //!
 //! # Known limits
 //!
+//! * Each block pins every chunk of the driving input to find its horizon.
+//!   Only the other side is restricted by identifier.
 //! * A replayed key's pairs are all formed before any is yielded, so that key's output is held
 //!   at once, whatever the bound on pairs.
 //! * A replayed key costs one sort of its own, on each side.

@@ -99,8 +99,6 @@
 //!   between two of the key's times is paired as stored.
 //! * A key's early rows are sorted by value whenever it has several, though rows of one chunk
 //!   are stored in that order already.
-//! * A chunk carries no key bounds of its own: the test for skipping it reads the first and last
-//!   rows of its key column.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -159,6 +157,9 @@ impl CorgiHalfJoinTactic {
 
 impl HalfJoinTactic<Time, NativeBatch, Run, CC> for CorgiHalfJoinTactic {
     fn prep(&mut self, runs: Vec<Run>, batches: Vec<NativeBatch>, _lower: Antichain<Time>) -> Box<dyn Iterator<Item = CC>> {
+        if batches.iter().all(|batch| batch.chunks.is_empty()) {
+            return Box::new(std::iter::empty());
+        }
         Box::new(Unit { projection: Rc::clone(&self.projection), strict: self.strict, since: self.since.clone(), runs, batches, next: (0, 0), pass: None })
     }
 }
@@ -607,6 +608,20 @@ mod tests {
     /// A half join that keeps the whole row, at these shapes.
     fn tactic(strict: bool, shapes: [Shape; 3]) -> CorgiHalfJoinTactic {
         CorgiHalfJoinTactic::new(&pairing(), 2, shapes, strict, &Time::minimum())
+    }
+
+    #[test]
+    fn empty_arrangement_releases_runs_at_prep() {
+        let mut tactic = tactic(false, [Shape::Int, Shape::Int, Shape::Int]);
+        let empty = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(Vec::new()));
+        for batches in [vec![], vec![empty]] {
+            let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
+            let keys = std::sync::Arc::downgrade(&rows.keys);
+            let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
+            let mut pairs = tactic.prep(vec![run], batches, Antichain::from_elem(t(1, 0)));
+            assert!(keys.upgrade().is_none());
+            assert!(pairs.next().is_none());
+        }
     }
 
     #[test]

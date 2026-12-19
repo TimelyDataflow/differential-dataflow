@@ -169,9 +169,19 @@ impl<T, R> CorgiChunk<T, R> {
     fn from_indexed(data: Indexed<T, R>) -> Self {
         let rows = data.times().len();
         let bounds = (rows != 0).then(|| {
-            let ids = data.ids();
-            debug_assert!(ids.is_sorted());
-            (ids[0], ids[rows - 1])
+            debug_assert!(data.ids().is_sorted());
+            if let Some(hashes) = &data.hashes {
+                return (hashes[0], hashes[rows - 1]);
+            }
+            // The key is an integer, possibly inside singleton products.
+            // Gather just the endpoints before widening bytes or formulas.
+            let mut key = data.keys().root();
+            while let Some(child) = key.child(0) { key = child; }
+            let mut h = Heap::new();
+            let leaf = key.import(&mut h);
+            let ends = h.gather(&[&leaf], &[0, 0], &[0, rows - 1]);
+            let ids = h.ints(&ends);
+            (ids[0], ids[1])
         });
         Self(Rc::new(Entry { rows, bounds, data }))
     }
@@ -179,11 +189,12 @@ impl<T, R> CorgiChunk<T, R> {
     /// Inclusive signed identifier bounds. Only an empty chunk has no bounds.
     pub fn bounds(&self) -> Option<(i64, i64)> { self.0.bounds }
 
-    /// Read all rows, or cover a sorted set of identifiers. A keyed read may
-    /// include extras, but must include every update for every requested id.
-    /// None as a result proves a miss. A full read always succeeds, even empty.
-    pub fn pin(&self, ids: Option<&[i64]>) -> Option<Pinned<T, R>> {
-        if let Some(ids) = ids {
+    /// With no restriction (`None`), pin the whole chunk, even if empty.
+    /// With `Some(ids)`, the identifiers must be sorted. The read covers
+    /// every update for those identifiers and may include extra rows.
+    /// A return value of `None` proves a miss. `Some(&[])` always misses.
+    pub fn pin(&self, id_restriction: Option<&[i64]>) -> Option<Pinned<T, R>> {
+        if let Some(ids) = id_restriction {
             debug_assert!(ids.is_sorted());
             let overlaps = self.bounds().is_some_and(|(lo, hi)| {
                 ids.get(ids.partition_point(|&id| id < lo)).is_some_and(|&id| id <= hi)
@@ -210,8 +221,8 @@ where
 {
     /// Visit every batch and every covering chunk, including both sides
     /// of shared endpoints. Results keep their order for positional reads.
-    pub(super) fn pin_batches(batches: &[Rc<ChunkBatch<Self>>], ids: Option<&[i64]>) -> Vec<Pinned<T, R>> {
-        let Some(ids) = ids else {
+    pub(super) fn pin_batches(batches: &[Rc<ChunkBatch<Self>>], id_restriction: Option<&[i64]>) -> Vec<Pinned<T, R>> {
+        let Some(ids) = id_restriction else {
             return batches.iter().flat_map(|batch| &batch.chunks).map(Self::full).collect();
         };
         debug_assert!(ids.is_sorted());
@@ -1182,6 +1193,7 @@ mod test {
                     let key = if wrapped { f::product(vec![key]) } else { key };
                     let shape = key.root().shape();
                     let c = CorgiChunk::from_columns(key, f::unit(1), [0u64].into_iter().collect(), vec![1i64]);
+                    assert_eq!(c.bounds(), Some((x, x)));
                     assert_eq!(c.full().keys().root().shape(), shape);
                     assert!(!c.full().ids_are_hashes());
                     assert_eq!(&*c.full().ids(), &[x]);
@@ -1207,6 +1219,7 @@ mod test {
                 CorgiChunk::from_columns(keys, f::unit(n), (time..time + n as u64).collect(), vec![1i64; n])
             };
             let ids = |c: &CorgiChunk<u64, i64>, expected: &[i64]| {
+                assert_eq!(c.bounds(), Some((expected[0], expected[expected.len() - 1])));
                 let c = c.full();
                 assert!(!c.ids_are_hashes());
                 assert_eq!(&*c.ids(), expected);
@@ -1284,6 +1297,7 @@ mod test {
             assert!(!key.ids_are_hashes());
             assert!(matches!(key.ids(), Cow::Owned(xs) if xs == [0, 0, 1, 1]));
             assert_eq!(key.keys(), &keys);
+            assert_eq!(CorgiChunk::from_indexed(key).bounds(), Some((0, 1)));
         }
     }
 
