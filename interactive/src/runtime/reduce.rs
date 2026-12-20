@@ -96,8 +96,9 @@
 //!   key's accumulated rows. A key with `H` rows at `H` times that stay apart costs in proportion
 //!   to `H * H`, though few of those times change the output. DD's proxy tactic costs the same,
 //!   as both use [`Sweep`].
-//! * Within a window, a round makes one lambda call for all replayed keys. A chunk
-//!   that spans several identifier ranges may be searched in each of them.
+//! * Within a window, a round makes one lambda call for all replayed keys.
+//! * A boundary in one batch can cause a chunk in another to be reopened.
+//!   Novel input stays pinned while we work through its prior input and output ranges.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -1122,7 +1123,7 @@ mod tests {
                     fn drive<B1: Clone, B2: Clone>(
                         tactic: &mut dyn ReduceTactic<Time, B1, B2>,
                         inputs: Vec<(Option<B1>, Antichain<Time>)>,
-                        read: impl Fn(&B2) -> Netted,
+                        read_and_retain: impl Fn(B2) -> (Netted, B2),
                     ) -> Vec<(Netted, Antichain<Time>)> {
                         let (mut source, mut output, mut results) = (Vec::new(), Vec::new(), Vec::new());
                         let mut held = Antichain::from_elem(Time::minimum());
@@ -1132,8 +1133,9 @@ mod tests {
                             let (span, frontier) = tactic.retire(source.clone(), output.clone(), input.clone(), &lower, &upper, &held);
                             let mut shipped = Netted::new();
                             if let Some(batch) = span.and_then(|span| span.inner) {
-                                for (row, diff) in read(&batch) { *shipped.entry(row).or_insert(0) += diff; }
-                                output.push(batch);
+                                let (rows, retained) = read_and_retain(batch);
+                                shipped = rows;
+                                output.push(retained);
                             }
                             shipped.retain(|_, diff| *diff != 0);
                             results.push((shipped, frontier.clone()));
@@ -1145,7 +1147,7 @@ mod tests {
                         results
                     }
                     let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), since.clone());
-                    let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: &CBatch<Time>| {
+                    let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: CBatch<Time>| {
                         assert!(differential_dataflow::trace::chunk::is_graded(&batch.chunks));
                         let mut rows = Netted::new();
                         for chunk in batch.chunks.iter() {
@@ -1153,14 +1155,16 @@ mod tests {
                             let (keys, vals) = (rows_of(chunk.keys()), rows_of(chunk.vals()));
                             for i in 0..chunk.diffs().len() { *rows.entry((keys[i].clone(), vals[i].clone(), chunk.times().get(i))).or_insert(0) += chunk.diffs()[i]; }
                         }
-                        rows
+                        // Give later retires output boundaries independent of the seven-row input cuts.
+                        let chunks = batch.chunks.iter().flat_map(|chunk| chunk.test_parts(3).chunks).collect();
+                        (rows, Rc::new(ChunkBatch::new(chunks)))
                     });
                     let logic = move |_key: &(u64, u64), input: &[((u64, u64), Diff)], current: &mut Vec<(Vec<u64>, Diff)>, updates: &mut Vec<(Vec<u64>, Diff)>| {
                         if !input.is_empty() { updates.extend(wanted(input)); }
                         updates.extend(current.iter().map(|(value, diff)| (value.clone(), -diff)));
                     };
                     let mut reference = ProxyReduceTactic::new(BackendFrontier::new(VecReduceBackend::new(logic), Antichain::from_elem(since.clone())));
-                    let reference = drive(&mut reference, retires.iter().map(|(novel, upper)| (vec_batch(novel, forged), upper.clone())).collect(), |batch: &VBatch<Vec<u64>>| {
+                    let reference = drive(&mut reference, retires.iter().map(|(novel, upper)| (vec_batch(novel, forged), upper.clone())).collect(), |batch: VBatch<Vec<u64>>| {
                         let mut rows = Netted::new();
                         for chunk in batch.chunks.iter() {
                             let mut cursor = chunk.cursor();
@@ -1173,7 +1177,7 @@ mod tests {
                                 cursor.step_key(chunk);
                             }
                         }
-                        rows
+                        (rows, batch)
                     });
                     assert!(!reference[0].0.is_empty());
                     // Read late, no output is at a time before `since`.

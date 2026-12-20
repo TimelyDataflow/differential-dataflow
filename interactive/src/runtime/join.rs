@@ -62,6 +62,12 @@
 //!
 //! * Each batch may contribute a chunk plus continuations of a shared identifier.
 //!   Neither the number of batches nor a single identifier's history is bounded here.
+//! * Pins last one block. A boundary in any batch or the row budget can reopen
+//!   chunks on either side. With distinct identifiers, the row budget alone
+//!   opens a full 2^20-row driving chunk about 16 times. Eviction between
+//!   blocks could turn each of those opens into a storage read.
+//! * The driving chunks are opened before checking whether the other input's
+//!   bounds rule out the entire range.
 //! * A replayed key's pairs are all formed before any is yielded, so that key's output is held
 //!   at once, whatever the bound on pairs.
 //! * A replayed key costs one sort of its own, on each side.
