@@ -898,6 +898,8 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         novel: &[Pinned<T, Diff>], keys: &[i64], owed: &[(i64, &T)],
         lower: &Antichain<T>, upper: &Antichain<T>, pend: &mut Vec<(T, i64)>,
     ) -> Option<CorgiChunk<T, Diff>> {
+        // The caller keeps the novel input pinned across ranges. Keep the heap
+        // and row references local so the history pins can drop after the gather.
         let prior_pins = CorgiChunk::pin_batches(source_batches, keys);
         let output_pins = CorgiChunk::pin_batches(output_batches, keys);
         let prior = prior_pins.len();
@@ -957,7 +959,8 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             start = end;
         }
 
-        // Retractions and additions for a key cannot straddle ranges.
+        // Gather owned output before releasing the pins. Retractions and
+        // additions for a key cannot straddle ranges, so we can consolidate here.
         (!shipped.diffs.is_empty()).then(|| {
             let (tags, offsets): (Vec<_>, Vec<_>) = shipped.keys.into_iter().unzip();
             let output_keys = h.gather(&retire.key_cols.iter().collect::<Vec<_>>(), &tags, &offsets);

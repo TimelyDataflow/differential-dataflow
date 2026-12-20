@@ -181,7 +181,8 @@ struct Pass {
     ids: Vec<i64>,
     /// Indices in `ids` covered by the current request.
     active: Range<usize>,
-    /// Arrangement chunks pinned for the active identifiers.
+    /// Arrangement chunks pinned for the active identifiers. Late and netted
+    /// rows refer to positions in these pins across output containers.
     chunks: Vec<Pinned<Time, Diff>>,
     /// Each row's identifier, run, and place in the run; sorted by identifier. An identifier with
     /// at least [`LONG`] rows has them in time order. Rows equal in all that is read are one row.
@@ -217,7 +218,9 @@ struct Pass {
 impl Pass {
     /// Release the current pins and advance to the next identifier range
     /// with pinned arrangement chunks. Return `false` when the pass is exhausted.
+    /// Finish yielding the current range's pairs before advancing.
     fn next_range(&mut self, batches: &[NativeBatch]) -> bool {
+        // Invalidate all saved row positions when releasing their pins.
         self.chunks.clear();
         self.netted = None;
         self.found = None;
@@ -228,6 +231,8 @@ impl Pass {
             let end = CorgiChunk::read_end(batches, first);
             let count = self.ids[start..].partition_point(|&id| id <= end);
             self.active = start..start + count;
+            // Pin all chunks for each identifier together so its early rows
+            // can cancel across chunk boundaries.
             self.chunks = CorgiChunk::pin_batches(batches, &self.ids[self.active.clone()]);
             if !self.chunks.is_empty() {
                 self.at = (0, 0, 0);

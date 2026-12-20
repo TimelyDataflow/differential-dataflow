@@ -243,7 +243,8 @@ where
     T: ColTime,
     R: Semigroup + Clone + 'static,
 {
-    /// Split into chunks of at most `size` rows, preserving order and identifiers.
+    /// Split into chunks of at most `size` rows in order. Copy stored identifiers
+    /// so that even deliberately forged hash collisions survive the split.
     #[cfg(test)]
     pub(super) fn test_parts(&self, size: usize) -> ChunkBatch<Self> {
         let read = self.full();
@@ -261,11 +262,13 @@ where
 
     /// Return the suffix after skipping chunks whose maximum identifier is below `lo`.
     fn from_id(chunks: &[Self], lo: i64) -> &[Self] {
+        // Batch chunks are nonempty, so each has bounds. Keep equality because
+        // updates for `lo` can occur on both sides of a chunk boundary.
         &chunks[chunks.partition_point(|ch| ch.bounds().unwrap().1 < lo)..]
     }
 
-    /// Inclusive end of a read from `lo` using one chunk per batch plus any
-    /// continuations of the final identifier.
+    /// Choose the inclusive end of a read from `lo` using only chunk headers.
+    /// Each batch can contribute one chunk plus continuations of the final identifier.
     /// In each batch, find the first chunk whose maximum identifier is at least `lo`.
     /// If another chunk follows, use that maximum as a candidate.
     /// Return the smallest candidate, or `i64::MAX` if there are none.
@@ -273,6 +276,7 @@ where
         let mut end = i64::MAX;
         for batch in batches {
             let chunks = Self::from_id(&batch.chunks, lo);
+            // The last chunk imposes no limit because there is no next chunk to open.
             if chunks.len() > 1 {
                 end = end.min(chunks[0].bounds().unwrap().1);
             }
@@ -299,7 +303,8 @@ where
     }
 
     /// Pin all updates for the sorted `ids` across batches, including shared endpoints.
-    /// Pins follow batch and chunk order and may include other identifiers.
+    /// Pins may include other identifiers. They follow batch and chunk order
+    /// so callers can refer to rows by pin index and row offset.
     pub(super) fn pin_batches(batches: &[Rc<ChunkBatch<Self>>], ids: &[i64]) -> Vec<Pinned<T, R>> {
         debug_assert!(ids.is_sorted());
         let mut pins = Vec::new();

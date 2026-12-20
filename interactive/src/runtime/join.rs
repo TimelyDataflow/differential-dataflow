@@ -185,7 +185,8 @@ struct Unit<T: ColTime> {
     window: Option<Window>,
 }
 
-/// Both inputs' pins, matching row ranges and combined row counts for one block of identifiers.
+/// Both inputs' pins, matches and row counts for one block of identifiers.
+/// Matches and windows refer to positions in these exact pins until the block ends.
 struct Block<T> {
     pins: [Vec<Pinned<T, Diff>>; 2],
     found: [Matches; 2],
