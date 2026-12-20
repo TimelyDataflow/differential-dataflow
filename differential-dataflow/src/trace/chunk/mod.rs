@@ -25,16 +25,20 @@
 //!
 //! # Bounded footprint
 //!
-//! There is a `TARGET` associated constant that signals the intended chunk size.
+//! [`Chunk::TARGET`] bounds the estimated work of handling a single settled chunk.
 //! The constant should be chosen large enough to amortize overheads, but small enough that per-chunk work does not "stall" the system when invoked.
 //! The implementor is trusted to make a reasonable choice here.
 //!
 //! The [`Chunk::settle`] method "settles" sequences of chunks, and is called as chunks are no longer expected to be needed in the near future.
-//! The implementor should ensure the chunks are "graded", in that the sequence of chunks are all at most `TARGET` in size, any two in order sum to strictly more than `TARGET`.
-//! This is also an opportunity to compress data, or spill to disk or cloud storage.
+//! Settled chunks are graded by [`Chunk::weight`]. Each weighs at most `TARGET`
+//! unless it holds a single larger update. Adjacent weights sum to more than `TARGET`.
+//! The upper bound limits work per chunk. Pairing consecutive chunks shows that
+//! all but a possible last chunk average more than half the target, amortizing
+//! per-chunk overhead even when some individual chunks are small.
+//! Settling is also an opportunity to compress data or spill to disk or cloud storage.
 //!
 //! Producers settle their committed output as they go, keeping the active, unsettled chunk set small.
-//! Implementors must keep [`len`](Chunk::len) cheap even when a chunk's body is paged out.
+//! Implementors must keep [`len`](Chunk::len) and [`weight`](Chunk::weight) cheap even when a chunk's body is paged out.
 
 use std::collections::VecDeque;
 
@@ -66,11 +70,19 @@ pub trait Chunk: Sized + Clone {
     /// Trace maintenance uses time to describe intervals and to advance and compact updates.
     type Time: Lattice + timely::progress::Timestamp;
 
-    /// The intended maximum chunk size.
+    /// The intended maximum [`weight`](Self::weight) of a settled chunk.
     const TARGET: usize;
 
     /// The number of updates in the chunk.
     fn len(&self) -> usize;
+
+    /// Estimated work for grading. Defaults to the number of updates.
+    ///
+    /// Choose units that reflect the cost of handling the chunk, for example
+    /// payload bytes. The weight must be positive for a nonempty chunk, zero
+    /// for an empty one, and stable across eviction and reload. The merge
+    /// ladder, spine and fuel accounting continue to count updates.
+    fn weight(&self) -> usize { self.len() }
 
     /// Merge the fronts of two input deques through their shared horizon.
     ///
@@ -118,20 +130,20 @@ pub trait Chunk: Sized + Clone {
 
     /// Reshape `input` to a sequence that maintains the "grading" structural invariant.
     ///
-    /// Specifically, the chunks in `output` should have a maximum size of `TARGET` and
-    /// each adjacent pair should have lengths that sum to more than `TARGET`.
+    /// Specifically, the chunks in `output` should have a maximum weight of `TARGET`
+    /// (except a single oversized update) and each adjacent pair should have weights that sum to more than `TARGET`.
     /// This is also a good moment to consider compression or paging out the contents.
     /// When `done` is set the input must be moved to the output.
     ///
     /// This method may be called on already settled data, and should be efficient then.
     ///
-    /// Implementors that want the standard maximal packing can delegate to the
-    /// [`pack`] helper, supplying their layout's coalesce / split / commit closures.
+    /// Implementors that want the standard maximal packing can delegate to
+    /// [`pack`] for rows or [`pack_by_weight`] for variable-sized updates.
     fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>);
 
 }
 
-/// Maximal-packing driver an implementor's [`Chunk::settle`] may delegate to.
+/// Maximal packing for chunks whose [`Chunk::weight`] equals their row count.
 ///
 /// Holds a `carry` run of chunks, grown until it reaches `TARGET` (then emitted as
 /// one chunk) and emitted early when the next chunk can't be absorbed without
@@ -150,32 +162,57 @@ pub fn pack<C: Chunk>(
     input: &mut VecDeque<C>,
     done: bool,
     out: &mut VecDeque<C>,
-    mut combine: impl FnMut(Vec<C>) -> C,
+    combine: impl FnMut(Vec<C>) -> C,
     mut split: impl FnMut(C, usize) -> (C, C),
+    seal: impl FnMut(C) -> C,
+) {
+    pack_by_weight(input, done, out, combine, |chunk, queue| {
+        debug_assert_eq!(chunk.len(), chunk.weight(), "use pack_by_weight for variable weights");
+        let (head, tail) = split(chunk, C::TARGET);
+        queue.push_front(tail);
+        queue.push_front(head);
+    }, seal);
+}
+
+/// Pack by [`Chunk::weight`]. As in [`pack`], combine each run only once.
+/// `seal` must preserve weight. `combine` must preserve the sum of the input weights. Otherwise a previously
+/// emitted neighbor might fit alongside the newly combined chunk.
+/// For an oversized chunk of at least two updates, `split` prepends two or
+/// more nonempty pieces in order to the remaining queue. Pieces are weighed
+/// again. A single update that exceeds the target always stands alone.
+pub fn pack_by_weight<C: Chunk>(
+    input: &mut VecDeque<C>,
+    done: bool,
+    out: &mut VecDeque<C>,
+    mut combine: impl FnMut(Vec<C>) -> C,
+    mut split: impl FnMut(C, &mut VecDeque<C>),
     mut seal: impl FnMut(C) -> C,
 ) {
     let (mut carry, mut carried) = (Vec::new(), 0);
-    let mut fuse = |carry: &mut Vec<C>| if carry.len() == 1 { carry.pop().unwrap() } else { combine(std::mem::take(carry)) };
+    let mut fuse = |run: &mut Vec<C>| {
+        if run.len() == 1 { run.pop().unwrap() } else { combine(std::mem::take(run)) }
+    };
     while let Some(chunk) = input.pop_front() {
-        if carried + chunk.len() <= C::TARGET {
-            // Combines into one legal chunk; absorb it.
-            carried += chunk.len();
-            carry.push(chunk);
-            if carried == C::TARGET { out.push_back(seal(fuse(&mut carry))); carried = 0; }
-        } else if !carry.is_empty() {
-            // The carry is maximal against this neighbour; emit it and absorb afresh.
+        let weight = chunk.weight();
+        debug_assert!(weight > 0 && C::TARGET > 0);
+        if weight > C::TARGET && chunk.len() > 1 {
+            // The first piece might fit the carry even if the whole does not.
+            split(chunk, input);
+            continue;
+        }
+        if !carry.is_empty() && weight > C::TARGET - carried {
             out.push_back(seal(fuse(&mut carry)));
             carried = 0;
-            input.push_front(chunk);
+        }
+        if weight >= C::TARGET {
+            out.push_back(seal(chunk));
         } else {
-            // Peel `TARGET`-sized pieces off an over-sized chunk and absorb the remainder.
-            let mut rest = chunk;
-            while rest.len() > C::TARGET {
-                let (head, tail) = split(rest, C::TARGET);
-                out.push_back(seal(head));
-                rest = tail;
+            carried += weight;
+            carry.push(chunk);
+            if carried == C::TARGET {
+                out.push_back(seal(fuse(&mut carry)));
+                carried = 0;
             }
-            input.push_front(rest);
         }
     }
     if done {
@@ -471,13 +508,13 @@ fn wrap<C: Chunk>(chunks: Vec<C>) -> Option<ChunkBatch<C>> {
 }
 
 /// Whether `chunks` satisfy the [`Chunk::TARGET`] grading invariant: every chunk
-/// at most `TARGET`, and every adjacent pair summing to more than `TARGET` (so no
-/// two neighbours could be combined into one legal chunk — a *maximal packing*).
+/// weighs at most `TARGET` (or holds one update), and each adjacent pair
+/// weighs more than `TARGET` in total.
 ///
 /// This is the post-[`settle`](Chunk::settle) shape; useful as a test/debug check.
 pub fn is_graded<C: Chunk>(chunks: &[C]) -> bool {
-    chunks.iter().all(|c| c.len() <= C::TARGET)
-        && chunks.windows(2).all(|w| w[0].len() + w[1].len() > C::TARGET)
+    chunks.iter().all(|c| c.len() == 1 || c.weight() <= C::TARGET)
+        && chunks.windows(2).all(|w| w[0].weight() > C::TARGET.saturating_sub(w[1].weight()))
 }
 
 /// Settle `input` to completion into a fresh graded `Vec` (see [`Chunk::settle`]).
@@ -513,4 +550,50 @@ pub fn merge_chains<C: Chunk>(
     // One deque is empty; the other's remainder is all greater than everything merged.
     out.extend(in1.drain(..));
     out.extend(in2.drain(..));
+}
+
+#[cfg(test)]
+mod grading {
+    use super::*;
+
+    /// Each update carries its own weight, so cuts need not fall at a fixed row count.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    struct Weighted(Vec<usize>);
+
+    impl Chunk for Weighted {
+        type Time = u64;
+        const TARGET: usize = 10;
+        fn len(&self) -> usize { self.0.len() }
+        fn weight(&self) -> usize { self.0.iter().sum() }
+
+        fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>) {
+            pack_by_weight(input, done, out,
+                |run| Self(run.into_iter().flat_map(|chunk| chunk.0).collect()),
+                |chunk, queue| {
+                    for w in chunk.0.into_iter().rev() { queue.push_front(Self(vec![w])); }
+                },
+                |chunk| chunk,
+            )
+        }
+
+        fn merge(_: &mut VecDeque<Self>, _: &mut VecDeque<Self>, _: &mut VecDeque<Self>) { unreachable!() }
+        fn extract(_: &mut VecDeque<Self>, _: AntichainRef<u64>, _: &mut Antichain<u64>, _: &mut VecDeque<Self>, _: &mut VecDeque<Self>) { unreachable!() }
+        fn advance(_: &mut VecDeque<Self>, _: AntichainRef<u64>, _: bool, _: &mut VecDeque<Self>) { unreachable!() }
+    }
+
+    #[test]
+    fn split_before_committing_the_carry() {
+        let mut input = VecDeque::from([Weighted(vec![6])]);
+        let mut out = VecDeque::new();
+        Weighted::settle(&mut input, false, &mut out);
+        assert!(out.is_empty());
+
+        // The first piece fits the carry exactly. The oversized update stands alone.
+        input.push_back(Weighted(vec![4, 1, 11, 2, 3]));
+        Weighted::settle(&mut input, true, &mut out);
+        assert_eq!(out, [Weighted(vec![6, 4]), Weighted(vec![1]), Weighted(vec![11]), Weighted(vec![2, 3])]);
+        assert!(is_graded(out.make_contiguous()));
+        assert!(!is_graded(&[Weighted(vec![6]), Weighted(vec![4])]));
+        assert!(!is_graded(&[Weighted(vec![6, 5])]));
+    }
 }
