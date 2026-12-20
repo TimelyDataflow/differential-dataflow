@@ -214,17 +214,21 @@ impl<T, R> CorgiChunk<T, R> {
     }
 }
 
-/// The pins needed to discover identifiers may be fewer than those needed
-/// to read their updates. With chunks `[1, 5]` and `[5, 9]`, the first suffices
-/// to discover 5. A scan through 5 needs both chunks to read its updates.
+/// A read of one inclusive identifier range across batches.
+/// The initial pins include every distinct identifier present in the range,
+/// but may omit some updates for `end`.
 pub(super) struct Scan<'a, T, R> {
+    /// Inclusive upper bound from [`CorgiChunk::read_end`].
     pub end: i64,
+    /// Pinned chunks may also contain rows outside the range.
     pub pins: Vec<Pinned<T, R>>,
+    /// Later chunks in each batch that also contain `end`.
     continuations: Vec<&'a [CorgiChunk<T, R>]>,
 }
 
 impl<T, R> Scan<'_, T, R> {
-    /// Append all remaining updates for the last identifier when we reach it.
+    /// Ensure the pins cover all updates for the sorted `ids` in this range.
+    /// Append pins only if the last requested identifier is `end`.
     pub(super) fn complete(&mut self, ids: &[i64]) {
         if ids.last() == Some(&self.end) {
             for chunk in self.continuations.drain(..).flatten() {
@@ -239,8 +243,7 @@ where
     T: ColTime,
     R: Semigroup + Clone + 'static,
 {
-    /// Cut a sorted test input into deliberately tiny chunks, preserving
-    /// its identifiers (including forged collisions) and row order.
+    /// Split into chunks of at most `size` rows, preserving order and identifiers.
     #[cfg(test)]
     pub(super) fn test_parts(&self, size: usize) -> ChunkBatch<Self> {
         let read = self.full();
@@ -256,15 +259,16 @@ where
         ChunkBatch::new(chunks)
     }
 
-    /// The first chunk that could contain `lo` or a later identifier, and its successors.
-    /// Batches contain only nonempty chunks. Keep equality on both sides of a cut.
+    /// Return the suffix after skipping chunks whose maximum identifier is below `lo`.
     fn from_id(chunks: &[Self], lo: i64) -> &[Self] {
         &chunks[chunks.partition_point(|ch| ch.bounds().unwrap().1 < lo)..]
     }
 
-    /// Inclusive end of a read starting at `lo`, determined from headers alone.
-    /// Stop at the first chunk boundary in any batch. A batch's last chunk
-    /// imposes no limit because there is no next chunk to open.
+    /// Inclusive end of a read from `lo` using one chunk per batch plus any
+    /// continuations of the final identifier.
+    /// In each batch, find the first chunk whose maximum identifier is at least `lo`.
+    /// If another chunk follows, use that maximum as a candidate.
+    /// Return the smallest candidate, or `i64::MAX` if there are none.
     pub(super) fn read_end<'a>(batches: impl IntoIterator<Item = &'a Rc<ChunkBatch<Self>>>, lo: i64) -> i64 {
         let mut end = i64::MAX;
         for batch in batches {
@@ -276,8 +280,9 @@ where
         end
     }
 
-    /// Discover identifiers in `lo..=end` from the first overlapping chunk
-    /// of each batch. Any further chunk in the range can only repeat `end`.
+    /// Pin the first chunk in each batch whose bounds overlap `lo..=end`,
+    /// where [`Self::read_end`] determines `end`. [`Scan::complete`] adds any
+    /// remaining pins for that identifier.
     pub(super) fn scan(batches: &[Rc<ChunkBatch<Self>>], lo: i64) -> Scan<'_, T, R> {
         let end = Self::read_end(batches, lo);
         let mut pins = Vec::new();
@@ -293,8 +298,8 @@ where
         Scan { end, pins, continuations }
     }
 
-    /// Visit every batch and every covering chunk, including both sides
-    /// of shared endpoints. Results keep their order for positional reads.
+    /// Pin all updates for the sorted `ids` across batches, including shared endpoints.
+    /// Pins follow batch and chunk order and may include other identifiers.
     pub(super) fn pin_batches(batches: &[Rc<ChunkBatch<Self>>], ids: &[i64]) -> Vec<Pinned<T, R>> {
         debug_assert!(ids.is_sorted());
         let mut pins = Vec::new();
@@ -641,8 +646,7 @@ where
     }
 }
 
-/// Sort parallel columns by `(key, val, time)` and consolidate exact `(key, val, time)` triples
-/// (summing diffs, dropping zeros). Returns a sorted+consolidated `(keys, vals, times, diffs)`.
+/// Build a chunk sorted by `(key, val, time)`, summing diffs for equal triples and dropping zeros.
 ///
 /// One columnar [`Heap::sort_segments`] (discrimination sort) orders by `(key, val, time)`, the times joining
 /// as trailing fields ([`time_words`]), and marks the starts of equal runs. Consolidation is then

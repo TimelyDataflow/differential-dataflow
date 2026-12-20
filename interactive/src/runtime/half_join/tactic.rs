@@ -177,10 +177,11 @@ struct Unit {
 
 /// Some released rows in key order, and how far their pairs have been yielded.
 struct Pass {
-    /// Distinct identifiers and the range of them being processed.
+    /// The pass's distinct identifiers in ascending order.
     ids: Vec<i64>,
+    /// Indices in `ids` covered by the current request.
     active: Range<usize>,
-    /// Late and netted rows name these pins across output containers.
+    /// Arrangement chunks pinned for the active identifiers.
     chunks: Vec<Pinned<Time, Diff>>,
     /// Each row's identifier, run, and place in the run; sorted by identifier. An identifier with
     /// at least [`LONG`] rows has them in time order. Rows equal in all that is read are one row.
@@ -214,8 +215,8 @@ struct Pass {
 }
 
 impl Pass {
-    /// All chunks for one identifier must meet before we net its early rows.
-    /// Finish the current range (including any suspended pairs) before moving on.
+    /// Release the current pins and advance to the next identifier range
+    /// with pinned arrangement chunks. Return `false` when the pass is exhausted.
     fn next_range(&mut self, batches: &[NativeBatch]) -> bool {
         self.chunks.clear();
         self.netted = None;

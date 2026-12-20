@@ -215,10 +215,10 @@ impl<T> Rows<T> {
     fn of(&self, label: usize) -> Range<usize> { self.starts[label]..self.starts[label + 1] }
 }
 
-/// The output rows of one range, as coordinates until gathered.
+/// Output updates for one identifier range, with keys and values stored as row references.
 struct Shipped<T> { keys: Vec<At>, vals: Vec<At>, times: ColTimes<T>, diffs: Vec<Diff> }
 
-/// The chunks for one range and the columns its coordinates name.
+/// Pinned inputs, prior outputs and time bounds for one identifier range.
 struct Retire<'a, T: ColTime> {
     /// Input chunks, prior then novel; `ins[prior..]` are novel.
     ins: Vec<&'a Pinned<T, Diff>>,
@@ -889,8 +889,9 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
 }
 
 impl<T: ColTime + Ord> CorgiReduceTactic<T> {
-    /// Row references, the heap and the final gather all live inside one
-    /// range. Only owned output rows and pending work survive this call.
+    /// Reduce the sorted identifiers in `keys` for this retirement.
+    /// Append deferred work to `pend`. Return `None` if there were no updates
+    /// before consolidation, otherwise return the consolidated chunk.
     #[allow(clippy::too_many_arguments)]
     fn retire_range(
         &self, source_batches: &[CBatch<T>], output_batches: &[CBatch<T>],

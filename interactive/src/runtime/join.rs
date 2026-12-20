@@ -185,7 +185,7 @@ struct Unit<T: ColTime> {
     window: Option<Window>,
 }
 
-/// Matches and window positions refer to these exact pins until the block ends.
+/// Both inputs' pins, matching row ranges and combined row counts for one block of identifiers.
 struct Block<T> {
     pins: [Vec<Pinned<T, Diff>>; 2],
     found: [Matches; 2],
@@ -364,8 +364,9 @@ impl Side {
 }
 
 impl<T: ColTime> Unit<T> {
-    /// Find a driving range from headers alone, then constrain the block by
-    /// the other side's headers and the row budget. Always finish a whole id.
+    /// Read the next block of driving identifiers and advance `lower` past it.
+    /// Each identifier includes all its updates on both sides. Return `None`
+    /// when the driving input is exhausted.
     fn read_block(&mut self) -> Option<Block<T>> {
         let lo = self.lower?;
         let driver = self.driver;
