@@ -214,28 +214,105 @@ impl<T, R> CorgiChunk<T, R> {
     }
 }
 
+/// A read of one inclusive identifier range across batches.
+/// The initial pins include every distinct identifier present in the range,
+/// but may omit some updates for `end`.
+pub(super) struct Scan<'a, T, R> {
+    /// Inclusive upper bound from [`CorgiChunk::read_end`].
+    pub end: i64,
+    /// Pinned chunks may also contain rows outside the range.
+    pub pins: Vec<Pinned<T, R>>,
+    /// Later chunks in each batch that also contain `end`.
+    continuations: Vec<&'a [CorgiChunk<T, R>]>,
+}
+
+impl<T, R> Scan<'_, T, R> {
+    /// Ensure the pins cover all updates for the sorted `ids` in this range.
+    /// Append pins only if the last requested identifier is `end`.
+    pub(super) fn complete(&mut self, ids: &[i64]) {
+        if ids.last() == Some(&self.end) {
+            for chunk in self.continuations.drain(..).flatten() {
+                self.pins.extend(chunk.pin(Some(&[self.end])));
+            }
+        }
+    }
+}
+
 impl<T, R> CorgiChunk<T, R>
 where
     T: ColTime,
     R: Semigroup + Clone + 'static,
 {
-    /// Visit every batch and every covering chunk, including both sides
-    /// of shared endpoints. Results keep their order for positional reads.
-    pub(super) fn pin_batches(batches: &[Rc<ChunkBatch<Self>>], id_restriction: Option<&[i64]>) -> Vec<Pinned<T, R>> {
-        let Some(ids) = id_restriction else {
-            return batches.iter().flat_map(|batch| &batch.chunks).map(Self::full).collect();
-        };
+    /// Split into chunks of at most `size` rows in order. Copy stored identifiers
+    /// so that even deliberately forged hash collisions survive the split.
+    #[cfg(test)]
+    pub(super) fn test_parts(&self, size: usize) -> ChunkBatch<Self> {
+        let read = self.full();
+        let mut h = Heap::new();
+        let kv = read.kv(&mut h);
+        let chunks = (0..self.len_()).step_by(size).map(|start| {
+            let end = self.len_().min(start + size);
+            let part = h.gather_spans(&[&kv], &[0], &[start], Lens::All(end - start));
+            let mut times = ColTimes::new();
+            times.push_range(read.times(), start, end);
+            Self::from_kv(&mut h, part, times, read.diffs()[start..end].to_vec())
+        }).collect();
+        ChunkBatch::new(chunks)
+    }
+
+    /// Return the suffix after skipping chunks whose maximum identifier is below `lo`.
+    fn from_id(chunks: &[Self], lo: i64) -> &[Self] {
+        // Batch chunks are nonempty, so each has bounds. Keep equality because
+        // updates for `lo` can occur on both sides of a chunk boundary.
+        &chunks[chunks.partition_point(|ch| ch.bounds().unwrap().1 < lo)..]
+    }
+
+    /// Choose the inclusive end of a read from `lo` using only chunk headers.
+    /// Each batch can contribute one chunk plus continuations of the final identifier.
+    /// In each batch, find the first chunk whose maximum identifier is at least `lo`.
+    /// If another chunk follows, use that maximum as a candidate.
+    /// Return the smallest candidate, or `i64::MAX` if there are none.
+    pub(super) fn read_end<'a>(batches: impl IntoIterator<Item = &'a Rc<ChunkBatch<Self>>>, lo: i64) -> i64 {
+        let mut end = i64::MAX;
+        for batch in batches {
+            let chunks = Self::from_id(&batch.chunks, lo);
+            // The last chunk imposes no limit because there is no next chunk to open.
+            if chunks.len() > 1 {
+                end = end.min(chunks[0].bounds().unwrap().1);
+            }
+        }
+        end
+    }
+
+    /// Pin the first chunk in each batch whose bounds overlap `lo..=end`,
+    /// where [`Self::read_end`] determines `end`. [`Scan::complete`] adds any
+    /// remaining pins for that identifier.
+    pub(super) fn scan(batches: &[Rc<ChunkBatch<Self>>], lo: i64) -> Scan<'_, T, R> {
+        let end = Self::read_end(batches, lo);
+        let mut pins = Vec::new();
+        let mut continuations = Vec::new();
+        for batch in batches {
+            let chunks = Self::from_id(&batch.chunks, lo);
+            let Some((first, rest)) = chunks.split_first() else { continue };
+            if first.bounds().unwrap().0 > end { continue; }
+            pins.push(first.full());
+            let n = rest.partition_point(|ch| ch.bounds().unwrap().0 <= end);
+            if n > 0 { continuations.push(&rest[..n]); }
+        }
+        Scan { end, pins, continuations }
+    }
+
+    /// Pin all updates for the sorted `ids` across batches, including shared endpoints.
+    /// Pins may include other identifiers. They follow batch and chunk order
+    /// so callers can refer to rows by pin index and row offset.
+    pub(super) fn pin_batches(batches: &[Rc<ChunkBatch<Self>>], ids: &[i64]) -> Vec<Pinned<T, R>> {
         debug_assert!(ids.is_sorted());
         let mut pins = Vec::new();
         for batch in batches {
-            // A batch is ordered and contains only nonempty chunks. Skip to
-            // the next candidate by the upper bound, keeping equality on both
-            // sides of a cut. Several adjacent chunks can share the same id.
             let mut chunks = &batch.chunks[..];
             let mut wanted = ids;
             while let Some(&first) = wanted.first() {
-                let skip = chunks.partition_point(|ch| ch.bounds().unwrap().1 < first);
-                let Some((ch, tail)) = chunks[skip..].split_first() else { break };
+                let Some((ch, tail)) = Self::from_id(chunks, first).split_first() else { break };
                 let (lo, hi) = ch.bounds().unwrap();
                 wanted = &wanted[wanted.partition_point(|&id| id < lo)..];
                 let end = wanted.partition_point(|&id| id <= hi);
@@ -574,15 +651,14 @@ where
     }
 }
 
-/// Sort parallel columns by `(key, val, time)` and consolidate exact `(key, val, time)` triples
-/// (summing diffs, dropping zeros). Returns a sorted+consolidated `(keys, vals, times, diffs)`.
+/// Build a chunk sorted by `(key, val, time)`, summing diffs for equal triples and dropping zeros.
 ///
 /// One columnar [`Heap::sort_segments`] (discrimination sort) orders by `(key, val, time)`, the times joining
 /// as trailing fields ([`time_words`]), and marks the starts of equal runs. Consolidation is then
 /// one pass that sums each run's diffs, with no comparisons. The payload is gathered once, after
 /// consolidation, from the surviving source rows. The permutation maps sorted positions to
 /// input rows. Sorting is stable, so ties keep input order.
-fn sort_consolidate<T, R>(h: &mut Heap, keys: Handle, vals: Handle, times: ColTimes<T>, diffs: Vec<R>) -> CorgiChunk<T, R>
+pub(super) fn sort_consolidate<T, R>(h: &mut Heap, keys: Handle, vals: Handle, times: ColTimes<T>, diffs: Vec<R>) -> CorgiChunk<T, R>
 where
     T: ColTime,
     R: Semigroup + Clone,
@@ -673,18 +749,6 @@ where
     }
 }
 
-/// Build a `ChunkBatch<CorgiChunk>` from corgi key/val COLUMNS directly (no transcode): sort +
-/// consolidate into one chunk, then `settle`. The column-native egress the reduce seals its
-/// output with (it gathers the shipped rows' columns and hands them here).
-pub(crate) fn columns_to_batch<T, R>(h: &mut Heap, keys: Handle, vals: Handle, times: ColTimes<T>, diffs: Vec<R>) -> ChunkBatch<CorgiChunk<T, R>>
-where
-    T: ColTime,
-    R: Semigroup + Clone + 'static,
-{
-    let chunk = sort_consolidate(h, keys, vals, times, diffs);
-    settle_one(chunk)
-}
-
 /// Grade one chunk into a `ChunkBatch`.
 #[cfg(test)]
 pub(super) fn batch<T: ColTime, R: Semigroup + Clone + 'static>(keys: Root, vals: Root, times: ColTimes<T>, diffs: Vec<R>) -> ChunkBatch<CorgiChunk<T,R>> {
@@ -699,6 +763,7 @@ pub(super) fn forced<T: ColTime>(keys: Key, vals: Root, times: ColTimes<T>, diff
     sort_consolidate(&mut h, k, v, times, diffs)
 }
 
+#[cfg(test)]
 fn settle_one<T, R>(chunk: CorgiChunk<T, R>) -> ChunkBatch<CorgiChunk<T, R>>
 where
     T: ColTime,
@@ -988,13 +1053,47 @@ mod test {
         let batches = [Rc::new(ChunkBatch::new(vec![
             make(&[i64::MIN, -5]), middle, make(&[7, i64::MAX]),
         ])), Rc::new(ChunkBatch::new(vec![make(&[7])]))];
-        assert!(CorgiChunk::pin_batches(&batches, Some(&[])).is_empty());
-        let extremes = CorgiChunk::pin_batches(&batches, Some(&[i64::MIN, i64::MAX]));
+        assert!(CorgiChunk::pin_batches(&batches, &[]).is_empty());
+        let extremes = CorgiChunk::pin_batches(&batches, &[i64::MIN, i64::MAX]);
         assert_eq!(extremes.len(), 2);
-        let pins = CorgiChunk::pin_batches(&batches, Some(&[-5, 7]));
+        let pins = CorgiChunk::pin_batches(&batches, &[-5, 7]);
         drop(batches); // The reads keep their columns alive independently.
         assert_eq!(pins.len(), 4);
         assert_eq!(pins.iter().map(|p| p.ids().iter().filter(|&&id| id == 7).count()).sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn header_walk_bounds_pins_and_finishes_shared_identifiers() {
+        let make = |xs: &[i64]| CorgiChunk::from_columns(f::ints(xs.iter().copied()),
+            f::unit(xs.len()), (0..xs.len() as u64).collect(), vec![1i64; xs.len()]);
+        let batches = [
+            Rc::new(make(&[i64::MIN, -5, -5, -5, -5, 0, 7, 8, i64::MAX]).test_parts(2)),
+            Rc::new(make(&[-8, 2, 9, i64::MAX]).test_parts(2)),
+        ];
+        let mut lo = i64::MIN;
+        let mut reads = Vec::new();
+        loop {
+            let mut scan = CorgiChunk::scan(&batches, lo);
+            let hi = scan.end;
+            assert!(scan.pins.len() <= batches.len());
+            scan.complete(&[hi]);
+            let pins = scan.pins;
+            let mut ids = Vec::new();
+            for pin in &pins {
+                ids.extend(pin.ids().iter().copied().filter(|id| (lo..=hi).contains(id)));
+            }
+            ids.sort_unstable();
+            reads.push((hi, pins.len(), ids));
+            let Some(next) = hi.checked_add(1) else { break };
+            lo = next;
+        }
+        assert_eq!(reads, [
+            (-5, 4, vec![i64::MIN, -8, -5, -5, -5, -5]),
+            (0, 2, vec![0]),
+            (2, 1, vec![2]),
+            (8, 1, vec![7, 8]),
+            (i64::MAX, 2, vec![9, i64::MAX, i64::MAX]),
+        ]);
     }
 
     #[test]
