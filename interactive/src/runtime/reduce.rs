@@ -24,7 +24,8 @@
 //!   1. FRAME
 //!      if every held time is beyond upper: return (nothing, held)
 //!      owed = pending.activate(upper)            -- (key, time) carried from earlier retires
-//!      keys = the keys of the novel rows and of owed
+//!      repeat through step 6 for disjoint ranges of identifiers, in order
+//!      keys = the keys of the novel rows and of owed within this range
 //!      find each key's rows in each batch        -- as row ranges; nothing is copied
 //!      if the input is read as of `since`: an input row's time reads as (stored ∨ since)
 //!        (skipped when `since` is at or before all of lower, as it then changes no time read here)
@@ -60,8 +61,8 @@
 //!      the sweep pends the times it reaches that are beyond
 //!
 //!   6. SEAL
-//!      pending.insert(all pends)
-//!      [call: sort by (key, value, time)], sum diffs, drop zeros: the output batch, maybe empty
+//!      [call: sort by (key, value, time)], sum diffs and drop zeros per range
+//!      after the last range, finish packing one batch and insert all pends
 //!      return (batch, pending.frontier())
 //! ```
 //!
@@ -95,8 +96,8 @@
 //!   key's accumulated rows. A key with `H` rows at `H` times that stay apart costs in proportion
 //!   to `H * H`, though few of those times change the output. DD's proxy tactic costs the same,
 //!   as both use [`Sweep`].
-//! * A round makes one lambda call for all replayed keys, so there are as many calls as the
-//!   longest replay has times.
+//! * Within a window, a round makes one lambda call for all replayed keys. A chunk
+//!   that spans several identifier ranges may be searched in each of them.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -107,14 +108,14 @@ use differential_dataflow::consolidation::consolidate;
 use differential_dataflow::operators::int_proxy::pending::Pending;
 use differential_dataflow::operators::int_proxy::reduce::Sweep;
 use differential_dataflow::operators::reduce::ReduceTactic;
-use differential_dataflow::trace::chunk::ChunkBatch;
-use differential_dataflow::trace::{Description, Span};
+use differential_dataflow::trace::chunk::{ChunkBatch, ChunkBatchBuilder};
+use differential_dataflow::trace::{Builder, Description, Span};
 
 use corgi::{Root, Demand, Graph, NumOp, Shape, Handle, Heap};
 
 use crate::ir::{Diff, Reducer};
 use crate::lambda::compile_reduce;
-use crate::runtime::chunk::{colliding_keys, columns_to_batch, CorgiChunk, Pinned};
+use crate::runtime::chunk::{colliding_keys, sort_consolidate, CorgiChunk, Pinned};
 use crate::runtime::col_times::{ColTime, ColTimes};
 use crate::runtime::search::matching_ranges;
 
@@ -180,17 +181,6 @@ fn search<T: ColTime>(chunks: &[&Pinned<T, Diff>], keys: &[i64]) -> Matches {
     }).collect()
 }
 
-/// A retire's keys, ascending: those the novel batches touch, and the `changed` set the harness
-/// supplies.
-fn retire_keys<T: ColTime>(novel_chunks: &[&Pinned<T, Diff>], changed: &[i64]) -> Vec<i64> {
-    let mut keys = Vec::new();
-    for chunk in novel_chunks { keys.extend_from_slice(&chunk.ids()); }
-    keys.extend_from_slice(changed);
-    keys.sort_unstable();
-    keys.dedup();
-    keys
-}
-
 /// A reduce over corgi chunks.
 pub(crate) struct CorgiReduceTactic<T: ColTime> {
     /// The reducer's graph, narrowed to what it reads.
@@ -224,10 +214,10 @@ impl<T> Rows<T> {
     fn of(&self, label: usize) -> Range<usize> { self.starts[label]..self.starts[label + 1] }
 }
 
-/// The output rows of a retire, as coordinates until the batch is built.
+/// The output rows of one range, as coordinates until gathered.
 struct Shipped<T> { keys: Vec<At>, vals: Vec<At>, times: ColTimes<T>, diffs: Vec<Diff> }
 
-/// The retire's chunks and the columns its coordinates name.
+/// The chunks for one range and the columns its coordinates name.
 struct Retire<'a, T: ColTime> {
     /// Input chunks, prior then novel; `ins[prior..]` are novel.
     ins: Vec<&'a Pinned<T, Diff>>,
@@ -853,15 +843,61 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
         let owed: Vec<(i64, &T)> = due.rows.iter().map(|&(key, time)| (key, &due.times[time])).collect();
         let mut pend = Vec::new();
 
-        // Row references survive all windows and the final gather. Pin their
-        // sources once, after the novel input and pending work identify the keys.
-        let novel_pins = CorgiChunk::pin_batches(&input_batches, None);
-        let novel: Vec<_> = novel_pins.iter().collect();
-        let mut changed: Vec<i64> = owed.iter().map(|o| o.0).collect();
-        changed.dedup();
-        let keys = retire_keys(&novel, &changed);
-        let prior_pins = CorgiChunk::pin_batches(&source_batches, Some(&keys));
-        let output_pins = CorgiChunk::pin_batches(&output_batches, Some(&keys));
+        // Sort and consolidate each disjoint range before releasing its
+        // pins. The builder packs their already ordered outputs across cuts.
+        let mut builder = ChunkBatchBuilder::default();
+        let mut lo = i64::MIN;
+        let mut remaining = owed.as_slice();
+        loop {
+            let mut novel = CorgiChunk::scan(&input_batches, lo);
+            let hi = novel.end;
+            let (mut due_here, tail) = remaining.split_at(remaining.partition_point(|o| o.0 <= hi));
+            remaining = tail;
+            let mut keys = Vec::new();
+            for chunk in &novel.pins {
+                let ids = chunk.ids();
+                keys.extend_from_slice(&ids[ids.partition_point(|&id| id < lo)..ids.partition_point(|&id| id <= hi)]);
+            }
+            keys.extend(due_here.iter().map(|o| o.0));
+            keys.sort_unstable();
+            keys.dedup();
+
+            // A sparse novel chunk can span the entire history. Subdivide
+            // its actual identifiers before asking for prior or output pins.
+            let mut todo = keys.as_slice();
+            while let Some(&first) = todo.first() {
+                let end = CorgiChunk::read_end(source_batches.iter().chain(&output_batches), first);
+                let (part, rest) = todo.split_at(todo.partition_point(|&id| id <= end));
+                todo = rest;
+                let (pending, later) = due_here.split_at(due_here.partition_point(|o| o.0 <= end));
+                due_here = later;
+                novel.complete(part);
+                if let Some(mut chunk) = self.retire_range(
+                    &source_batches, &output_batches, &novel.pins, part, pending, lower, upper, &mut pend,
+                ) {
+                    builder.push(&mut chunk);
+                }
+            }
+            let Some(next) = hi.checked_add(1) else { break };
+            lo = next;
+        }
+        self.pending.insert(pend);
+        let description = Description::new(lower.clone(), upper.clone(), Antichain::from_elem(T::minimum()));
+        (Some(Span::new(description, builder.done().map(Rc::new))), self.pending.frontier())
+    }
+}
+
+impl<T: ColTime + Ord> CorgiReduceTactic<T> {
+    /// Row references, the heap and the final gather all live inside one
+    /// range. Only owned output rows and pending work survive this call.
+    #[allow(clippy::too_many_arguments)]
+    fn retire_range(
+        &self, source_batches: &[CBatch<T>], output_batches: &[CBatch<T>],
+        novel: &[Pinned<T, Diff>], keys: &[i64], owed: &[(i64, &T)],
+        lower: &Antichain<T>, upper: &Antichain<T>, pend: &mut Vec<(T, i64)>,
+    ) -> Option<CorgiChunk<T, Diff>> {
+        let prior_pins = CorgiChunk::pin_batches(source_batches, keys);
+        let output_pins = CorgiChunk::pin_batches(output_batches, keys);
         let prior = prior_pins.len();
         let ins: Vec<_> = prior_pins.iter().chain(novel).collect();
         let outs: Vec<_> = output_pins.iter().collect();
@@ -889,7 +925,7 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
             .chain(bounds.iter().map(Vec::len)).chain(owed.iter().map(|o| o.1.coordinates().count())).fold(floor.len(), usize::max);
         let retire = Retire { ins, prior, outs, key_cols, sort_cols, read_cols, upper: bounds, floor, width };
 
-        let (in_found, out_found) = (search(&retire.ins, &keys), search(&retire.outs, &keys));
+        let (in_found, out_found) = (search(&retire.ins, keys), search(&retire.outs, keys));
         let mut rows_held = vec![0; keys.len()];
         for (key, rows) in in_found.iter().flatten() { rows_held[*key] += rows.len(); }
 
@@ -907,29 +943,26 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
             let window = start..end;
             let colliding = collisions(&retire, &in_found, &out_found, &window);
             // The one-time keys are evaluated out of the chunks.
-            let one_time = self.one_time(&retire, &keys[window.clone()], &window, &in_found, &out_found, &owed, &colliding);
-            self.complete(&mut h, &retire, &keys[window.clone()], &one_time, &mut pool, &mut shipped, &mut pend);
+            let one_time = self.one_time(&retire, &keys[window.clone()], &window, &in_found, &out_found, owed, &colliding);
+            self.complete(&mut h, &retire, &keys[window.clone()], &one_time, &mut pool, &mut shipped, pend);
             // The rest have their rows collected, and are replayed.
             if one_time.is.contains(&false) {
                 let (mut input, output, label_keys) = window_rows(&mut h, &retire, &in_found, &out_found, window, &one_time.is, &colliding);
                 if as_of { input.times.advance_by(since.borrow(), input.times.len()); }
                 let idents: Vec<i64> = label_keys.iter().map(|&key| keys[start + key]).collect();
-                self.replay(&mut h, &retire, &idents, &input, &output, &owed, upper, &mut pool, &mut shipped, &mut pend);
+                self.replay(&mut h, &retire, &idents, &input, &output, owed, upper, &mut pool, &mut shipped, pend);
             }
             start = end;
         }
 
-        self.pending.insert(pend);
-        // A one-time key's output is shipped beside its retractions, so the rows may net to nothing.
-        let batch = (!shipped.diffs.is_empty()).then(|| {
+        // Retractions and additions for a key cannot straddle ranges.
+        (!shipped.diffs.is_empty()).then(|| {
             let (tags, offsets): (Vec<_>, Vec<_>) = shipped.keys.into_iter().unzip();
-            let keys = h.gather(&retire.key_cols.iter().collect::<Vec<_>>(), &tags, &offsets);
+            let output_keys = h.gather(&retire.key_cols.iter().collect::<Vec<_>>(), &tags, &offsets);
             let (tags, offsets): (Vec<_>, Vec<_>) = shipped.vals.into_iter().unzip();
             let vals = h.gather(&pool.iter().collect::<Vec<_>>(), &tags, &offsets);
-            columns_to_batch(&mut h, keys, vals, shipped.times, shipped.diffs)
-        }).filter(|batch| !batch.chunks.is_empty()).map(Rc::new);
-        let description = Description::new(lower.clone(), upper.clone(), Antichain::from_elem(T::minimum()));
-        (Some(Span::new(description, batch)), self.pending.frontier())
+            sort_consolidate(&mut h, output_keys, vals, shipped.times, shipped.diffs)
+        })
     }
 }
 
@@ -1031,7 +1064,7 @@ mod tests {
         let keys = pairs(|r| (r.0, r.0 * 7));
         let keys = if forged { Key { hashes: Some(rows.iter().map(|r| (r.0 % 2) as i64).collect()), data: keys } } else { Key::admit(keys) };
         let chunk = forced(keys, pairs(|r| r.1), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
-        Some(Rc::new(ChunkBatch::new(vec![chunk])))
+        Some(Rc::new(chunk.test_parts(7)))
     }
 
     /// The same rows as one batch of the reference tactic's storage, under the same identifiers
@@ -1113,6 +1146,7 @@ mod tests {
                     }
                     let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), since.clone());
                     let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: &CBatch<Time>| {
+                        assert!(differential_dataflow::trace::chunk::is_graded(&batch.chunks));
                         let mut rows = Netted::new();
                         for chunk in batch.chunks.iter() {
                             let chunk = chunk.pin(None).unwrap();

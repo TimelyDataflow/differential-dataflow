@@ -15,8 +15,8 @@
 //!   1. FRAME
 //!      floor = meet ∨ since                      -- every row's time reads as (stored ∨ floor)
 //!      the input with fewer rows gives the keys  -- only a key both inputs hold has pairs
-//!      the keys are taken a BLOCK at a time, in order: the next keys of that input, up to a
-//!        bound on the rows of each of its chunks, cut where no chunk holds a lesser key unread
+//!      take the keys in order, a BLOCK at a time, stopping at a chunk boundary on either
+//!        side or the driving chunks' row budget, always finishing the last identifier
 //!      pin the other input for the block's keys and locate matching ranges in both reads
 //!      go by windows of the block's keys, bounded by the rows they hold
 //!
@@ -60,8 +60,8 @@
 //!
 //! # Known limits
 //!
-//! * Each block pins every chunk of the driving input to find its horizon.
-//!   Only the other side is restricted by identifier.
+//! * Each batch may contribute a chunk plus continuations of a shared identifier.
+//!   Neither the number of batches nor a single identifier's history is bounded here.
 //! * A replayed key's pairs are all formed before any is yielded, so that key's output is held
 //!   at once, whatever the bound on pairs.
 //! * A replayed key costs one sort of its own, on each side.
@@ -137,28 +137,6 @@ pub(super) fn gathered<'h>(h: &mut Heap<'h>, demand: &Demand, columns: impl Iter
     let out = h.gather(&sources.iter().collect::<Vec<_>>(), tags, offsets);
     for v in sources { h.release(v); }
     out
-}
-
-/// The block's exclusive identifier bound: for each chunk with more than `budget` rows left,
-/// take the identifier `budget` rows in and bump past its whole run, then choose the least of
-/// those bounds. A chunk may therefore contribute `budget + run length` rows rather than obeying
-/// a hard cap; the expansion is what keeps one identifier wholly within one block. `None` when no
-/// chunk is over budget — the block runs to the end and the walk is exhausted.
-///
-/// One probe per prepared lane suffices to decide the extent of the block.
-/// Reuse the same lanes when finding the ends and matching the keys.
-fn block_horizon(lanes: &[std::borrow::Cow<'_, [i64]>], starts: &[usize], budget: usize) -> Option<i64> {
-    let mut horizon: Option<i64> = None;
-    for (lane, &s) in lanes.iter().zip(starts) {
-        if lane.len() - s <= budget {
-            continue;
-        }
-        // Past the whole run of the identifier at the budget, so the block ends at a key
-        // boundary. `None` on overflow means nothing can exceed it: run to the end.
-        let Some(bound) = lane[s + budget].checked_add(1) else { continue };
-        horizon = Some(horizon.map_or(bound, |h: i64| h.min(bound)));
-    }
-    horizon
 }
 
 impl<T: ColTime> CorgiJoinTactic<T> {
@@ -380,18 +358,25 @@ impl Side {
 }
 
 impl<T: ColTime> Unit<T> {
-    /// Preserve the driving input's block boundaries. Use the identifiers in
-    /// each block to request the other input once across all its batches.
+    /// Find a driving range from headers alone, then constrain the block by
+    /// the other side's headers and the row budget. Always finish a whole id.
     fn read_block(&mut self) -> Option<Block<T>> {
         let lo = self.lower?;
         let driver = self.driver;
         let other = 1 - driver;
-        let scan = CorgiChunk::pin_batches(&self.batches[driver], None);
-        let lanes: Vec<_> = scan.iter().map(|ch| ch.ids()).collect();
+        let mut scan = CorgiChunk::scan(&self.batches[driver], lo);
+        let lanes: Vec<_> = scan.pins.iter().map(|ch| ch.ids()).collect();
         let starts: Vec<_> = lanes.iter().map(|lane| lane.partition_point(|id| *id < lo)).collect();
-        self.lower = block_horizon(&lanes, &starts, BLOCK);
+        // Jump gaps in sparse drivers before choosing a cut on the probe side.
+        let first = lanes.iter().zip(&starts).filter_map(|(lane, &s)| lane.get(s).copied()).min()?;
+        let mut hi = scan.end.min(CorgiChunk::read_end(&self.batches[other], first));
+        // An inclusive cut includes the whole run at the row budget.
+        for (lane, &start) in lanes.iter().zip(&starts) {
+            if let Some(&id) = lane.get(start + BLOCK) { hi = hi.min(id); }
+        }
+        self.lower = hi.checked_add(1);
         let parts: Vec<_> = lanes.iter().zip(starts).map(|(lane, start)| {
-            let end = self.lower.map_or(lane.len(), |hi| start + lane[start..].partition_point(|id| *id < hi));
+            let end = start + lane[start..].partition_point(|id| *id <= hi);
             (start, &lane[start..end])
         }).collect();
         let mut keys: Vec<_> = parts.iter().flat_map(|(_, part)| part.iter().copied()).collect();
@@ -408,12 +393,17 @@ impl<T: ColTime> Unit<T> {
             found[driver].push(hits);
         }
         let mut pins: [Vec<_>; 2] = Default::default();
-        pins[driver] = scan;
-        pins[other] = CorgiChunk::pin_batches(&self.batches[other], Some(&keys));
-        for chunk in &pins[other] {
-            let mut hits = Vec::new();
-            matching_ranges(&keys, &chunk.ids(), &mut scratch, &mut hits);
-            found[other].push(hits);
+        scan.complete(&keys);
+        pins[driver] = scan.pins;
+        pins[other] = CorgiChunk::pin_batches(&self.batches[other], &keys);
+        // The driving chunks above already have matches. Only their
+        // continuations and the other input still need to be searched.
+        for side in [driver, other] {
+            for chunk in &pins[side][found[side].len()..] {
+                let mut hits = Vec::new();
+                matching_ranges(&keys, &chunk.ids(), &mut scratch, &mut hits);
+                found[side].push(hits);
+            }
         }
         let mut held = vec![0; keys.len()];
         for (key, rows) in found.iter().flatten().flatten() { held[*key] += rows.len(); }
@@ -646,11 +636,37 @@ mod tests {
                 _ => Key { hashes: Some(rows.iter().map(|r| r.0.rem_euclid(2)).collect()), data: pairs },
             };
             let chunk = forced(keys, ints(rows.iter().map(|r| r.1)), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
-            let batch = ChunkBatch::new(vec![chunk]);
+            let batch = chunk.test_parts(7);
             all.extend(rows);
             Rc::new(batch)
         }).collect();
         (batches, all)
+    }
+
+    #[test]
+    fn pin_only_the_block_including_its_continuations() {
+        let make = |keys: &[i64]| CorgiChunk::from_columns(f::ints(keys.iter().copied()),
+            f::ints(0..keys.len() as i64), std::iter::repeat_n(Time::minimum(), keys.len()).collect(), vec![1; keys.len()]);
+        let driver = Rc::new(make(&[-9, 10, 11, 12, 20, 20, 20, 20, 20, 20, 20, 20, 21]).test_parts(5));
+        let probe = Rc::new(make(&[-9, 0, 1, 2, 11, 12, 20, 25]).test_parts(2));
+        let projection = Lambda::new("let (k, x, y) = input in (x, y)".into(), &corgi::Scope::default());
+        let tactic = CorgiJoinTactic::new(&projection, [Shape::Int, Shape::Int, Shape::Int], Time::minimum());
+        let mut unit = Unit {
+            projection: tactic.projection, batches: [vec![driver], vec![probe]], floor: Vec::new(),
+            driver: 0, lower: Some(i64::MIN), block: None, next: 0, window: None,
+        };
+        let mut blocks = Vec::new();
+        while let Some(block) = unit.read_block() {
+            blocks.push((block.pins.each_ref().map(Vec::len), block.held));
+        }
+        // Skip the probe-only gap. All eight updates for 20 meet the
+        // probe's one update together, including both later chunks.
+        assert_eq!(blocks, [
+            ([1, 1], vec![2]),
+            ([1, 1], vec![1, 2, 2]),
+            ([3, 1], vec![9]),
+            ([1, 1], vec![1]),
+        ]);
     }
 
     #[test]

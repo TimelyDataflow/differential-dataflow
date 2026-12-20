@@ -29,7 +29,8 @@
 //!        NET the rows: for a key with several, [call: sort by (key, value, s, t)], sum the
 //!          diffs of equal rows, and drop zeros     -- of value and s, only what is read
 //!        per key: its row at the least time, and the least of its rows' s, per coordinate
-//!     2. for each arrangement chunk, in order:
+//!     Repeat steps 2 and 3 for disjoint ranges of the pass's distinct identifiers.
+//!     2. for each arrangement chunk covering keys in the range:
 //!          SKIP the chunk unless a key of the pass is within the chunk's least and greatest keys
 //!            -- decided from the chunk's two bounds, and a search of the pass's sorted keys
 //!          FIND: search the chunk for the pass's distinct keys in that range, all together,
@@ -75,11 +76,9 @@
 //!
 //! # What it costs, and what bounds it
 //!
-//! * A chunk is opened by a pass only if one of the pass's keys lies within the chunk's bounds,
-//!   and then it is searched once, for all of the pass's keys in order.
-//! * One call opens a chunk at most once per pass, so at most (released rows / [`PASS`]) times,
-//!   rounded up. [`PASS`] is the control: larger passes open chunks fewer times, and sort more
-//!   rows at once. One pass for everything is a full sort; a pass of one row is a search per row.
+//! * Each request opens at most one chunk per batch plus continuations of its final
+//!   identifier. A chunk that spans several ranges can be opened several times in
+//!   one pass. Each released row participates in only one range of the pass.
 //! * A pass holds 16 bytes for each of its rows, for the sorted list.
 //! * A key costs one output row for each pair that meets, and time comparisons in proportion to
 //!   its rows: with fewer than [`LONG`] rows on either side every pair is compared, at most
@@ -119,8 +118,8 @@ use crate::shapes::time_shape;
 
 use super::{NativeBatch, Run, CC};
 
-/// Released rows per pass. One call opens a chunk at most once for each pass. Small under test,
-/// so that small inputs take many passes; likewise the bound on pairs.
+/// Released rows per pass. Tests use small limits on rows and pairs to
+/// exercise both starting a new pass and resuming within a pass.
 const PASS: usize = if cfg!(test) { 5 } else { 1 << 20 };
 
 /// A key with at least this many rows in the pass, and in a chunk, is paired in time order.
@@ -178,6 +177,9 @@ struct Unit {
 
 /// Some released rows in key order, and how far their pairs have been yielded.
 struct Pass {
+    /// Distinct identifiers and the range of them being processed.
+    ids: Vec<i64>,
+    active: Range<usize>,
     /// Late and netted rows name these pins across output containers.
     chunks: Vec<Pinned<Time, Diff>>,
     /// Each row's identifier, run, and place in the run; sorted by identifier. An identifier with
@@ -207,10 +209,32 @@ struct Pass {
     /// The early rows netted, once every chunk is passed: a key, a chunk and row that stand for
     /// the rows equal to it, and their summed diff; by key.
     netted: Option<Vec<(u32, u32, u32, Diff)>>,
-    /// For the chunk at hand, once it is opened: the pass's distinct identifiers within its
-    /// bounds, the rows of the chunk found for each that it holds, in order, and the first of
-    /// those not yet passed.
-    found: Option<(Vec<i64>, Vec<(usize, Range<usize>)>, usize)>,
+    /// The chunk's matching row ranges and the first one still to visit.
+    found: Option<(Vec<(usize, Range<usize>)>, usize)>,
+}
+
+impl Pass {
+    /// All chunks for one identifier must meet before we net its early rows.
+    /// Finish the current range (including any suspended pairs) before moving on.
+    fn next_range(&mut self, batches: &[NativeBatch]) -> bool {
+        self.chunks.clear();
+        self.netted = None;
+        self.found = None;
+        self.early.clear();
+        self.late.0 = u32::MAX;
+        while let Some(&first) = self.ids.get(self.active.end) {
+            let start = self.active.end;
+            let end = CorgiChunk::read_end(batches, first);
+            let count = self.ids[start..].partition_point(|&id| id <= end);
+            self.active = start..start + count;
+            self.chunks = CorgiChunk::pin_batches(batches, &self.ids[self.active.clone()]);
+            if !self.chunks.is_empty() {
+                self.at = (0, 0, 0);
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Sum the diffs of equal rows. `rows` are in blocks with exclusive ends `ends`, and rows of one
@@ -345,9 +369,12 @@ impl Unit {
                 start = end;
             }
             let ids: Vec<_> = starts[..starts.len() - 1].iter().map(|&at| rows[at].0).collect();
-            let chunks = CorgiChunk::pin_batches(&self.batches, Some(&ids));
-            if chunks.is_empty() { continue; }
-            self.pass = Some(Pass { chunks, rows, diffs, key, starts, least, meets, at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: None });
+            let mut pass = Pass {
+                ids, active: 0..0, chunks: Vec::new(), rows, diffs, key, starts, least, meets,
+                at: (0, 0, 0), late: (u32::MAX, Vec::new(), None), early: Vec::new(), netted: None, found: None,
+            };
+            if !pass.next_range(&self.batches) { continue; }
+            self.pass = Some(pass);
             return true;
         }
     }
@@ -361,6 +388,8 @@ impl Unit {
         let (since, strict) = (&self.since, self.strict);
         let pass = self.pass.as_mut()?;
         let chunks = &pass.chunks;
+        let active = &pass.ids[pass.active.clone()];
+        let active_rows = pass.starts[pass.active.start]..pass.starts[pass.active.end];
         // Each pair: a run and a row of it, a chunk and a row of it, and the product of their
         // diffs as netted.
         let (mut rs, mut us, mut cs, mut js, mut ds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::<Diff>::new());
@@ -385,17 +414,18 @@ impl Unit {
                 let chunk = &chunks[c];
                 let (lane, stored) = (chunk.ids(), chunk.times().raw_lanes());
                 assert!(stored.len() <= width, "half_join: a time wider than its scope");
-                // The pass's rows whose keys are within the chunk's bounds. With none, the chunk is not opened.
+                // Clip to this request even when the chunk spans several requests.
                 let (least, greatest) = (lane[0], lane[lane.len() - 1]);
-                let within = pass.rows.partition_point(|row| row.0 < least)..pass.rows.partition_point(|row| row.0 <= greatest);
-                if within.is_empty() { c += 1; continue; }
+                let start = active.partition_point(|&id| id < least);
+                let end = active.partition_point(|&id| id <= greatest);
+                let ids = &active[start..end];
+                if ids.is_empty() { c += 1; continue; }
+                let within = pass.starts[pass.active.start + start]..pass.starts[pass.active.start + end];
                 // FIND, once for the chunk: both lists ascend, and are searched together.
-                let (ids, found, first) = pass.found.get_or_insert_with(|| {
-                    let mut ids: Vec<i64> = pass.rows[within.clone()].iter().map(|row| row.0).collect();
-                    ids.dedup();
+                let (found, first) = pass.found.get_or_insert_with(|| {
                     let mut found = Vec::new();
-                    matching_ranges(&ids, &lane, &mut Vec::new(), &mut found);
-                    (ids, found, 0)
+                    matching_ranges(ids, &lane, &mut Vec::new(), &mut found);
+                    (found, 0)
                 });
                 q = q.max(within.start);
                 while q < within.end {
@@ -498,7 +528,8 @@ impl Unit {
                     netted
                 });
                 let mut from = 0;
-                'rows: while q < pass.rows.len() {
+                q = q.max(active_rows.start);
+                'rows: while q < active_rows.end {
                     let (key, row) = (pass.key[q], &pass.rows[q]);
                     // Keys ascend in both lists.
                     while from < netted.len() && netted[from].0 < key { from += 1; }
@@ -545,7 +576,7 @@ impl Unit {
             }
             // Pairs that were all of other keys leave nothing to ship, with more perhaps to come.
             if !us.is_empty() { break; }
-            if pass.at.0 >= chunks.len() && pass.at.1 >= pass.rows.len() { return None; }
+            if pass.at.0 >= chunks.len() && pass.at.1 >= active_rows.end { return None; }
         }
 
         // The projection, over each pair's key, value, arranged value and joined data time, each
@@ -589,6 +620,7 @@ impl Iterator for Unit {
     fn next(&mut self) -> Option<CC> {
         loop {
             if let Some(container) = self.pairs() { return Some(container); }
+            if self.pass.as_mut().is_some_and(|pass| pass.next_range(&self.batches)) { continue; }
             self.pass = None;
             if !self.advance() { return None; }
         }
@@ -788,7 +820,7 @@ mod tests {
                         let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
                         let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
                         for i in 0..n { arranged_rows.push((ks[i], vs[i], ts[i].clone(), ds[i])); }
-                        Rc::new(batch(key_col(&ks), ints(&vs), ts.into_iter().collect(), ds))
+                        Rc::new(CorgiChunk::from_columns(key_col(&ks), ints(&vs), ts.into_iter().collect(), ds).test_parts(4))
                     }).collect();
                     let n = 1 + rng.below(40) as usize;
                     let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
