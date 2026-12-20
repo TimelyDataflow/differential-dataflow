@@ -35,6 +35,7 @@
 //! Each adjacent pair weighs more than `TARGET` in total.
 //! The upper bound limits work per chunk.
 //! Pairing consecutive chunks shows that all but a possible last chunk average more than half the target.
+//! This amortizes per-chunk overhead even when individual chunks are small.
 //! Settling is also an opportunity to compress data or spill to disk or cloud storage.
 //!
 //! Producers settle their committed output as they go, keeping the active, unsettled chunk set small.
@@ -70,7 +71,8 @@ pub trait Chunk: Sized + Clone {
     /// Trace maintenance uses time to describe intervals and to advance and compact updates.
     type Time: Lattice + timely::progress::Timestamp;
 
-    /// The intended maximum [`weight`](Self::weight) of a settled chunk. Must be positive.
+    /// The intended maximum [`weight`](Self::weight) of a settled chunk.
+    /// Must be positive.
     const TARGET: usize;
 
     /// The number of updates in the chunk.
@@ -150,6 +152,7 @@ pub trait Chunk: Sized + Clone {
 ///   Combining once per run keeps this step linear even when it copies the inputs.
 /// * `split(chunk, n)` returns the first `n` updates and the remaining `len - n`.
 /// * `seal(chunk)` commits a chunk, for example by compressing it or spilling it to storage.
+///   Use [`std::convert::identity`] to keep the chunk unchanged.
 pub fn pack<C: Chunk>(
     input: &mut VecDeque<C>,
     done: bool,
@@ -185,7 +188,7 @@ pub fn pack_by_weight<C: Chunk>(
     mut split: impl FnMut(C, usize, &mut VecDeque<C>),
     mut seal: impl FnMut(C) -> C,
 ) {
-    assert!(C::TARGET > 0);
+    const { assert!(C::TARGET > 0, "Chunk::TARGET must be positive") }
     let (mut carry, mut carried) = (Vec::new(), 0);
     let mut fuse = |run: &mut Vec<C>| {
         if run.len() == 1 { run.pop().unwrap() } else { combine(std::mem::take(run)) }
