@@ -30,7 +30,7 @@ use timely::progress::Antichain;
 use timely::progress::frontier::AntichainRef;
 
 use differential_dataflow::difference::Semigroup;
-use differential_dataflow::trace::chunk::{pack, Chunk, ChunkBatch};
+use differential_dataflow::trace::chunk::{pack_by_weight, Chunk, ChunkBatch};
 
 use corgi::{Handle, Heap, Lens, Run, Shape, Root, publish};
 use super::{container::CorgiContainer, EMPTY};
@@ -39,7 +39,8 @@ use crate::runtime::col_times::{ColTime, ColTimes};
 
 use std::cmp::Ordering;
 
-/// The chunk size the merge and the advance emit, and the unit the fueled merger yields on.
+/// Row limit for merge and advance output, and target weight for settled chunks.
+/// Settling can further split wide chunks.
 /// Larger than `VecChunk`'s 8192 to amortize corgi's per-chunk columnar set-up (each chunk
 /// boundary costs a `gather` materialization). Swept at 1M nodes with `INGEST` at 2^24: 2^18 to
 /// 2^20 takes ast's initial epoch 6.98 to 5.46 s and kcore's 4.27 to 3.05 with churn epochs flat;
@@ -135,18 +136,38 @@ impl<T, R> Indexed<T, R> {
 /// Keep the information needed to plan a read alongside the resident data.
 struct Entry<T, R> {
     rows: usize,
+    time_width: usize,
+    // Bytes of the published key and value frames, diffs and optional identifiers.
+    non_time_bytes: usize,
     bounds: Option<(i64, i64)>,
     data: Indexed<T, R>,
+}
+
+impl<T, R> Entry<T, R> {
+    /// Estimate work at the time width of a prospective concatenation.
+    /// Charge at least one unit per update, or one per 40 bytes of column data.
+    /// Forty bytes covers two integers, a time, a diff and a routing identifier.
+    /// At the current target this gives about 40 MiB before representation changes.
+    fn estimate(&self, width: usize) -> usize {
+        if self.rows == 0 { return 0; }
+        let bytes = self.non_time_bytes + self.rows * width * size_of::<u64>();
+        self.rows.max(bytes.div_ceil(40))
+    }
 }
 
 /// Immutable updates sorted by (arrangement key, value, time), with equal
 /// triples consolidated. The identifiers described by [`Indexed`] are
 /// nondecreasing. Within a hash collision the declared key breaks ties.
 /// Cloning a chunk increments the descriptor's `Rc` count without pinning it.
-pub struct CorgiChunk<T, R>(Rc<Entry<T, R>>);
+pub struct CorgiChunk<T, R> {
+    entry: Rc<Entry<T, R>>,
+    // Settling can charge for padding in one run without changing another
+    // batch that shares these columns.
+    weight: usize,
+}
 
 impl<T, R> Clone for CorgiChunk<T, R> {
-    fn clone(&self) -> Self { CorgiChunk(Rc::clone(&self.0)) }
+    fn clone(&self) -> Self { Self { entry: Rc::clone(&self.entry), weight: self.weight } }
 }
 
 impl<T, R> Default for CorgiChunk<T, R> {
@@ -183,11 +204,16 @@ impl<T, R> CorgiChunk<T, R> {
             let ids = h.ints(&ends);
             (ids[0], ids[1])
         });
-        Self(Rc::new(Entry { rows, bounds, data }))
+        // Published Corgi frames already have a byte image. Reading its length borrows it.
+        let non_time_bytes = data.keys().encoded().unwrap().len() + data.vals().encoded().unwrap().len()
+            + rows * (size_of::<R>() + usize::from(data.hashes.is_some()) * size_of::<i64>());
+        let time_width = data.times().width();
+        let entry = Rc::new(Entry { rows, bounds, time_width, non_time_bytes, data });
+        Self { weight: entry.estimate(time_width), entry }
     }
 
     /// Inclusive signed identifier bounds. Only an empty chunk has no bounds.
-    pub fn bounds(&self) -> Option<(i64, i64)> { self.0.bounds }
+    pub fn bounds(&self) -> Option<(i64, i64)> { self.entry.bounds }
 
     /// With no restriction (`None`), pin the whole chunk, even if empty.
     /// With `Some(ids)`, the identifiers must be sorted. The read covers
@@ -201,7 +227,7 @@ impl<T, R> CorgiChunk<T, R> {
             });
             if !overlaps { return None; }
         }
-        Some(Pinned(Rc::clone(&self.0)))
+        Some(Pinned(Rc::clone(&self.entry)))
     }
 
     fn full(&self) -> Pinned<T, R> { self.pin(None).unwrap() }
@@ -376,7 +402,7 @@ where
         (kv, times, diffs)
     }
 
-    fn len_(&self) -> usize { self.0.rows }
+    fn len_(&self) -> usize { self.entry.rows }
 }
 
 impl<T, R> Chunk for CorgiChunk<T, R>
@@ -387,7 +413,9 @@ where
     type Time = T;
     const TARGET: usize = TARGET;
 
-    fn len(&self) -> usize { self.0.rows }
+    fn len(&self) -> usize { self.entry.rows }
+
+    fn weight(&self) -> usize { self.weight }
 
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
@@ -543,6 +571,8 @@ where
         // Concatenate the pushed-back carry with the newly-arrived chunks, then advance/consolidate
         // each *complete* `(key, val)` group; withhold the last group as the carry unless `done`.
         if input.is_empty() { return; }
+        // A single incomplete group can return to the input with its original grade.
+        let first_weight = input[0].weight;
         let mut chunks: Vec<_> = input.drain(..).map(|ch| ch.full()).collect();
         let mut h = Heap::new();
         // Donate the time and diff buffers when uniquely owned. The frame
@@ -567,7 +597,7 @@ where
             if single {
                 let mut chunk = chunks.pop().unwrap();
                 if let Some(inner) = Rc::get_mut(&mut chunk.0) { inner.data.columns.times = ctimes; inner.data.columns.diffs = cdiffs; }
-                input.push_front(Self(Rc::clone(&chunk.0)));
+                input.push_front(Self { entry: Rc::clone(&chunk.0), weight: first_weight });
             } else { input.push_front(Self::from_kv(&mut h, ckv, ctimes, cdiffs)); }
             return;
         }
@@ -618,35 +648,63 @@ where
         if !rows.is_empty() { Self::emit(&mut h, &srcs, &tags, &offs, ctimes.gather(&rows), odiffs, out); }
     }
 
-    /// Maximal packing via the harness [`pack`]: coalesce by concatenating columns ([`Heap::gather_spans`]),
-    /// split by ranges ([`Heap::gather_spans`]), seal as a no-op (all chunks are resident).
+    /// Pack by estimated column work, gathering only to split or concatenate.
+    /// The grade limits settled work. Ingest, merge and advance can materialize larger intermediates.
     fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>) {
-        pack(
+        // Concatenating times pads every row to the widest timestamp.
+        // Use the widest time in this call as a conservative estimate for each
+        // prospective run, including pieces cut below. Some runs may stay narrower.
+        let width = input.iter().map(|c| c.entry.time_width).max().unwrap_or(0);
+        let charge = |chunk: &mut Self| {
+            if chunk.entry.time_width < width {
+                // Padding alone cannot force a split. A full charge keeps this
+                // chunk separate, so it never actually needs the extra lanes.
+                // Never lower a charge already seen by a sealed neighbor.
+                chunk.weight = chunk.weight.max(chunk.entry.estimate(width).min(TARGET));
+            }
+        };
+        input.iter_mut().for_each(charge);
+        pack_by_weight(
             input,
             done,
             out,
             |run| {
-                if run.len() == 1 { return run.into_iter().next().unwrap(); }
+                let weight = run.iter().map(Self::weight).sum();
                 let mut h = Heap::new();
                 let pins: Vec<_> = run.into_iter().map(|ch| ch.full()).collect();
                 let (kv, times, diffs) = Self::concat(&mut h, &pins);
-                Self::from_kv(&mut h, kv, times, diffs)
+                let mut chunk = Self::from_kv(&mut h, kv, times, diffs);
+                // Frame overhead and representation can change on concatenation.
+                // Keep the sum used to decide which neighbors could fit together.
+                chunk.weight = weight;
+                chunk
             },
-            |chunk, m| {
-                let mut h = Heap::new();
+            |chunk, _remaining, queue| {
+                // We have a whole-chunk estimate, so we cannot cheaply size a prefix to fit the carry.
+                // Cut every piece from the same source. Repeatedly copying the
+                // suffix of a large ingest bundle would be quadratic. Spread
+                // wide rows evenly by estimated size, then reweigh each piece
+                // in the packing loop in case payloads are skewed.
                 let n = chunk.len_();
+                let step = if chunk.weight() == n {
+                    TARGET
+                } else {
+                    n.div_ceil(chunk.weight().div_ceil(TARGET))
+                };
+                let mut h = Heap::new();
                 let chunk = chunk.full();
                 let kv = chunk.kv(&mut h);
-                let (mut lt, mut rt) = (ColTimes::new(), ColTimes::new());
-                lt.push_range(chunk.times(), 0, m);
-                rt.push_range(chunk.times(), m, n);
-                let part = h.gather_spans(&[&kv], &[0], &[0], Lens::All(m));
-                let l = Self::from_kv(&mut h, part, lt, chunk.diffs()[..m].to_vec());
-                let part = h.gather_spans(&[&kv], &[0], &[m], Lens::All(n - m));
-                let r = Self::from_kv(&mut h, part, rt, chunk.diffs()[m..].to_vec());
-                (l, r)
+                for start in (0..n).step_by(step).rev() {
+                    let end = (start + step).min(n);
+                    let mut times = ColTimes::new();
+                    times.push_range(chunk.times(), start, end);
+                    let part = h.gather_spans(&[&kv], &[0], &[start], Lens::All(end - start));
+                    let mut piece = Self::from_kv(&mut h, part, times, chunk.diffs()[start..end].to_vec());
+                    charge(&mut piece);
+                    queue.push_front(piece);
+                }
             },
-            |chunk| chunk,
+            std::convert::identity,
         );
     }
 }
@@ -905,7 +963,7 @@ where
     T: ColTime,
     R: Semigroup + Clone + 'static,
 {
-    /// Consolidate the accumulated blocks into one graded chunk (concat columns, then sort+consolidate).
+    /// Consolidate the accumulated blocks into one sorted run. Settling grades it later.
     fn flush(&mut self) {
         if self.times.is_empty() {
             return;
@@ -986,7 +1044,7 @@ mod test {
     use corgi::build;
     use crate::runtime::fixtures as f;
     use differential_dataflow::trace::chunk::{ChunkBatchMerger, is_graded};
-        use differential_dataflow::trace::implementations::spine_fueled::Merger;
+    use differential_dataflow::trace::implementations::spine_fueled::Merger;
     use std::collections::BTreeMap;
 
     fn xorshift(s: &mut u64) -> u64 { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; *s }
@@ -996,6 +1054,78 @@ mod test {
 
     /// An integer column's values.
     fn lane(col: &Root) -> Vec<u64> { col.root().ints().iter().map(|&x| x as u64).collect() }
+
+    fn wide(start: i64, lengths: &[usize]) -> CorgiChunk<u64, i64> {
+        let n = lengths.len();
+        let values = build(|h| {
+            let mut bytes = Vec::new();
+            let mut ends = Vec::new();
+            for (i, &len) in lengths.iter().enumerate() {
+                bytes.extend(std::iter::repeat_n((start + i as i64) as u8, len));
+                ends.push(bytes.len());
+            }
+            let bytes = h.u8(bytes);
+            h.list_from_ends(ends, bytes).unwrap()
+        }).unwrap();
+        CorgiChunk::from_columns(f::ints(start..start + n as i64), values, (0..n as u64).collect(), vec![1; n])
+    }
+
+    #[test]
+    fn grading_preserves_update_counts_and_fuel() {
+        use differential_dataflow::trace::implementations::spine_fueled::SpineBatch;
+        use differential_dataflow::trace::chunk::ChunkMerger;
+        use differential_dataflow::batcher::merge::Merger as Ladder;
+        type C = CorgiChunk<u64, i64>;
+        let chunk = wide(0, &[1000, 4000]);
+        let work = chunk.weight();
+        assert!(work >= 5000 / 40);
+        assert_eq!(ChunkMerger::<C>::len(&chunk), 2);
+        let batch = Rc::new(ChunkBatch::new(vec![chunk]));
+        assert_eq!(batch.len(), 2);
+        let empty = ChunkBatch::new(Vec::new());
+        let mut merger = ChunkBatchMerger::new(&batch, &empty, Antichain::from_elem(0).borrow());
+        let mut fuel = 1;
+        merger.work(&batch, &empty, &mut fuel);
+        assert_eq!(fuel, 1 - 2);
+        fuel = 1;
+        merger.work(&batch, &empty, &mut fuel);
+        assert_eq!(merger.done().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn fusion_preserves_weight_across_settles() {
+        let mut input = VecDeque::from([wide(0, &[14, 17])]);
+        let mut out = VecDeque::new();
+        let right = wide(2, &[2000]);
+        let weight = input[0].weight() + right.weight();
+        CorgiChunk::settle(&mut input, false, &mut out);
+        assert!(out.is_empty());
+        input.push_back(right);
+        CorgiChunk::settle(&mut input, true, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].weight(), weight);
+        assert_eq!(out[0].full().ids().as_ref(), &[0, 1, 2]);
+        let mut settled = VecDeque::new();
+        CorgiChunk::settle(&mut out, true, &mut settled);
+        assert_eq!(settled[0].weight(), weight);
+    }
+
+    #[test]
+    fn skewed_split_keeps_an_indivisible_update_alone() {
+        let mut input = VecDeque::from([wide(0, &[1]), wide(1, &[2, 3, 40 * TARGET + 1, 5, 6])]);
+        assert!(input[1].weight() > TARGET);
+        let mut out = VecDeque::new();
+        CorgiChunk::settle(&mut input, false, &mut out);
+        assert!(is_graded(out.make_contiguous()));
+        CorgiChunk::settle(&mut input, true, &mut out);
+        assert!(is_graded(out.make_contiguous()));
+        assert_eq!(out.iter().map(Chunk::len).collect::<Vec<_>>(), [3, 1, 2]);
+        assert!(out[1].weight() > TARGET);
+        assert_eq!(out[1].bounds(), Some((3, 3)));
+        assert_eq!(out[1].full().vals().root().child(0).unwrap().len(), 40 * TARGET + 1);
+        assert_eq!(out[0].full().ids().as_ref(), &[0, 1, 2]);
+        assert_eq!(out[2].full().ids().as_ref(), &[4, 5]);
+    }
 
     #[test]
     fn empty_identifiers_preserve_the_key_representation() {
@@ -1425,6 +1555,40 @@ mod test {
         }
     }
 
+    /// Compare accounting weights with the published columns after time padding.
+    /// Each row has a scalar time except for the first and last keys.
+    #[test]
+    fn time_padding_is_charged_before_concatenation() {
+        let make = |start: u64, rows: usize, width: usize| {
+            let time = crate::server::host_point(std::iter::repeat_n(1u64, width)).unwrap();
+            CorgiChunk::from_columns(
+                ints((start..start + rows as u64).collect()), ints(vec![7; rows]),
+                std::iter::repeat_n(time, rows).collect(), vec![1i64; rows],
+            )
+        };
+        let narrow = make(0, 131072, 1);
+        let original = narrow.weight();
+        for width in [2, 6, 64] {
+            let mut input = VecDeque::from([narrow.clone()]);
+            let mut out = VecDeque::new();
+            CorgiChunk::settle(&mut input, false, &mut out);
+            input.push_back(make(131072, 1, width));
+            CorgiChunk::settle(&mut input, true, &mut out);
+            assert!(is_graded(out.make_contiguous()));
+            assert_eq!(out.iter().map(Chunk::len).sum::<usize>(), 131073);
+            assert_eq!(narrow.weight(), original);
+            if width == 64 {
+                // Padding the whole run would allocate 64 MiB of time lanes.
+                assert_eq!(out.len(), 2);
+                assert!(Rc::ptr_eq(&out[0].entry, &narrow.entry));
+            } else {
+                assert_eq!(out.len(), 1);
+                assert_eq!(out[0].full().times().width(), width);
+                assert!(out[0].weight() >= out[0].entry.estimate(width));
+            }
+        }
+    }
+
     #[test]
     fn advance_owned_and_shared_nested_times_matches_reference() {
         use differential_dataflow::lattice::Lattice;
@@ -1514,9 +1678,9 @@ mod test {
                             assert_eq!(chunk.diffs()[row], read.diffs()[original]);
                         }
                         if selected.len() == source.len_() {
-                            assert!(Rc::ptr_eq(&source.0, &chunk.0));
+                            assert!(Rc::ptr_eq(&source.entry, &chunk.0));
                         } else {
-                            assert!(!Rc::ptr_eq(&source.0, &chunk.0));
+                            assert!(!Rc::ptr_eq(&source.entry, &chunk.0));
                         }
                     }
                 }
