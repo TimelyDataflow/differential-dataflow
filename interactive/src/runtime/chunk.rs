@@ -32,8 +32,9 @@ use differential_dataflow::trace::chunk::{pack_by_weight, Chunk, ChunkBatch};
 
 use corgi::{Handle, Heap, IntLane, Lens, OffsRef, Run, Shape, Root, publish};
 use super::search::{endpoints, hash_offsets};
-use super::{container::{concat, CorgiContainer}, diffs::{Diffs, consolidate_runs, pick}, EMPTY};
+use super::{container::{concat, CorgiContainer}, diffs::{Diffs, Segments, consolidate_runs}, EMPTY};
 
+#[cfg(test)]
 use crate::ir::Diff;
 use crate::runtime::col_times::{ColTime, ColTimes};
 
@@ -128,6 +129,7 @@ impl<T> Indexed<T> {
     pub(crate) fn keys(&self) -> &Root { &self.columns.keys }
     pub(crate) fn vals(&self) -> &Root { &self.columns.vals }
     pub fn times(&self) -> &ColTimes<T> { &self.columns.times }
+    pub(crate) fn diff_column(&self) -> &Root { self.columns.diffs.frame() }
     pub(crate) fn diff_reader(&self) -> corgi::IntReader<'_> { self.columns.diffs.reader() }
     #[cfg(test)]
     pub(crate) fn diffs(&self) -> Cow<'_, [Diff]> { self.columns.diffs.ints() }
@@ -209,7 +211,7 @@ impl<T> CorgiChunk<T> {
         let bounds = (rows != 0).then(|| endpoints(data.ids()));
         // Published Corgi frames already have a byte image. Reading its length borrows it.
         let non_time_bytes = data.keys().encoded().unwrap().len() + data.vals().encoded().unwrap().len()
-            + data.columns.diffs.frame().encoded().unwrap().len()
+            + data.diff_column().encoded().unwrap().len()
             + rows * usize::from(data.hashes.is_some()) * size_of::<u64>();
         let time_width = data.times().width();
         let size = ColumnSize { rows, time_width, non_time_bytes };
@@ -351,33 +353,37 @@ impl<T: ColTime> CorgiChunk<T> {
         pins
     }
 
-    /// Materialize `[start, end)` of accumulated `(tag → src, off, time, diff)` into `ROW_LIMIT`-sized
-    /// output chunks. `srcs` are the (stable) source kv columns the tags/offs index into.
+    /// Drop a candidate triple only if every component of its sum is zero.
+    /// The survivors keep the candidate order and split at chunk boundaries.
     fn emit(
-        h: &mut Heap, srcs: &[&Handle],
-        tags: &[usize],
-        offs: &[usize],
-        times: ColTimes<T>,
-        diffs: Vec<Diff>,
+        h: &mut Heap, srcs: &[&Handle], columns: &[&Handle],
+        tags: &[usize], offs: &[usize], times: ColTimes<T>, groups: Segments,
         out: &mut VecDeque<Self>,
     ) {
-        let n = times.len();
-        if n <= ROW_LIMIT {
-            if n != 0 {
-                let kv = h.gather(srcs, tags, offs);
-                out.push_back(Self::from_kv(h, kv, times, diffs.into()));
+        if times.is_empty() { return; }
+        let (kept, diffs) = groups.sum_nonzero(h, columns);
+        let n = kept.len();
+        let mut start = 0;
+        while start < n {
+            let end = (start + ROW_LIMIT).min(n);
+            let rows = &kept[start..end];
+            let kv = if n == times.len() {
+                h.gather(srcs, &tags[start..end], &offs[start..end])
+            } else {
+                let (tags, offs): (Vec<_>, Vec<_>) = rows.iter().map(|&r| (tags[r], offs[r])).unzip();
+                h.gather(srcs, &tags, &offs)
+            };
+            if start == 0 && end == n {
+                let diffs = Diffs::from_frame(publish(h, diffs).unwrap());
+                let times = if n == times.len() { times } else { times.gather(rows) };
+                out.push_back(Self::from_kv(h, kv, times, diffs));
+                return;
             }
-            return;
+            let part = Diffs::span(h, &diffs, start..end);
+            out.push_back(Self::from_kv(h, kv, times.gather(rows), part));
+            start = end;
         }
-        let mut s = 0;
-        while s < n {
-            let e = (s + ROW_LIMIT).min(n);
-            let kv = h.gather(srcs, &tags[s..e], &offs[s..e]);
-            let mut t = ColTimes::new();
-            t.push_range(&times, s, e);
-            out.push_back(Self::from_kv(h, kv, t, diffs[s..e].to_vec().into()));
-            s = e;
-        }
+        h.release(diffs);
     }
 
     /// Concatenate a sorted chain one contiguous span per column per chunk.
@@ -408,7 +414,7 @@ impl<T: ColTime> CorgiChunk<T> {
         let mut h = Heap::new();
         let chunk = self.full();
         let kv = chunk.kv(&mut h);
-        let diffs = chunk.columns.diffs.frame().import(&mut h);
+        let diffs = chunk.diff_column().import(&mut h);
         for start in (0..n).step_by(step).rev() {
             let end = (start + step).min(n);
             let mut times = ColTimes::new();
@@ -481,23 +487,23 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
         let mut h = Heap::new();
         let (kv1, kv2) = (c1.kv(&mut h), c2.kv(&mut h));
         let (n1, n2) = (c1.times().len(), c2.times().len());
-        let (t1, d1) = (c1.times(), c1.diff_reader());
-        let (t2, d2) = (c2.times(), c2.diff_reader());
+        let (t1, d1) = (c1.times(), c1.diff_column().import(&mut h));
+        let (t2, d2) = (c2.times(), c2.diff_column().import(&mut h));
 
         let runs = h.survey(&kv1, &kv2);
         let (mut tags, mut offs) = (Vec::with_capacity(n1 + n2), Vec::with_capacity(n1 + n2));
         // Reserve time lanes for both inputs and shrink if fewer than half survive.
         // Diff frames are published at the size of the surviving results.
-        let (mut times, mut diffs): (ColTimes<T>, Vec<Diff>) = (ColTimes::new(), Vec::new());
+        let (mut times, mut diffs) = (ColTimes::new(), Segments::default());
         times.reserve(t1.width().max(t2.width()), n1 + n2);
         // Where the survivor's pushed-back suffix starts: the last run, if it is exclusive.
         let (mut p1, mut p2) = (n1, n2);
-        let copy = |tags: &mut Vec<usize>, offs: &mut Vec<usize>, times: &mut ColTimes<T>, diffs: &mut Vec<Diff>, side: usize, lo: usize, hi: usize| {
-            let (t, d) = if side == 0 { (t1, d1) } else { (t2, d2) };
+        let copy = |tags: &mut Vec<usize>, offs: &mut Vec<usize>, times: &mut ColTimes<T>, diffs: &mut Segments, side: usize, lo: usize, hi: usize| {
+            let t = if side == 0 { t1 } else { t2 };
             tags.resize(tags.len() + (hi - lo), side);
             offs.extend(lo..hi);
             times.push_range(t, lo, hi);
-            corgi::with_ints!(d, |read| diffs.extend((lo..hi).map(read)));
+            for row in lo..hi { diffs.push((side, row)); diffs.seal(); }
         };
         for (r, run) in runs.iter().enumerate() {
             let last = r + 1 == runs.len();
@@ -517,8 +523,8 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
                             Ordering::Less => { copy(&mut tags, &mut offs, &mut times, &mut diffs, 0, i, i + 1); i += 1; }
                             Ordering::Greater => { copy(&mut tags, &mut offs, &mut times, &mut diffs, 1, j, j + 1); j += 1; }
                             Ordering::Equal => {
-                                let d = pick(d1, i).wrapping_add(pick(d2, j));
-                                if d != 0 { tags.push(0); offs.push(i); times.push_ref(t1, i); diffs.push(d); }
+                                tags.push(0); offs.push(i); times.push_ref(t1, i);
+                                diffs.push((0, i)); diffs.push((1, j)); diffs.seal();
                                 i += 1;
                                 j += 1;
                             }
@@ -543,7 +549,7 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
         drop(runs);
         if times.len() * 2 < n1 + n2 { times.shrink_to_fit(); }
         let srcs = [&kv1, &kv2];
-        Self::emit(&mut h, &srcs, &tags, &offs, times, diffs, out);
+        Self::emit(&mut h, &srcs, &[&d1, &d2], &tags, &offs, times, diffs, out);
         drop(tags);
         drop(offs);
 
@@ -552,17 +558,15 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
             let mut t = ColTimes::new();
             t.push_range(t1, p1, n1);
             let part = h.gather_spans(&[&kv1], &[0], &[p1], Lens::All(n1 - p1));
-            let column = c1.columns.diffs.frame().import(&mut h);
-            let suffix = Diffs::span(&mut h, &column, p1..n1);
-            in1.push_front(Self::from_kv(&mut h, part, t, suffix));
+            let tail = Diffs::span(&mut h, &d1, p1..n1);
+            in1.push_front(Self::from_kv(&mut h, part, t, tail));
         }
         if p2 < n2 {
             let mut t = ColTimes::new();
             t.push_range(t2, p2, n2);
             let part = h.gather_spans(&[&kv2], &[0], &[p2], Lens::All(n2 - p2));
-            let column = c2.columns.diffs.frame().import(&mut h);
-            let suffix = Diffs::span(&mut h, &column, p2..n2);
-            in2.push_front(Self::from_kv(&mut h, part, t, suffix));
+            let tail = Diffs::span(&mut h, &d2, p2..n2);
+            in2.push_front(Self::from_kv(&mut h, part, t, tail));
         }
     }
 
@@ -678,7 +682,7 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
         ctimes.advance_by(frontier, end);
         let srcs = [&ckv];
         let (mut tags, mut offs, mut rows) = (Vec::new(), Vec::new(), Vec::new());
-        let mut odiffs: Vec<Diff> = Vec::new();
+        let mut odiffs = Segments::default();
         let mut order: Vec<usize> = Vec::new();
         let mut i = 0;
         for &g_end in &bounds {
@@ -688,28 +692,23 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
             order.sort_by(|&a, &b| ctimes.cmp(a, b));
             let mut k = 0;
             while k < order.len() {
-                // Emitting mutates the heap. Reborrow the reader without expanding
-                // the source, even when one group spans several output chunks.
-                corgi::with_ints!(h.int_reader(&cdiffs), |read| {
-                    while k < order.len() && rows.len() < ROW_LIMIT {
-                        let rep = order[k];
-                        let mut d = read(rep);
-                        k += 1;
-                        while k < order.len() && ctimes.cmp(order[k], rep) == Ordering::Equal {
-                            d = d.wrapping_add(read(order[k]));
-                            k += 1;
-                        }
-                        if d != 0 { tags.push(0); offs.push(i); rows.push(rep); odiffs.push(d); }
-                    }
-                });
-                if rows.len() == ROW_LIMIT {
-                    Self::emit(&mut h, &srcs, &tags, &offs, ctimes.gather(&rows), std::mem::take(&mut odiffs), out);
+                let rep = order[k];
+                odiffs.push((0, rep));
+                k += 1;
+                while k < order.len() && ctimes.cmp(order[k], rep) == Ordering::Equal {
+                    odiffs.push((0, order[k]));
+                    k += 1;
+                }
+                odiffs.seal();
+                tags.push(0); offs.push(i); rows.push(rep);
+                if rows.len() >= ROW_LIMIT {
+                    Self::emit(&mut h, &srcs, &[&cdiffs], &tags, &offs, ctimes.gather(&rows), std::mem::take(&mut odiffs), out);
                     tags.clear(); offs.clear(); rows.clear();
                 }
             }
             i = g_end;
         }
-        if !rows.is_empty() { Self::emit(&mut h, &srcs, &tags, &offs, ctimes.gather(&rows), odiffs, out); }
+        if !rows.is_empty() { Self::emit(&mut h, &srcs, &[&cdiffs], &tags, &offs, ctimes.gather(&rows), odiffs, out); }
     }
 
     /// Pack by estimated column work, gathering only to split or concatenate.
@@ -756,7 +755,20 @@ pub(super) fn sort_consolidate<T: ColTime>(h: &mut Heap, keys: Handle, vals: Han
     let sortable = h.prod(fields);
     let (perm, starts) = h.sort_segments(&sortable, &[]);
     h.release(sortable);
-    let (rows, od) = consolidate_runs(&perm, &starts, h.int_reader(&diffs));
+    let (rows, od) = if h.logical_shape(&diffs) == Shape::Int {
+        consolidate_runs(&perm, &starts, h.int_reader(&diffs))
+    } else {
+        let mut first = Vec::new();
+        let mut groups = Segments::default();
+        for (i, &row) in perm.iter().enumerate() {
+            if starts[i] { first.push(row); }
+            groups.push((0, row));
+            if i + 1 == perm.len() || starts[i + 1] { groups.seal(); }
+        }
+        let (keep, sums) = groups.sum(h, &[&diffs]);
+        let rows = keep.into_iter().map(|i| first[i]).collect();
+        (rows, Diffs::from_frame(publish(h, sums).unwrap()))
+    };
     h.release(diffs);
     drop((perm, starts));
     let kept = h.gather_rows(&kv, &rows);
@@ -1700,6 +1712,48 @@ mod test {
             assert_eq!(key.keys(), &keys);
             assert_eq!(CorgiChunk::from_indexed(key).bounds(), Some((0, 1)));
         }
+    }
+
+    #[test]
+    fn grade_counts_the_published_product_diff() {
+        let n = 128;
+        let diffs = f::product((0..8).map(|_| f::ints(1..=n as i64)).collect());
+        let bytes = diffs.encoded().unwrap().len();
+        let chunk = CorgiChunk::from_columns(
+            f::ints(0..n as i64), f::unit(n), (0..n as u64).collect(), Diffs::from_frame(diffs),
+        );
+        let read = chunk.full();
+        assert_eq!(chunk.entry.size.non_time_bytes,
+            read.keys().encoded().unwrap().len() + read.vals().encoded().unwrap().len() + bytes);
+    }
+
+    #[test]
+    fn product_corrections_through_sort_merge_and_advance() {
+        let diffs = |counts: &[i64], amounts: &[i64]| {
+            Diffs::from_frame(f::product(vec![f::ints(counts.iter().copied()), f::ints(amounts.iter().copied())]))
+        };
+        let chunk = |keys: Vec<u64>, times: &[u64], counts: &[i64], amounts: &[i64]| {
+            CorgiChunk::from_columns(ints(keys), f::unit(times.len()), times.iter().copied().collect(), diffs(counts, amounts))
+        };
+        // Key 1 has (2, 10) at time 0 and (1, 7) at time 1. Retract
+        // both counts at time 0 and remove key 2 entirely in the merge.
+        let mut left = VecDeque::from([chunk(vec![2, 1, 1, 1], &[0, 1, 0, 0], &[1, 1, 1, 1], &[3, 7, 4, 6])]);
+        let mut right = VecDeque::from([chunk(vec![1, 2], &[0, 0], &[-2, -1], &[-12, -3])]);
+        let mut merged = VecDeque::new();
+        CorgiChunk::merge(&mut left, &mut right, &mut merged);
+        assert!(left.is_empty() && right.is_empty());
+        assert_eq!(merged.len(), 1);
+        let read = merged[0].full();
+        assert_eq!(lane(read.keys()), [1, 1]);
+        assert_eq!(read.diff_column(), diffs(&[0, 1], &[-2, 7]).frame());
+        drop(read);
+
+        let mut advanced = VecDeque::new();
+        CorgiChunk::advance(&mut merged, Antichain::from_elem(2).borrow(), true, &mut advanced);
+        assert_eq!(advanced.len(), 1);
+        let read = advanced[0].full();
+        assert_eq!(read.times().to_vec(), [2]);
+        assert_eq!(read.diff_column(), diffs(&[1], &[5]).frame());
     }
 
     #[test]

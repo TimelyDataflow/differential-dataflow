@@ -477,7 +477,7 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::
             format!("{} | half_join({}, strict={strict}, {})", names.of(stream), names.of(arrangement), slots.lambda(projection, input, &format!("{at}/half_join")))
         }
         Node::Reduce { input, reducer: Reducer::Expr(l), limit } => {
-            let input_shape = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, Shape::Int])))]));
+            let input_shape = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
             format!("{} | reduce({}{})", names.of(input), ddp::limit_text(*limit), slots.lambda(l, input_shape, &format!("{at}/reduce")))
         }
         _ => self::node(node, names)

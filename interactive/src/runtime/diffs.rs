@@ -1,7 +1,8 @@
 //! The diff column of an update batch. Like keys and values it lives in a shared
 //! Corgi frame between operators and can be borrowed into a working heap.
 //!
-//! Scalar operators read integers at their stored width with `corgi::with_ints!`.
+//! An integer or a nonempty product of such columns. Scalar-only consumers
+//! read integer leaves in place. Arrangement and reduce work on whole columns.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -21,7 +22,8 @@ impl Default for Diffs {
 
 impl std::fmt::Debug for Diffs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.ints().fmt(f)
+        if self.0.root().shape() == Shape::Int { self.ints().fmt(f) }
+        else { super::feed::Column(self.0.root()).fmt(f) }
     }
 }
 
@@ -43,15 +45,23 @@ impl Diffs {
     pub fn frame(&self) -> &Root { &self.0 }
 
     pub(crate) fn from_frame(frame: Root) -> Self {
-        assert_eq!(frame.root().shape(), Shape::Int, "expected integer diffs");
+        let shape = frame.root().shape();
+        assert!(crate::shapes::diff_shape(&shape), "unexpected difference shape {shape}");
         Self(frame)
     }
 
     /// Borrow dense integers or expand the entire column. For indexed reads use [`Self::reader`].
-    pub fn ints(&self) -> Cow<'_, [Diff]> { self.0.root().ints() }
+    /// Panics for a product. Use [`Self::frame`] for shape-independent access.
+    pub fn ints(&self) -> Cow<'_, [Diff]> {
+        assert_eq!(self.0.root().shape(), Shape::Int);
+        self.0.root().ints()
+    }
 
-    /// Read integer diffs in place with [`corgi::with_ints!`].
-    pub fn reader(&self) -> IntReader<'_> { self.0.root().int_reader() }
+    /// Read scalar diffs in place with [`corgi::with_ints!`]. Panics for a product.
+    pub fn reader(&self) -> IntReader<'_> {
+        assert_eq!(self.0.root().shape(), Shape::Int);
+        self.0.root().int_reader()
+    }
 
     pub(super) fn gather(h: &mut Heap, column: &Handle, rows: &[usize]) -> Self {
         let selected = h.gather_rows(column, rows);
@@ -72,14 +82,22 @@ impl Diffs {
 
     pub(crate) fn negate_column(h: &mut Heap, diffs: Handle) -> Handle {
         static NEG: LazyLock<Graph<NumOp>> = LazyLock::new(|| arithmetic(ArithOp::Neg));
-        h.eval(&NEG, diffs).unwrap()
+        let shape = h.logical_shape(&diffs);
+        map_leaves(h, diffs, &shape, &|h, leaf| h.eval(&NEG, leaf).unwrap())
     }
 
     pub(crate) fn scale_column(h: &mut Heap, diffs: Handle, factors: Handle) -> Handle {
         static MUL: LazyLock<Graph<NumOp>> = LazyLock::new(|| arithmetic(ArithOp::Bin(BinOp::Mul)));
         assert_eq!(h.rows(&diffs), h.rows(&factors));
-        let pair = h.prod([diffs, factors]);
-        h.eval(&MUL, pair).unwrap()
+        let (values, scalar) = if h.logical_shape(&factors) == Shape::Int { (diffs, factors) } else { (factors, diffs) };
+        let shape = h.logical_shape(&values);
+        let result = map_leaves(h, values, &shape, &|h, leaf| {
+            let factor = h.share(&scalar);
+            let pair = h.prod([leaf, factor]);
+            h.eval(&MUL, pair).unwrap()
+        });
+        h.release(scalar);
+        result
     }
 }
 
@@ -90,10 +108,33 @@ fn arithmetic(op: ArithOp) -> Graph<NumOp> {
     b.finish(y)
 }
 
+/// Consume the product before applying the native arithmetic op, so that
+/// unique leaves can be updated in place.
+fn map_leaves(h: &mut Heap, x: Handle, shape: &Shape, f: &impl Fn(&mut Heap, Handle) -> Handle) -> Handle {
+    let Shape::Prod(fields) = shape else { return f(h, x) };
+    let parts: Vec<_> = (0..fields.len()).map(|i| h.field_of(&x, i)).collect();
+    h.release(x);
+    let mapped: Vec<_> = parts.into_iter().zip(fields).map(|(v,s)| map_leaves(h, v, s, f)).collect();
+    h.prod(mapped)
+}
+
 /// One sparse lookup. For a range, dispatch once with `corgi::with_ints!`.
 pub(super) fn pick(column: IntReader<'_>, row: usize) -> Diff {
     corgi::with_ints!(column, |read| read(row))
 }
+
+/// Specialize indexed reads across batches with a common encoding. For mixed
+/// encodings, dispatch per lookup to avoid expanding unused rows.
+macro_rules! with_diffs {
+    ($cols:expr, |$read:ident| $body:expr) => {{
+        let cols: &[corgi::IntReader<'_>] = $cols;
+        corgi::with_ints!(cols, |$read| $body, else {
+            let $read = |s: usize, i: usize| $crate::runtime::diffs::pick(cols[s], i);
+            $body
+        })
+    }};
+}
+pub(super) use with_diffs;
 
 /// Sum the diffs in each run of a Corgi sort. Return one representative
 /// source position per surviving group, aligned with the output column.
@@ -120,6 +161,98 @@ pub(super) fn consolidate_runs(perm: &[usize], starts: &[bool], diffs: IntReader
     (rows, sums.into())
 }
 
+/// A list of contributions per group. The caller orders groups, chooses
+/// sources and retains the metadata. All fields share the same zero test.
+#[derive(Default)]
+pub(super) struct Segments {
+    tags: Vec<usize>,
+    rows: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+impl Segments {
+    pub(super) fn clear(&mut self) {
+        self.tags.clear();
+        self.rows.clear();
+        self.ends.clear();
+    }
+
+    pub(super) fn push(&mut self, (tag, row): (usize, usize)) {
+        self.tags.push(tag);
+        self.rows.push(row);
+    }
+
+    pub(super) fn seal(&mut self) {
+        debug_assert!(self.ends.last().copied().unwrap_or(0) < self.rows.len());
+        self.ends.push(self.rows.len());
+    }
+
+    /// Every source row has already survived consolidation. A wave of
+    /// singletons is just a gather, including when the selection is empty.
+    pub(super) fn sum_nonzero(&self, h: &mut Heap, sources: &[&Handle]) -> (Vec<usize>, Handle) {
+        if self.ends.len() == self.rows.len() {
+            return ((0..self.ends.len()).collect(), h.gather(sources, &self.tags, &self.rows));
+        }
+        self.sum(h, sources)
+    }
+
+    pub(super) fn sum(&self, h: &mut Heap, sources: &[&Handle]) -> (Vec<usize>, Handle) {
+        sum_indexed(h, sources, &self.tags, &self.rows, &self.ends)
+    }
+}
+
+/// Apply a common grouping to every leaf. A zero in one field alone
+/// cannot remove a row, so make a single selection for the whole product.
+fn grouped(h: &mut Heap, columns: &[&Handle], count: usize, fold: impl Fn(&[IntReader<'_>]) -> Vec<i64>) -> (Vec<usize>, Handle) {
+    fn totals(h: &mut Heap, cols: &[&Handle], shape: &Shape, fold: &impl Fn(&[IntReader<'_>]) -> Vec<i64>) -> Handle {
+        let Shape::Prod(fields) = shape else {
+            let sums = fold(&cols.iter().map(|c| h.int_reader(c)).collect::<Vec<_>>());
+            return h.i64(sums);
+        };
+        let sums: Vec<_> = fields.iter().enumerate().map(|(i,s)| {
+            let parts: Vec<_> = cols.iter().map(|c| h.field_of(c, i)).collect();
+            let out = totals(h, &parts.iter().collect::<Vec<_>>(), s, fold);
+            for part in parts { h.release(part); }
+            out
+        }).collect();
+        h.prod(sums)
+    }
+    let shape = h.logical_shape(columns[0]);
+    let sums = totals(h, columns, &shape, &fold);
+    let mut kept: Vec<_> = (0..count).collect();
+    if shape == Shape::Int {
+        corgi::with_ints!(h.int_reader(&sums), |read| kept.retain(|&i| read(i) != 0));
+    } else {
+        // A missing row reads as the structural zero.
+        let live = h.equal_idx(&sums, &sums, &kept, &vec![usize::MAX; count]);
+        kept.retain(|&i| live[i] != 0);
+    }
+    if kept.len() == count { return (kept, sums); }
+    let result = h.gather_rows(&sums, &kept);
+    h.release(sums);
+    (kept, result)
+}
+
+/// Read in destination order. The exclusive ends partition the source positions.
+/// Each leaf reads only the positions that contribute to these groups.
+pub(super) fn sum_indexed(h: &mut Heap, sources: &[&Handle], tags: &[usize], rows: &[usize], ends: &[usize]) -> (Vec<usize>, Handle) {
+    debug_assert_eq!(tags.len(), rows.len());
+    debug_assert_eq!(ends.last().copied().unwrap_or(0), rows.len());
+    grouped(h, sources, ends.len(), |cols| {
+        with_diffs!(cols, |read| {
+            let mut start = 0;
+            ends.iter().map(|&end| {
+                let mut sum = 0i64;
+                for (&tag, &row) in tags[start..end].iter().zip(&rows[start..end]) {
+                    sum = sum.wrapping_add(read(tag, row));
+                }
+                start = end;
+                sum
+            }).collect()
+        })
+    })
+}
+
 /// Optimistically number up to `limit` distinct keys and scatter-add their
 /// diffs. The caller can keep the original rows if a probe fails.
 pub(super) fn try_consolidate(h: &mut Heap, keys: &Handle, diffs: &Handle, limit: usize) -> Option<(Vec<usize>, Handle)> {
@@ -138,14 +271,16 @@ pub(super) fn try_consolidate(h: &mut Heap, keys: &Handle, diffs: &Handle, limit
         if h.equal_idx(keys, keys, &rows, &reps).contains(&1) { return None; }
         (groups, first)
     };
-    let mut sums = vec![0i64; first.len()];
-    corgi::with_ints!(h.int_reader(diffs), |read| {
-        for (i, &g) in groups.iter().enumerate() {
-            sums[g] = sums[g].wrapping_add(read(i));
-        }
+    let (keep, sums) = grouped(h, &[diffs], first.len(), |cols| {
+        let mut sums = vec![0i64; first.len()];
+        corgi::with_ints!(cols[0], |read| {
+            for (i, &g) in groups.iter().enumerate() {
+                sums[g] = sums[g].wrapping_add(read(i));
+            }
+        });
+        sums
     });
-    let (rows, sums) = first.into_iter().zip(sums).filter(|&(_, d)| d != 0).unzip();
-    Some((rows, h.i64(sums)))
+    Some((keep.into_iter().map(|i| first[i]).collect(), sums))
 }
 
 /// Assign dense group numbers in first occurrence order. Keep the table at
@@ -224,6 +359,38 @@ fn key_words(h: &mut Heap, keys: &Handle) -> Option<Vec<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routed_product_sums_keep_partial_zeros() {
+        let mut h = Heap::new();
+        let counts = h.i64(vec![1, -1, 0]);
+        let amounts = h.u8(vec![2, 3, 0]);
+        let signed = h.i64(vec![i64::MAX, 1, 0]);
+        let inner = h.prod([amounts, signed]);
+        let data = h.prod([counts, inner]);
+        let selected = h.gather_rows(&data, &[2, 1, 0]);
+        let (keep, result) = sum_indexed(&mut h, &[&data, &selected], &[0, 1, 1], &[0, 1, 0], &[0, 2, 3]);
+        assert_eq!(keep, [1]);
+        let (counts, inner) = h.unpair(result);
+        let (amounts, signed) = h.unpair(inner);
+        assert_eq!(&*h.ints(&counts), &[0]);
+        assert_eq!(&*h.ints(&amounts), &[5]);
+        assert_eq!(&*h.ints(&signed), &[i64::MIN]);
+    }
+
+    #[test]
+    fn scatter_drops_only_whole_product_zeros() {
+        let mut h = Heap::new();
+        let keys = h.i64(vec![1, 2, 1, 2]);
+        let counts = h.i64(vec![1, 1, -1, -1]);
+        let sums = h.i64(vec![5, 3, -12, -3]);
+        let diffs = h.prod([counts, sums]);
+        let (rows, totals) = try_consolidate(&mut h, &keys, &diffs, 2).unwrap();
+        assert_eq!(rows, [0]);
+        let (counts, sums) = h.unpair(totals);
+        assert_eq!(&*h.ints(&counts), &[0]);
+        assert_eq!(&*h.ints(&sums), &[-7]);
+    }
 
     #[test]
     fn narrow_keys_and_diffs_can_accumulate_beyond_one_byte() {

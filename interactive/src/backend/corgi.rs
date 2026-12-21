@@ -82,9 +82,8 @@ impl Plan {
 
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
 /// Project = corgi `Heap::eval`; Filter = corgi mask + `gather`; FlatMap = `Heap::eval` to a list
-/// column + a structural explode; Negate = Rust. Every slot is columnar — there is no row-wise
-/// path inside the dataflow — and each op's graph was compiled when the operator was built
-/// (`plans`). An empty batch passes through untouched: it has no rows to compute.
+/// column + a structural explode. Negate and Scale operate on the integer leaves of the diff.
+/// Each slot's graph was compiled when the operator was built (`plans`). Empty batches pass through.
 /// The data<->time ops are columnar and total: Lift reads every lane of `times` into `vals`; JoinFunction
 /// explodes its list column as FlatMap does and joins each element's time lanes into `times`.
 /// `level` locates the iteration coordinate and fixes the number of lanes as data.
@@ -348,10 +347,10 @@ impl Backend for CorgiBackend {
         let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
         half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection()
     }
-    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s> {
+    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: crate::shapes::CollShape) -> Self::Arr<'s> {
         // An import is read as of its time; the output is the program's own, read as it is.
         let Arr { arranged, since } = a;
-        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, shape, since);
+        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, (shape.key, shape.val), shape.diff, since);
         Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic))
     }
 
