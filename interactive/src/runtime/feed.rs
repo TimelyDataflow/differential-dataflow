@@ -55,10 +55,13 @@ pub fn render_rows_with(updates: &Updates, mut write_time: impl FnMut(&mut Strin
             line.push_str(&val);
         }
     }
-    for (i, line) in lines.iter_mut().enumerate() {
-        write_time(line, i);
-        if updates.diffs[i] != 1 { line.push_str(&format!(" diff={}", updates.diffs[i])); }
-    }
+    corgi::with_ints!(updates.diffs.reader(), |read| {
+        for (i, line) in lines.iter_mut().enumerate() {
+            write_time(line, i);
+            let diff = read(i);
+            if diff != 1 { line.push_str(&format!(" diff={diff}")); }
+        }
+    });
     lines
 }
 
@@ -125,7 +128,7 @@ impl FeedDecoder {
     }
 
     pub fn finish(self) -> Updates {
-        Updates { keys: build(|h| self.keys.finish(h)).unwrap(), vals: build(|h| self.vals.finish(h)).unwrap(), diffs: self.diffs }
+        Updates { keys: build(|h| self.keys.finish(h)).unwrap(), vals: build(|h| self.vals.finish(h)).unwrap(), diffs: self.diffs.into() }
     }
 }
 
@@ -480,6 +483,6 @@ mod tests {
         let columns = decoder.finish();
         assert_eq!(columns.keys.root().shape(), key);
         assert_eq!(columns.select(&[1]).keys.root().shape(), key);
-        assert_eq!(columns.diffs, vec![1, -1]);
+        assert_eq!(columns.diffs.ints().as_ref(), &[1, -1]);
     }
 }

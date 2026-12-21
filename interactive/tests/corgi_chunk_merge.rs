@@ -11,7 +11,7 @@ fn chunk(times: &[u64]) -> CorgiChunk<u64> {
     CorgiChunk::from_columns(
         rows.keys, rows.vals,
         times.iter().copied().collect(),
-        vec![1; times.len()],
+        rows.diffs,
     )
 }
 

@@ -9,6 +9,7 @@ pub(crate) mod bytes;
 pub mod chunk;
 pub mod col_times;
 pub mod container;
+pub mod diffs;
 pub mod exchange;
 pub mod feed;
 pub mod frame;

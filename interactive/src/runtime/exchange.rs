@@ -17,7 +17,7 @@
 //! 1. Hash the key column once, one pass, columnar ([`corgi::Heap::row_hashes`]).
 //! 2. Count how many rows each destination takes, then place row indices into one `order` buffer
 //!    so each destination's rows are a contiguous run of it.
-//! 3. Per destination, `gather` the key and value columns through its run.
+//! 3. Per destination, `gather` the key, value and diff columns through its run.
 //!
 //! The output of step 3 is a freshly allocated, contiguous column per destination — which is
 //! exactly what the wire format (`bytes`) wants to write, one `memcpy` per leaf. The
@@ -116,6 +116,7 @@ impl<T: Clone + 'static> Distributor<CorgiContainer<T>> for CorgiDistributor {
         }
 
         let vals = container.vals.import(&mut h);
+        let diffs = container.diffs.frame().import(&mut h);
         for (p, pusher) in pushers.iter_mut().enumerate() {
             let idx = &self.order[self.starts[p]..self.starts[p + 1]];
             if idx.is_empty() {
@@ -128,7 +129,7 @@ impl<T: Clone + 'static> Distributor<CorgiContainer<T>> for CorgiDistributor {
             let mut part = CorgiContainer {
                 keys, vals,
                 times: container.times.gather(idx),
-                diffs: idx.iter().map(|&i| container.diffs[i]).collect(),
+                diffs: super::diffs::Diffs::gather(&mut h, &diffs, idx),
             };
             Message::push_at(&mut part, stamp.clone(), pusher);
         }
