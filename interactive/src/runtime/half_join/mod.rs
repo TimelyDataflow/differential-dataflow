@@ -36,13 +36,13 @@ mod tactic;
 pub(crate) use batcher::HalfJoinBatcher;
 pub(crate) use tactic::CorgiHalfJoinTactic;
 
-type CC = CorgiContainer<Time, Diff>;
-type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time, Diff>>>;
+type CC = CorgiContainer<Time>;
+type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time>>>;
 
 /// Released updates in the order the batcher held them. Identifiers can
 /// be out of order and updates from different chains can repeat. One
 /// extraction can release several runs.
-pub(crate) type Run = super::chunk::Indexed<Time, Diff>;
+pub(crate) type Run = super::chunk::Indexed<Time>;
 
 /// Rows `rows` of released columns, from a time chunk.
 struct Part<'a> {

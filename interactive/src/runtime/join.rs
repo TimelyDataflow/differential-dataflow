@@ -90,7 +90,7 @@ use crate::runtime::container::CorgiContainer;
 use crate::runtime::reduce::Matches;
 use crate::runtime::search::{block_start, collect_from, matching_ranges, matching_ranges_in};
 
-type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
+type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T>>>;
 
 /// Rows of each chunk of the input that gives the keys, per block of keys. Small under test, so
 /// that small inputs take many blocks; likewise the two bounds below.
@@ -159,8 +159,8 @@ impl<T: ColTime> CorgiJoinTactic<T> {
     }
 }
 
-impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T, Diff>> for CorgiJoinTactic<T> {
-    fn prep(&mut self, input0: Vec<CBatch<T>>, input1: Vec<CBatch<T>>, _fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = CorgiContainer<T, Diff>>> {
+impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T>> for CorgiJoinTactic<T> {
+    fn prep(&mut self, input0: Vec<CBatch<T>>, input1: Vec<CBatch<T>>, _fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = CorgiContainer<T>>> {
         let floor: Vec<u64> = meet.join(&self.since).coordinates().collect();
         let batches = [input0, input1];
         let rows = batches.each_ref().map(|side| side.iter().flat_map(|b| &b.chunks).map(Chunk::len).sum::<usize>());
@@ -188,7 +188,7 @@ struct Unit<T: ColTime> {
 /// Both inputs' pins, matches and row counts for one block of identifiers.
 /// Matches and windows refer to positions in these exact pins until the block ends.
 struct Block<T> {
-    pins: [Vec<Pinned<T, Diff>>; 2],
+    pins: [Vec<Pinned<T>>; 2],
     found: [Matches; 2],
     held: Vec<usize>,
 }
@@ -223,7 +223,7 @@ struct Pairs {
 /// time, and nets each side's rows that the other side's remaining times cannot tell apart, so
 /// the work follows the netted accumulations. It works on time values and on names for values:
 /// here a value's name is its rank among the key's values as read, by one sort.
-fn replay<T: ColTime>(chunks: &[Vec<Pinned<T, Diff>>; 2], sides: &mut [Side; 2], k: usize, floor: &[u64], width: usize, reads: &[Demand], pairs: &mut Pairs) {
+fn replay<T: ColTime>(chunks: &[Vec<Pinned<T>>; 2], sides: &mut [Side; 2], k: usize, floor: &[u64], width: usize, reads: &[Demand], pairs: &mut Pairs) {
     // Per side: the history, and a row holding each named value.
     let mut histories = [ValueHistory::<u64, T, Diff>::new(), ValueHistory::new()];
     let mut named: [Vec<(usize, usize)>; 2] = [Vec::new(), Vec::new()];
@@ -278,7 +278,7 @@ fn part<'a>(found: &'a [(usize, Range<usize>)], window: &Range<usize>) -> &'a [(
 }
 
 /// The most coordinates any time read here has.
-fn width<T: ColTime>(chunks: &[Vec<Pinned<T, Diff>>; 2], floor: &[u64]) -> usize {
+fn width<T: ColTime>(chunks: &[Vec<Pinned<T>>; 2], floor: &[u64]) -> usize {
     chunks.iter().flatten().map(|chunk| chunk.times().width()).fold(floor.len(), usize::max)
 }
 
@@ -286,7 +286,7 @@ impl Side {
     /// The rows `chunks` hold at `found` for the keys of `window` that `common` marks. A key
     /// whose rows can merge is netted by the value the projection reads, `demand`, and its time
     /// as read, at or after `floor`. The keys `colliding` marks are left as they are.
-    fn new<T: ColTime>(chunks: &[Pinned<T, Diff>], found: &Matches, window: &Range<usize>, common: &[bool], floor: &[u64], width: usize, demand: &Demand, colliding: &[bool]) -> Self {
+    fn new<T: ColTime>(chunks: &[Pinned<T>], found: &Matches, window: &Range<usize>, common: &[bool], floor: &[u64], width: usize, demand: &Demand, colliding: &[bool]) -> Self {
         let keys = window.len();
         let mut starts = vec![0; keys + 1];
         for (key, _) in found.iter().flat_map(|found| part(found, window)) {
@@ -476,7 +476,7 @@ impl<T: ColTime> Unit<T> {
     }
 
     /// The window's next pairs, as a container; `None` when it has no more.
-    fn pairs(&mut self) -> Option<CorgiContainer<T, Diff>> {
+    fn pairs(&mut self) -> Option<CorgiContainer<T>> {
         let chunks = &self.block.as_ref()?.pins;
         let width = width(chunks, &self.floor);
         let Window { sides: [left, right], colliding, at, replayed } = self.window.as_mut()?;
@@ -597,7 +597,7 @@ impl<T: ColTime> Unit<T> {
 }
 
 impl<T: ColTime> Iterator for Unit<T> {
-    type Item = CorgiContainer<T, Diff>;
+    type Item = CorgiContainer<T>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {

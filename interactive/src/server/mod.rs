@@ -127,7 +127,7 @@ impl Published {
 pub type RowShape = (corgi::Shape, corgi::Shape);
 
 /// A container of corgi columns at the program time, as a published trace's readers see them.
-pub type HostContainer = crate::runtime::container::CorgiContainer<HostTime, Diff>;
+pub type HostContainer = crate::runtime::container::CorgiContainer<HostTime>;
 
 /// Where an installed entry came from. Only `Program` is writable by `feed`;
 #[derive(Clone, Copy, PartialEq)]

@@ -77,7 +77,7 @@ fn to_owned_vec<T: Columnar>(stash: &ColStash<T>) -> Vec<T> {
     (0..borrowed.len()).map(|i| <T as Columnar>::into_owned(borrowed.get(i))).collect()
 }
 
-impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
+impl<T> ContainerBytes for CorgiContainer<T> {
     fn from_bytes(mut bytes: Bytes) -> Self {
         assert!(bytes.len() >= 32);
         let header = bytes.extract_to(32);
@@ -87,7 +87,7 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
         let keys = std::sync::Arc::new(ValidatedValue::from_bytes(&bytes.extract_to(kl), LOCAL).expect("corgi key column decode"));
         let vals = std::sync::Arc::new(ValidatedValue::from_bytes(&bytes.extract_to(vl), LOCAL).expect("corgi val column decode"));
         let times: ColTimes<T> = read_times(&bytes.extract_to(tl));
-        let diffs: ColStash<R> = Stash::try_from_bytes(bytes.extract_to(dl)).expect("diff column decode");
+        let diffs: ColStash<i64> = Stash::try_from_bytes(bytes.extract_to(dl)).expect("diff column decode");
         let container = CorgiContainer { keys, vals, times, diffs: to_owned_vec(&diffs) };
 
         // The four columns are one table, so they must agree on how many rows it has. Checking
@@ -111,7 +111,7 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
     }
 
     fn length_in_bytes(&self) -> usize {
-        let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
+        let diffs: ColStash<i64> = Stash::Typed(i64::as_columns(self.diffs.iter()));
         32 + self.keys.encoded().unwrap().len()
            + self.vals.encoded().unwrap().len()
            + times_len(&self.times)
@@ -119,7 +119,7 @@ impl<T, R: Columnar> ContainerBytes for CorgiContainer<T, R> {
     }
 
     fn into_bytes<W: std::io::Write>(&self, writer: &mut W) {
-        let diffs: ColStash<R> = Stash::Typed(R::as_columns(self.diffs.iter()));
+        let diffs: ColStash<i64> = Stash::Typed(i64::as_columns(self.diffs.iter()));
         let keys = self.keys.encoded().unwrap();
         let vals = self.vals.encoded().unwrap();
         let lens = [
@@ -149,14 +149,14 @@ mod test {
 
     /// Serialize through the same two-step timely uses (size, then write) and decode the result,
     /// checking that the promised size is the size delivered.
-    fn round_trip(c: &CorgiContainer<Time, Diff>) -> CorgiContainer<Time, Diff> {
+    fn round_trip(c: &CorgiContainer<Time>) -> CorgiContainer<Time> {
         let len = c.length_in_bytes();
         let mut buf: Vec<u8> = Vec::with_capacity(len);
         c.into_bytes(&mut buf);
         assert_eq!(buf.len(), len, "length_in_bytes disagrees with into_bytes");
         assert_eq!(buf.len() % 8, 0, "encoding is not word-aligned");
         let bytes = timely::bytes::arc::BytesMut::from(buf).freeze();
-        <CorgiContainer<Time, Diff> as ContainerBytes>::from_bytes(bytes)
+        <CorgiContainer<Time> as ContainerBytes>::from_bytes(bytes)
     }
 
     fn time(outer: u64, coords: &[u64]) -> Time {
@@ -212,7 +212,7 @@ mod test {
         }
     }
 
-    fn container_of(name: &str, updates: Vec<Update>) -> CorgiContainer<Time, Diff> {
+    fn container_of(name: &str, updates: Vec<Update>) -> CorgiContainer<Time> {
         let (k, v) = shapes_of(name);
         CorgiContainer::from_updates(updates, &k, &v)
     }
@@ -231,7 +231,7 @@ mod test {
     /// back must be empty rather than malformed.
     #[test]
     fn round_trip_empty() {
-        let c = CorgiContainer::<Time, Diff>::default();
+        let c = CorgiContainer::<Time>::default();
         let back = round_trip(&c);
         assert_eq!(back.into_updates(), Vec::new());
     }
@@ -262,7 +262,7 @@ mod test {
     fn key_columns_cost_their_payload() {
         // Span more than u32::MAX to exercise word storage at every supported width.
         let updates = (0..1000i64).map(|i| i << 32).map(|i| ((i.to_string(), (i * 2).to_string()), time(0, &[]), 1)).collect();
-        let c = CorgiContainer::<Time, Diff>::from_updates(updates, &corgi::Shape::Int, &corgi::Shape::Int);
+        let c = CorgiContainer::<Time>::from_updates(updates, &corgi::Shape::Int, &corgi::Shape::Int);
         assert_eq!(c.keys.encoded().unwrap().len(), 32 + 8 * 1000);
         assert_eq!(c.vals.encoded().unwrap().len(), 32 + 8 * 1000);
     }
