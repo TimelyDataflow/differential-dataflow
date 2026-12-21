@@ -110,7 +110,7 @@ impl<T, R> Indexed<T, R> {
     }
 
     /// Identifiers in row order. Borrow stored hashes or dense integers,
-    /// expanding byte and formula encodings on demand.
+    /// expanding byte and constant encodings on demand.
     pub(crate) fn ids(&self) -> Cow<'_, [i64]> {
         match &self.hashes {
             Some(hashes) => Cow::Borrowed(hashes),
@@ -210,7 +210,7 @@ impl<T, R> CorgiChunk<T, R> {
                 return (hashes[0], hashes[rows - 1]);
             }
             // The key is an integer, possibly inside singleton products.
-            // Gather just the endpoints before widening bytes or formulas.
+            // Gather just the endpoints before widening bytes or constants.
             let mut key = data.keys().root();
             while let Some(child) = key.child(0) { key = child; }
             let mut h = Heap::new();
@@ -960,7 +960,7 @@ fn present<'h>(h: &mut Heap<'h>, data: &'h Root, hashes: Option<&'h [i64]>) -> H
 ///
 /// An integer, including one wrapped in singleton products, is its own identifier.
 /// A hash would cost another eight bytes per row. [`Indexed::ids`] reads the integer
-/// lane directly, expanding byte and formula columns on demand.
+/// lane directly, expanding byte and constant columns on demand.
 ///
 /// For any other shape, prepend the routing hash to form `(hash, key)`. Sorting
 /// puts colliding keys next to one another and compares the real keys to break
@@ -1435,16 +1435,9 @@ mod test {
         }
     }
 
-    // A singleton product around an affine integer lane.
-    fn formula_key(n: usize, start: i64, step: i64) -> Root {
-        let bytes: Vec<_> = [u64::from_le_bytes(*b"CORGIAR1"), n as u64, 1, 1, 0, 4, start as u64, step as u64]
-            .into_iter().flat_map(u64::to_le_bytes).collect();
-        Root::new(corgi::ValidatedValue::from_bytes(&bytes, crate::runtime::LOCAL).unwrap())
-    }
-
     #[test]
-    fn formula_ids_keep_the_frame_and_singleton() {
-        let root = formula_key(4, 9, -3);
+    fn byte_ids_keep_the_frame_and_singleton() {
+        let root = f::product(vec![build(|h| h.u8(vec![9, 6, 3, 0])).unwrap()]);
         assert!(matches!(root.root().ints(), Cow::Owned(_)));
         let key = Indexed::new(root.clone(), f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
         assert!(std::sync::Arc::ptr_eq(key.keys(), &root));
@@ -1493,10 +1486,16 @@ mod test {
     }
 
     #[test]
-    fn formula_ids_through_merge_advance_and_pack() {
+    fn constant_and_dense_ids_through_merge_advance_and_pack() {
         for step in [0, 3] {
             let chunk = |n: usize, start: i64, time: u64| {
-                let keys = formula_key(n, start, step);
+                let keys = if step == 0 {
+                    // A singleton product around a constant integer lane.
+                    let words = vec![u64::from_le_bytes(*b"CORGIAR1"), n as u64, 1, 1, 0, 4, start as u64, 0];
+                    Root::new(corgi::ValidatedValue::from_words(words, crate::runtime::LOCAL).unwrap())
+                } else {
+                    f::product(vec![f::ints((0..n as i64).map(|i| start + step * i))])
+                };
                 CorgiChunk::from_columns(keys, f::unit(n), (time..time + n as u64).collect(), vec![1i64; n])
             };
             let ids = |c: &CorgiChunk<u64, i64>, expected: &[i64]| {
