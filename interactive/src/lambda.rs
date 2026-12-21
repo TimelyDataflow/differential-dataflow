@@ -411,12 +411,11 @@ pub(crate) fn compile_flatmap(list: &Lambda, kshape: &Shape, vshape: &Shape) -> 
 /// Compile a `reduce` lambda over `(key, vals)`, `vals` a list of `(val, diff)` (`vshape` the
 /// values') → a corgi `List` column of `(val, diff)`, one list per key. The result is compiled at
 /// that input, so the backend narrows it without compiling it again.
-pub(crate) fn compile_reduce(lambda: &Lambda, kshape: &Shape, vshape: &Shape, diff: &Shape) -> Res<corgi::Compiled> {
+pub(crate) fn compile_reduce(lambda: &Lambda, kshape: &Shape, vshape: &Shape, diff: &Shape) -> Res<(corgi::Compiled, Shape)> {
     let list = Shape::List(Box::new(Shape::Prod(vec![vshape.clone(), diff.clone()])));
-    match slot_graph(lambda, &[kshape.clone(), list])? {
-        (g, Shape::List(e)) if matches!(&*e, Shape::Prod(fs) if fs.len() == 2 && fs[1] == Shape::Int) => Ok(g),
-        (_, other) => Err(format!("reduce output is not a list of (val, diff): {other}")),
-    }
+    let (compiled, shape) = slot_graph(lambda, &[kshape.clone(), list])?;
+    let (_, output_diff) = crate::shapes::reduce_output(shape)?;
+    Ok((compiled, output_diff))
 }
 
 /// Compile a `JoinFunction`'s lambda → a `List` column of `((key, val), time, diff)`, one list per

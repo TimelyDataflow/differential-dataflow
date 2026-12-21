@@ -193,15 +193,15 @@ mod tests {
         let parsed = Lambda::new(readable.src.clone(), &corgi::Scope::default());
         assert_eq!(readable.graph().unwrap(), parsed.graph().unwrap());
         let val = Shape::Prod(vec![Shape::Int, Shape::Int]);
-        assert_eq!(crate::lambda::compile_reduce(&readable, &Shape::Int, &val, &Shape::Int).unwrap().graph(),
-            crate::lambda::compile_reduce(&mechanical, &Shape::Int, &val, &Shape::Int).unwrap().graph());
+        assert_eq!(crate::lambda::compile_reduce(&readable, &Shape::Int, &val, &Shape::Int).unwrap().0.graph(),
+            crate::lambda::compile_reduce(&mechanical, &Shape::Int, &val, &Shape::Int).unwrap().0.graph());
         // The known input type also proves authored nested pattern checks.
         let base = Lambda::new("let ((k, _), vals) = input in (vals head.0, 1) enlist".into(), &corgi::Scope::default());
         let Reducer::Expr(kept) = Reducer::Expr(base).project(&projection, &Shape::Prod(vec![Shape::Int, Shape::Int]), &Shape::Prod(vec![Shape::Int, Shape::Int]), &Shape::Int);
         assert!(!kept.src.contains("_call0"), "{}", kept.src);
         let parsed = Lambda::new(kept.src.clone(), &corgi::Scope::default());
-        assert_eq!(crate::lambda::compile_reduce(&kept, &val, &val, &Shape::Int).unwrap().graph(),
-            crate::lambda::compile_reduce(&parsed, &val, &val, &Shape::Int).unwrap().graph());
+        assert_eq!(crate::lambda::compile_reduce(&kept, &val, &val, &Shape::Int).unwrap().0.graph(),
+            crate::lambda::compile_reduce(&parsed, &val, &val, &Shape::Int).unwrap().0.graph());
     }
 
     #[test]
@@ -215,8 +215,8 @@ mod tests {
             } else { Projection::Unit };
             let Reducer::Expr(lambda) = Reducer::Expr(sugar.lambda()).project(&projection, &Shape::Int, &shape, &Shape::Int);
             let reparsed = Lambda::new(lambda.src.clone(), &corgi::Scope::default());
-            let running = crate::lambda::compile_reduce(&lambda, &Shape::Int, &shape, &Shape::Int).unwrap();
-            let printed = crate::lambda::compile_reduce(&reparsed, &Shape::Int, &shape, &Shape::Int).unwrap();
+            let (running, _) = crate::lambda::compile_reduce(&lambda, &Shape::Int, &shape, &Shape::Int).unwrap();
+            let (printed, _) = crate::lambda::compile_reduce(&reparsed, &Shape::Int, &shape, &Shape::Int).unwrap();
             assert_eq!(running.graph(), printed.graph(), "{sugar:?}: {}", lambda.src);
             // The spelling emitted by ddir-plan is already valid DDP. Replanning it
             // must not add a mask to the output that was narrowed in the expression.
@@ -226,7 +226,7 @@ mod tests {
             assert_eq!(crate::passes::projection::pushdown(&mut program, &|_| None).unwrap(), 0);
         }
         // Nonempty input with zero total count emits nothing; a negative total is retained.
-        let lambda = crate::lambda::compile_reduce(&Sugar::Count.lambda(), &Shape::Int, &Shape::Int, &Shape::Int).unwrap().graph().clone();
+        let lambda = crate::lambda::compile_reduce(&Sugar::Count.lambda(), &Shape::Int, &Shape::Int, &Shape::Int).unwrap().0.graph().clone();
         let mut h = Heap::new();
         let k = h.i64(vec![1,2]);
         let v = h.i64(vec![10,20,30]);

@@ -42,7 +42,8 @@
 //!   For example, `(deposits - debits) | sum` maintains balances from `(account, amount)` rows.
 //! - `| reduce((k, vals) -> out)` — reduce by a lambda: `vals` is the key's values with their
 //!   non-zero diffs, a `List` of `(val, diff)` in value order, and `out` the key's output, a
-//!   `List` of `(val, diff)`. `| reduce(limit n, (k, vals) -> out)` hands the lambda only each
+//!   `List` of `(val, diff)`. Each side can use a different integer or nested product diff.
+//!   `| reduce(limit n, (k, vals) -> out)` hands the lambda only each
 //!   key's first `n` values (`n` at least one), whatever their diffs; `min` is
 //!   `reduce(limit 1, (_, vals) -> (vals head.0, 1) enlist)`.
 //! - `| filter((k, v) -> mask)` — keep rows where the lambda gives a nonzero `Int`.

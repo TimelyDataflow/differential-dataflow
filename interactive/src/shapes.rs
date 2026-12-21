@@ -3,8 +3,8 @@
 //! Every collection has one shape for all of its updates: a shape for its data, its time, and
 //! its diff. The data shape is a `(key, val)` pair of corgi shapes, while the IR keeps that split.
 //! The time is a product of integers, the root coordinates and one per enclosing loop.
-//! Diffs are integers or nonempty products of integer diffs. Sources, published
-//! outputs and reduce results carry integers.
+//! Diffs are integers or nonempty products of integer diffs. Sources and published
+//! outputs carry integers.
 //!
 //! Shapes start at the program's sources, from their ascriptions or from the caller, and follow
 //! from each operator's rule. Slots are typed by corgi's typer (`crate::lambda::slot_shape`), so a
@@ -24,7 +24,7 @@ use crate::lambda::slot_shape;
 use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::scope_ir as st;
 
-/// The additive shapes supported by arrangements and reduce inputs.
+/// The additive shapes supported by arrangements and reductions.
 pub(crate) fn diff_shape(shape: &Shape) -> bool {
     match shape {
         Shape::Int => true,
@@ -329,13 +329,11 @@ fn pair_shape(projection: &Lambda, rows: &[Shape]) -> Result<(Shape, Shape), Str
     row_shape(slot_shape(projection, rows)?)
 }
 
-/// The output value shape of `reduce(lambda)` over a key of shape `key` with values of shape `val`:
-/// the lambda reads the key and a `List` of `(val, diff)`, and must give a `List` of `(val, diff)`.
-fn reduce_shape(lambda: &Lambda, key: &Shape, val: &Shape, diff: &Shape) -> Result<Shape, String> {
-    let env = [key.clone(), Shape::List(Box::new(Shape::Prod(vec![val.clone(), diff.clone()])))];
-    match slot_shape(lambda, &env).map_err(|e| format!("reduce: {e}"))? {
+/// Both inference and compilation require a list of (value, difference).
+pub(crate) fn reduce_output(shape: Shape) -> Result<(Shape, Shape), String> {
+    match shape {
         Shape::List(e) => match *e {
-            Shape::Prod(mut fs) if fs.len() == 2 && fs[1] == Shape::Int => Ok(fs.swap_remove(0)),
+            Shape::Prod(fs) if fs.len() == 2 && diff_shape(&fs[1]) => row_shape(Shape::Prod(fs)),
             other => Err(format!("reduce: output elements of shape {other}, not (val, diff)")),
         },
         other => Err(format!("reduce: output of shape {other}, not a list of (val, diff)")),
@@ -419,12 +417,11 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
         st::Node::Reduce { input, reducer, .. } => {
             let c = shapes.of(input)?;
             let Reducer::Expr(lambda) = reducer;
-            let v = match reduce_shape(lambda, &c.key, &c.val, &c.diff) {
-                Ok(v) => v,
-                Err(e) if c.diff != Shape::Int => return fail(format!("{e} (scale supplied diff {})", c.diff)),
-                Err(e) => return fail(e),
-            };
-            Some(CollShape::new(c.key, v, level))
+            let args = [c.key.clone(), Shape::List(Box::new(Shape::Prod(vec![c.val, c.diff.clone()])))];
+            match slot_shape(lambda, &args).and_then(reduce_output) {
+                Ok((val, diff)) => Some(CollShape { key: c.key, val, time: level.width(), diff }),
+                Err(e) => fail(format!("reduce with input diff {}: {e}", c.diff)),
+            }
         }
     }
 }

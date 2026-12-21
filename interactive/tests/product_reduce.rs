@@ -77,6 +77,7 @@ fn unsupported_product_boundaries_are_rejected_on_install() {
         for (output, message) in [
             ("x", "publication"),
             ("x + (x | reduce((_, vals) -> ((), 1) enlist))", "matching diffs"),
+            ("x | reduce((_, vals) -> vals)", "publication"),
             ("x | join(x, (k,_) -> (k,()))", "join requires integer diffs"),
             ("x | map((k,_) -> (k,((),(1,1)))) | scale", "scalar operand"),
         ] {
@@ -116,6 +117,65 @@ fn direct_and_netted_products_share_a_window() {
             ("3".into(), "tuple(0,-4)".into(), 1),
             ("4".into(), "tuple(2,13)".into(), 1),
         ]);
+    });
+}
+
+#[test]
+fn product_corrections_cross_a_prior_trace_and_a_join_of_times() {
+    for optimize in [false, true] {
+        timely::execute_directly(move |worker| {
+            let src = r#"
+                let x = input 0 : (int, int);
+                let a = x | reduce((_, vals) ->
+                    let n = vals map ((_, d) -> d) fold_add in
+                    ((), (n, ((n,n) mul, 0))) enlist);
+                output totals = a | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+            "#;
+            let mut program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
+            if optimize { interactive::passes::optimize(&mut program); }
+            let mut server = Server::new();
+            server.install(worker, "p", &program).unwrap();
+            let t = |a,b| host_point([a,b]).unwrap();
+            server.feed_at("p", &0.into(), "1 val=7", &t(0,0)).unwrap();
+            server.seal("p", &0.into(), &Antichain::from(vec![t(0,1), t(1,0)])).unwrap();
+            let snapshot = |n| vec![("1".into(), format!("tuple({n},tuple({},0))", n*n), 1)];
+            assert_eq!(server.snapshot_as_of(worker, "p::totals", &t(0,0)).unwrap().rows(), snapshot(1));
+            server.feed_at("p", &0.into(), "1 val=7", &t(0,1)).unwrap();
+            server.feed_at("p", &0.into(), "1 val=7 diff=2", &t(1,0)).unwrap();
+            server.feed_at("p", &0.into(), "1 val=7 diff=-4", &t(2,1)).unwrap();
+            server.seal("p", &0.into(), &Antichain::new()).unwrap();
+            // The square needs an additional (0,(4,0)) at the join.
+            for (point, n) in [(t(0,1),2), (t(1,0),3), (t(1,1),4), (t(2,1),0)] {
+                let rows = server.snapshot_as_of(worker, "p::totals", &point).unwrap().rows();
+                assert_eq!(rows, if n == 0 { vec![] } else { snapshot(n) }, "at {point:?}, optimize={optimize}");
+            }
+        });
+    }
+}
+
+#[test]
+fn repeated_product_outputs_net_across_retires() {
+    use interactive::server::host_time;
+    timely::execute_directly(|worker| {
+        let src = r#"
+            output totals = input 0 : (int, int)
+                | reduce((_, vals) -> vals map ((v,d) -> ((), (d,(d,v) mul))))
+                | reduce((_, vals) -> vals map ((_,d) -> (d,1)));
+        "#;
+        let program = lower::lower_tree(parse::pipe::parse(src));
+        let mut server = Server::new();
+        server.install(worker, "p", &program).unwrap();
+        for (epoch, (updates, expected)) in [
+            ("1 val=5\n1 val=9", Some("tuple(2,14)")),
+            ("1 val=11 diff=-2", Some("tuple(0,-8)")),
+            ("1 val=5 diff=-1\n1 val=9 diff=-1\n1 val=11 diff=2", None),
+        ].into_iter().enumerate() {
+            server.feed_at("p", &0.into(), updates, &host_time(epoch as u64)).unwrap();
+            server.advance_input("p", &0.into(), &host_time(epoch as u64 + 1)).unwrap();
+            server.spin(worker);
+            let rows = server.snapshot(worker, "p::totals").unwrap().rows();
+            assert_eq!(rows, expected.into_iter().map(|v| ("1".into(), v.into(), 1)).collect::<Vec<_>>());
+        }
     });
 }
 
