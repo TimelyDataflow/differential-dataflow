@@ -39,6 +39,7 @@ use crate::ir::Diff;
 use crate::runtime::col_times::{ColTime, ColTimes};
 
 use std::cmp::Ordering;
+use std::mem::size_of_val;
 
 /// Row limit for merge and advance output before settling.
 /// Larger than `VecChunk`'s 8192 to amortize corgi's per-chunk columnar set-up (each chunk
@@ -156,21 +157,94 @@ struct ColumnSize {
 }
 
 impl ColumnSize {
-    /// Concatenation pads every row to the widest timestamp in the run.
-    fn concat(self, other: Self) -> Self {
-        Self {
-            rows: self.rows + other.rows,
-            time_width: self.time_width.max(other.time_width),
-            non_time_bytes: self.non_time_bytes + other.non_time_bytes,
-        }
-    }
-
     /// Charge at least one unit per update, or one per 40 bytes of column data.
     /// Forty bytes covers two integers, a time, a diff and a routing identifier.
     fn estimate(self) -> usize {
         if self.rows == 0 { return 0; }
-        let bytes = self.non_time_bytes + self.rows * self.time_width * size_of::<u64>();
+        let bytes = self.non_time_bytes.saturating_add(self.rows * self.time_width * size_of::<u64>());
         self.rows.max(bytes.div_ceil(40))
+    }
+}
+
+/// Bounds for the corresponding field across a proposed concatenation.
+/// For a list the range is zero through the total number of children.
+#[derive(Default)]
+struct FieldSize {
+    rows: usize,
+    lo: i64,
+    hi: i64,
+}
+
+/// Only needed when two or more pieces could fit. Walk the same shapes in
+/// preorder for each piece, accumulating one set of bounds per field. No
+/// payload scan or gather is required to reject a combination.
+#[derive(Default)]
+struct RunSize {
+    fields: Vec<FieldSize>,
+    rows: usize,
+    time_width: usize,
+}
+
+impl RunSize {
+    fn extend<T: ColTime>(&mut self, chunk: &CorgiChunk<T>) -> usize {
+        let data = chunk.full();
+        self.rows += chunk.len_();
+        self.time_width = self.time_width.max(chunk.entry.size.time_width);
+        let mut next = 0;
+        let mut bytes = self.rows * usize::from(data.ids_are_hashes()) * size_of::<u64>();
+        for root in [data.keys(), data.vals(), data.columns.diffs.frame()] {
+            let field = root.root();
+            bytes = bytes.saturating_add(16).saturating_add(self.field(field, &field.shape(), &mut next));
+        }
+        ColumnSize { rows: self.rows, time_width: self.time_width, non_time_bytes: bytes }.estimate()
+    }
+
+    fn field(&mut self, field: corgi::Field, shape: &Shape, next: &mut usize) -> usize {
+        if *next == self.fields.len() { self.fields.push(FieldSize::default()); }
+        let size = &mut self.fields[*next];
+        *next += 1;
+        let n = field.len();
+        if let Shape::Int = shape {
+            if n != 0 {
+                // Bound the values by the base and the full range of the
+                // stored offsets. In particular a constant has range zero.
+                let lane = field.int_reader().lane();
+                let bits = corgi::with_offsets!(lane, |xs| 8 * size_of_val(&xs[0]));
+                let hi = lane.base.saturating_add_unsigned(((1u128 << bits) - 1) as u64);
+                if size.rows == 0 {
+                    size.lo = lane.base;
+                    size.hi = hi;
+                } else {
+                    size.lo = size.lo.min(lane.base);
+                    size.hi = size.hi.max(hi);
+                }
+            }
+        } else if let Shape::List(_) = shape {
+            size.hi = size.hi.saturating_add(field.child(0).unwrap().len() as i64);
+        }
+        size.rows = size.rows.saturating_add(n);
+        let width = match shape {
+            Shape::Int | Shape::List(_) => match size.hi.abs_diff(size.lo) {
+                0 => 0, 1..=255 => 1, 256..=65_535 => 2, 65_536..=4_294_967_295 => 4, _ => 8,
+            },
+            Shape::Float => 8,
+            Shape::Sum(_) => 1,
+            Shape::Unit | Shape::Prod(_) => 0,
+            Shape::Opaque(_) => unreachable!("concrete frame"),
+        };
+        // CORGIAR2 has at most four header words per node. Three suffice
+        // for nodes with payload, leaving a word for their alignment.
+        let mut bytes = size.rows.saturating_mul(width).saturating_add(32);
+        match shape {
+            Shape::List(child) => bytes = bytes.saturating_add(self.field(field.child(0).unwrap(), child, next)),
+            Shape::Prod(children) | Shape::Sum(children) => {
+                for (i, child) in children.iter().enumerate() {
+                    bytes = bytes.saturating_add(self.field(field.child(i).unwrap(), child, next));
+                }
+            }
+            _ => {}
+        }
+        bytes
     }
 }
 
@@ -426,39 +500,34 @@ impl<T: ColTime> CorgiChunk<T> {
         }
     }
 
-    /// Adjust weights for padding within each prospective run of mixed-width chunks.
-    /// The ordinary packer will see these same pieces and make the same cuts.
-    fn reserve_padding(input: &mut VecDeque<Self>) {
+    /// Reserve space for widening before packing. The packer then sees
+    /// the same cuts, including across a yield. A rejected pair stays apart
+    /// even if each piece on its own compresses to a constant.
+    fn reserve_growth(input: &mut VecDeque<Self>) {
         let mut pending = std::mem::take(input);
-        let mut run = ColumnSize::default();
-        let mut reserved: usize = 0;
+        let mut run = RunSize::default();
+        let mut reserved = 0;
         while let Some(mut chunk) = pending.pop_front() {
             if chunk.weight > Self::TARGET && chunk.len() > 1 {
-                // Plan with the actual pieces. A cut can leave room for a neighbor.
                 chunk.split_into(&mut pending);
                 continue;
             }
-            let together = run.concat(chunk.entry.size);
-            let remaining = Self::TARGET.saturating_sub(reserved);
-            // Existing weights may already cover some or all of the padding.
-            let needed = if reserved == 0 || run.time_width == chunk.entry.size.time_width {
-                chunk.weight
-            } else {
-                chunk.weight.max(together.estimate().saturating_sub(reserved))
-            };
-            if needed <= remaining {
-                chunk.weight = needed;
-                run = together;
-                reserved += needed;
-            } else {
-                if chunk.weight <= remaining {
-                    // Only padding prevents the join. Reserve just enough on the preceding run
-                    // for the two neighbors to exceed the target by one unit.
-                    input.back_mut().unwrap().weight += remaining - chunk.weight + 1;
+            if reserved != 0 && chunk.weight <= Self::TARGET - reserved {
+                // Defer looking at even the first piece until it has a candidate neighbor.
+                if run.rows == 0 { run.extend(input.back().unwrap()); }
+                let needed = run.extend(&chunk);
+                if needed <= Self::TARGET {
+                    chunk.weight = chunk.weight.max(needed.saturating_sub(reserved));
+                    reserved += chunk.weight;
+                    input.push_back(chunk);
+                    continue;
                 }
-                run = chunk.entry.size;
-                reserved = chunk.weight;
+                // Record the cut on the preceding run, leaving the new
+                // piece its original weight for planning the next run.
+                input.back_mut().unwrap().weight += Self::TARGET - reserved - chunk.weight + 1;
             }
+            run = RunSize::default();
+            reserved = chunk.weight.min(Self::TARGET);
             input.push_back(chunk);
         }
     }
@@ -714,9 +783,9 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
     /// Pack by estimated column work, gathering only to split or concatenate.
     /// The grade limits settled work. Ingest, merge and advance can materialize larger intermediates.
     fn settle(input: &mut VecDeque<Self>, done: bool, out: &mut VecDeque<Self>) {
-        let Some(first) = input.front() else { return };
-        if input.iter().any(|c| c.entry.size.time_width != first.entry.size.time_width) {
-            Self::reserve_padding(input);
+        if input.is_empty() { return; }
+        if input.len() > 1 || input[0].weight > Self::TARGET {
+            Self::reserve_growth(input);
         }
         pack_by_weight(
             input,
@@ -729,8 +798,7 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
                 let (kv, times, diffs) = Self::concat(&mut h, &pins);
                 let diffs = Diffs::from_frame(publish(&mut h, diffs).unwrap());
                 let mut chunk = Self::from_kv(&mut h, kv, times, diffs);
-                // Frame overhead and representation can change on concatenation.
-                // Keep the sum used to decide which neighbors could fit together.
+                debug_assert!(chunk.weight <= weight, "concatenation exceeded its reservation");
                 chunk.weight = weight;
                 chunk
             },
@@ -1179,13 +1247,16 @@ mod test {
         let mut input = VecDeque::from([wide(0, &[14, 17])]);
         let mut out = VecDeque::new();
         let right = wide(2, &[2000]);
-        let weight = input[0].weight() + right.weight();
+        let separate = input[0].weight() + right.weight();
         CorgiChunk::settle(&mut input, false, &mut out);
         assert!(out.is_empty());
         input.push_back(right);
         CorgiChunk::settle(&mut input, true, &mut out);
         assert_eq!(out.len(), 1);
-        assert_eq!(out[0].weight(), weight);
+        // The second piece is constant on its own and widens in the run.
+        assert!(out[0].weight() > separate);
+        assert!(out[0].entry.size.estimate() <= out[0].weight());
+        let weight = out[0].weight();
         assert_eq!(values(out[0].full().ids()), &[0, 1, 2]);
         let mut settled = VecDeque::new();
         CorgiChunk::settle(&mut out, true, &mut settled);
@@ -1202,11 +1273,55 @@ mod test {
         CorgiChunk::settle(&mut input, true, &mut out);
         assert!(is_graded(out.make_contiguous()));
         assert_eq!(out.iter().map(Chunk::len).collect::<Vec<_>>(), [3, 1, 2]);
-        assert!(out[1].weight() > SETTLE_TARGET);
+        // The huge row is cheap in isolation, but would expand again
+        // if either neighbor joined it.
+        assert!(matches!(out[1].full().vals().root().child(0).unwrap().int_reader().lane().offs, OffsRef::U0(_)));
+        assert!(out.iter().all(|c| c.entry.size.estimate() <= c.weight()));
         assert_eq!(out[1].bounds(), Some((3, 3)));
         assert_eq!(out[1].full().vals().root().child(0).unwrap().len(), 40 * SETTLE_TARGET + 1);
         assert_eq!(values(out[0].full().ids()), &[0, 1, 2]);
         assert_eq!(values(out[2].full().ids()), &[4, 5]);
+    }
+
+    #[test]
+    fn different_constant_lists_do_not_expand_past_target() {
+        // Each frame holds just a constant. Together they would need 48 MiB.
+        let n = 3 * SETTLE_TARGET;
+        let make = |base| {
+            let vals = build(|h| {
+                let child = h.borrow_ints(IntLane { base, offs: OffsRef::U0(&[(); 3 * SETTLE_TARGET]) });
+                h.list_from_ends(vec![n], child).unwrap()
+            }).unwrap();
+            CorgiChunk::from_columns(ints(vec![base as u64]), vals, vec![0u64].into_iter().collect(), vec![1].into())
+        };
+        let mut input = VecDeque::from([make(1), make(1 << 40)]);
+        let mut out = VecDeque::new();
+        CorgiChunk::settle(&mut input, false, &mut out);
+        CorgiChunk::settle(&mut input, true, &mut out);
+        assert_eq!(out.len(), 2);
+        assert!(is_graded(out.make_contiguous()));
+        let mut again = VecDeque::new();
+        CorgiChunk::settle(&mut out, true, &mut again);
+        assert_eq!(again.len(), 2);
+        assert!(is_graded(again.make_contiguous()));
+    }
+
+    #[test]
+    fn reserve_for_diffs_that_widen_on_concatenation() {
+        // Four time lanes and keys fit. Eight-byte diffs put the run over target.
+        let n = 500_000;
+        let time = crate::server::host_point([1; 4]).unwrap();
+        let make = |start, diff| CorgiChunk::from_columns(
+            f::ints(start..start + n as i64), f::unit(n),
+            std::iter::repeat_n(time.clone(), n).collect(), vec![diff; n].into(),
+        );
+        let mut input = VecDeque::from([make(0, 1i64), make(n as i64, 1i64 << 40)]);
+        assert!(input.iter().all(|c| matches!(c.full().diff_reader().lane().offs, OffsRef::U0(_))));
+        assert!(input.iter().map(Chunk::weight).sum::<usize>() <= SETTLE_TARGET);
+        let mut out = VecDeque::new();
+        CorgiChunk::settle(&mut input, true, &mut out);
+        assert_eq!(out.len(), 2);
+        assert!(is_graded(out.make_contiguous()));
     }
 
     #[test]

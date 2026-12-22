@@ -159,7 +159,20 @@ class _Words:
             if kind == 1:
                 counts.extend([n] * arg)
             elif kind == 2:
-                lengths = self.words(n, 'B') if arg == 0 else self.words(n) if arg == 1 else [extra] * n
+                if arg in (0, 1):  # Legacy lengths.
+                    lengths = self.words(n, INT_FORMATS[arg])
+                elif arg == 2:
+                    lengths = [extra] * n
+                elif arg in (5, 6, 7, 8):
+                    lengths = []
+                    start = 0
+                    for end_offset in self.words(n, INT_FORMATS[arg]):
+                        if end_offset < start:
+                            raise ValueError('decreasing list ends')
+                        lengths.append(end_offset - start)
+                        start = end_offset
+                else:
+                    raise ValueError(f'unknown list encoding {arg}')
                 controls[i] = lengths
                 counts.append(sum(lengths))
             elif kind == 3:

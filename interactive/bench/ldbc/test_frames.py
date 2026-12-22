@@ -47,12 +47,41 @@ def check_integer_frames():
         assert decode([('data', encoded)]) == [[k, [], 1] for k in want]
 
 
+def check_list_frames():
+    # List controls precede the child payload and end on a word boundary.
+    def read(code, control, payload):
+        keys = struct.pack('<8s3Q', b'CORGIAR2', 3, 2, code)
+        if code == 2:
+            keys += control
+        keys += bytes(16)  # Child is a byte column.
+        if code != 2:
+            keys += control
+        keys += payload
+        vals = struct.pack('<8s3Q', b'CORGIAR2', 3, 1, 0)
+        frame = struct.pack('<4Q', 3, 0, len(keys), len(vals)) + keys + vals + struct.pack('<3q', 1, 1, 1)
+        return [key for key, _, _ in decode([('data', frame)])]
+
+    for code, fmt in [(0, 'B'), (1, 'Q'), (5, 'B'), (6, 'H'), (7, 'I'), (8, 'Q')]:
+        values = [1, 0, 2] if code < 2 else [1, 1, 3]
+        control = struct.pack('<3' + fmt, *values)
+        control += bytes(-len(control) % 8)
+        assert read(code, control, bytes([7, 8, 9]) + bytes(5)) == [[], [7], [8, 9]]
+    assert read(2, bytes(8), b'') == [[], [], []]
+    try:
+        read(5, bytes([1, 0, 3]) + bytes(5), bytes(8))
+    except ValueError as error:
+        assert 'decreasing' in str(error)
+    else:
+        raise AssertionError('accepted decreasing list ends')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=1)
     args = parser.parse_args()
     check_integer_frames()
+    check_list_frames()
     shape = (parse_shape(SHAPE), 'unit')
     diffs = [1, 3, -2, 1]
     with tempfile.TemporaryDirectory() as folder:
