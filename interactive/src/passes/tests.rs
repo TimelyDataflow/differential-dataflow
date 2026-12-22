@@ -31,6 +31,27 @@ fn composition_discards_arithmetic_and_uses_graphs() {
 }
 
 #[test]
+fn direct_and_composed_maps_share_the_optimized_graph() {
+    let text = r#"let x = input 0 : (int, int);
+        output "direct" = x | map((k, _) -> (k, ()));
+        output "composed" = x | map((k, v) -> (k, (v, 19) mul)) | map((k, _) -> (k, ()));
+    "#;
+    let config = crate::passes::Config::parse("none,structural,compose-maps").unwrap();
+    let plan = |text| crate::plan::report(text, &|_| None, &config).unwrap();
+    let first = plan(text);
+    let root = &first.stages.last().unwrap().program.root;
+    assert_eq!(root.exports[0].value, root.exports[1].value);
+    let chains = linears(root);
+    let [[LinearOp::Project(map)]] = chains.as_slice() else { panic!("{root:?}") };
+    let graph = map.graph().unwrap();
+    assert_eq!(**graph, corgi::optimize(graph));
+    let printed = first.emit_ddp().unwrap().text;
+    let second = plan(&printed);
+    assert!(first.compare_final(&second).is_empty());
+    assert_eq!(printed, second.emit_ddp().unwrap().text);
+}
+
+#[test]
 fn shared_edges_and_rejected_shapes_stay() {
     let p = optimized(r#"let x = input 0 : (int, int);
         let shared = x | map((k, v) -> (k, (v, 1) add));

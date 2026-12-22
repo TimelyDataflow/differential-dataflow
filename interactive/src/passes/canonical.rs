@@ -7,7 +7,7 @@ use crate::lambda::{normalize::canonical, Projection};
 use crate::scope_ir::{Item, Node, Ref, Scope};
 use crate::shapes::{ItemShapes, ScopeShapes};
 
-/// Compose adjacent maps, remove identity maps, and cancel adjacent negations.
+/// Compose adjacent maps, normalize surviving maps, remove identities, and cancel paired negations.
 /// Structural fusion has already respected shared edges. No other operator is crossed.
 pub(super) fn canonical_linear(scope: &mut Scope, shapes: &ScopeShapes, level: Level) -> usize {
     let mut changed = 0;
@@ -69,6 +69,20 @@ pub(super) fn canonical_linear(scope: &mut Scope, shapes: &ScopeShapes, level: L
                             }
                         }
                         result.push((op, input));
+                    }
+                }
+                // Structural dedup compares stored graphs. Give direct maps the same
+                // form as composed maps, e.g. drop the unused field of (k, _) -> (k, ()).
+                // Wait for linear_shapes to check the whole chain so dead expressions
+                // cannot hide type errors.
+                for (op, input) in &mut result {
+                    if let (LinearOp::Project(map), Some(_)) = (op, input) {
+                        let graph = map.graph().expect("checked map");
+                        let optimized = corgi::optimize(graph);
+                        if optimized != **graph {
+                            map.graph = Ok(std::sync::Arc::new(optimized));
+                            changed += 1;
+                        }
                     }
                 }
                 *ops = result.into_iter().map(|(op, _)| op).collect();

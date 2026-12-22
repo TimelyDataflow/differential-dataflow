@@ -5,9 +5,9 @@
  let known_idx2 = known_rows | arrange;
  let known_reduce = known_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
 -let known = known_reduce | map(((pair, row), ()) -> (pair, row));
-+let known = known_reduce | map(arg -> let _call0 = let input = arg in let ((pair, row), ()) = input in (pair, row) in ((_call0.0.0, ()), (_call0.1.0, _call0.1.1, _call0.1.2, _call0.1.3)));
++let known = known_reduce | map((((a, _), b), _) -> ((a, ()), b));
  let marked_map = known | map(((who, _), row) -> (who, (row, 1)));
-+let marked_map2 = reply | map(arg -> let _call0 = let input = arg in input in ((_call0.0.0, ()), (_call0.1.0, _call0.1.1, _call0.1.2, _call0.1.3)));
++let marked_map2 = reply | map(((a, _), b) -> ((a, ()), b));
  let marked_neg = known | negate;
 -let marked_rows = reply + marked_neg;
 -let marked_map2 = marked_rows | map(((who, _), row) -> (who, (row, 0)));

@@ -57,7 +57,7 @@ pub struct Config {
     pub collapse_parent_arranges: bool,
     /// Move statements whose inputs are outside the scope, preserving time and effect barriers.
     pub hoist_invariant: bool,
-    /// Compose adjacent maps, drop identity maps, cancel paired negations.
+    /// Compose adjacent maps, normalize checked maps, drop identities, cancel paired negations.
     pub compose_maps: bool,
     /// Replace fields nothing reads by `()`.
     pub projection: bool,
