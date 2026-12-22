@@ -305,9 +305,9 @@ impl Held {
     /// The rows that chunks hold for the window's candidates, those `is` marks; chunk `c` of
     /// `found` is column `base + c`.
     ///
-    /// Each row of a chunk before `novel` is tested against its key's time, in `times`. A row that is neither at or before that time, nor joins with it to a time
-    /// at or beyond the upper bound, ends its key's candidacy. Later chunks hold novel rows, which
-    /// are at their key's time.
+    /// Each row of a chunk before `novel` is tested against its key's time, in `times`. A row that
+    /// is neither at or before that time, nor joins with it to a time at or beyond the upper bound,
+    /// ends its key's candidacy. Later chunks hold novel rows, which are at their key's time.
     fn new(h: &mut Heap, retire: &Retire, found: &Matches, base: usize, novel: usize, window: &Range<usize>, is: &mut [bool], times: &[i64]) -> Self {
         let w = retire.width;
         // Candidacies end as rows are read; the keys whose rows are read are fixed first.
@@ -360,9 +360,8 @@ fn collisions(retire: &Retire, in_found: &Matches, out_found: &Matches, window: 
 
 impl CorgiReduceTactic {
     /// A reduce of input of these key and value shapes, read as of `since`, with times of `width`
-    /// lanes. The reducer compiles
-    /// here; a type error is a panic with corgi's message, which install's type check keeps from
-    /// being reached.
+    /// lanes. The reducer compiles here; a type error is a panic with corgi's message, which
+    /// install's type check keeps from being reached.
     pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), diff_shape: Shape, since: Time, width: usize) -> Self {
         let Reducer::Expr(lambda) = reducer;
         let compiled = compile_reduce(&lambda, &kshape, &vshape, &diff_shape)

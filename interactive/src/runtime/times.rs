@@ -16,7 +16,7 @@
 
 use std::sync::LazyLock;
 
-use corgi::{ArithOp, BinOp, Builder, CmpOp, Graph, Handle, Heap, IntLane, IntReader, NumOp, OffsRef, Root, Shape, build, publish};
+use corgi::{Builder, CmpOp, Field, Graph, Handle, Heap, IntLane, IntReader, NumOp, OffsRef, Root, Shape, build, publish};
 use timely::progress::{Antichain, frontier::AntichainRef};
 
 use crate::coordinate::Coord;
@@ -84,12 +84,12 @@ impl Times {
     pub fn frame(&self) -> &Root { &self.0 }
 
     /// The number of lanes.
-    pub fn width(&self) -> usize { lanes_in(&self.0.root().shape()) }
+    pub fn width(&self) -> usize { self.fields().count() }
+
+    fn fields(&self) -> impl Iterator<Item = Field<'_>> { (0..).map_while(|j| self.0.root().child(j)) }
 
     /// Each lane, to read in place with [`corgi::with_ints!`].
-    pub fn lanes(&self) -> Vec<IntReader<'_>> {
-        (0..self.width()).map(|j| self.0.root().child(j).unwrap().int_reader()).collect()
-    }
+    pub fn lanes(&self) -> Vec<IntReader<'_>> { self.fields().map(|lane| lane.int_reader()).collect() }
 
     /// The owned time at row `i`. Reserve for boundaries where DD wants a timestamp.
     pub fn get(&self, i: usize) -> Time {
@@ -98,7 +98,7 @@ impl Times {
 
     /// Materialize the whole column.
     pub fn to_vec(&self) -> Vec<Time> {
-        let lanes: Vec<_> = (0..self.width()).map(|j| self.0.root().child(j).unwrap().ints()).collect();
+        let lanes: Vec<_> = self.fields().map(|lane| lane.ints()).collect();
         (0..self.len()).map(|i| from_coordinates(lanes.iter().map(|lane| lane[i]))).collect()
     }
 
@@ -113,7 +113,7 @@ impl Times {
         let held = self.width();
         assert!(held <= width, "a time of {held} coordinates in a scope of {width}");
         if held == width { return self.0.import(h); }
-        let mut lanes: Vec<_> = (0..held).map(|j| self.0.root().child(j).unwrap().import(h)).collect();
+        let mut lanes: Vec<_> = self.fields().map(|lane| lane.import(h)).collect();
         lanes.extend((held..width).map(|_| repeat(h, 0, self.len())));
         product(h, lanes, self.len())
     }
@@ -161,17 +161,20 @@ impl Times {
             corgi::with_ints!(lane, |read| for (i, alive) in alive.iter_mut().enumerate() { *alive &= read(i) <= limit; });
         }
         let keep = alive.contains(&false).then(|| (0..self.len()).filter(|&i| alive[i]).collect::<Vec<_>>());
+        let kept = keep.as_ref().map(|keep| {
+            let mut h = Heap::new();
+            let column = self.0.import(&mut h);
+            Self::gather(&mut h, &column, keep)
+        });
+        let source = kept.as_ref().unwrap_or(self);
         let mut h = Heap::new();
-        let mut column = self.0.import(&mut h);
-        if let Some(keep) = &keep { column = h.gather_rows(&column, keep); }
-        let rows = h.rows(&column);
-        let lanes = steps.iter().enumerate().map(|(j, &step)| {
-            let by = repeat(&mut h, step, rows);
-            if j >= held { return by; }
-            let lane = h.field_of(&column, j);
-            if step == 0 { lane } else { apply(&mut h, &ADD, lane, by) }
+        let mut lanes: Vec<_> = source.lanes().into_iter().zip(&steps[..held]).map(|(lane, step)| {
+            // A lane holds a base and offsets from it, so adding a constant moves the base alone.
+            let lane = lane.lane();
+            h.borrow_ints(IntLane { base: lane.base + step, offs: lane.offs })
         }).collect();
-        let result = product(&mut h, lanes, rows);
+        lanes.extend(steps[held..].iter().map(|&step| repeat(&mut h, step, source.len())));
+        let result = product(&mut h, lanes, source.len());
         (Self::publish(&mut h, result), keep)
     }
 
@@ -293,20 +296,12 @@ pub(super) fn owned_times(h: &mut Heap, column: Handle) -> Vec<Time> {
     (0..rows).map(|i| from_coordinates(lanes.iter().map(|lane| lane[i]))).collect()
 }
 
-static MAX: LazyLock<Graph<NumOp>> = LazyLock::new(|| binary(CmpOp::Max.into()));
-static ADD: LazyLock<Graph<NumOp>> = LazyLock::new(|| binary(ArithOp::Bin(BinOp::Add).into()));
-
-fn binary(op: NumOp) -> Graph<NumOp> {
+static MAX: LazyLock<Graph<NumOp>> = LazyLock::new(|| {
     let mut b = Builder::default();
     let x = b.input();
-    let y = b.add(op, vec![x]);
+    let y = b.add(CmpOp::Max, vec![x]);
     b.finish(y)
-}
-
-fn apply(h: &mut Heap, op: &Graph<NumOp>, a: Handle, b: Handle) -> Handle {
-    let pair = h.prod([a, b]);
-    h.eval(op, pair).unwrap()
-}
+});
 
 /// The join of two columns row by row, a maximum in each lane.
 pub(crate) fn join(h: &mut Heap, a: Handle, b: Handle) -> Handle {
@@ -315,7 +310,9 @@ pub(crate) fn join(h: &mut Heap, a: Handle, b: Handle) -> Handle {
     let lanes = a.into_iter().zip(b).map(|(a, b)| {
         // Every value is at least its lane's base, so a constant no greater changes nothing.
         let (x, y) = (h.int_reader(&a).lane(), h.int_reader(&b).lane());
-        if matches!(y.offs, OffsRef::U0(_)) && y.base <= x.base { h.release(b); a } else { apply(h, &MAX, a, b) }
+        if matches!(y.offs, OffsRef::U0(_)) && y.base <= x.base { h.release(b); return a; }
+        let pair = h.prod([a, b]);
+        h.eval(&*MAX, pair).unwrap()
     }).collect();
     product(h, lanes, rows)
 }
@@ -329,6 +326,7 @@ pub(super) fn meet(frontier: AntichainRef<Time>) -> Option<Vec<i64>> {
 
 /// Each time of a column joined with `floor`.
 pub(super) fn as_of(h: &mut Heap, times: Handle, floor: &[i64]) -> Handle {
+    if floor.iter().all(|&x| x == 0) { return times; }
     let width = lanes_in(&h.logical_shape(&times));
     let floor = constant(h, floor, width, h.rows(&times));
     join(h, times, floor)

@@ -79,11 +79,12 @@
 //! * Each request opens at most one chunk per batch plus continuations of its final
 //!   identifier. A chunk that spans several ranges can be opened several times in
 //!   one pass. Each released row participates in only one range of the pass.
-//! * A pass holds 16 bytes for each of its rows, for the sorted list.
+//! * A pass holds 16 bytes for each of its rows, for the sorted list, and 8 for each coordinate
+//!   of their times.
 //! * A key costs one output row for each pair that meets, and time comparisons in proportion to
 //!   its rows: with fewer than [`LONG`] rows on either side every pair is compared, at most
-//!   [`LONG`] comparisons for each row of the other side; otherwise the key's rows in the pass
-//!   and in the chunk are each sorted by time, once for the pass and once for each chunk opened.
+//!   [`LONG`] comparisons for each row of the other side; otherwise the key's rows in the chunk
+//!   are sorted by time as well, once for each chunk opened. A pass is sorted by time in any case.
 //! * Under hashed identifiers each pair's real keys are compared, all of a container's at once.
 //!   An identifier that holds several real keys forms pairs that this drops, which is work
 //!   with no output.
@@ -203,8 +204,8 @@ struct Pass {
     /// the third is a place among the key's rows of `netted`.
     at: (usize, usize, usize),
     /// For the key at hand in the chunk at hand: the key, the places in `found` of the chunk's rows
-    /// of it that are not early, and, when they are in order of time as read, how many are before the row of `rows`
-    /// at hand.
+    /// of it that are not early, and, when they are in order of time as read, how many are before
+    /// the row of `rows` at hand.
     late: (u32, Vec<usize>, Option<usize>),
     /// The early rows met so far: arranged rows before every row of their key in the pass. Each
     /// is a key, a chunk, and a row of it.
