@@ -7,7 +7,6 @@
 
 pub(crate) mod bytes;
 pub mod chunk;
-pub mod col_times;
 pub mod container;
 pub mod diffs;
 pub mod exchange;
@@ -17,6 +16,7 @@ pub(crate) mod half_join;
 pub(crate) mod join;
 pub(crate) mod reduce;
 mod search;
+pub mod times;
 #[cfg(test)]
 pub(crate) mod fixtures;
 

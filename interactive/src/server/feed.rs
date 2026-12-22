@@ -59,7 +59,7 @@ impl Server {
     pub fn feed_timed(&mut self, prog: &str, input: &InputId, columns: Updates, times: Vec<u64>) -> Result<(), String> {
         let n = times.len();
         let Updates { keys, vals, diffs } = columns;
-        let times = crate::runtime::col_times::ColTimes::from_raw_lanes(vec![times], n);
+        let times = crate::runtime::times::Times::from_lanes(vec![times], n)?;
         self.feed_container(prog, input, HostContainer { keys, vals, times, diffs })
     }
 
@@ -75,12 +75,9 @@ impl Server {
             return Err("feed: container has the wrong shape for the input".into());
         }
         if handle.frontier().next().is_none() { return Err(format!("input {prog:?}/{input} is sealed to []")); }
-        crate::coordinate::check_lanes(container.times.raw_lanes())?;
-        if container.times.raw_lanes().iter().skip(handle.width).flatten().any(|&coord| coord != 0) {
-            return Err(format!("feed: a row time exceeds the input width {}", handle.width));
-        }
         // Extra zero lanes denote the same points, but operators expect at most the declared width.
-        container.times.truncate(handle.width);
+        container.times = container.times.narrowed(handle.width)
+            .ok_or_else(|| format!("feed: a row time exceeds the input width {}", handle.width))?;
         let frontier: Antichain<_> = handle.frontier().cloned().collect();
         if let Some(i) = container.times.beyond(frontier.borrow()).iter().position(|valid| !valid) {
             return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&container.times.get(i)), progress::frontier_text(frontier.iter())));

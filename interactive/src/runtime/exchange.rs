@@ -116,6 +116,7 @@ impl Distributor<CorgiContainer> for CorgiDistributor {
         }
 
         let vals = container.vals.import(&mut h);
+        let times = container.times.frame().import(&mut h);
         let diffs = container.diffs.frame().import(&mut h);
         for (p, pusher) in pushers.iter_mut().enumerate() {
             let idx = &self.order[self.starts[p]..self.starts[p + 1]];
@@ -128,7 +129,7 @@ impl Distributor<CorgiContainer> for CorgiDistributor {
             });
             let mut part = CorgiContainer {
                 keys, vals,
-                times: container.times.gather(idx),
+                times: super::times::Times::gather(&mut h, &times, idx),
                 diffs: super::diffs::Diffs::gather(&mut h, &diffs, idx),
             };
             Message::push_at(&mut part, stamp.clone(), pusher);

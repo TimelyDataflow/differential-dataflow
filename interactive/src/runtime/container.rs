@@ -1,4 +1,4 @@
-//! Shared Corgi key, value and diff columns, with times in host lanes.
+//! Shared Corgi key, value, time and diff columns.
 //! Operators pass blocks through `Heap::eval` without transcoding rows between operators.
 //!
 //! Trait surface: `Accountable + Default + Clone` (= `timely::Container`) for dataflow edges,
@@ -15,7 +15,7 @@ use differential_dataflow::collection::containers::{Enter, Leave, Negate, Result
 use crate::ir::{Diff, Time};
 use super::diffs::{Diffs, consolidate_runs};
 
-use crate::runtime::col_times::ColTimes;
+use crate::runtime::times::Times;
 use crate::runtime::feed::print;
 
 /// Concatenate aligned columns a block at a time. A single block passes through.
@@ -41,8 +41,8 @@ pub struct CorgiContainer {
     pub keys: Root,
     /// Val column (shared frame).
     pub vals: Root,
-    /// Per-update times as lanes (corgi never reads these; the Rust side keeps the lattice algebra).
-    pub times: ColTimes,
+    /// Per-update times, at most as wide as the scope (the Rust side keeps the lattice algebra).
+    pub times: Times,
     /// Per-update diffs.
     pub diffs: Diffs,
 }
@@ -50,7 +50,7 @@ pub struct CorgiContainer {
 impl Default for CorgiContainer {
     fn default() -> Self {
         // Keys and values use empty unit sentinels. Diffs retain their integer shape.
-        CorgiContainer { keys: EMPTY.clone(), vals: EMPTY.clone(), times: ColTimes::default(), diffs: Diffs::default() }
+        CorgiContainer { keys: EMPTY.clone(), vals: EMPTY.clone(), times: Times::default(), diffs: Diffs::default() }
     }
 }
 
@@ -74,13 +74,13 @@ impl CorgiContainer {
     #[cfg(test)]
     pub(crate) fn from_updates(updates: Vec<((String, String), Time, Diff)>, kshape: &corgi::Shape, vshape: &corgi::Shape) -> Self {
         let mut decoder = crate::runtime::feed::FeedDecoder::new(kshape, vshape);
-        let mut times = ColTimes::new();
+        let mut times = Vec::new();
         for ((key, val), time, diff) in updates {
             decoder.push(&key, Some(&val), diff).unwrap();
-            times.push(&time);
+            times.push(time);
         }
         let Updates { keys, vals, diffs } = decoder.finish();
-        CorgiContainer { keys, vals, times, diffs }
+        CorgiContainer { keys, vals, times: times.into_iter().collect(), diffs }
     }
 
     /// Test convenience: the container's updates, their keys and values printed as a feed writes
@@ -151,7 +151,7 @@ impl Updates {
         let kept = h.gather_rows(&rows, &keep);
         let (keys, vals) = h.unpair(kept);
         let (keys, vals) = (publish(&mut h, keys).unwrap(), publish(&mut h, vals).unwrap());
-        Updates { keys, vals, diffs: sums }
+        Updates { keys, vals, diffs: sums.into() }
     }
 
     /// The updates as text: each key and value as a feed writes it ([`print`]), and its diff.
@@ -207,10 +207,11 @@ impl Leave<Time, Time> for CorgiContainer {
 }
 
 impl ResultsIn<<Time as Timestamp>::Summary> for CorgiContainer {
-    fn results_in(mut self, step: &<Time as Timestamp>::Summary) -> Self {
+    fn results_in(self, step: &<Time as Timestamp>::Summary) -> Self {
         // The summary applies lane by lane; a row whose result overflows is dropped, as the
         // owned summary's `None` drops it.
-        let Some(keep) = self.times.results_in(step) else { return self };
+        let (times, keep) = self.times.results_in(step.retain, &step.actions);
+        let Some(keep) = keep else { return CorgiContainer { times, ..self } };
         let mut h = Heap::new();
         let [keys, vals] = [&self.keys, &self.vals].map(|root| {
             let column = root.import(&mut h);
@@ -219,6 +220,6 @@ impl ResultsIn<<Time as Timestamp>::Summary> for CorgiContainer {
         });
         let diffs = self.diffs.frame().import(&mut h);
         let diffs = Diffs::gather(&mut h, &diffs, &keep);
-        CorgiContainer { keys, vals, times: self.times, diffs }
+        CorgiContainer { keys, vals, times, diffs }
     }
 }

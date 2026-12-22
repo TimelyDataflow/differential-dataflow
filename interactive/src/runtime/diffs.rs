@@ -138,8 +138,8 @@ pub(super) use with_diffs;
 
 /// Sum the diffs in each run of a Corgi sort. Return one representative
 /// source position per surviving group, aligned with the output column.
-pub(super) fn consolidate_runs(perm: &[usize], starts: &[bool], diffs: IntReader<'_>) -> (Vec<usize>, Diffs) {
-    assert_eq!(perm.len(), diffs.len());
+pub(super) fn consolidate_runs(perm: &[usize], starts: &[bool], diffs: IntReader<'_>) -> (Vec<usize>, Vec<Diff>) {
+    assert_eq!(perm.len(), starts.len());
     let runs = starts.iter().filter(|&&s| s).count();
     let (mut rows, mut sums) = (Vec::with_capacity(runs), Vec::with_capacity(runs));
     corgi::with_ints!(diffs, |read| {
@@ -158,7 +158,7 @@ pub(super) fn consolidate_runs(perm: &[usize], starts: &[bool], diffs: IntReader
             }
         }
     });
-    (rows, sums.into())
+    (rows, sums)
 }
 
 /// A list of contributions per group. The caller orders groups, chooses

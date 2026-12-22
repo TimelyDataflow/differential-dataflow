@@ -16,7 +16,6 @@
 //! them; the tactic takes a unit's runs a pass at a time and sorts each pass by identifier. A
 //! [`Run`] is what passes between them.
 
-use std::borrow::Cow;
 use std::rc::Rc;
 
 use differential_dataflow::trace::chunk::ChunkBatch;
@@ -26,9 +25,9 @@ use corgi::{publish, Field, Heap, Lens};
 use corgi::Root;
 
 use crate::runtime::chunk::{present_key, CorgiChunk, Key};
-use crate::runtime::col_times::ColTimes;
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::diffs::Diffs;
+use crate::runtime::times::Times;
 
 mod batcher;
 mod tactic;
@@ -48,32 +47,29 @@ pub(crate) type Run = super::chunk::Indexed;
 struct Part<'a> {
     keys: Field<'a>,
     vals: Field<'a>,
-    /// The times, a lane at a time.
-    times: Vec<Cow<'a, [i64]>>,
+    times: Field<'a>,
     diffs: &'a Diffs,
     rows: std::ops::Range<usize>,
 }
 
 impl Part<'_> {
-    /// The part's rows as runs of at most `size` rows, their times written as `width` lanes. Each
-    /// run is gathered from one window of the part, so its reads stay within it.
-    fn runs(&self, size: usize, width: usize, out: &mut Vec<Run>) {
+    /// The part's rows as runs of at most `size` rows. Each run is gathered from one window of the
+    /// part, so its reads stay within it.
+    fn runs(&self, size: usize, out: &mut Vec<Run>) {
         let mut h = Heap::new();
         let k = self.keys.import(&mut h);
         let v = self.vals.import(&mut h);
+        let t = self.times.import(&mut h);
         let d = self.diffs.frame().import(&mut h);
         for lo in self.rows.clone().step_by(size) {
             let rows = lo..(lo + size).min(self.rows.end);
-            let lanes = (0..width).map(|lane| match self.times.get(lane) {
-                Some(times) => times[rows.clone()].iter().map(|&t| t as u64).collect(),
-                None => vec![0; rows.len()],
-            }).collect();
             let keys = h.gather_spans(&[&k], &[0], &[lo], Lens::All(rows.len()));
             let keys = present_key(&mut h, keys);
             let vals = h.gather_spans(&[&v], &[0], &[lo], Lens::All(rows.len()));
+            let times = h.gather_spans(&[&t], &[0], &[lo], Lens::All(rows.len()));
             out.push(Run::from_key(
                 Key::split(&mut h, keys), publish(&mut h, vals).unwrap(),
-                ColTimes::from_raw_lanes(lanes, rows.len()),
+                Times::publish(&mut h, times),
                 Diffs::span(&mut h, &d, rows),
             ));
         }
@@ -88,10 +84,11 @@ fn gather_rows(c: &CC, rows: &[usize]) -> CC {
         let selected = h.gather_rows(&column, rows);
         publish(&mut h, selected).unwrap()
     });
+    let times = c.times.frame().import(&mut h);
     let diffs = c.diffs.frame().import(&mut h);
     CorgiContainer {
         keys, vals,
-        times: c.times.gather(rows),
+        times: Times::gather(&mut h, &times, rows),
         diffs: Diffs::gather(&mut h, &diffs, rows),
     }
 }
@@ -108,7 +105,7 @@ mod test_util {
     pub(super) fn ints(xs: &[i64]) -> Root { f::ints(xs.iter().copied()) }
     pub(super) fn lifted(s: &[(i64, i64)]) -> Root { f::product(vec![ints(&s.iter().map(|p| p.0).collect::<Vec<_>>()), ints(&s.iter().map(|p| p.1).collect::<Vec<_>>())]) }
     pub(super) fn container(keys: &[i64], vals: &[i64], s: &[(i64, i64)], times: &[Time], diffs: &[Diff]) -> CC {
-        CorgiContainer { keys: ints(keys), vals: f::product(vec![ints(vals), lifted(s)]), times: times.iter().cloned().collect(), diffs: diffs.to_vec().into() }
+        CorgiContainer { keys: ints(keys), vals: f::product(vec![ints(vals), lifted(s)]), times: Times::new(times, 2), diffs: diffs.to_vec().into() }
     }
     /// A row's key or value as a feed writes it: an integer, or a tuple of them.
     pub(super) fn int(n: i64) -> String { n.to_string() }

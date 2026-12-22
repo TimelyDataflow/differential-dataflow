@@ -3,6 +3,7 @@ use interactive::runtime::feed::FeedDecoder;
 use differential_dataflow::batcher::merge::Merger;
 use differential_dataflow::trace::chunk::{Chunk, ChunkMerger};
 use interactive::runtime::chunk::CorgiChunk;
+use interactive::runtime::times::Times;
 use interactive::server::host_time;
 
 fn chunk(times: &[u64]) -> CorgiChunk {
@@ -11,7 +12,7 @@ fn chunk(times: &[u64]) -> CorgiChunk {
     let rows = feed.finish();
     CorgiChunk::from_columns(
         rows.keys, rows.vals,
-        times.iter().copied().map(host_time).collect(),
+        Times::new(&times.iter().copied().map(host_time).collect::<Vec<_>>(), 1),
         rows.diffs,
     )
 }
