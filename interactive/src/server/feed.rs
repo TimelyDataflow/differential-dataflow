@@ -180,8 +180,10 @@ impl Server {
             ));
         }
         let mut updates = self.snapshot_local(worker, name)?;
-        for d in updates.diffs.iter_mut() {
-            *d *= diff;
+        if diff != 1 {
+            updates.diffs = corgi::with_ints!(updates.diffs.reader(), |read| {
+                (0..updates.len()).map(|i| read(i).wrapping_mul(diff)).collect()
+            });
         }
         let rows = updates.len() as u64;
         self.programs

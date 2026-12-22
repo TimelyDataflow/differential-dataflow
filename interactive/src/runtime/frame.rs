@@ -41,9 +41,9 @@ pub fn encode_at_width(updates: &Updates, lanes: &[Vec<u64>], width: usize) -> V
     }
     bytes.extend_from_slice(&keys);
     bytes.extend_from_slice(&vals);
-    for diff in &updates.diffs {
-        bytes.extend_from_slice(&diff.to_le_bytes());
-    }
+    corgi::with_ints!(updates.diffs.reader(), |read| {
+        for i in 0..rows { bytes.extend_from_slice(&read(i).to_le_bytes()); }
+    });
     for time in lanes.iter().flatten() {
         bytes.extend_from_slice(&time.to_le_bytes());
     }
@@ -95,7 +95,7 @@ fn bounded(bytes: &[u8], max_rows: u64) -> Result<(Updates, Vec<Vec<u64>>), Stri
     let diffs: Vec<Diff> = column()?.into_iter().map(|w| w as Diff).collect();
     let times = (0..lanes).map(|_| column()).collect::<Result<Vec<_>, _>>()?;
     crate::coordinate::check_lanes(&times)?;
-    Ok((Updates { keys, vals, diffs }, times))
+    Ok((Updates { keys, vals, diffs: diffs.into() }, times))
 }
 
 /// The updates of a frame fed to an input whose declared shapes are `key` and `val`, whose keys
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(decode_feed(&encode(&updates, &[]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![]));
         assert_eq!(decode_feed(&encode(&updates, &[vec![4, 9]]), &shape, 1 << 20).unwrap(), (updates.clone(), vec![vec![4, 9]]), "a frame with times");
         assert!(decode_feed(&encode(&updates, &[]), &(Shape::Int, Shape::Unit), 1 << 20).is_err(), "another shape");
-        let units = Updates { keys: corgi::build(|h| h.unit(5)).unwrap(), vals: corgi::build(|h| h.unit(5)).unwrap(), diffs: vec![1; 5] };
+        let units = Updates { keys: corgi::build(|h| h.unit(5)).unwrap(), vals: corgi::build(|h| h.unit(5)).unwrap(), diffs: vec![1; 5].into() };
         let unit = (Shape::Unit, Shape::Unit);
         assert!(decode_feed(&encode(&units, &[]), &unit, 5).is_ok());
         assert!(decode_feed(&encode(&units, &[]), &unit, 4).is_err(), "more rows than a feed may");

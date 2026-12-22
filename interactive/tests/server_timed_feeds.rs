@@ -96,7 +96,7 @@ fn one_container_can_use_incomparable_capabilities() {
         server.spin(worker);
         for (cut, expected) in [(point(2, 0), 2), (point(0, 2), -1)] {
             let snapshot = server.snapshot_as_of(worker, "p::rows", &cut).unwrap();
-            if worker.index() == 0 { assert_eq!(&*snapshot.diffs, &[expected]); }
+            if worker.index() == 0 { assert_eq!(snapshot.diffs.ints().as_ref(), &[expected]); }
         }
         server.seal("p", &0.into(), &Antichain::from_elem(point(3, 3))).unwrap();
         server.seal("p", &0.into(), &Antichain::new()).unwrap();

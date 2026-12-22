@@ -112,6 +112,7 @@ use crate::lambda::compile_projection;
 use crate::runtime::chunk::{CorgiChunk, Pinned};
 use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::runtime::container::CorgiContainer;
+use crate::runtime::diffs::pick;
 use crate::runtime::join::{gathered, Reads};
 use crate::runtime::search::{append_run, endpoints, matching_ranges};
 use crate::shapes::time_shape;
@@ -183,7 +184,7 @@ struct Pass {
     active: Range<usize>,
     /// Arrangement chunks pinned for the active identifiers. Late and netted
     /// rows refer to positions in these pins across output containers.
-    chunks: Vec<Pinned<Time, Diff>>,
+    chunks: Vec<Pinned<Time>>,
     /// Each row's identifier, run, and place in the run; sorted by identifier. An identifier with
     /// at least [`LONG`] rows has them in time order. Rows equal in all that is read are one row.
     rows: Vec<(i64, u32, u32)>,
@@ -251,7 +252,7 @@ fn net(h: &mut Heap, ends: &[i64], fields: Vec<Handle>, diff: impl Fn(usize) -> 
     if fields.is_empty() {
         let mut start = 0;
         for &end in ends {
-            let sum = (start..end as usize).map(&diff).sum::<Diff>();
+            let sum = (start..end as usize).map(&diff).fold(0, Diff::wrapping_add);
             if sum != 0 { kept(start, sum); }
             start = end as usize;
         }
@@ -265,7 +266,7 @@ fn net(h: &mut Heap, ends: &[i64], fields: Vec<Handle>, diff: impl Fn(usize) -> 
         let mut sum = diff(perm[at]);
         let mut next = at + 1;
         while next < perm.len() && !starts[next] {
-            sum += diff(perm[next]);
+            sum = sum.wrapping_add(diff(perm[next]));
             next += 1;
         }
         if sum != 0 { kept(perm[at], sum); }
@@ -325,7 +326,8 @@ impl Unit {
                 }
                 start = end;
             }
-            let mut diffs: Vec<Diff> = rows.iter().map(|row| runs[row.1 as usize].diffs()[row.2 as usize]).collect();
+            let columns: Vec<_> = runs.iter().map(|r| r.diff_reader()).collect();
+            let mut diffs: Vec<Diff> = rows.iter().map(|row| pick(columns[row.1 as usize], row.2 as usize)).collect();
             if !multi.is_empty() {
                 let tags: Vec<usize> = multi.iter().map(|&q| rows[q].1 as usize).collect();
                 let offsets: Vec<usize> = multi.iter().map(|&q| rows[q].2 as usize).collect();
@@ -434,6 +436,7 @@ impl Unit {
                     (found, 0)
                 });
                 q = q.max(within.start);
+                let changes = chunk.diff_reader();
                 while q < within.end {
                     let id = pass.rows[q].0;
                     while *first < found.len() && ids[found[*first].0] < id { *first += 1; }
@@ -468,7 +471,7 @@ impl Unit {
                                 us.push(row.2 as usize);
                                 cs.push(c);
                                 js.push(list[j]);
-                                ds.push(diff * chunk.diffs()[list[j]]);
+                                ds.push(diff.wrapping_mul(pick(changes, list[j])));
                                 j += 1;
                             }
                         } else {
@@ -479,7 +482,7 @@ impl Unit {
                                     us.push(row.2 as usize);
                                     cs.push(c);
                                     js.push(list[j]);
-                                    ds.push(diff * chunk.diffs()[list[j]]);
+                                    ds.push(diff.wrapping_mul(pick(changes, list[j])));
                                 }
                                 j += 1;
                             }
@@ -501,9 +504,10 @@ impl Unit {
                     // NET the early rows of a key, from all chunks: those equal in all that is read are
                     // one row with their summed diff. A key with one early row has nothing to net.
                     let (mut multi, mut ends) = (Vec::new(), Vec::new());
+                    let columns: Vec<_> = chunks.iter().map(|c| c.diff_reader()).collect();
                     for group in early.chunk_by(|a, b| a.0 == b.0) {
                         if group.len() == 1 {
-                            netted.push((group[0].0, group[0].1, group[0].2, chunks[group[0].1 as usize].diffs()[group[0].2 as usize]));
+                            netted.push((group[0].0, group[0].1, group[0].2, pick(columns[group[0].1 as usize], group[0].2 as usize)));
                         } else {
                             multi.extend_from_slice(group);
                             ends.push(multi.len() as i64);
@@ -527,7 +531,7 @@ impl Unit {
                                 }).collect()));
                             }
                         }
-                        net(&mut h, &ends, fields, |at| chunks[multi[at].1 as usize].diffs()[multi[at].2 as usize], |at, sum| netted.push((multi[at].0, multi[at].1, multi[at].2, sum)));
+                        net(&mut h, &ends, fields, |at| pick(columns[multi[at].1 as usize], multi[at].2 as usize), |at, sum| netted.push((multi[at].0, multi[at].1, multi[at].2, sum)));
                         // Two runs in key order: the keys with one early row, and the rest.
                         netted.sort_by_key(|row| row.0);
                     }
@@ -546,7 +550,7 @@ impl Unit {
                         us.push(row.2 as usize);
                         cs.push(chunk as usize);
                         js.push(early as usize);
-                        ds.push(pass.diffs[q] * diff);
+                        ds.push(pass.diffs[q].wrapping_mul(diff));
                         j += 1;
                     }
                     (q, j) = (q + 1, 0);
@@ -616,7 +620,7 @@ impl Unit {
         // Each output row is at its released row's own time.
         let lanes = (0..own.iter().map(|own| own.len()).max().unwrap_or(0))
             .map(|lane| (0..rows).map(|pair| own[rs[pair]].get(lane).map_or(0, |lane| lane[us[pair]])).collect()).collect();
-        Some(CorgiContainer { keys, vals, times: ColTimes::from_raw_lanes(lanes, rows), diffs: ds })
+        Some(CorgiContainer { keys, vals, times: ColTimes::from_raw_lanes(lanes, rows), diffs: ds.into() })
     }
 }
 
@@ -688,7 +692,7 @@ mod tests {
             let run = Run::new(ints(&[1; 4]), f::product(vec![
                 f::product(vec![ints(&[7; 4]), ints(&[10, 11, 12, 13])]),
                 lifted(&[(3, 0), (3, 0), (4, 0), if change_data { (5, 0) } else { (4, 0) }]),
-            ]), [t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }].into_iter().collect(), vec![1, -1, 1, -1]);
+            ]), [t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }].into_iter().collect(), vec![1, -1, 1, -1].into());
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
             let lambda = Lambda::new("let (k, (((a, _), (b, _)), _)) = input in (k, (a, b))".into(), &corgi::Scope::default());
             let mut tactic = CorgiHalfJoinTactic::new(&lambda, 2, [Shape::Int, pair.clone(), pair], false, &Time::minimum());
@@ -756,7 +760,7 @@ mod tests {
         let update_keys: Vec<i64> = (0..6).collect();
         let updates = Run::from_key(
             keys(&update_keys), f::product(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
-            (0..6).map(|_| t(1, 0)).collect(), vec![2, -1, 2, -1, 2, -1],
+            (0..6).map(|_| t(1, 0)).collect(), vec![2, -1, 2, -1, 2, -1].into(),
         );
         for strict in [false, true] {
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
@@ -796,7 +800,7 @@ mod tests {
         let update_keys: Vec<i64> = (0..5).collect();
         let updates = Run::from_key(
             keys(&update_keys), f::product(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
-            (0..5).map(|_| t(1, 0)).collect(), vec![1; 5],
+            (0..5).map(|_| t(1, 0)).collect(), vec![1; 5].into(),
         );
         let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
         let mut tactic = tactic(true, [pair, Shape::Int, Shape::Int]);
@@ -832,7 +836,7 @@ mod tests {
                         let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
                         let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
                         for i in 0..n { arranged_rows.push((ks[i], vs[i], ts[i].clone(), ds[i])); }
-                        Rc::new(CorgiChunk::from_columns(key_col(&ks), ints(&vs), ts.into_iter().collect(), ds).test_parts(4))
+                        Rc::new(CorgiChunk::from_columns(key_col(&ks), ints(&vs), ts.into_iter().collect(), ds.into()).test_parts(4))
                     }).collect();
                     let n = 1 + rng.below(40) as usize;
                     let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
@@ -847,7 +851,7 @@ mod tests {
                     let mut lo = 0;
                     while lo < n {
                         let hi = (lo + 1 + rng.below(6) as usize).min(n);
-                        runs.push(Run::new(key_col(&ks[lo..hi]), f::product(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ts[lo..hi].iter().cloned().collect(), ds[lo..hi].to_vec()));
+                        runs.push(Run::new(key_col(&ks[lo..hi]), f::product(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ts[lo..hi].iter().cloned().collect(), ds[lo..hi].to_vec().into()));
                         lo = hi;
                     }
                     let lower: Antichain<Time> = ts.iter().cloned().collect();
@@ -888,7 +892,7 @@ mod tests {
         }).collect();
         // One value more is added and stays.
         let stays = Rc::new(batch(ints(&[1]), ints(&[99]), [t(1, 0)].into_iter().collect(), vec![1]));
-        let run = Run::new(ints(&[1; 3]), f::product(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3]);
+        let run = Run::new(ints(&[1; 3]), f::product(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3].into());
         let projection = Lambda::new("let (k, ((v0, v1), _)) = input in (k, (v0, v1))".into(), &corgi::Scope::default());
         let lower = Antichain::from_elem(t(2, 0));
         let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], false, &Time::minimum());
@@ -924,7 +928,7 @@ mod tests {
             let ss: Vec<(i64, i64)> = (0..n).map(|_| (2 + rng.below(2) as i64, 2 + rng.below(2) as i64)).collect();
             let ts: Vec<Time> = (0..n).map(|_| t(2, rng.below(3))).collect();
             let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
-            let run = Run::new(key_col(&ks), f::product(vec![wide(&vs), lifted(&ss)]), ts.iter().cloned().collect(), ds);
+            let run = Run::new(key_col(&ks), f::product(vec![wide(&vs), lifted(&ss)]), ts.iter().cloned().collect(), ds.into());
             let lower: Antichain<Time> = ts.iter().cloned().collect();
             let key = if hashed { Shape::Prod(vec![Shape::Int, Shape::Int]) } else { Shape::Int };
             let shapes = [key, Shape::Prod(vec![Shape::Int; 4]), Shape::Prod(vec![Shape::Int; 4])];

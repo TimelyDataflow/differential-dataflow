@@ -1562,14 +1562,14 @@ mod tests {
         match &got[0].1 {
             Ok(Cmd::Feed { prog, input, columns, time }) => {
                 assert_eq!((prog.as_str(), input.clone(), time.as_ref()), ("world", InputId::Number(0), None));
-                assert_eq!((&columns.keys, &columns.diffs), (&wrapped.keys, &vec![1]));
+                assert_eq!((&columns.keys, columns.diffs.ints().as_ref()), (&wrapped.keys, &[1i64][..]));
             }
             other => panic!("expected Feed, got {:?}", other),
         }
         match &got[1].1 {
             Ok(Cmd::Feed { time, columns, .. }) => {
                 assert_eq!(*time, Some(host_time(5)));
-                assert_eq!(columns.diffs, vec![-1]);
+                assert_eq!(columns.diffs.ints().as_ref(), &[-1]);
             }
             other => panic!("expected Feed, got {:?}", other),
         }
@@ -1604,7 +1604,7 @@ mod tests {
             panic!("expected prepared columnar feed, got {prepared:?}");
         };
         assert_eq!((prog.as_str(), input), ("world", InputId::Number(3)));
-        assert_eq!(columns.diffs, vec![1, -1]);
+        assert_eq!(columns.diffs.ints().as_ref(), &[1, -1]);
         // The same rows, written out in full.
         let wrapped = feed_all(&mut p, &["r1 feed world 3 time=now begin", "tuple(1) val=tuple(10)", "tuple(2) val=tuple(-20) diff=-1", "end-feed"]);
         let [(_, Ok(Cmd::FeedColumns { columns: wrapped, .. }))] = &wrapped[..] else { panic!("expected a feed, got {wrapped:?}") };

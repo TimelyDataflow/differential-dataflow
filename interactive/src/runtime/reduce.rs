@@ -120,7 +120,7 @@ use crate::runtime::chunk::{colliding_keys, sort_consolidate, CorgiChunk, Pinned
 use crate::runtime::col_times::{ColTime, ColTimes};
 use crate::runtime::search::matching_ranges;
 
-type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
+type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T>>>;
 
 /// A `(column, row)`. Unzip a batch of these references into source tags and row offsets for gather.
 type At = (usize, usize);
@@ -172,11 +172,11 @@ impl Reads {
 ///
 /// Both the keys and stored identifier lane are sorted; [`matching_ranges`] chooses between
 /// merging them and searching the keys in lockstep.
-fn search<T: ColTime>(chunks: &[&Pinned<T, Diff>], keys: &[i64]) -> Matches {
+fn search<T: ColTime>(chunks: &[&Pinned<T>], keys: &[i64]) -> Matches {
     let mut scratch = Vec::new();
     chunks.iter().map(|chunk| {
         let mut found = Vec::new();
-        if chunk.diffs().is_empty() { return found; }
+        if chunk.times().is_empty() { return found; }
         matching_ranges(keys, chunk.ids(), &mut scratch, &mut found);
         found
     }).collect()
@@ -221,9 +221,9 @@ struct Shipped<T> { keys: Vec<At>, vals: Vec<At>, times: ColTimes<T>, diffs: Vec
 /// Pinned inputs, prior outputs and time bounds for one identifier range.
 struct Retire<'a, T: ColTime> {
     /// Input chunks, prior then novel; `ins[prior..]` are novel.
-    ins: Vec<&'a Pinned<T, Diff>>,
+    ins: Vec<&'a Pinned<T>>,
     prior: usize,
-    outs: Vec<&'a Pinned<T, Diff>>,
+    outs: Vec<&'a Pinned<T>>,
     /// The input then output chunks' key columns.
     key_cols: Vec<Handle>,
     /// The input chunks' values, as consolidated: whole, or projected when that is sound.
@@ -240,7 +240,7 @@ struct Retire<'a, T: ColTime> {
 
 impl<T: ColTime> Retire<'_, T> {
     /// The chunk a row's `(column, row)` names: the input chunks, then the output chunks.
-    fn chunk(&self, column: usize) -> &Pinned<T, Diff> {
+    fn chunk(&self, column: usize) -> &Pinned<T> {
         if column < self.ins.len() { self.ins[column] } else { self.outs[column - self.ins.len()] }
     }
     /// A chunk's time columns as they are read: `width` of them, each the stored column, which is
@@ -309,7 +309,7 @@ impl Held {
         let (mut at, mut diffs, mut later, mut joins) = (vec![(0, 0); total], vec![0; total], vec![BEFORE; total], Vec::new());
         for (chunk, found) in found.iter().enumerate() {
             let lanes = retire.lanes(base + chunk);
-            let changes = retire.chunk(base + chunk).diffs();
+            let changes = retire.chunk(base + chunk).diff_reader();
             for (key, rows) in part(found, window) {
                 let k = key - window.start;
                 if !read[k] { continue; }
@@ -318,7 +318,7 @@ impl Held {
                     let to = next[k];
                     next[k] += 1;
                     at[to] = (base + chunk, row);
-                    diffs[to] = changes[row];
+                    diffs[to] = super::diffs::pick(changes, row);
                     if chunk >= novel || !is[k] { continue; }
                     let coordinate = |j: usize| lanes[j].0.get(row).copied().unwrap_or(0).max(lanes[j].1);
                     // At width zero all times are equal, so no row reaches the division below.
@@ -467,7 +467,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             for row in output.starts[k]..output.starts[k + 1] {
                 let at = output.at[row];
                 if output.later[row] == BEFORE {
-                    shipped.push(at, (at.0 - retire.ins.len(), at.1), time(k), -output.diffs[row]);
+                    shipped.push(at, (at.0 - retire.ins.len(), at.1), time(k), output.diffs[row].wrapping_neg());
                 } else {
                     rows.push(row);
                 }
@@ -736,11 +736,11 @@ fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usiz
         if q == ends[segment] as usize { segment += 1; }
         let k = keys[segment];
         let first = held.at[select[perm[q]]];
-        let mut count = 0;
+        let mut count = 0i64;
         later.clear();
         loop {
             let row = select[perm[q]];
-            if held.later[row] == BEFORE { count += held.diffs[row]; } else { later.push(row); }
+            if held.later[row] == BEFORE { count = count.wrapping_add(held.diffs[row]); } else { later.push(row); }
             q += 1;
             if q == perm.len() || starts[q] { break; }
         }
@@ -748,9 +748,9 @@ fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usiz
         if later.len() > 1 { later.sort_by(|a, b| joined(*a).cmp(joined(*b))); }
         let mut i = 0;
         while i < later.len() {
-            let (row, mut diff) = (later[i], 0);
+            let (row, mut diff) = (later[i], 0i64);
             while i < later.len() && joined(later[i]) == joined(row) {
-                diff += held.diffs[later[i]];
+                diff = diff.wrapping_add(held.diffs[later[i]]);
                 i += 1;
             }
             if diff != 0 {
@@ -775,7 +775,7 @@ impl<T> Shipped<T> {
 /// as an index into the window. A label is one real key: an identifier that holds several is
 /// split, by one sort of its rows' real keys.
 fn window_rows<T: ColTime>(h: &mut Heap, retire: &Retire<T>, in_found: &Matches, out_found: &Matches, window: Range<usize>, skip: &[bool], colliding: &[bool]) -> (Rows<T>, Rows<T>, Vec<usize>) {
-    let chunks: Vec<&Pinned<T, Diff>> = retire.ins.iter().chain(&retire.outs).copied().collect();
+    let chunks: Vec<&Pinned<T>> = retire.ins.iter().chain(&retire.outs).copied().collect();
     // (key, rank of the real key under it, chunk, rows)
     let mut runs: Vec<(usize, u64, usize, Range<usize>)> = Vec::new();
     for (chunk, found) in in_found.iter().chain(out_found).enumerate() {
@@ -819,7 +819,7 @@ fn window_rows<T: ColTime>(h: &mut Heap, retire: &Retire<T>, in_found: &Matches,
         let side = if chunk < retire.ins.len() { &mut input } else { &mut output };
         side.src.extend(rows.clone().map(|row| (chunk, row)));
         side.times.push_range(chunks[chunk].times(), rows.start, rows.end);
-        side.diffs.extend_from_slice(&chunks[chunk].diffs()[rows]);
+        corgi::with_ints!(chunks[chunk].diff_reader(), |read| side.diffs.extend(rows.map(read)));
     }
     input.starts.push(input.src.len());
     output.starts.push(output.src.len());
@@ -894,9 +894,9 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     #[allow(clippy::too_many_arguments)]
     fn retire_range(
         &self, source_batches: &[CBatch<T>], output_batches: &[CBatch<T>],
-        novel: &[Pinned<T, Diff>], keys: &[i64], owed: &[(i64, &T)],
+        novel: &[Pinned<T>], keys: &[i64], owed: &[(i64, &T)],
         lower: &Antichain<T>, upper: &Antichain<T>, pend: &mut Vec<(T, i64)>,
-    ) -> Option<CorgiChunk<T, Diff>> {
+    ) -> Option<CorgiChunk<T>> {
         // The caller keeps the novel input pinned across ranges. Keep the heap
         // and row references local so the history pins can drop after the gather.
         let prior_pins = CorgiChunk::pin_batches(source_batches, keys);
@@ -965,7 +965,8 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             let output_keys = h.gather(&retire.key_cols.iter().collect::<Vec<_>>(), &tags, &offsets);
             let (tags, offsets): (Vec<_>, Vec<_>) = shipped.vals.into_iter().unzip();
             let vals = h.gather(&pool.iter().collect::<Vec<_>>(), &tags, &offsets);
-            sort_consolidate(&mut h, output_keys, vals, shipped.times, shipped.diffs)
+            let diffs = h.i64(shipped.diffs);
+            sort_consolidate(&mut h, output_keys, vals, shipped.times, diffs)
         })
     }
 }

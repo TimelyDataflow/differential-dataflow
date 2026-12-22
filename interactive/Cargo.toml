@@ -12,7 +12,6 @@ publish = false
 workspace = true
 
 [dependencies]
-columnar = { workspace = true }
 # The columnar kernels for the interpreted backend, pinned by git rev.
 corgi = { git = "https://github.com/frankmcsherry/WIP", rev = "1dc8c257063f4ff304554072e29a0afb1622549d", features = ["serde"] }
 differential-dataflow = { workspace = true }

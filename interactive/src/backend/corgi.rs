@@ -24,6 +24,7 @@ use differential_dataflow::operators::arrange::{Arranged, TraceAgent};
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatcher};
 
 use corgi::{Heap, publish};
+use crate::runtime::diffs::Diffs;
 use crate::runtime::feed::Column;
 
 use crate::backend::Backend;
@@ -37,13 +38,13 @@ use differential_dogs3::operators::half_join::half_join_with_tactic;
 use crate::runtime::reduce::CorgiReduceTactic;
 use crate::lambda::{compile_flatmap, compile_join_function, compile_predicate, compile_projection};
 use corgi::{Graph, NumOp, Shape};
-use crate::ir::{Diff, Lambda, LinearOp, Reducer, Time};
+use crate::ir::{Lambda, LinearOp, Reducer, Time};
 use crate::scope_ir as st;
 
 /// The corgi container on dataflow edges, and the columnar trace — the shorthands the `Backend`
 /// methods below are written in terms of.
-type CC = CorgiContainer<Time, Diff>;
-type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk<Time, Diff>>;
+type CC = CorgiContainer<Time>;
+type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk<Time>>;
 
 /// The compiled form of one `LinearOp`, at the shapes of the batches it reads, which install
 /// inferred. A chain compiles once, when the operator is built; every batch reuses the graph, and
@@ -79,12 +80,6 @@ impl Plan {
     }
 }
 
-/// Apply the integer factors from `scale` or `join_function` to the corresponding updates.
-fn scale_diffs(diffs: &mut [Diff], factors: &[Diff]) {
-    debug_assert_eq!(diffs.len(), factors.len());
-    for (d, factor) in diffs.iter_mut().zip(factors) { *d *= factor; }
-}
-
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
 /// Project = corgi `Heap::eval`; Filter = corgi mask + `gather`; FlatMap = `Heap::eval` to a list
 /// column + a structural explode; Negate = Rust. Every slot is columnar — there is no row-wise
@@ -102,11 +97,15 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // the next op in the same `ops` slice must not check the erased container.
     if c.times.is_empty() { return c; }
     if ops.iter().all(|op| matches!(op, LinearOp::Negate)) {
-        if ops.len() % 2 != 0 { for d in &mut c.diffs { *d = -*d; } }
+        if ops.len() % 2 != 0 { c.diffs = c.diffs.negate(); }
         return c;
     }
     let mut h = Heap::new();
     let (mut keys, mut vals) = (c.keys.import(&mut h), c.vals.import(&mut h));
+    // Keep changed diffs on the same heap through the whole chain. A map
+    // or a filter that keeps every row can pass on the original frame.
+    let mut diffs = c.diffs.frame().import(&mut h);
+    let mut changed = false;
     for (op, plan) in ops.iter().zip(plans) {
         if c.times.is_empty() { return CC::default(); }
         let (kshape, vshape) = (h.logical_shape(&keys), h.logical_shape(&vals));
@@ -129,13 +128,19 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 h.release(vals);
                 (keys, vals) = selected;
                 c.times = c.times.gather(&keep);
-                c.diffs = keep.iter().map(|&i| c.diffs[i]).collect();
+                let selected_diffs = h.gather_rows(&diffs, &keep);
+                h.release(diffs);
+                diffs = selected_diffs;
+                changed = true;
             }
-            LinearOp::Negate => for d in &mut c.diffs { *d = -*d; },
+            LinearOp::Negate => {
+                diffs = Diffs::negate_column(&mut h, diffs);
+                changed = true;
+            }
             LinearOp::Scale => {
                 let (values, factors) = h.unpair(vals);
-                scale_diffs(&mut c.diffs, &h.ints(&factors));
-                h.release(factors);
+                diffs = Diffs::scale_column(&mut h, diffs, factors);
+                changed = true;
                 vals = values;
             }
             // A time as data is the root coordinates and one per loop: level.width()
@@ -152,15 +157,18 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
                 if let Some(reps) = bounds.parents() {
                     c.times = c.times.gather(&reps);
-                    c.diffs = reps.iter().map(|&r| c.diffs[r]).collect();
+                    let selected = h.gather_rows(&diffs, &reps);
+                    h.release(diffs);
+                    diffs = selected;
+                    changed = true;
                 }
                 let row = if matches!(op, LinearOp::JoinFunction(_)) {
                     let row = h.field_of(&elems, 0);
                     let time = h.field_of(&elems, 1);
                     let diff = h.field_of(&elems, 2);
                     h.release(elems);
-                    scale_diffs(&mut c.diffs, &h.ints(&diff));
-                    h.release(diff);
+                    diffs = Diffs::scale_column(&mut h, diffs, diff);
+                    changed = true;
                     // Negative coordinates clamp to zero, the minimum, which lane_max leaves alone.
                     for j in 0..level.width() {
                         let lane = h.field_of(&time, j);
@@ -175,7 +183,13 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             }
         }
     }
-    CorgiContainer { keys: publish(&mut h, keys).unwrap(), vals: publish(&mut h, vals).unwrap(), times: c.times, diffs: c.diffs }
+    let diffs = if changed {
+        Diffs::from_frame(publish(&mut h, diffs).unwrap())
+    } else {
+        h.release(diffs);
+        c.diffs.clone()
+    };
+    CorgiContainer { keys: publish(&mut h, keys).unwrap(), vals: publish(&mut h, vals).unwrap(), times: c.times, diffs }
 }
 
 /// The corgi backend's arrangement: one a program built, or a published export it imported.
@@ -211,17 +225,17 @@ fn step_back(t: &Time, out: &mut Antichain<Time>) {
 
 /// The updates of a stream of columnar batches, as corgi containers, read as of `since`.
 ///
-/// Each chunk already IS a columnar container: its key/val columns clone by Arc bump,
-/// so a chunk becomes a `CorgiContainer` for the price of copying its time lanes and
-/// its diffs. One container per chunk — no concatenation, no gather, no
+/// Each chunk already IS a columnar container: its key, value and diff frames are shared,
+/// so a chunk becomes a `CorgiContainer` for the price of copying its time lanes.
+/// One container per chunk — no concatenation, no gather, no
 /// columns→rows→columns round-trip. The copied time lanes are advanced to `since` in
 /// place, one lane-wise max; a container's rows may then coincide, which the arrange
 /// that reads them consolidates.
 fn chunk_containers<'s, T: ColTime>(
-    stream: timely::dataflow::Stream<'s, T, Vec<Span<T, std::rc::Rc<ChunkBatch<CorgiChunk<T, Diff>>>>>>,
+    stream: timely::dataflow::Stream<'s, T, Vec<Span<T, std::rc::Rc<ChunkBatch<CorgiChunk<T>>>>>>,
     name: &str,
     since: T,
-) -> Collection<'s, T, CorgiContainer<T, Diff>> {
+) -> Collection<'s, T, CorgiContainer<T>> {
     let since = (since != T::minimum()).then(|| Antichain::from_elem(since));
     stream
         .unary(Pipeline, name, move |_, _| {
@@ -288,7 +302,7 @@ impl Backend for CorgiBackend {
             c.inner,
             CorgiPact,
             "CorgiArrange",
-            ChunkBatcher::<CorgiChunker<Time, Diff>, _>::new,
+            ChunkBatcher::<CorgiChunker<Time>, _>::new,
         ))
     }
 
