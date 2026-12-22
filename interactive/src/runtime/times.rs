@@ -167,6 +167,8 @@ impl Times {
             Self::gather(&mut h, &column, keep)
         });
         let source = kept.as_ref().unwrap_or(self);
+        // An empty lane can retain any base, even one that would overflow on this step.
+        if source.is_empty() { return (Self::constant(&Time::default(), steps.len(), 0), keep); }
         let mut h = Heap::new();
         let mut lanes: Vec<_> = source.lanes().into_iter().zip(&steps[..held]).map(|(lane, step)| {
             // A lane holds a base and offsets from it, so adding a constant moves the base alone.
@@ -404,6 +406,17 @@ mod tests {
             let (a, b) = (&times[order[k - 1]], &times[order[k]]);
             assert!(a <= b);
             assert_eq!(a != b, starts[k]);
+        }
+    }
+
+    #[test]
+    fn advancing_an_empty_lane_preserves_the_result_width() {
+        let max = t(i64::MAX as u64, &[]);
+        for rows in [0, 1] {
+            let input = Times::constant(&max, 1, rows);
+            let (out, keep) = input.results_in(None, &[Coord::ONE, Coord::ONE]);
+            assert_eq!((out.len(), out.width()), (0, 2));
+            assert_eq!(keep, (rows != 0).then(Vec::new));
         }
     }
 

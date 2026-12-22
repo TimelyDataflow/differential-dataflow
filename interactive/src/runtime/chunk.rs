@@ -1712,6 +1712,29 @@ mod test {
     }
 
     #[test]
+    fn reserve_for_times_that_widen_on_concatenation() {
+        // Eight constant coordinates become eight full words per row together.
+        for rows in [4096, 330_000] {
+            let make = |start: i64, x| CorgiChunk::from_columns(
+                f::ints(start..start + rows as i64), f::unit(rows),
+                Times::constant(&crate::server::host_point([x; 8]).unwrap(), 8, rows),
+                vec![1i64; rows].into(),
+            );
+            let mut input = VecDeque::from([make(0, 1), make(rows as i64, 1 + (1 << 40))]);
+            assert_eq!(input.iter().map(Chunk::weight).sum::<usize>(), 2 * rows);
+            let mut out = VecDeque::new();
+            CorgiChunk::settle(&mut input, true, &mut out);
+            assert_eq!(out.len(), if rows == 4096 { 1 } else { 2 });
+            assert!(is_graded(out.make_contiguous()));
+            for chunk in out {
+                let bytes: usize = chunk.full().columns.frames().iter()
+                    .map(|frame| frame.encoded().unwrap().len()).sum();
+                assert!(chunk.weight() >= weigh(chunk.len(), bytes));
+            }
+        }
+    }
+
+    #[test]
     fn grade_counts_the_published_product_diff() {
         let n = 128;
         let diffs = f::product((0..8).map(|_| f::ints((1..=n as i64).map(|x| x << 40))).collect());
