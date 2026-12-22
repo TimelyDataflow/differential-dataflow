@@ -143,7 +143,7 @@ impl Reducer {
     }
 
     /// Apply a projection to each output value, preserving its diff and the grouping key.
-    pub(crate) fn project(&self, projection: &Projection, key: &corgi::Shape, val: &corgi::Shape) -> Self {
+    pub(crate) fn project(&self, projection: &Projection, key: &corgi::Shape, val: &corgi::Shape, diff: &corgi::Shape) -> Self {
         let base = self.lambda();
         let mut composed = Lambda::compose("arg", &[(&base, "arg".into())], |names| {
             format!("{} map ((_value, _diff) -> ({}, _diff))", names[0], projection.text("_value"))
@@ -152,7 +152,7 @@ impl Reducer {
         // compiled at this input type, which proves and removes the patterns in either
         // spelling. Then keep the spelling's graph, as reparsing it would build: lambdas
         // equal as printed stay equal in the plan, so structural merging sees them.
-        let input = corgi::Shape::Prod(vec![key.clone(), corgi::Shape::List(Box::new(corgi::Shape::Prod(vec![val.clone(), corgi::Shape::Int])))]);
+        let input = corgi::Shape::Prod(vec![key.clone(), corgi::Shape::List(Box::new(corgi::Shape::Prod(vec![val.clone(), diff.clone()])))]);
         let spelling = (|| {
             let printed = crate::lambda::print::print_composed(&composed, &input);
             if printed.fallback { return None; }
@@ -187,21 +187,21 @@ mod tests {
         let mechanical = Lambda::compose("arg", &[(&base, "arg".into())], |names| {
             format!("{} map ((_value, _diff) -> ({}, _diff))", names[0], projection.text("_value"))
         });
-        let Reducer::Expr(readable) = Reducer::Expr(base).project(&projection, &Shape::Int, &Shape::Prod(vec![Shape::Int, Shape::Int]));
+        let Reducer::Expr(readable) = Reducer::Expr(base).project(&projection, &Shape::Int, &Shape::Prod(vec![Shape::Int, Shape::Int]), &Shape::Int);
         assert!(!readable.src.contains("_call0"), "{}", readable.src);
         assert!(readable.src.contains("head"));
         let parsed = Lambda::new(readable.src.clone(), &corgi::Scope::default());
         assert_eq!(readable.graph().unwrap(), parsed.graph().unwrap());
         let val = Shape::Prod(vec![Shape::Int, Shape::Int]);
-        assert_eq!(crate::lambda::compile_reduce(&readable, &Shape::Int, &val).unwrap().graph(),
-            crate::lambda::compile_reduce(&mechanical, &Shape::Int, &val).unwrap().graph());
+        assert_eq!(crate::lambda::compile_reduce(&readable, &Shape::Int, &val, &Shape::Int).unwrap().graph(),
+            crate::lambda::compile_reduce(&mechanical, &Shape::Int, &val, &Shape::Int).unwrap().graph());
         // The known input type also proves authored nested pattern checks.
         let base = Lambda::new("let ((k, _), vals) = input in (vals head.0, 1) enlist".into(), &corgi::Scope::default());
-        let Reducer::Expr(kept) = Reducer::Expr(base).project(&projection, &Shape::Prod(vec![Shape::Int, Shape::Int]), &Shape::Prod(vec![Shape::Int, Shape::Int]));
+        let Reducer::Expr(kept) = Reducer::Expr(base).project(&projection, &Shape::Prod(vec![Shape::Int, Shape::Int]), &Shape::Prod(vec![Shape::Int, Shape::Int]), &Shape::Int);
         assert!(!kept.src.contains("_call0"), "{}", kept.src);
         let parsed = Lambda::new(kept.src.clone(), &corgi::Scope::default());
-        assert_eq!(crate::lambda::compile_reduce(&kept, &val, &val).unwrap().graph(),
-            crate::lambda::compile_reduce(&parsed, &val, &val).unwrap().graph());
+        assert_eq!(crate::lambda::compile_reduce(&kept, &val, &val, &Shape::Int).unwrap().graph(),
+            crate::lambda::compile_reduce(&parsed, &val, &val, &Shape::Int).unwrap().graph());
     }
 
     #[test]
@@ -209,14 +209,14 @@ mod tests {
         let shape = Shape::Prod(vec![Shape::Int, Shape::Int]);
         for sugar in [Sugar::Min, Sugar::Distinct, Sugar::Count, Sugar::Collect] {
             let lambda = sugar.lambda();
-            crate::lambda::compile_reduce(&lambda, &Shape::Int, &shape).unwrap();
+            crate::lambda::compile_reduce(&lambda, &Shape::Int, &shape, &Shape::Int).unwrap();
             let projection = if matches!(sugar, Sugar::Min | Sugar::Distinct) {
                 Projection::Tuple(vec![Projection::Unit, Projection::Field(vec![1])])
             } else { Projection::Unit };
-            let Reducer::Expr(lambda) = Reducer::Expr(sugar.lambda()).project(&projection, &Shape::Int, &shape);
+            let Reducer::Expr(lambda) = Reducer::Expr(sugar.lambda()).project(&projection, &Shape::Int, &shape, &Shape::Int);
             let reparsed = Lambda::new(lambda.src.clone(), &corgi::Scope::default());
-            let running = crate::lambda::compile_reduce(&lambda, &Shape::Int, &shape).unwrap();
-            let printed = crate::lambda::compile_reduce(&reparsed, &Shape::Int, &shape).unwrap();
+            let running = crate::lambda::compile_reduce(&lambda, &Shape::Int, &shape, &Shape::Int).unwrap();
+            let printed = crate::lambda::compile_reduce(&reparsed, &Shape::Int, &shape, &Shape::Int).unwrap();
             assert_eq!(running.graph(), printed.graph(), "{sugar:?}: {}", lambda.src);
             // The spelling emitted by ddir-plan is already valid DDP. Replanning it
             // must not add a mask to the output that was narrowed in the expression.
@@ -226,7 +226,7 @@ mod tests {
             assert_eq!(crate::passes::projection::pushdown(&mut program, &|_| None).unwrap(), 0);
         }
         // Nonempty input with zero total count emits nothing; a negative total is retained.
-        let lambda = crate::lambda::compile_reduce(&Sugar::Count.lambda(), &Shape::Int, &Shape::Int).unwrap().graph().clone();
+        let lambda = crate::lambda::compile_reduce(&Sugar::Count.lambda(), &Shape::Int, &Shape::Int, &Shape::Int).unwrap().graph().clone();
         let mut h = Heap::new();
         let k = h.i64(vec![1,2]);
         let v = h.i64(vec![10,20,30]);

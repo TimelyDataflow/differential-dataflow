@@ -82,9 +82,8 @@ impl Plan {
 
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
 /// Project = corgi `Heap::eval`; Filter = corgi mask + `gather`; FlatMap = `Heap::eval` to a list
-/// column + a structural explode; Negate = Rust. Every slot is columnar — there is no row-wise
-/// path inside the dataflow — and each op's graph was compiled when the operator was built
-/// (`plans`). An empty batch passes through untouched: it has no rows to compute.
+/// column + a structural explode. Negate and Scale operate on the integer leaves of the diff.
+/// Each slot's graph was compiled when the operator was built (`plans`). Empty batches pass through.
 /// The data<->time ops are columnar and total: Lift reads every lane of `times` into `vals`; JoinFunction
 /// explodes its list column as FlatMap does and joins each element's time lanes into `times`.
 /// `level` locates the iteration coordinate and fixes the number of lanes as data.
@@ -287,19 +286,21 @@ impl Backend for CorgiBackend {
     }
 
     fn arrange<'s>(c: Collection<'s, Time, CC>) -> Self::Arr<'s> {
-        // This is the backend's ONE inter-worker data movement. `CorgiPact` partitions each
-        // container by the structural hash of its key column and gathers each destination's rows
-        // into fresh contiguous columns, so every update for a key reaches one worker and both
-        // sides of a join agree which. Every other operator here is key-local given correctly
-        // placed arrangements, which is why substituting this for `Pipeline` is the whole of
-        // multi-worker support. At one worker timely's `Exchange` short-circuits to a direct
-        // push, so the single-worker path costs nothing.
-        //
-        // Column-native ingest: `CorgiChunker` sort-consolidates each input `CorgiContainer`'s
-        // columns straight into a `CorgiChunk` (no drain-to-rows), then the standard chunk batcher +
-        // builder. No columns→rows→columns round-trip at the arrangement boundary.
+        // Consolidation changes record counts. Do it before Timely accounts
+        // for messages at exchange, and also when one worker bypasses exchange.
+        let combined = c.inner.unary(Pipeline, "CorgiCombine", |_, _| {
+            move |input, output| {
+                input.for_each(|cap, data| {
+                    if let Some(mut local) = crate::runtime::chunk::precombine(data) {
+                        if !local.times.is_empty() { output.session(&cap).give_container(&mut local); }
+                    } else {
+                        output.session(&cap).give_container(data);
+                    }
+                });
+            }
+        });
         Arr::built(arrange_core::<_, CC, _, CTrace>(
-            c.inner,
+            combined,
             CorgiPact,
             "CorgiArrange",
             ChunkBatcher::<CorgiChunker<Time>, _>::new,
@@ -346,10 +347,10 @@ impl Backend for CorgiBackend {
         let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
         half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection()
     }
-    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: st::RowShape) -> Self::Arr<'s> {
+    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, shape: crate::shapes::CollShape) -> Self::Arr<'s> {
         // An import is read as of its time; the output is the program's own, read as it is.
         let Arr { arranged, since } = a;
-        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, shape, since);
+        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, (shape.key, shape.val), shape.diff, since);
         Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic))
     }
 

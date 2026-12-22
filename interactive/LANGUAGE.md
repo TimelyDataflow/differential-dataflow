@@ -30,8 +30,9 @@ This program is the [`sum`](examples/recipes/sum.ddp) recipe.
 ## Collections
 
 A collection is a multiset of rows, each a `(key, value)` pair, that changes over time.
-Each change is an update: a row, the time it happens, and a signed integer diff that adds to the row's count.
-A row is present at a time when the sum of its diffs up to that time is not zero.
+Each update carries a row, a time and a diff. Inputs and published outputs use signed integer diffs.
+Inside a program, a diff can also be a nonempty tuple of diffs. Addition and negation act field by field.
+A row is present when any field of its accumulated diff is nonzero.
 
 Operators that group rows, such as `join`, `reduce` and `min`, group them by key.
 When the whole row should be the key, use the unit value: `((a, b), ())` is a row keyed by the pair `(a, b)`.
@@ -98,7 +99,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
 | `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
 | `name: { ... }` | another spelling of a loop |
-| `var x;` or `var x : (k, v);` | declare a feedback variable, optionally with its shape |
+| `var x;` or `var x : (k, v);` | declare a feedback variable, optionally specifying its key and value shapes. The binding determines the diff |
 | `set x = expr;` | bind a feedback variable |
 | `enum ...;`, `type ...;` | declare types |
 
@@ -198,15 +199,28 @@ The expansions below assume a single coordinate.
 | `map((k, v) -> (k2, v2))` | `join_function((k, v) -> ((k2, v2), (0), 1) enlist)` |
 | `filter((k, v) -> mask)` | `join_function((k, v) -> (mask, ((k, v), (0), 1)) enlist filter)` |
 | `flatmap((k, v) -> rows)` | `join_function((k, v) -> rows map (r -> (r, (0), 1)))` |
-| `scale` | `join_function((k, (v, r)) -> ((k, v), (0), r) enlist)` |
+| `scale` with integer factor | `join_function((k, (v, r)) -> ((k, v), (0), r) enlist)` |
 | `negate` | `join_function((k, v) -> ((k, v), (0), -1) enlist)` |
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
 At greater widths, replace `(0)` with a tuple of zeros, such as `(0, 0)` one loop down.
 
-The `scale` operator takes `(k, (v, r))` to `(k, v)` at the same time and multiplies the diff by the integer `r`.
+The `scale` operator takes `(k, (v, r))` to `(k, v)` at the same time and multiplies the diff by `r`.
+Either the diff or `r` must be an integer. The other can be a tuple, in which case each field is scaled.
 For example, retracting two copies of `(k, (v, 3))` retracts six copies of `(k, v)`.
+
+To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and group on `()` within each key.
+
+```
+output totals = input 0 : (int, int)
+    | map((k, v) -> (k, ((), (1, v))))
+    | scale
+    | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+```
+
+Replacing a 5 with a 12 changes the pair by `(0, 7)`. The sum still changes when the count stays fixed.
+Use `reduce` to return to integer diffs before a join, a half join or publication.
 
 `delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
@@ -278,6 +292,7 @@ The reference form is `reduce((k, vals) -> out)`, or `reduce(limit n, (k, vals) 
 It groups rows by key.
 `vals` is the key's `List` of `(value, diff)` in value order, the values whose diffs do not sum to zero, and only the first `n` of them with a limit.
 `out` is a `List` of `(value, diff)`, the key's result, and a key whose `out` is empty has no row.
+Input diffs may be tuples. Output diffs must be integers.
 
 | Sugar | Result per key | Expansion |
 |---|---|---|

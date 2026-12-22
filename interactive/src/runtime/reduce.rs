@@ -39,8 +39,9 @@
 //!
 //!   3. EVALUATE the keys of kind (a), all together, each at its seed, called `at`
 //!      a. take each input row r of the key with time(r) <= at
-//!         [call: sort by (key, value)], sum the diffs of equal values, drop zeros
-//!         shortcut: a key that one novel batch holds needs no sort; its rows are the list
+//!         [call: sort by (key, value)], sum the indexed diffs of equal values, drop zeros
+//!         a key that one novel chunk holds already has its list
+//!         unit values with no later rows use the key boundaries as sum segments
 //!      b. [call: lambda] over the keys' lists
 //!         wanted(key) = its rows, (value, diff)
 //!      c. ship wanted(key) at time `at`, and the key's output rows with time <= at, negated;
@@ -53,8 +54,10 @@
 //!   5. REPLAY the keys of kind (b), each through DD's [`Sweep`], a round at a time
 //!      [call: sort by (key, value)] the keys' input rows: a value's name is its rank
 //!      [call: hash, equal rows] the keys' output rows: equal values share a name
-//!      load each key's sweep with its seeds, and its input and output rows as (name, time, diff)
-//!      a round is every key's next time, as its sweep gives it; a key leaves when it has no more
+//!      [call: sum segments] compact input by (label, name, advanced time), preserving raw seeds
+//!      each round steps the live sweeps to their next crossings
+//!        [call: sum segments] compact the advanced input buffers, then close each crossing
+//!        [call: sum segments] combine visible rows by (label, name), then apply the limit
 //!        [call: lambda] over each key's input as of its time
 //!        [call: hash, equal rows] name the values returned
 //!        ship what the key wants, less what it has, at its time; and tell its sweep
@@ -82,7 +85,7 @@
 //! * Kind (b) goes through its times in order once, keeping a running sum per value and
 //!   compacting as it goes. That is [`Sweep`], which is exact, and is the reference: see the
 //!   recipe in DD's `int_proxy::reduce`. This is the one place that builds time values: the
-//!   sweep takes them. The key's row locations, times and diffs are first copied into columns.
+//!   sweep takes them. Each input edit indexes the loaded or compacted diff column.
 //! * The rounds go in sequence because each time's changes depend on the changes before it.
 //!
 //! An earlier version had a third path, for a key with two to four times: the times closed under
@@ -119,6 +122,7 @@ use crate::lambda::compile_reduce;
 use crate::runtime::chunk::{colliding_keys, sort_consolidate, CorgiChunk, Pinned};
 use crate::runtime::col_times::{ColTime, ColTimes};
 use crate::runtime::search::matching_ranges;
+use super::diffs::Segments;
 
 type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T>>>;
 
@@ -192,6 +196,7 @@ pub(crate) struct CorgiReduceTactic<T: ColTime> {
     project_values: bool,
     /// How many of each key's first values the graph is handed, if not all.
     limit: Option<usize>,
+    diff_shape: Shape,
     /// The input is read as of this time.
     since: T,
     /// The times carried between retires, by key identifier.
@@ -205,13 +210,12 @@ struct Rows<T> {
     /// Each row's chunk and row in it.
     src: Vec<At>,
     times: ColTimes<T>,
-    diffs: Vec<Diff>,
     /// Label `l` holds rows `starts[l]..starts[l + 1]`.
     starts: Vec<usize>,
 }
 
 impl<T> Rows<T> {
-    fn new() -> Self { Rows { src: Vec::new(), times: ColTimes::default(), diffs: Vec::new(), starts: Vec::new() } }
+    fn new() -> Self { Rows { src: Vec::new(), times: ColTimes::default(), starts: Vec::new() } }
     fn of(&self, label: usize) -> Range<usize> { self.starts[label]..self.starts[label + 1] }
 }
 
@@ -226,6 +230,8 @@ struct Retire<'a, T: ColTime> {
     outs: Vec<&'a Pinned<T>>,
     /// The input then output chunks' key columns.
     key_cols: Vec<Handle>,
+    input_diffs: Vec<Handle>,
+    output_diffs: Vec<Handle>,
     /// The input chunks' values, as consolidated: whole, or projected when that is sound.
     sort_cols: Vec<Handle>,
     /// The input chunks' values as the lambda reads them, where that differs from `sort_cols`.
@@ -268,7 +274,6 @@ struct Held {
     /// Key `k` has rows `starts[k]..starts[k + 1]`.
     starts: Vec<usize>,
     at: Vec<At>,
-    diffs: Vec<Diff>,
     /// For a row at or before its key's time, `BEFORE`. For any other, where `joins` holds the
     /// join of its time with its key's: `width` coordinates from that multiple of `width`.
     later: Vec<u32>,
@@ -306,10 +311,9 @@ impl Held {
         for k in 0..window.len() { starts[k + 1] += starts[k]; }
         let mut next = starts.clone();
         let total = starts[window.len()];
-        let (mut at, mut diffs, mut later, mut joins) = (vec![(0, 0); total], vec![0; total], vec![BEFORE; total], Vec::new());
+        let (mut at, mut later, mut joins) = (vec![(0, 0); total], vec![BEFORE; total], Vec::new());
         for (chunk, found) in found.iter().enumerate() {
             let lanes = retire.lanes(base + chunk);
-            let changes = retire.chunk(base + chunk).diff_reader();
             for (key, rows) in part(found, window) {
                 let k = key - window.start;
                 if !read[k] { continue; }
@@ -318,7 +322,6 @@ impl Held {
                     let to = next[k];
                     next[k] += 1;
                     at[to] = (base + chunk, row);
-                    diffs[to] = super::diffs::pick(changes, row);
                     if chunk >= novel || !is[k] { continue; }
                     let coordinate = |j: usize| lanes[j].0.get(row).copied().unwrap_or(0).max(lanes[j].1);
                     // At width zero all times are equal, so no row reaches the division below.
@@ -329,7 +332,7 @@ impl Held {
                 }
             }
         }
-        Held { starts, at, diffs, later, joins }
+        Held { starts, at, later, joins }
     }
 }
 
@@ -348,18 +351,18 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     /// A reduce of input of these key and value shapes, read as of `since`. The reducer compiles
     /// here; a type error is a panic with corgi's message, which install's type check keeps from
     /// being reached.
-    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), since: T) -> Self {
+    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), diff_shape: Shape, since: T) -> Self {
         let Reducer::Expr(lambda) = reducer;
-        let compiled = compile_reduce(&lambda, &kshape, &vshape)
+        let compiled = compile_reduce(&lambda, &kshape, &vshape, &diff_shape)
             .unwrap_or_else(|e| panic!("reduce: type error at shapes ({kshape}, {vshape}): {e}"));
         // The graph rebuilt to read only what it reads, and the demand saying what that is.
-        let input = Shape::Prod(vec![kshape, Shape::List(Box::new(Shape::Prod(vec![vshape, Shape::Int])))]);
+        let input = Shape::Prod(vec![kshape, Shape::List(Box::new(Shape::Prod(vec![vshape, diff_shape.clone()])))]);
         // A limit observes whole-value order and entry boundaries. Demand alone does not prove
         // that merging those entries is valid; the sum analysis also checks disappearing groups.
         let project_values = limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
         let narrowed = corgi::narrow(compiled, &Demand::All)
             .unwrap_or_else(|e| panic!("reduce: narrowing a compiled graph at {input}: {e}"));
-        CorgiReduceTactic { graph: narrowed.graph, reads: Reads::new(narrowed.input, &input), project_values, limit, since, pending: Pending::default(), budget: 1 << 20 }
+        CorgiReduceTactic { diff_shape, graph: narrowed.graph, reads: Reads::new(narrowed.input, &input), project_values, limit, since, pending: Pending::default(), budget: 1 << 20 }
     }
 
     /// The window's one-time keys, with their rows.
@@ -425,7 +428,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let limit = self.limit.unwrap_or(usize::MAX);
         // The lambda's lists: values where the chunks hold them, their diffs, and per list its
         // key, its end, and a row holding the key.
-        let (mut vals, mut diffs, mut blocks) = (Vec::<At>::new(), Vec::<Diff>::new(), Vec::<(usize, usize, At)>::new());
+        let (mut vals, mut blocks) = (Vec::<At>::new(), Vec::<(usize, usize, At)>::new());
         // Rows to net by value, with their keys. The times they carry, each after its key.
         let (mut rows, mut carried) = (Vec::new(), Vec::new());
         let (mut segment_keys, mut ends) = (Vec::new(), Vec::new());
@@ -437,7 +440,6 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             if first.0 >= retire.prior && retire.floor.is_empty() && input.at[block.clone()].iter().all(|at| at.0 == first.0) {
                 let block = block.start..block.end.min(block.start.saturating_add(limit));
                 vals.extend_from_slice(&input.at[block.clone()]);
-                diffs.extend_from_slice(&input.diffs[block.start..block.start + block.len()]);
                 blocks.push((k, vals.len(), first));
             } else {
                 rows.extend(block);
@@ -446,14 +448,17 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             }
         }
         let (mut open, mut start) = (usize::MAX, 0);
-        net(h, retire, input, &rows, &segment_keys, &ends, &retire.sort_cols, 0, &mut carried, |k, at, count| {
+        // Direct rows share their value locations. The remaining rows index a single sum column.
+        let direct = vals.len();
+        let mut selected = Vec::new();
+        let netted = net(h, retire, input, &rows, &segment_keys, &ends, &retire.sort_cols, &retire.input_diffs, 0, &mut carried, |k, at, offset| {
             if open != k {
                 (open, start) = (k, vals.len());
                 blocks.push((k, start, at));
             }
             if vals.len() - start < limit {
                 vals.push(at);
-                diffs.push(count);
+                selected.push(offset);
                 blocks.last_mut().unwrap().1 = vals.len();
             }
         });
@@ -462,28 +467,54 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         rows.clear();
         segment_keys.clear();
         ends.clear();
-        for k in (0..idents.len()).filter(|k| is[*k]) {
-            let start = rows.len();
-            for row in output.starts[k]..output.starts[k + 1] {
-                let at = output.at[row];
-                if output.later[row] == BEFORE {
-                    shipped.push(at, (at.0 - retire.ins.len(), at.1), time(k), output.diffs[row].wrapping_neg());
-                } else {
-                    rows.push(row);
+        let columns: Vec<_> = retire.outs.iter().map(|c| c.diff_reader()).collect();
+        super::diffs::with_diffs!(&columns, |read| {
+            for k in (0..idents.len()).filter(|k| is[*k]) {
+                let start = rows.len();
+                for row in output.starts[k]..output.starts[k + 1] {
+                    let at = output.at[row];
+                    if output.later[row] == BEFORE {
+                        shipped.push(at, (at.0 - retire.ins.len(), at.1), time(k), read(at.0 - retire.ins.len(), at.1).wrapping_neg());
+                    } else {
+                        rows.push(row);
+                    }
+                }
+                if rows.len() != start {
+                    segment_keys.push(k);
+                    ends.push(rows.len() as i64);
                 }
             }
-            if rows.len() != start {
-                segment_keys.push(k);
-                ends.push(rows.len() as i64);
-            }
-        }
-        net(h, retire, output, &rows, &segment_keys, &ends, &pool[..retire.outs.len()], retire.ins.len(), &mut carried, |_, _, _| unreachable!("the rows are not at or before their key's time"));
+        });
+        let later = net(h, retire, output, &rows, &segment_keys, &ends, &pool[..retire.outs.len()], &retire.output_diffs, retire.ins.len(), &mut carried, |_, _, _| unreachable!("the rows are not at or before their key's time"));
+        if let Some(later) = later { h.release(later); }
         // Each key pends a time once, however many of its values carry it.
         let mut carried: Vec<&[u64]> = carried.chunks(w + 1).collect();
         carried.sort_unstable();
         carried.dedup();
         pend.extend(carried.into_iter().map(|entry| (T::from_coordinates(entry[1..].iter().copied()), idents[entry[0] as usize])));
-        if blocks.is_empty() { return; }
+        if blocks.is_empty() {
+            if let Some(sums) = netted { h.release(sums); }
+            return;
+        }
+        // The sums are visited once in order. A limit or pending row may leave gaps.
+        let diffs = match netted {
+            Some(sums) if direct == 0 && selected.len() == h.rows(&sums) => sums,
+            Some(sums) if direct == 0 => {
+                let part = h.gather_rows(&sums, &selected);
+                h.release(sums);
+                part
+            }
+            None if retire.input_diffs.len() == 1 && direct == h.rows(&retire.input_diffs[0])
+                && vals.iter().enumerate().all(|(i, at)| at.1 == i) => h.share(&retire.input_diffs[0]),
+            other => {
+                let sources: Vec<_> = retire.input_diffs.iter().chain(&other).collect();
+                let (tags, offsets): (Vec<_>, Vec<_>) = vals[..direct].iter().copied()
+                    .chain(selected.into_iter().map(|row| (retire.input_diffs.len(), row))).unzip();
+                let result = h.gather(&sources, &tags, &offsets);
+                if let Some(sums) = other { h.release(sums); }
+                result
+            }
+        };
         let (out_vals, out_diffs, blocks) = self.apply(h, retire, vals.into_iter(), diffs, blocks);
         let (column, mut row) = (pool.len(), 0);
         pool.push(out_vals);
@@ -496,7 +527,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     /// The lambda over lists of input values: each value where the input chunks hold it, with its
     /// diff, and per list its end and the row holding its key. Returns the output values, their
     /// diffs, and the lists with their ends among the output.
-    fn apply(&self, h: &mut Heap, retire: &Retire<T>, vals: impl ExactSizeIterator<Item = At>, diffs: Vec<Diff>, mut blocks: Vec<(usize, usize, At)>) -> (Handle, Vec<Diff>, Vec<(usize, usize, At)>) {
+    fn apply(&self, h: &mut Heap, retire: &Retire<T>, vals: impl ExactSizeIterator<Item = At>, diffs: Handle, mut blocks: Vec<(usize, usize, At)>) -> (Handle, Vec<Diff>, Vec<(usize, usize, At)>) {
         let vals = match self.reads.value {
             Demand::None => h.unit(vals.len()),
             _ => {
@@ -514,7 +545,6 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                 keys
             } else { key }
         } else { h.unit(blocks.len()) };
-        let diffs = h.i64(diffs);
         let pairs = h.prod([vals, diffs]);
         let lists = h.list_from_ends(blocks.iter().map(|block| block.1).collect(), pairs).unwrap();
         let input = h.prod([keys, lists]);
@@ -536,7 +566,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         /// One label's replay.
         struct Replay<T> {
             ident: i64,
-            sweep: Sweep<T, Diff, Diff, u64, u64>,
+            sweep: Sweep<T, At, Diff, u64, u64>,
             /// Where the input chunks hold each input value, by its name: its rank among the label's.
             inputs: Vec<At>,
             /// Where the pool holds each output value, by its name; and the names by value hash.
@@ -618,11 +648,11 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             novel.sort();
             novel.dedup();
             // The label's rows are next in the sorted order, by value.
-            let (mut inputs, mut edits) = (Vec::new(), Vec::<(u64, T, Diff)>::new());
+            let (mut inputs, mut edits) = (Vec::new(), Vec::<((u64, T), At)>::new());
             for q in input.of(label) {
                 let row = perm[q];
                 if starts[q] { inputs.push(input.src[row]); }
-                edits.push((inputs.len() as u64 - 1, input.times.get(row), input.diffs[row]));
+                edits.push(((inputs.len() as u64 - 1, input.times.get(row)), input.src[row]));
             }
             // Output values are named as they are met.
             let key = input.of(label).next().map(|row| input.src[row]).or_else(|| output.of(label).next().map(|row| output.src[row])).expect("a label has rows");
@@ -641,36 +671,97 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let asks: Vec<(usize, u64, At)> = held.iter().zip(hashes).map(|(held, hash)| (held.0, hash, held.2)).collect();
         let names = name_all(h, &mut live, pool, &asks);
         let mut next = 0;
-        for (index, (replay, (_, owed, novel, edits))) in live.iter_mut().zip(loads).enumerate() {
-            let mut history = Vec::new();
-            while next < held.len() && held[next].0 == index {
-                history.push((names[next], output.times.get(held[next].1), output.diffs[held[next].1]));
-                next += 1;
+        let mut histories = Vec::new();
+        let columns: Vec<_> = retire.outs.iter().map(|c| c.diff_reader()).collect();
+        super::diffs::with_diffs!(&columns, |read| {
+            for (index, (replay, (_, owed, novel, mut edits))) in live.iter_mut().zip(loads).enumerate() {
+                let mut history = Vec::new();
+                while next < held.len() && held[next].0 == index {
+                    let (col, row) = output.src[held[next].1];
+                    history.push((names[next], output.times.get(held[next].1), read(col - retire.ins.len(), row)));
+                    next += 1;
+                }
+                history.sort_by(|a: &(u64, T, Diff), b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+                if let Some(meet) = replay.sweep.begin_load(owed, novel.into_iter()) {
+                    for ((_, time), _) in &mut edits { time.join_assign(meet); }
+                }
+                replay.sweep.load_output(history.into_iter());
+                histories.push(edits);
             }
-            history.sort_by(|a: &(u64, T, Diff), b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-            replay.sweep.load(owed, novel.into_iter(), edits.into_iter(), history.into_iter());
-            replay.at = replay.sweep.next_crossing(upper, &mut pended);
-            pend.extend(pended.drain(..).map(|time| (time, replay.ident)));
-        }
+        });
 
-        let (mut accumulated, mut current) = (Vec::new(), Vec::new());
+        // Column 0 holds the unstepped edits for the entire replay. Column 1
+        // holds only the previous crossing's survivors, replaced every wave.
+        let sources: Vec<_> = retire.input_diffs.iter().collect();
+        let mut segments = Segments::default();
+        let loaded = compact(h, &mut segments, &sources, &mut histories.iter_mut().collect::<Vec<_>>(), 0, &self.diff_shape);
+        for (replay, edits) in live.iter_mut().zip(histories) {
+            replay.sweep.load_compacted_input(edits.into_iter().map(|((v, t), d)| (v, t, d)));
+        }
+        let mut buffered = h.empty_for(&self.diff_shape);
+        let mut current = Vec::new();
+        let mut entries = Vec::new();
         loop {
+            for replay in &mut live {
+                replay.at = replay.sweep.prepare_crossing(upper, &mut pended);
+                pend.extend(pended.drain(..).map(|time| (time, replay.ident)));
+            }
             live.retain(|replay| replay.at.is_some());
             if live.is_empty() { break; }
-            // Each label's input as of its time, and the lambda over all of them.
-            let (mut vals, mut diffs, mut blocks) = (Vec::new(), Vec::new(), Vec::new());
-            for (index, replay) in live.iter().enumerate() {
-                accumulated.clear();
-                replay.sweep.input_at(replay.at.as_ref().unwrap(), &mut accumulated);
-                let kept = self.limit.map_or(accumulated.len(), |limit| limit.min(accumulated.len()));
-                if kept > 0 || !accumulated.is_empty() {
-                    vals.extend(accumulated[..kept].iter().map(|&(name, _)| replay.inputs[name as usize]));
-                    diffs.extend(accumulated[..kept].iter().map(|&(_, diff)| diff));
-                    blocks.push((index, vals.len(), replay.key));
+            let mut buffers: Vec<_> = live.iter_mut().map(|r| r.sweep.input_buffer()).collect();
+            let sums = compact(h, &mut segments, &[&loaded, &buffered], &mut buffers, 1, &self.diff_shape);
+            h.release(buffered);
+            buffered = sums;
+
+            // Visibility is a second segmentation, by (label, value). A
+            // cancelled value cannot occupy one of the reducer's limit slots.
+            entries.clear();
+            segments.clear();
+            for (index, replay) in live.iter_mut().enumerate() {
+                let at = replay.at.as_ref().unwrap();
+                consolidate(replay.sweep.output_buffer());
+                replay.sweep.finish_crossing(at, upper, &mut pended);
+                pend.extend(pended.drain(..).map(|time| (time, replay.ident)));
+                for run in replay.sweep.input_buffer().chunk_by(|a, b| a.0.0 == b.0.0) {
+                    let mut any = false;
+                    for ((_, time), (_, row)) in run {
+                        if time.less_equal(at) { segments.push((0, *row)); any = true; }
+                    }
+                    if any {
+                        segments.seal();
+                        entries.push((index, replay.inputs[run[0].0.0 as usize]));
+                    }
+                }
+            }
+            // Entries are disjoint nonempty runs, in buffer order. If
+            // there are as many entries as edits, every edit is visible
+            // and each value already has exactly one nonzero diff.
+            let (kept, sums) = if entries.len() == h.rows(&buffered) {
+                ((0..entries.len()).collect(), h.share(&buffered))
+            } else { segments.sum_nonzero(h, &[&buffered]) };
+            let (mut vals, mut offsets, mut blocks) = (Vec::new(), Vec::new(), Vec::new());
+            let limit = self.limit.unwrap_or(usize::MAX);
+            let (mut open, mut start) = (usize::MAX, 0);
+            for (row, entry) in kept.into_iter().enumerate() {
+                let (index, value) = entries[entry];
+                if index != open {
+                    (open, start) = (index, vals.len());
+                    blocks.push((index, start, live[index].key));
+                }
+                if vals.len() - start < limit {
+                    vals.push(value);
+                    offsets.push(row);
+                    blocks.last_mut().unwrap().1 = vals.len();
                 }
             }
             let (column, mut desired) = (pool.len(), (Vec::new(), Vec::new(), Vec::new()));
-            if !blocks.is_empty() {
+            if blocks.is_empty() { h.release(sums); }
+            else {
+                let diffs = if offsets.len() == h.rows(&sums) { sums } else {
+                    let selected = h.gather_rows(&sums, &offsets);
+                    h.release(sums);
+                    selected
+                };
                 let (vals, diffs, blocks) = self.apply(h, retire, vals.into_iter(), diffs, blocks);
                 desired = (h.row_hashes(&vals), diffs, blocks);
                 pool.push(vals);
@@ -703,62 +794,173 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                     shipped.diffs.push(diff);
                 }
                 replay.sweep.commit(&at, current.iter().copied());
-                replay.at = replay.sweep.next_crossing(upper, &mut pended);
-                pend.extend(pended.drain(..).map(|time| (time, replay.ident)));
             }
         }
+        h.release(buffered);
+        h.release(loaded);
     }
+}
+
+/// Sort and identify equal (value, time) runs independently for each key.
+/// Only source indices cross the boundary to Corgi. Recycle the vectors
+/// in place, assigning dense offsets in the new column to survivors.
+fn compact<T: Ord>(h: &mut Heap, segments: &mut Segments, sources: &[&Handle], buffers: &mut [&mut Vec<((u64, T), At)>], tag: usize, shape: &Shape) -> Handle {
+    segments.clear();
+    for buffer in buffers.iter_mut() {
+        buffer.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for run in buffer.chunk_by(|a, b| a.0 == b.0) {
+            for (_, at) in run { segments.push(*at); }
+            segments.seal();
+        }
+        buffer.dedup_by(|a, b| a.0 == b.0);
+    }
+    if sources.is_empty() { return h.empty_for(shape); }
+    let (keep, sums) = segments.sum_nonzero(h, sources);
+    let (mut group, mut row) = (0, 0);
+    for buffer in buffers {
+        buffer.retain_mut(|(_, at)| {
+            let live = keep.get(row) == Some(&group);
+            if live { *at = (tag, row); row += 1; }
+            group += 1;
+            live
+        });
+    }
+    debug_assert_eq!(row, keep.len());
+    sums
+}
+
+/// All edits are visible and each input diff is one integer.
+/// Fold directly into the result slab while walking each key's value runs.
+/// Unit values have one run per key. Other values use the sort permutation.
+fn net_ints(
+    h: &mut Heap, diffs: &[Handle], keys: &[usize], ends: &[i64],
+    at: impl Fn(usize) -> At, starts: impl Fn(usize) -> bool,
+    mut value: impl FnMut(usize, At, usize),
+) -> Handle {
+    let columns: Vec<_> = diffs.iter().map(|d| h.int_reader(d)).collect();
+    let mut sums = Vec::with_capacity(keys.len());
+    super::diffs::with_diffs!(&columns, |read| {
+        let mut i = 0;
+        for (&key, &end) in keys.iter().zip(ends) {
+            while i < end as usize {
+                let first = at(i);
+                let mut sum = read(first.0, first.1);
+                i += 1;
+                while i < end as usize && !starts(i) {
+                    let (column, row) = at(i);
+                    sum = sum.wrapping_add(read(column, row));
+                    i += 1;
+                }
+                if sum != 0 {
+                    value(key, first, sums.len());
+                    sums.push(sum);
+                }
+            }
+        }
+    });
+    h.i64(sums)
 }
 
 /// Net the rows `select` of `held`, which are of one-time keys, by value. Each nonempty
 /// segment has one key in `keys` and an exclusive end in `ends`, in ascending key order.
 ///
 /// The rows' values are in `columns`, column `c` of a row being `columns[c - base]`. Each key's
-/// rows are sorted by value, and each run of equal values is netted two ways. Its rows at or
-/// before the key's time sum to the value's count there, and `value` receives each count that is
-/// not zero, with the key and one row of the value: a key at a time, values ascending. Its other
-/// rows are netted by their joins with the key's time, and each join that does not net to zero
-/// goes to `carried`, as the key and then the join's coordinates.
-fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usize], keys: &[usize], ends: &[i64], columns: &[Handle], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, Diff)) {
-    if select.is_empty() { return; }
+/// rows are grouped by value. For each nonzero sum at or before the key's time, `value`
+/// receives the key, a representative row and the sum's index in the returned column.
+/// Keys and values are visited in order. Later rows are netted by their joins with the
+/// key's time. Each surviving join goes to `carried` as the key followed by its coordinates.
+fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usize], keys: &[usize], ends: &[i64], columns: &[Handle], diffs: &[Handle], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, usize)) -> Option<Handle> {
+    if select.is_empty() { return None; }
     let w = retire.width;
     debug_assert_eq!(keys.len(), ends.len());
     debug_assert!(keys.is_sorted());
+    // Output rows reach net only to carry later times. The direct paths
+    // below therefore use input locations, whose column numbers start at 0.
+    let visible = held.joins.is_empty();
+    debug_assert!(!visible || base == 0);
+    let scalar = visible && h.logical_shape(&diffs[0]) == Shape::Int;
+    let unit = visible && h.logical_shape(&columns[0]) == Shape::Unit;
+    let at = |i: usize| held.at[select[i]];
+    if scalar && unit {
+        return Some(net_ints(h, diffs, keys, ends, at, |_| false, value));
+    }
     let (tags, offsets): (Vec<_>, Vec<_>) = select.iter().map(|&row| (held.at[row].0 - base, held.at[row].1)).unzip();
+    let sources: Vec<_> = diffs.iter().collect();
+    // For unit values (including a proven projection to unit), the key
+    // boundaries already partition the sums unless some rows lie later.
+    if unit {
+        let groups: Vec<_> = ends.iter().map(|&end| end as usize).collect();
+        let (keep, sums) = super::diffs::sum_indexed(h, &sources, &tags, &offsets, &groups);
+        for (offset, group) in keep.into_iter().enumerate() {
+            value(keys[group], held.at[select[groups[group] - 1]], offset);
+        }
+        return Some(sums);
+    }
     let values = h.gather(&columns.iter().collect::<Vec<_>>(), &tags, &offsets);
     let (perm, starts) = h.sort_segments(&values, ends);
     h.release(values);
+    if scalar {
+        return Some(net_ints(h, diffs, keys, ends, |i| at(perm[i]), |i| starts[i], value));
+    }
+    // Without deferred times each sorted run is exactly one sum. Reuse
+    // the gather buffers in permutation order and recover the key by rank.
+    if visible {
+        let (mut tags, mut offsets) = (tags, offsets);
+        let mut groups = Vec::with_capacity(ends.len());
+        for (i, &pick) in perm.iter().enumerate() {
+            let (tag, row) = held.at[select[pick]];
+            tags[i] = tag - base;
+            offsets[i] = row;
+            if i > 0 && starts[i] { groups.push(i); }
+        }
+        groups.push(perm.len());
+        let (keep, sums) = super::diffs::sum_indexed(h, &sources, &tags, &offsets, &groups);
+        let mut key = 0;
+        for (offset, group) in keep.into_iter().enumerate() {
+            let end = groups[group];
+            while end > ends[key] as usize { key += 1; }
+            value(keys[key], held.at[select[perm[end - 1]]], offset);
+        }
+        return Some(sums);
+    }
     // The current value's rows that are not at or before the key's time.
     let mut later: Vec<usize> = Vec::new();
     let joined = |row: usize| &held.joins[held.later[row] as usize * w..][..w];
     let (mut q, mut segment) = (0, 0);
+    let (mut sums, mut groups) = (Segments::default(), Vec::new());
+    let source = |row: usize| (held.at[row].0 - base, held.at[row].1);
     while q < perm.len() {
         if q == ends[segment] as usize { segment += 1; }
         let k = keys[segment];
-        let first = held.at[select[perm[q]]];
-        let mut count = 0i64;
+        let mut before = None;
         later.clear();
         loop {
             let row = select[perm[q]];
-            if held.later[row] == BEFORE { count = count.wrapping_add(held.diffs[row]); } else { later.push(row); }
+            if held.later[row] == BEFORE {
+                sums.push(source(row));
+                before = Some(row);
+            } else { later.push(row); }
             q += 1;
             if q == perm.len() || starts[q] { break; }
         }
-        if count != 0 { value(k, first, count); }
-        if later.len() > 1 { later.sort_by(|a, b| joined(*a).cmp(joined(*b))); }
-        let mut i = 0;
-        while i < later.len() {
-            let (row, mut diff) = (later[i], 0i64);
-            while i < later.len() && joined(later[i]) == joined(row) {
-                diff = diff.wrapping_add(held.diffs[later[i]]);
-                i += 1;
-            }
-            if diff != 0 {
-                carried.push(k as u64);
-                carried.extend_from_slice(joined(row));
-            }
+        if let Some(row) = before { sums.seal(); groups.push((k, row)); }
+        later.sort_unstable_by(|a, b| joined(*a).cmp(joined(*b)));
+        for run in later.chunk_by(|a, b| joined(*a) == joined(*b)) {
+            for &row in run { sums.push(source(row)); }
+            sums.seal();
+            groups.push((k, run[0]));
         }
     }
+    let (keep, column) = sums.sum_nonzero(h, &sources);
+    for (offset, group) in keep.into_iter().enumerate() {
+        let (k, row) = groups[group];
+        if held.later[row] == BEFORE { value(k, held.at[row], offset); }
+        else {
+            carried.push(k as u64);
+            carried.extend_from_slice(joined(row));
+        }
+    }
+    Some(column)
 }
 
 impl<T> Shipped<T> {
@@ -819,7 +1021,6 @@ fn window_rows<T: ColTime>(h: &mut Heap, retire: &Retire<T>, in_found: &Matches,
         let side = if chunk < retire.ins.len() { &mut input } else { &mut output };
         side.src.extend(rows.clone().map(|row| (chunk, row)));
         side.times.push_range(chunks[chunk].times(), rows.start, rows.end);
-        corgi::with_ints!(chunks[chunk].diff_reader(), |read| side.diffs.extend(rows.map(read)));
     }
     input.starts.push(input.src.len());
     output.starts.push(output.src.len());
@@ -926,7 +1127,9 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let floor: Vec<u64> = if as_of { self.since.coordinates().collect() } else { Vec::new() };
         let width = ins.iter().chain(&outs).map(|chunk| chunk.times().width())
             .chain(bounds.iter().map(Vec::len)).chain(owed.iter().map(|o| o.1.coordinates().count())).fold(floor.len(), usize::max);
-        let retire = Retire { ins, prior, outs, key_cols, sort_cols, read_cols, upper: bounds, floor, width };
+        let input_diffs = ins.iter().map(|c| c.diff_column().import(&mut h)).collect();
+        let output_diffs = outs.iter().map(|c| c.diff_column().import(&mut h)).collect();
+        let retire = Retire { ins, prior, outs, key_cols, input_diffs, output_diffs, sort_cols, read_cols, upper: bounds, floor, width };
 
         let (in_found, out_found) = (search(&retire.ins, keys), search(&retire.outs, keys));
         let mut rows_held = vec![0; keys.len()];
@@ -995,6 +1198,71 @@ mod tests {
     /// Output updates, netted: each key, value and time, as integers, with its diff.
     type Netted = BTreeMap<(Vec<u64>, Vec<u64>, Time), Diff>;
 
+    #[test]
+    fn integer_runs_sum_mixed_encodings() {
+        let mut h = Heap::new();
+        let columns = [h.u8(vec![255, 7]), h.i64(vec![-7, -1])];
+        let picks = [(0, 1), (1, 0), (1, 1), (0, 0)];
+        let mut kept = Vec::new();
+        let sums = net_ints(&mut h, &columns, &[3, 8], &[2, 4], |i| picks[i], |_| false,
+            |key, row, offset| kept.push((key, row, offset)));
+        assert_eq!(kept, [(8, (1, 1), 0)]);
+        assert_eq!(&*h.ints(&sums), &[254]);
+    }
+
+    #[test]
+    fn integer_runs_keep_offsets_aligned_after_cancellation() {
+        let mut h = Heap::new();
+        let columns = [h.i64(vec![5, i64::MAX, 7]), h.i64(vec![-5, 1, -2])];
+        let picks = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 2), (1, 2)];
+        // The first key cancels. The second has two values and its first sum wraps.
+        let mut kept = Vec::new();
+        let sums = net_ints(&mut h, &columns, &[3, 8], &[2, 6], |i| picks[i], |i| i == 4,
+            |key, row, offset| kept.push((key, row, offset)));
+        assert_eq!(kept, [(8, (1, 1), 0), (8, (0, 2), 1)]);
+        assert_eq!(&*h.ints(&sums), &[i64::MIN, 5]);
+
+        // With unit values only the key boundaries split runs.
+        kept.clear();
+        let sums = net_ints(&mut h, &columns, &[3, 8], &[2, 6], |i| picks[i], |_| false,
+            |key, row, offset| kept.push((key, row, offset)));
+        assert_eq!(kept, [(8, (1, 1), 0)]);
+        assert_eq!(&*h.ints(&sums), &[i64::MIN + 5]);
+    }
+
+    #[test]
+    fn compact_each_wave_before_closing() {
+        // Ordered times make every prefix one compactable entry. Even
+        // prefixes cancel, but their seed must still cause a crossing.
+        const N: usize = 4096;
+        let changes: Vec<_> = (0..N).map(|i| if i % 2 == 0 { 1i64 } else { -1 }).collect();
+        let mut h = Heap::new();
+        let raw = h.i64(changes.clone());
+        let mut indexed = Sweep::<usize, At, i64, u64, u64>::new();
+        let mut scalar = Sweep::<usize, i64, i64, u64, u64>::new();
+        scalar.load(std::iter::empty(), 0..N, changes.into_iter().enumerate().map(|(t,d)| (0,t,d)), std::iter::empty());
+        indexed.begin_load(std::iter::empty(), 0..N);
+        indexed.load_compacted_input((0..N).map(|i| (0, i, (0, i))));
+        let mut buffered = h.i64(vec![]);
+        let mut segments = Segments::default();
+        let (upper, mut pending) = (Antichain::new(), Vec::new());
+        for i in 0..N {
+            let at = indexed.prepare_crossing(&upper, &mut pending).unwrap();
+            assert_eq!(Some(at), scalar.next_crossing(&upper, &mut pending));
+            assert_eq!(at, i);
+            assert!(indexed.input_buffer().len() <= 2);
+            let sums = compact(&mut h, &mut segments, &[&raw, &buffered], &mut [indexed.input_buffer()], 1, &Shape::Int);
+            h.release(buffered);
+            buffered = sums;
+            indexed.finish_crossing(&at, &upper, &mut pending);
+            assert_eq!(indexed.input_buffer().len(), scalar.input_buffer().len());
+            assert_eq!(indexed.input_buffer().len(), 1 - i % 2);
+            if i % 2 == 0 { assert_eq!(&*h.ints(&buffered), &[1]); }
+        }
+        assert_eq!(indexed.prepare_crossing(&upper, &mut pending), None);
+        assert!(pending.is_empty());
+    }
+
     /// Demand is insufficient: entry counts, limits, extrema on signed lists and zero-emitting
     /// sums must keep whole-value identity. A weighted sum that suppresses zero may consolidate.
     #[test]
@@ -1010,10 +1278,10 @@ mod tests {
             ("(vals map (((v, _), _) -> v) fold_max, 1) enlist", None, false),
         ] {
             let lambda = crate::ir::Lambda::new(format!("let (_, vals) = input in {body}"), &corgi::Scope::default());
-            let tactic = CorgiReduceTactic::new(Reducer::Expr(lambda), limit, shape.clone(), Time::minimum());
+            let tactic = CorgiReduceTactic::new(Reducer::Expr(lambda), limit, shape.clone(), Shape::Int, Time::minimum());
             assert_eq!(tactic.project_values, expected, "{body}, limit={limit:?}");
         }
-        let tactic = CorgiReduceTactic::new(Reducer::Expr(Sugar::Count.lambda()), None, shape, Time::minimum());
+        let tactic = CorgiReduceTactic::new(Reducer::Expr(Sugar::Count.lambda()), None, shape, Shape::Int, Time::minimum());
         assert!(tactic.project_values);
     }
 
@@ -1150,7 +1418,7 @@ mod tests {
                         }
                         results
                     }
-                    let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), since.clone());
+                    let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), Shape::Int, since.clone());
                     let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: CBatch<Time>| {
                         assert!(differential_dataflow::trace::chunk::is_graded(&batch.chunks));
                         let mut rows = Netted::new();

@@ -71,7 +71,7 @@ fn input_shapes(node: &Node, shapes: &ScopeShapes) -> Option<Vec<corgi::Shape>> 
         }
         Node::Reduce { input, .. } => {
             let shape = shapes.of(input)?;
-            vec![Shape::Prod(vec![shape.key, Shape::List(Box::new(Shape::Prod(vec![shape.val, Shape::Int])))])]
+            vec![Shape::Prod(vec![shape.key, Shape::List(Box::new(Shape::Prod(vec![shape.val, shape.diff])))])]
         }
         _ => Vec::new(),
     })

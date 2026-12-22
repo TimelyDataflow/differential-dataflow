@@ -8,7 +8,7 @@ pub struct EditList<V, T, D> {
     edits: Vec<(T, D)>,
 }
 
-impl<V: Copy, T: Ord + Lattice, D: crate::difference::Semigroup> EditList<V, T, D> {
+impl<V: Copy, T: Ord + Lattice, D> EditList<V, T, D> {
     /// Creates an empty list of edits.
     #[inline]
     fn new() -> Self {
@@ -32,7 +32,7 @@ impl<V: Copy, T: Ord + Lattice, D: crate::difference::Semigroup> EditList<V, T, 
     }
     /// Associates all edits pushed since the previous `seal_value` call with `value`.
     #[inline]
-    pub fn seal(&mut self, value: V) {
+    pub fn seal(&mut self, value: V) where D: crate::difference::Semigroup {
         let prev = self.values.last().map(|x| x.1).unwrap_or(0);
         crate::consolidation::consolidate_from(&mut self.edits, prev);
         if self.edits.len() > prev {
@@ -61,7 +61,7 @@ pub struct ValueHistory<V, T, D> {
     buffer: Vec<((V, T), D)>,               // where we accumulate / collapse updates.
 }
 
-impl<V: Copy + Ord, T: Ord + Clone + Lattice, D: crate::difference::Semigroup> ValueHistory<V, T, D> {
+impl<V: Copy + Ord, T: Ord + Clone + Lattice, D> ValueHistory<V, T, D> {
     /// Creates an empty history.
     pub fn new() -> Self {
         ValueHistory {
@@ -112,12 +112,26 @@ impl<V: Copy + Ord, T: Ord + Clone + Lattice, D: crate::difference::Semigroup> V
         HistoryReplay { replay: self }
     }
 
+    /// Install externally netted, meet-advanced edits in value order.
+    pub(crate) fn load_compacted(&mut self, edits: impl Iterator<Item = (V, T, D)>) {
+        self.edits.clear();
+        for (value, time, diff) in edits {
+            self.edits.push(time, diff);
+            let end = self.edits.len();
+            match self.edits.values.last_mut() {
+                Some((v, offset)) if *v == value => *offset = end,
+                _ => self.edits.values.push((value, end)),
+            }
+        }
+        self.build();
+    }
+
     /// Loads `edits` from a plain iterator (grouped by consecutive value — the presentation
     /// order), advancing each time by `advance_by` if supplied, then organizes. This is the
     /// iterator ingestion path: the `int_proxy` tactics present `(value_id, time, diff)` runs
     /// directly and share this machinery instead of re-implementing it.
     /// Ungrouped input is still correct, only less compact.
-    pub fn load_iter(&mut self, edits: impl Iterator<Item = (V, T, D)>, advance_by: Option<&T>) {
+    pub fn load_iter(&mut self, edits: impl Iterator<Item = (V, T, D)>, advance_by: Option<&T>) where D: crate::difference::Semigroup {
         self.edits.clear();
         let mut cur: Option<V> = None;
         for (v, mut time, diff) in edits {
@@ -133,7 +147,7 @@ impl<V: Copy + Ord, T: Ord + Clone + Lattice, D: crate::difference::Semigroup> V
     }
 }
 
-impl<V: Copy + Ord, T: Ord + Clone + Lattice, D: Clone + crate::difference::Semigroup> ValueHistory<V, T, D> {
+impl<V: Copy + Ord, T: Ord + Clone + Lattice, D: Clone> ValueHistory<V, T, D> {
     /// The next (least) un-replayed time.
     pub fn time(&self) -> Option<&T> { self.history.last().map(|x| &x.0) }
     /// The meet of all un-replayed times.
@@ -161,10 +175,16 @@ impl<V: Copy + Ord, T: Ord + Clone + Lattice, D: Clone + crate::difference::Semi
         while self.time().is_some_and(|t| t <= time) { self.step(); }
     }
     /// Advance buffered times by `meet` and consolidate — the collapse that keeps replay linear.
-    pub fn advance_buffer_by(&mut self, meet: &T) {
-        for element in self.buffer.iter_mut() { (element.0).1.join_assign(meet); }
+    pub fn advance_buffer_by(&mut self, meet: &T) where D: crate::difference::Semigroup {
+        self.advance_times(meet);
         crate::consolidation::consolidate(&mut self.buffer);
     }
+
+    pub(crate) fn advance_times(&mut self, meet: &T) {
+        for element in self.buffer.iter_mut() { (element.0).1.join_assign(meet); }
+    }
+
+    pub(crate) fn buffer_mut(&mut self) -> &mut Vec<((V, T), D)> { &mut self.buffer }
     /// True when every edit has been replayed.
     pub fn is_done(&self) -> bool { self.history.is_empty() }
 }

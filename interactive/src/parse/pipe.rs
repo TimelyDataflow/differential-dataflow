@@ -49,7 +49,7 @@
 //! - `| flatmap((k, v) -> list)` — any number of complete `(key, val)` rows.
 //!   For positions, write `((0, l len) range, l) zip`; keys are chosen by the lambda.
 //! - `| negate` · `| arrange` · `| inspect(label)`.
-//! - `| scale` — take `(key, (value, factor))` to `(key, value)`, multiplying the diff by the integer factor.
+//! - `| scale` — take `(key, (value, factor))` to `(key, value)`, multiplying the diff by a factor. One operand must be an integer, the other an integer or nested product of integers. Reduce product diffs before publication.
 //! - `| lift` — pair each value with its whole time, `(key, (val, time))`, the time a tuple
 //!   of the root coordinates and every enclosing loop coordinate.
 //! - `| join_function((k, v) -> list)` — replace each row by the lambda's list of
