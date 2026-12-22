@@ -97,7 +97,7 @@ impl TimeChunk {
         let full = self.rows.import(&mut h);
         let part = h.gather_spans(&[&full], &[0], &[self.start], Lens::All(end - self.start));
         let diffs = self.diffs.frame().import(&mut h);
-        let released = TimeChunk { rows: publish(&mut h, part).unwrap(), diffs: Diffs::span(&mut h, &diffs, self.start..end), start: 0, lower: Antichain::new() };
+        let released = TimeChunk { rows: publish(&mut h, part).unwrap(), diffs: self.diffs.algebra().span(&mut h, &diffs, self.start..end), start: 0, lower: Antichain::new() };
         self.start = end;
         self.set_lower();
         released

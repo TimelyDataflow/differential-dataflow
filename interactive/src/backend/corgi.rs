@@ -66,7 +66,7 @@ impl Plan {
             LinearOp::Filter(cond) => ("filter", Some(compile_predicate(cond, k, v))),
             LinearOp::FlatMap(list) => ("flatmap", Some(compile_flatmap(list, k, v))),
             LinearOp::JoinFunction(lambda) => ("join_function", Some(compile_join_function(lambda, k, v, level.width()))),
-            LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => ("", None),
+            LinearOp::Negate | LinearOp::Scale | LinearOp::ScaleMin | LinearOp::Lift => ("", None),
         };
         let graph = graph.map(|g| g.unwrap_or_else(|e| panic!("{what}: type error at shapes ({kshape}, {vshape}): {e}")));
         Plan { shape: (kshape, vshape), graph }
@@ -103,6 +103,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     let (mut keys, mut vals) = (c.keys.import(&mut h), c.vals.import(&mut h));
     // Keep changed diffs on the same heap through the whole chain. A map
     // or a filter that keeps every row can pass on the original frame.
+    let mut algebra = c.diffs.algebra();
     let mut diffs = c.diffs.frame().import(&mut h);
     let mut changed = false;
     for (op, plan) in ops.iter().zip(plans) {
@@ -134,6 +135,15 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             }
             LinearOp::Negate => {
                 diffs = Diffs::negate_column(&mut h, diffs);
+                changed = true;
+            }
+            LinearOp::ScaleMin => {
+                // Every input row is present. Its factor is the entire
+                // contribution, including factors of zero or negative sign.
+                assert_eq!(algebra, crate::shapes::Algebra::Present);
+                h.release(diffs);
+                (vals, diffs) = h.unpair(vals);
+                algebra = crate::shapes::Algebra::Min;
                 changed = true;
             }
             LinearOp::Scale => {
@@ -183,7 +193,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
         }
     }
     let diffs = if changed {
-        Diffs::from_frame(publish(&mut h, diffs).unwrap())
+        algebra.publish_diffs(&mut h, diffs)
     } else {
         h.release(diffs);
         c.diffs.clone()

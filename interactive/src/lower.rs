@@ -201,8 +201,8 @@ fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
             }
             *expr = Expr::ResolvedPath { anchor: key.anchor, target: key.target, field: key.field };
         }
-        Expr::TypedSource(e, _, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
-        | Expr::Negate(e) | Expr::Scale(e) | Expr::FlatMap(e, _)
+        Expr::TypedSource(e, _, _, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
+        | Expr::Negate(e) | Expr::Scale(e) | Expr::ScaleMin(e) | Expr::FlatMap(e, _)
         | Expr::Lift(e) | Expr::JoinFunction(e, _) | Expr::Inspect(e, _) | Expr::Arrange(e) =>
             resolve_expr(e, here, item, scopes, plan),
         Expr::Join(l, r, _) | Expr::HalfJoin(l, r, _, _) => {
@@ -264,8 +264,8 @@ fn expr_free_names(expr: &Expr, out: &mut BTreeSet<RefName>) {
         Expr::Name(n) => { out.insert(RefName::Plain(n.clone())); },
         Expr::ResolvedPath { .. } => {},
         Expr::Path(..) => unreachable!("paths must be resolved before lowering"),
-        Expr::TypedSource(e, _, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
-            | Expr::Negate(e) | Expr::Scale(e)
+        Expr::TypedSource(e, _, _, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
+            | Expr::Negate(e) | Expr::Scale(e) | Expr::ScaleMin(e)
             | Expr::FlatMap(e, _) | Expr::Lift(e) | Expr::JoinFunction(e, _)
             | Expr::Inspect(e, _) | Expr::Arrange(e) => expr_free_names(e, out),
         Expr::Join(l, r, _) | Expr::HalfJoin(l, r, _, _) => { expr_free_names(l, out); expr_free_names(r, out); },
@@ -405,22 +405,24 @@ impl ScopeLower {
         assert!(self.is_root, "`input {}` used outside the root scope (not yet supported)", id.label());
         if let Some(&i) = self.input_import.get(id) { return st::Ref::Import(i); }
         let i = self.imports.len();
-        self.imports.push(st::Import { name: id.label(), from: st::Source::Input(id.clone()), shape: None });
+        self.imports.push(st::Import { algebra: Default::default(), name: id.label(), from: st::Source::Input(id.clone()), shape: None });
         self.input_import.insert(id.clone(), i);
         st::Ref::Import(i)
     }
     fn lower_expr(&mut self, e: &Expr) -> st::Ref {
         match e {
             Expr::Input(input) => self.input_ref(input),
-            Expr::TypedSource(source, key, val) => {
+            Expr::TypedSource(source, key, val, algebra) => {
                 let r = self.lower_expr(source);
                 let st::Ref::Import(i) = r else { panic!("a shape ascription requires an external source") };
                 assert!(self.is_root, "external shape ascriptions belong at the root");
                 let shape = (key.clone(), val.clone());
                 if let Some(previous) = &self.imports[i].shape {
                     assert_eq!(previous, &shape, "conflicting source shape ascriptions");
+                    assert_eq!(self.imports[i].algebra, *algebra, "conflicting input diff algebras");
                 }
                 self.imports[i].shape = Some(shape);
+                self.imports[i].algebra = *algebra;
                 r
             }
             Expr::Name(name) => self.env.get(&RefName::Plain(name.clone())).cloned()
@@ -432,6 +434,7 @@ impl ScopeLower {
             Expr::Filter(e, c)  => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Filter(c.clone())] }) },
             Expr::Negate(e)     => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Negate] }) },
             Expr::FlatMap(e, t) => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::FlatMap(t.clone())] }) },
+            Expr::ScaleMin(e)   => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::ScaleMin] }) },
             Expr::Scale(e)      => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Scale] }) },
             Expr::Lift(e)       => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Lift] }) },
             Expr::JoinFunction(e, t) => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::JoinFunction(t.clone())] }) },
@@ -503,7 +506,7 @@ fn lower_scope_tree(
                 RefName::Path(key) => panic!("path `{}` is unavailable in scope `{scope_name}`", key.display()),
             });
             let i = s.imports.len();
-            s.imports.push(st::Import { name: match &name {
+            s.imports.push(st::Import { algebra: Default::default(), name: match &name {
                 RefName::Plain(n) => n.clone(),
                 RefName::Path(key) => key.display(),
             }, from: st::Source::Parent(from), shape: None });

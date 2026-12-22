@@ -126,7 +126,7 @@ impl Updates {
         let diffs = self.diffs.frame().import(&mut h);
         Updates {
             keys, vals,
-            diffs: Diffs::gather(&mut h, &diffs, rows),
+            diffs: self.diffs.algebra().gather(&mut h, &diffs, rows),
         }
     }
 
@@ -221,7 +221,7 @@ where
             publish(&mut h, selected).unwrap()
         });
         let diffs = self.diffs.frame().import(&mut h);
-        let diffs = Diffs::gather(&mut h, &diffs, &keep);
+        let diffs = self.diffs.algebra().gather(&mut h, &diffs, &keep);
         CorgiContainer { keys, vals, times: self.times, diffs }
     }
 }

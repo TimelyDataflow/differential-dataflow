@@ -820,7 +820,23 @@ impl Parser {
 
     fn source_shape(&mut self, source: Expr) -> Expr {
         match self.declared_shape() {
-            Some((key, val)) => Expr::TypedSource(Box::new(source), key, val),
+            Some((key, val)) => {
+                use crate::shapes::Algebra;
+                let op = if matches!(self.peek(), Token::Ident(name) if name == "diff") {
+                    self.next();
+                    match self.next() {
+                        Token::Ident(name) if name == "present" => Algebra::Present,
+                        Token::Min => {
+                            self.expect(&Token::LParen);
+                            assert_eq!(self.parse_shape(), corgi::Shape::Int, "minimum diffs require int");
+                            self.expect(&Token::RParen);
+                            Algebra::Min
+                        }
+                        other => panic!("expected diff present or diff min(int), got {other:?}"),
+                    }
+                } else { Algebra::Sum };
+                Expr::TypedSource(Box::new(source), key, val, op)
+            },
             None => source,
         }
     }
@@ -895,7 +911,13 @@ impl Parser {
             Token::Arrange => { self.next(); Expr::Arrange(Box::new(lhs)) },
             Token::Negate => { self.next(); Expr::Negate(Box::new(lhs)) },
             Token::Filter => { self.next(); Expr::Filter(Box::new(lhs), self.slot()) },
-            Token::Ident(name) if name == "scale" => { self.next(); Expr::Scale(Box::new(lhs)) },
+            Token::Ident(name) if name == "scale" => {
+                self.next();
+                if *self.peek() == Token::LParen {
+                    self.next(); self.expect(&Token::Min); self.expect(&Token::RParen);
+                    Expr::ScaleMin(Box::new(lhs))
+                } else { Expr::Scale(Box::new(lhs)) }
+            },
             Token::Ident(name) if name == "lift" => { self.next(); Expr::Lift(Box::new(lhs)) },
             Token::Ident(name) if name == "half_join" => {
                 self.next(); self.expect(&Token::LParen);

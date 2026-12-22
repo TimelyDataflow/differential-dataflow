@@ -121,7 +121,7 @@ fn hoist_statements(scope: &mut Scope, invariant: &[bool], path: &str, observe: 
             let Item::Op(node) = &child.items[j] else { continue };
             let movable = match node {
                 Node::Linear { ops, .. } => ops.iter().all(|op| matches!(op,
-                    LinearOp::Project(_) | LinearOp::Filter(_) | LinearOp::FlatMap(_) | LinearOp::Negate | LinearOp::Scale)),
+                    LinearOp::Project(_) | LinearOp::Filter(_) | LinearOp::FlatMap(_) | LinearOp::Negate | LinearOp::Scale | LinearOp::ScaleMin)),
                 Node::Concat(_) | Node::Join { .. } | Node::Reduce { .. } => true,
                 Node::Arrange(_) | Node::HalfJoin { .. } | Node::Inspect { .. } => false,
             };
@@ -141,7 +141,7 @@ fn hoist_statements(scope: &mut Scope, invariant: &[bool], path: &str, observe: 
             let label = child.labels.get(j).cloned().unwrap_or_else(|| "invariant".into());
             let import = child.imports.len();
             child.imports.push(Import {
-                name: format!("::{label}"), from: Source::Parent(Ref::Local(count + moved.len())), shape: None,
+                algebra: Default::default(), name: format!("::{label}"), from: Source::Parent(Ref::Local(count + moved.len())), shape: None,
             });
             movable_inputs.push(true);
             authored.push(child_names.get(&Ref::Local(j)).cloned());
@@ -370,7 +370,7 @@ fn replace(scope: &mut Scope, sites: Replacements, targets: &std::collections::H
             redirect(&mut to);
             let import = *imports.entry(to.clone()).or_insert_with(|| {
                 let i = child.imports.len();
-                child.imports.push(Import { name: format!("::{}", names[group]), from: Source::Parent(to), shape: None });
+                child.imports.push(Import { algebra: Default::default(), name: format!("::{}", names[group]), from: Source::Parent(to), shape: None });
                 i
             });
             nested.insert(group, Ref::Import(import));

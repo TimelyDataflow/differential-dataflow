@@ -1,17 +1,19 @@
 //! The diff column of an update batch. Like keys and values it lives in a shared
 //! Corgi frame between operators and can be borrowed into a working heap.
 //!
-//! An integer or a nonempty product of such columns. Scalar-only consumers
-//! read integer leaves in place. Arrangement and reduce work on whole columns.
+//! A unit column represents presence. Integers can represent sums or
+//! minima. Products of integers add componentwise. Arrangement and reduce
+//! work on whole columns.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
 use corgi::{ArithOp, BinOp, Builder, Graph, Handle, Heap, IntReader, Lens, NumOp, Root, Shape, build, publish};
 use crate::ir::Diff;
+use crate::shapes::Algebra;
 
 /// One difference per update. Cloning shares the frame with the original batch.
 #[derive(Clone, PartialEq)]
-pub struct Diffs(Root);
+pub struct Diffs(Root, Algebra);
 
 impl Default for Diffs {
     fn default() -> Self {
@@ -29,7 +31,7 @@ impl std::fmt::Debug for Diffs {
 
 impl From<Vec<Diff>> for Diffs {
     fn from(values: Vec<Diff>) -> Self {
-        Self(build(|h| h.i64(values)).unwrap())
+        Self(build(|h| h.i64(values)).unwrap(), Algebra::Sum)
     }
 }
 
@@ -39,45 +41,79 @@ impl FromIterator<Diff> for Diffs {
     }
 }
 
+impl Algebra {
+    /// Check the physical column once, when it becomes a batch of diffs.
+    pub(crate) fn diffs(self, frame: Root) -> Diffs {
+        let shape = frame.root().shape();
+        let valid = match self {
+            Self::Sum => crate::shapes::diff_shape(&shape),
+            Self::Min => shape == Shape::Int,
+            Self::Present => shape == Shape::Unit,
+        };
+        assert!(valid, "unexpected difference shape {shape} for {self:?}");
+        Diffs(frame, self)
+    }
+
+    pub(crate) fn publish_diffs(self, h: &mut Heap, column: Handle) -> Diffs {
+        self.diffs(publish(h, column).unwrap())
+    }
+
+    pub(super) fn gather(self, h: &mut Heap, column: &Handle, rows: &[usize]) -> Diffs {
+        let selected = h.gather_rows(column, rows);
+        self.publish_diffs(h, selected)
+    }
+
+    pub(super) fn span(self, h: &mut Heap, column: &Handle, rows: std::ops::Range<usize>) -> Diffs {
+        let part = h.gather_spans(&[column], &[0], &[rows.start], Lens::All(rows.len()));
+        self.publish_diffs(h, part)
+    }
+}
+
 impl Diffs {
     pub fn len(&self) -> usize { self.0.len() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
     pub fn frame(&self) -> &Root { &self.0 }
 
-    pub(crate) fn from_frame(frame: Root) -> Self {
-        let shape = frame.root().shape();
-        assert!(crate::shapes::diff_shape(&shape), "unexpected difference shape {shape}");
-        Self(frame)
+    #[cfg(test)]
+    pub(crate) fn from_frame(frame: Root) -> Self { Algebra::Sum.diffs(frame) }
+
+    /// Transport presents every input as integers. Check this before sharding
+    /// so a bad presence update cannot be accepted on just some workers.
+    pub fn all_ones(&self) -> bool {
+        let reader = self.reader();
+        if reader.is_empty() { return true; }
+        if let corgi::OffsRef::U0(_) = reader.lane().offs { return reader.lane().base == 1; }
+        corgi::with_ints!(reader, |read| (0..reader.len()).all(|i| read(i) == 1))
     }
 
+    pub(crate) fn present(rows: usize) -> Self {
+        Self(build(|h| h.unit(rows)).unwrap(), Algebra::Present)
+    }
+
+    pub(crate) fn algebra(&self) -> Algebra { self.1 }
+
+    /// Interpret the integer transport column at a minimum input.
+    pub(crate) fn into_min(self) -> Self { Algebra::Min.diffs(self.0) }
+
     /// Borrow dense integers or expand the entire column. For indexed reads use [`Self::reader`].
-    /// Panics for a product. Use [`Self::frame`] for shape-independent access.
+    /// Panics for products and presence. Use [`Self::frame`] for shape-independent access.
     pub fn ints(&self) -> Cow<'_, [Diff]> {
         assert_eq!(self.0.root().shape(), Shape::Int);
         self.0.root().ints()
     }
 
-    /// Read scalar diffs in place with [`corgi::with_ints!`]. Panics for a product.
+    /// Read scalar diffs in place with [`corgi::with_ints!`]. Panics for products and presence.
     pub fn reader(&self) -> IntReader<'_> {
         assert_eq!(self.0.root().shape(), Shape::Int);
         self.0.root().int_reader()
     }
 
-    pub(super) fn gather(h: &mut Heap, column: &Handle, rows: &[usize]) -> Self {
-        let selected = h.gather_rows(column, rows);
-        Self(publish(h, selected).unwrap())
-    }
-
-    pub(super) fn span(h: &mut Heap, column: &Handle, rows: std::ops::Range<usize>) -> Self {
-        let part = h.gather_spans(&[column], &[0], &[rows.start], Lens::All(rows.len()));
-        Self(publish(h, part).unwrap())
-    }
-
     pub(crate) fn negate(&self) -> Self {
         let mut h = Heap::new();
+        assert_eq!(self.1, Algebra::Sum, "lattice diffs have no inverse");
         let column = self.0.import(&mut h);
         let negated = Self::negate_column(&mut h, column);
-        Self(publish(&mut h, negated).unwrap())
+        Self(publish(&mut h, negated).unwrap(), self.1)
     }
 
     pub(crate) fn negate_column(h: &mut Heap, diffs: Handle) -> Handle {
@@ -187,17 +223,18 @@ impl Segments {
         self.ends.push(self.rows.len());
     }
 
+    /// Fold raw contributions. Even singleton sums can be zero.
+    pub(super) fn fold(&self, h: &mut Heap, sources: &[&Handle], op: Algebra) -> (Vec<usize>, Handle) {
+        fold_indexed(h, sources, &self.tags, &self.rows, &self.ends, op)
+    }
+
     /// Every source row has already survived consolidation. A wave of
     /// singletons is just a gather, including when the selection is empty.
-    pub(super) fn sum_nonzero(&self, h: &mut Heap, sources: &[&Handle]) -> (Vec<usize>, Handle) {
+    pub(super) fn fold_nonzero(&self, h: &mut Heap, sources: &[&Handle], op: Algebra) -> (Vec<usize>, Handle) {
         if self.ends.len() == self.rows.len() {
             return ((0..self.ends.len()).collect(), h.gather(sources, &self.tags, &self.rows));
         }
-        self.sum(h, sources)
-    }
-
-    pub(super) fn sum(&self, h: &mut Heap, sources: &[&Handle]) -> (Vec<usize>, Handle) {
-        sum_indexed(h, sources, &self.tags, &self.rows, &self.ends)
+        self.fold(h, sources, op)
     }
 }
 
@@ -234,6 +271,26 @@ fn grouped(h: &mut Heap, columns: &[&Handle], count: usize, fold: impl Fn(&[IntR
 }
 
 /// Read in destination order. The exclusive ends partition the source positions.
+/// Groups are nonempty. Every minimum survives, including 0 and i64::MAX.
+pub(super) fn fold_indexed(h: &mut Heap, sources: &[&Handle], tags: &[usize], rows: &[usize], ends: &[usize], op: Algebra) -> (Vec<usize>, Handle) {
+    match op {
+        Algebra::Present => ((0..ends.len()).collect(), h.unit(ends.len())),
+        Algebra::Sum => sum_indexed(h, sources, tags, rows, ends),
+        Algebra::Min => {
+            let cols: Vec<_> = sources.iter().map(|c| h.int_reader(c)).collect();
+            let minima = with_diffs!(&cols, |read| {
+                let mut start = 0;
+                ends.iter().map(|&end| {
+                    let result = (start..end).map(|i| read(tags[i], rows[i])).min().unwrap();
+                    start = end;
+                    result
+                }).collect()
+            });
+            ((0..ends.len()).collect(), h.i64(minima))
+        }
+    }
+}
+
 /// Each leaf reads only the positions that contribute to these groups.
 pub(super) fn sum_indexed(h: &mut Heap, sources: &[&Handle], tags: &[usize], rows: &[usize], ends: &[usize]) -> (Vec<usize>, Handle) {
     debug_assert_eq!(tags.len(), rows.len());
@@ -253,9 +310,9 @@ pub(super) fn sum_indexed(h: &mut Heap, sources: &[&Handle], tags: &[usize], row
     })
 }
 
-/// Optimistically number up to `limit` distinct keys and scatter-add their
+/// Optimistically number up to `limit` distinct keys and combine their
 /// diffs. The caller can keep the original rows if a probe fails.
-pub(super) fn try_consolidate(h: &mut Heap, keys: &Handle, diffs: &Handle, limit: usize) -> Option<(Vec<usize>, Handle)> {
+pub(super) fn try_consolidate(h: &mut Heap, op: Algebra, keys: &Handle, diffs: &Handle, limit: usize) -> Option<(Vec<usize>, Handle)> {
     let n = h.rows(keys);
     assert_eq!(n, h.rows(diffs));
     let (groups, first) = if h.logical_shape(keys) == Shape::Int {
@@ -271,6 +328,19 @@ pub(super) fn try_consolidate(h: &mut Heap, keys: &Handle, diffs: &Handle, limit
         if h.equal_idx(keys, keys, &rows, &reps).contains(&1) { return None; }
         (groups, first)
     };
+    if op == Algebra::Present {
+        let units = h.unit(first.len());
+        return Some((first, units));
+    }
+    if op == Algebra::Min {
+        let mut minima = vec![i64::MAX; first.len()];
+        corgi::with_ints!(h.int_reader(diffs), |read| {
+            for (i, &g) in groups.iter().enumerate() {
+                minima[g] = minima[g].min(read(i));
+            }
+        });
+        return Some((first, h.i64(minima)));
+    }
     let (keep, sums) = grouped(h, &[diffs], first.len(), |cols| {
         let mut sums = vec![0i64; first.len()];
         corgi::with_ints!(cols[0], |read| {
@@ -385,7 +455,7 @@ mod tests {
         let counts = h.i64(vec![1, 1, -1, -1]);
         let sums = h.i64(vec![5, 3, -12, -3]);
         let diffs = h.prod([counts, sums]);
-        let (rows, totals) = try_consolidate(&mut h, &keys, &diffs, 2).unwrap();
+        let (rows, totals) = try_consolidate(&mut h, Algebra::Sum, &keys, &diffs, 2).unwrap();
         assert_eq!(rows, [0]);
         let (counts, sums) = h.unpair(totals);
         assert_eq!(&*h.ints(&counts), &[0]);
@@ -397,7 +467,7 @@ mod tests {
         let mut h = Heap::new();
         let keys = h.u8(vec![2, 1, 2]);
         let diffs = h.u8(vec![255, 1, 2]);
-        let (rows, sums) = try_consolidate(&mut h, &keys, &diffs, 2).unwrap();
+        let (rows, sums) = try_consolidate(&mut h, Algebra::Sum, &keys, &diffs, 2).unwrap();
         assert_eq!(rows, [0, 1]);
         assert_eq!(&*h.ints(&sums), &[257, 1]);
     }
@@ -414,13 +484,13 @@ mod tests {
         let keys = h.prod([x, y]);
         assert!(key_words(&mut h, &keys).is_none());
         let diffs = h.i64(vec![-1, 7, 1]);
-        assert!(try_consolidate(&mut h, &keys, &diffs, 1).is_none());
-        let (rows, sums) = try_consolidate(&mut h, &keys, &diffs, 2).unwrap();
+        assert!(try_consolidate(&mut h, Algebra::Sum, &keys, &diffs, 1).is_none());
+        let (rows, sums) = try_consolidate(&mut h, Algebra::Sum, &keys, &diffs, 2).unwrap();
         assert_eq!(rows, [1]);
         assert_eq!(&*h.ints(&sums), &[7]);
         let vals = h.u8(vec![1, 2, 1]);
         let ragged = h.list_from_ends(vec![0, 2, 3], vals).unwrap();
         assert!(key_words(&mut h, &ragged).is_none());
-        assert!(try_consolidate(&mut h, &ragged, &diffs, 2).is_none());
+        assert!(try_consolidate(&mut h, Algebra::Sum, &ragged, &diffs, 2).is_none());
     }
 }

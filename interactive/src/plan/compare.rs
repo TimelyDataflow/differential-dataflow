@@ -71,7 +71,7 @@ fn input_shapes(node: &Node, shapes: &ScopeShapes) -> Option<Vec<corgi::Shape>> 
         }
         Node::Reduce { input, .. } => {
             let shape = shapes.of(input)?;
-            vec![Shape::Prod(vec![shape.key, Shape::List(Box::new(Shape::Prod(vec![shape.val, shape.diff])))])]
+            vec![Shape::Prod(vec![shape.key, Shape::List(Box::new(Shape::Prod(vec![shape.val, shape.diff.column().clone()])))])]
         }
         _ => Vec::new(),
     })
@@ -82,7 +82,7 @@ fn linear(a: &LinearOp, b: &LinearOp, input: Option<&corgi::Shape>) -> bool {
         (LinearOp::Project(a), LinearOp::Project(b)) | (LinearOp::Filter(a), LinearOp::Filter(b))
         | (LinearOp::FlatMap(a), LinearOp::FlatMap(b))
         | (LinearOp::JoinFunction(a), LinearOp::JoinFunction(b)) => lambda(a, b, input),
-        (LinearOp::Negate, LinearOp::Negate) | (LinearOp::Scale, LinearOp::Scale) | (LinearOp::Lift, LinearOp::Lift) => true,
+        (LinearOp::Negate, LinearOp::Negate) | (LinearOp::Scale, LinearOp::Scale) | (LinearOp::ScaleMin, LinearOp::ScaleMin) | (LinearOp::Lift, LinearOp::Lift) => true,
         _ => false,
     }
 }

@@ -3,8 +3,8 @@
 //! Every collection has one shape for all of its updates: a shape for its data, its time, and
 //! its diff. The data shape is a `(key, val)` pair of corgi shapes, while the IR keeps that split.
 //! The time is a product of integers, the root coordinates and one per enclosing loop.
-//! Diffs are integers or nonempty products of integer diffs. Sources, published
-//! outputs and reduce results carry integers.
+//! Signed sums and minimum proposals share the same integer representation.
+//! Presence uses unit. Published results always use signed integer sums.
 //!
 //! Shapes start at the program's sources, from their ascriptions or from the caller, and follow
 //! from each operator's rule. Slots are typed by corgi's typer (`crate::lambda::slot_shape`), so a
@@ -33,6 +33,63 @@ pub(crate) fn diff_shape(shape: &Shape) -> bool {
     }
 }
 
+/// Operation on a diff column. Sum includes products of sums.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Algebra {
+    #[default]
+    Sum,
+    Min,
+    Present,
+}
+
+impl Algebra {
+    pub(crate) fn declaration(self) -> &'static str {
+        match self {
+            Self::Sum => "",
+            Self::Min => " diff min(int)",
+            Self::Present => " diff present",
+        }
+    }
+}
+
+/// The operation determines the column type, except for additive products.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiffShape {
+    Sum(Shape),
+    Min,
+    Present,
+}
+
+impl DiffShape {
+    pub const SIGNED: Self = Self::Sum(Shape::Int);
+
+    pub fn column(&self) -> &Shape {
+        match self {
+            Self::Sum(shape) => shape,
+            Self::Min => &Shape::Int,
+            Self::Present => &Shape::Unit,
+        }
+    }
+
+    pub fn algebra(&self) -> Algebra {
+        match self {
+            Self::Sum(_) => Algebra::Sum,
+            Self::Min => Algebra::Min,
+            Self::Present => Algebra::Present,
+        }
+    }
+}
+
+impl std::fmt::Display for DiffShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sum(shape) => shape.fmt(f),
+            Self::Min => f.write_str("min(int)"),
+            Self::Present => f.write_str("present"),
+        }
+    }
+}
+
 /// The shape of a collection's updates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollShape {
@@ -40,7 +97,7 @@ pub struct CollShape {
     pub val: Shape,
     /// The number of integer coordinates in a time: the root width, plus one per enclosing loop.
     pub time: usize,
-    pub diff: Shape,
+    pub diff: DiffShape,
 }
 
 impl CollShape {
@@ -57,7 +114,7 @@ impl CollShape {
     }
 
     fn new(key: Shape, val: Shape, level: Level) -> Self {
-        CollShape { key, val, time: level.width(), diff: Shape::Int }
+        CollShape { key, val, time: level.width(), diff: DiffShape::SIGNED }
     }
 }
 
@@ -109,10 +166,21 @@ pub struct Problems {
 pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shape, Shape)>) -> (ScopeShapes, Problems) {
     let level = Level::root(program.root_width());
     let imports: Vec<Option<CollShape>> = program.root.imports.iter().map(|imp| {
-        imp.shape.clone().or_else(|| source(&imp.from)).map(|(k, v)| CollShape::new(k, v, level))
+        imp.shape.clone().or_else(|| source(&imp.from)).map(|(k, v)| {
+            let mut shape = CollShape::new(k, v, level);
+            shape.diff = match imp.algebra {
+                Algebra::Sum => DiffShape::SIGNED,
+                Algebra::Min => DiffShape::Min,
+                Algebra::Present => DiffShape::Present,
+            };
+            shape
+        })
     }).collect();
     let mut problems = Problems::default();
     for (imp, s) in program.root.imports.iter().zip(&imports) {
+        if imp.algebra != Algebra::Sum && !matches!(imp.from, st::Source::Input(_)) {
+            problems.conflicts.push(format!("{} requires a writable input", imp.algebra.declaration().trim()));
+        }
         if s.is_none() { problems.unknown.push(format!("root: source `{}` has no shape", imp.name)); }
     }
     let shapes = infer_scope(&program.root, imports, level, "root", &mut problems);
@@ -123,7 +191,7 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
     let level = parent.enter(s.kind);
     for shape in imports.iter_mut().flatten() { shape.time = level.width(); }
     // Infer from bindings before seeding otherwise untyped cycles with declarations.
-    // A declaration constrains only the row, so preserve any inferred product diff.
+    // A declaration constrains only the row, so preserve the inferred diff.
     let mut vars = vec![None; s.vars.len()];
     if !vars.is_empty() {
         vars = infer_variables(s, &imports, vars, level, at);
@@ -131,7 +199,7 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
         for (var, shape) in s.vars.iter().zip(&mut vars) {
             if let Some((key, val)) = &var.shape {
                 seeded |= shape.is_none();
-                let diff = shape.take().map_or(Shape::Int, |bound| bound.diff);
+                let diff = shape.take().map_or(DiffShape::SIGNED, |bound| bound.diff);
                 *shape = Some(CollShape { key: key.clone(), val: val.clone(), time: level.width(), diff });
             }
         }
@@ -164,6 +232,7 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             let value = shapes.of(&b.value);
             match (&vars[b.var], value) {
                 (None, Some(v)) => { vars[b.var] = Some(v); changed = true; }
+                (Some(old), Some(v)) if old.diff.algebra() != v.diff.algebra() => pass.conflicts.push(format!("{at}: feedback requires matching diff algebras")),
                 (Some(old), Some(v)) if old.diff != v.diff => pass.conflicts.push(format!("{at}: variable `{}` is bound with diff {} but used with diff {}", s.vars[b.var].name, v.diff, old.diff)),
                 (Some(old), Some(v)) if *old != v => pass.conflicts.push(format!("{at}: variable `{}` is bound at ({}, {}) but declared or used at ({}, {})", s.vars[b.var].name, v.key, v.val, old.key, old.val)),
                 (None, None) => pass.unknown.push(format!("{at}: variable `{}` has no shape", s.vars[b.var].name)),
@@ -175,8 +244,10 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
         // and supplies it where the value's is unknown.
         shapes.exports = s.exports.iter().map(|e| {
             let value = shapes.of(&e.value);
-            let diff = value.as_ref().map_or(Shape::Int, |c| c.diff.clone());
-            if at == "root" && diff != Shape::Int {
+            let diff = value.as_ref().map_or(DiffShape::SIGNED, |c| c.diff.clone());
+            if at == "root" && diff.algebra() != Algebra::Sum {
+                pass.conflicts.push(format!("{at}: reduce {diff} diffs to signed sums before publication"));
+            } else if at == "root" && diff != DiffShape::SIGNED {
                 pass.conflicts.push(format!("{at}: output `{}` has diff {diff}. Reduce product diffs to integers before publication", e.name));
             }
             let (k, v) = match (value, &e.shape) {
@@ -235,9 +306,9 @@ fn infer_variables(s: &st::Scope, imports: &[Option<CollShape>], vars: Vec<Optio
             let value = binds[var].and_then(|r| shapes.of(r));
             match (&mut shapes.vars[var], value) {
                 (slot @ None, Some(value)) => { *slot = Some(value); true }
-                // A declaration can seed a cycle that feeds a product-valued binding.
+                // A declaration can seed a cycle with a non-default diff.
                 // Refine the scalar default once. Further disagreements are conflicts.
-                (Some(old), Some(value)) if old.diff == Shape::Int && value.diff != Shape::Int => {
+                (Some(old), Some(value)) if old.diff == DiffShape::SIGNED && value.diff != DiffShape::SIGNED => {
                     old.diff = value.diff;
                     true
                 }
@@ -295,6 +366,12 @@ pub(crate) fn linear_shapes(ops: &[LinearOp], key: Shape, val: Shape, level: Lev
                 s => return Err(format!("predicate of shape {s}, not an integer")),
             },
             LinearOp::Negate => {}
+            LinearOp::ScaleMin => {
+                v = match v {
+                    Shape::Prod(mut fields) if fields.len() == 2 && fields[1] == Shape::Int => fields.swap_remove(0),
+                    other => return Err(format!("scale(min): expected (value, Int), got {other}")),
+                };
+            }
             LinearOp::Scale => {
                 v = match v {
                     Shape::Prod(mut fields) if fields.len() == 2 && diff_shape(&fields[1]) => fields.swap_remove(0),
@@ -368,11 +445,17 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
                 Ok(mut steps) => {
                     let mut diff = c.diff;
                     for (op, (_, val)) in ops.iter().zip(&steps) {
-                        if let LinearOp::Scale = op {
+                        if let LinearOp::ScaleMin = op {
+                            if diff != DiffShape::Present { return fail("scale(min) requires diff present".into()); }
+                            diff = DiffShape::Min;
+                        } else if diff.algebra() != Algebra::Sum && matches!(op, LinearOp::Negate | LinearOp::Scale | LinearOp::JoinFunction(_)) {
+                            let kind = if diff == DiffShape::Min { "minimum" } else { "presence" };
+                            return fail(format!("{kind} diffs do not support negate, scale or join_function"));
+                        } else if let LinearOp::Scale = op {
                             let Shape::Prod(pair) = val else { unreachable!() };
                             if pair[1] != Shape::Int {
-                                if diff != Shape::Int { return fail("scale requires one scalar operand".into()); }
-                                diff = pair[1].clone();
+                                if diff != DiffShape::SIGNED { return fail("scale requires one scalar operand".into()); }
+                                diff = DiffShape::Sum(pair[1].clone());
                             }
                         }
                     }
@@ -386,6 +469,7 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
             let known: Vec<CollShape> = refs.iter().filter_map(|r| shapes.of(r)).collect();
             let first = known.first()?.clone();
             if let Some(other) = known.iter().find(|c| **c != first) {
+                if first.diff.algebra() != other.diff.algebra() { return fail("concat requires matching diff algebras".into()); }
                 if first.diff != other.diff {
                     return fail(format!("concat requires matching diffs, got {} and {}", first.diff, other.diff));
                 }
@@ -396,7 +480,7 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
         st::Node::Arrange(r) | st::Node::Inspect { input: r, .. } => shapes.of(r),
         st::Node::Join { left, right, projection } => {
             let (l, r) = (shapes.of(left)?, shapes.of(right)?);
-            if l.diff != Shape::Int || r.diff != Shape::Int { return fail("join requires integer diffs".into()); }
+            if l.diff != DiffShape::SIGNED || r.diff != DiffShape::SIGNED { return fail("join requires integer diffs".into()); }
             if l.key != r.key { return fail(format!("join keys {} and {}", l.key, r.key)); }
             match pair_shape(projection, &[l.key, Shape::Prod(vec![l.val, r.val])]) {
                 Ok((k, v)) => Some(CollShape::new(k, v, level)),
@@ -405,7 +489,7 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
         }
         st::Node::HalfJoin { stream, arrangement, projection, .. } => {
             let (s, a) = (shapes.of(stream)?, shapes.of(arrangement)?);
-            if s.diff != Shape::Int || a.diff != Shape::Int { return fail("half_join requires integer diffs".into()); }
+            if s.diff != DiffShape::SIGNED || a.diff != DiffShape::SIGNED { return fail("half_join requires integer diffs".into()); }
             if s.key != a.key { return fail(format!("half_join keys {} and {}", s.key, a.key)); }
             let input = match s.half_join_row(a.val) {
                 Ok(shape) => shape,
@@ -419,9 +503,10 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
         st::Node::Reduce { input, reducer, .. } => {
             let c = shapes.of(input)?;
             let Reducer::Expr(lambda) = reducer;
-            let v = match reduce_shape(lambda, &c.key, &c.val, &c.diff) {
+            let v = match reduce_shape(lambda, &c.key, &c.val, c.diff.column()) {
                 Ok(v) => v,
-                Err(e) if c.diff != Shape::Int => return fail(format!("{e} (scale supplied diff {})", c.diff)),
+                Err(e) if c.diff.algebra() != Algebra::Sum => return fail(format!("{e} (input diff {})", c.diff)),
+                Err(e) if c.diff != DiffShape::SIGNED => return fail(format!("{e} (scale supplied diff {})", c.diff)),
                 Err(e) => return fail(e),
             };
             Some(CollShape::new(c.key, v, level))

@@ -129,7 +129,7 @@ impl<T: Clone + 'static> Distributor<CorgiContainer<T>> for CorgiDistributor {
             let mut part = CorgiContainer {
                 keys, vals,
                 times: container.times.gather(idx),
-                diffs: super::diffs::Diffs::gather(&mut h, &diffs, idx),
+                diffs: container.diffs.algebra().gather(&mut h, &diffs, idx),
             };
             Message::push_at(&mut part, stamp.clone(), pusher);
         }

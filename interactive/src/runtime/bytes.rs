@@ -4,7 +4,7 @@
 //! Four columns and one framing header:
 //!
 //! ```text
-//! u64 keys_len | u64 vals_len | u64 times_len | u64 diffs_len | keys | vals | times | diffs
+//! u64 keys_len | u64 vals_len | u64 times_len | u64 algebra | keys | vals | times | diffs
 //! ```
 //!
 //! * `keys` / `vals` go through the shared frame codec, which writes each leaf column as one contiguous
@@ -12,8 +12,8 @@
 //!   writes — no per-row framing, no per-row dispatch.
 //! * `times` are a lane column ([`ColTimes`](crate::runtime::col_times::ColTimes)): the section is
 //!   its lane count, its row count, and then each lane's words in turn.
-//! * `diffs` are a Corgi frame too. Its length is known before writing
-//!   and the receiver can read the validated column directly.
+//! * `diffs` occupy the rest of the message. The fourth header word names
+//!   their algebra since sums and minima can have identical integer frames.
 //!
 //! Each section occupies whole 64-bit words, so an aligned buffer keeps every
 //! section aligned. Exchange copies the four columns in contiguous runs.
@@ -22,7 +22,8 @@
 //! All workers must use the same encoding. The client feed and snapshot
 //! protocols still carry signed integers.
 
-use super::diffs::Diffs;
+use crate::shapes::Algebra;
+
 use timely::bytes::arc::Bytes;
 use timely::dataflow::channels::ContainerBytes;
 
@@ -53,22 +54,30 @@ fn read_times<T>(bytes: &[u8]) -> ColTimes<T> {
     ColTimes::from_raw_lanes(lanes, rows)
 }
 
-/// Read a `u64` length word out of the framing header.
+/// Read a `u64` word out of the framing header.
 fn header_word(header: &[u8], i: usize) -> usize {
     u64::from_le_bytes(header[i * 8..i * 8 + 8].try_into().unwrap()).try_into().expect("length fits usize")
 }
+
+const SUM: u64 = 0;
+const MIN: u64 = 1;
+const PRESENT: u64 = 2;
 
 impl<T> ContainerBytes for CorgiContainer<T> {
     fn from_bytes(mut bytes: Bytes) -> Self {
         assert!(bytes.len() >= 32);
         let header = bytes.extract_to(32);
-        let (kl, vl, tl, dl) = (header_word(&header, 0), header_word(&header, 1), header_word(&header, 2), header_word(&header, 3));
-
-        assert_eq!([kl, vl, tl, dl].into_iter().try_fold(0usize, usize::checked_add), Some(bytes.len()));
+        let (kl, vl, tl) = (header_word(&header, 0), header_word(&header, 1), header_word(&header, 2));
+        let algebra = match header_word(&header, 3) as u64 {
+            SUM => Algebra::Sum,
+            MIN => Algebra::Min,
+            PRESENT => Algebra::Present,
+            tag => panic!("unknown diff algebra {tag}"),
+        };
         let keys = std::sync::Arc::new(ValidatedValue::from_bytes(&bytes.extract_to(kl), LOCAL).expect("corgi key column decode"));
         let vals = std::sync::Arc::new(ValidatedValue::from_bytes(&bytes.extract_to(vl), LOCAL).expect("corgi val column decode"));
         let times: ColTimes<T> = read_times(&bytes.extract_to(tl));
-        let frame = ValidatedValue::from_bytes(&bytes.extract_to(dl), LOCAL).expect("corgi diff column decode");
+        let frame = ValidatedValue::from_bytes(&bytes, LOCAL).expect("corgi diff column decode");
 
         // The four columns are one table, so they must agree on how many rows it has. Checking
         // that here is not ceremony — it is the only layer that knows the answer.
@@ -87,7 +96,8 @@ impl<T> ContainerBytes for CorgiContainer<T> {
         assert_eq!(frame.len(), rows, "corgi container: {} diffs for {rows} times", frame.len());
         assert_eq!(keys.len(), rows, "corgi container: {} keys for {rows} times", keys.len());
         assert_eq!(vals.len(), rows, "corgi container: {} vals for {rows} times", vals.len());
-        CorgiContainer { keys, vals, times, diffs: Diffs::from_frame(std::sync::Arc::new(frame)) }
+        let diffs = algebra.diffs(std::sync::Arc::new(frame));
+        CorgiContainer { keys, vals, times, diffs }
     }
 
     fn length_in_bytes(&self) -> usize {
@@ -102,13 +112,13 @@ impl<T> ContainerBytes for CorgiContainer<T> {
         let diffs = self.diffs.frame().encoded().unwrap();
         let keys = self.keys.encoded().unwrap();
         let vals = self.vals.encoded().unwrap();
-        let lens = [
+        let header = [
             keys.len() as u64,
             vals.len() as u64,
             times_len(&self.times) as u64,
-            diffs.len() as u64,
+            match self.diffs.algebra() { Algebra::Sum => SUM, Algebra::Min => MIN, Algebra::Present => PRESENT },
         ];
-        for l in lens {
+        for l in header {
             writer.write_all(&l.to_le_bytes()).unwrap();
         }
         writer.write_all(&keys).unwrap();
@@ -124,6 +134,7 @@ mod test {
 
     use crate::runtime::container::CorgiContainer;
     use crate::ir::{Diff, Time};
+    use crate::runtime::diffs::Diffs;
 
     type Update = ((String, String), Time, Diff);
 
@@ -198,12 +209,47 @@ mod test {
     }
 
     #[test]
+    fn presence_survives_exchange() {
+        let mut c = container_of("scalars", (0..3).map(|i| {
+            ((i.to_string(), "0".into()), time(0, &[]), 1)
+        }).collect());
+        c.diffs = Diffs::present(3);
+        assert_eq!(round_trip(&c).diffs, c.diffs);
+        assert_eq!(c.diffs.frame().encoded().unwrap().len(), Diffs::present(10000).frame().encoded().unwrap().len());
+    }
+
+    #[test]
+    fn minimum_survives_exchange() {
+        let mut c = container_of("scalars", (0..3).map(|i| {
+            ((i.to_string(), "0".into()), time(0, &[]), 1)
+        }).collect());
+        c.diffs = Diffs::from(vec![0, 4, 9]).into_min();
+        assert_eq!(round_trip(&c).diffs, c.diffs);
+    }
+
+    fn decode_with_tag(tag: u64) {
+        let c = container_of("scalars", vec![(("1".into(), "0".into()), time(0, &[]), 1)]);
+        let mut buf = Vec::new();
+        c.into_bytes(&mut buf);
+        buf[24..32].copy_from_slice(&tag.to_le_bytes());
+        CorgiContainer::<Time>::from_bytes(timely::bytes::arc::BytesMut::from(buf).freeze());
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown diff algebra")]
+    fn reject_unknown_algebra() { decode_with_tag(3); }
+
+    #[test]
+    #[should_panic(expected = "unexpected difference shape")]
+    fn reject_integer_presence() { decode_with_tag(super::PRESENT); }
+
+    #[test]
     fn byte_diffs_survive_exchange() {
         let mut c = container_of("scalars", (0..3).map(|i| {
             ((i.to_string(), "0".into()), time(0, &[]), 1)
         }).collect());
         let frame = corgi::build(|h| h.u8(vec![1, 255, 7])).unwrap();
-        c.diffs = super::Diffs::from_frame(frame);
+        c.diffs = Diffs::from_frame(frame);
         let back = round_trip(&c);
         assert_eq!(back.diffs.frame().encoded().unwrap(), c.diffs.frame().encoded().unwrap());
         assert_eq!(back.diffs.ints().as_ref(), &[1, 255, 7]);
@@ -228,7 +274,7 @@ mod test {
         c.vals = ints([9, 5]);
         c.times = [time(1, &[0]), time(0, &[1])].into_iter().collect();
         let pair = product(vec![ints([7, 0]), ints([0, -5])]);
-        c.diffs = super::Diffs::from_frame(product(vec![ints([0, 1]), pair]));
+        c.diffs = Diffs::from_frame(product(vec![ints([0, 1]), pair]));
         let back = round_trip(&c);
         assert_eq!(back.diffs, c.diffs);
         assert_eq!(back.times.to_vec(), c.times.to_vec());
