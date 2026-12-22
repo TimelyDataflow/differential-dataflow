@@ -280,6 +280,10 @@ mod tests {
         check(IntLane { base: -1, offs: OffsRef::U0(&[(); 3]) }, &[-1; 3]);
         check(IntLane { base: -128, offs: OffsRef::U8(&[0,127,128,128,255]) }, &[-128,-1,0,0,127]);
         check(IntLane { base: MAX-1, offs: OffsRef::U8(&[0,1]) }, &[MAX-1,MAX]);
+        check(IntLane { base: -256, offs: OffsRef::U16(&[0,255,256,256,u16::MAX]) },
+            &[-256,-1,0,0,65_279]);
+        let base = MAX - i64::from(u32::MAX);
+        check(IntLane { base, offs: OffsRef::U32(&[0,u32::MAX-1,u32::MAX]) }, &[base,MAX-1,MAX]);
         check(IntLane { base: 0, offs: OffsRef::U64(&[0,256]) }, &[0,256]);
         let sign = 1u64 << 63;
         check(IntLane { base: MIN, offs: OffsRef::U64(&[0,sign-1,sign,sign+1,u64::MAX]) },

@@ -1102,11 +1102,8 @@ mod test {
 
     fn values(ids: IntLane) -> Vec<i64> {
         let value = |x: u64| i64::try_from(i128::from(ids.base) + i128::from(x)).unwrap();
-        match ids.offs {
-            OffsRef::U0(xs) => vec![ids.base; xs.len()],
-            OffsRef::U8(xs) => xs.iter().map(|&x| value(x.into())).collect(),
-            OffsRef::U64(xs) => xs.iter().copied().map(value).collect(),
-        }
+        use corgi::Offset;
+        corgi::with_offsets!(ids, |xs| xs.iter().map(|x| value(x.word())).collect())
     }
 
     fn xorshift(s: &mut u64) -> u64 { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; *s }
@@ -1675,13 +1672,13 @@ mod test {
 
     #[test]
     fn mixed_width_run_uses_the_size_of_each_split_piece() {
-        // Two 40,000-row pieces. The first fits next to the narrow rows even after padding.
-        let mut input = VecDeque::from([timed(0, 10_000, 1), timed(10_000, 80_000, 64)]);
+        // Two 42,000-row pieces even at four bytes per key. The first fits next to the narrow rows even after padding.
+        let mut input = VecDeque::from([timed(0, 10_000, 1), timed(10_000, 84_000, 64)]);
         assert!(input[1].weight() > SETTLE_TARGET);
         let mut out = VecDeque::new();
         CorgiChunk::settle(&mut input, true, &mut out);
         assert!(is_graded(out.make_contiguous()));
-        assert_eq!(out.iter().map(Chunk::len).collect::<Vec<_>>(), [50_000, 40_000]);
+        assert_eq!(out.iter().map(Chunk::len).collect::<Vec<_>>(), [52_000, 42_000]);
         assert!(out.iter().all(|c| c.entry.size.estimate() <= c.weight()));
     }
 

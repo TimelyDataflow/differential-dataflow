@@ -34,6 +34,8 @@ def check_integer_frames():
     # The server can narrow columns further than the feed encoder does.
     for code, base, payload, want in [
         (5, -128, bytes([0, 128, 255]) + bytes(5), [-128, 0, 127]),
+        (6, -1, struct.pack('<3H2x', 0, 1, 65535), [-1, 0, 65534]),
+        (7, -1, struct.pack('<3I4x', 0, 1, (1 << 32) - 1), [-1, 0, (1 << 32) - 2]),
         (8, -(1 << 63), struct.pack('<3Q', 0, 1 << 63, (1 << 64) - 1), [-(1 << 63), 0, (1 << 63) - 1]),
         (9, -7, b'', [-7] * 3),
     ]:

@@ -10,6 +10,8 @@ import time
 
 MAGIC = b'CORGIAR2'
 I64_MIN = -(1 << 63)
+# Plain integers (0, 1) and offsets with an explicit base (5 through 8).
+INT_FORMATS = {0: 'B', 1: 'Q', 5: 'B', 6: 'H', 7: 'I', 8: 'Q'}
 
 
 def term(value):
@@ -125,17 +127,13 @@ class _Words:
         self.data, self.at = data, 0
 
     def words(self, n, kind='Q'):
-        values = struct.unpack_from(f'<{n}{kind}', self.data, self.at)
-        self.at += 8 * n
+        fmt = f'<{n}{kind}'
+        values = struct.unpack_from(fmt, self.data, self.at)
+        self.at += (struct.calcsize(fmt) + 7) & ~7
         return values
 
     def word(self):
         return self.words(1)[0]
-
-    def narrow(self, n):
-        lane = self.data[self.at:self.at+n]
-        self.at += (n + 7) & ~7
-        return list(lane)
 
     def column(self, size, rows):
         """Read one server image, deriving child counts before reading leaves."""
@@ -146,8 +144,8 @@ class _Words:
         while len(nodes) < count:
             kind, arg = self.words(2)
             extra = None
-            if kind == 0 and arg in (5, 8, 9):
-                extra, = self.words(1, 'q')  # Base of byte, word or constant integers.
+            if kind == 0 and arg in (5, 6, 7, 8, 9):
+                extra, = self.words(1, 'q')  # Integer base.
             elif kind == 2 and arg == 2:
                 extra = self.word()
             elif kind == 3 and self.word():
@@ -161,11 +159,11 @@ class _Words:
             if kind == 1:
                 counts.extend([n] * arg)
             elif kind == 2:
-                lengths = self.narrow(n) if arg == 0 else self.words(n) if arg == 1 else [extra] * n
+                lengths = self.words(n, 'B') if arg == 0 else self.words(n) if arg == 1 else [extra] * n
                 controls[i] = lengths
                 counts.append(sum(lengths))
             elif kind == 3:
-                tags = self.narrow(n) if extra is None else [extra] * n
+                tags = self.words(n, 'B') if extra is None else [extra] * n
                 controls[i] = tags
                 sizes = [0] * arg
                 for t in tags:
@@ -179,8 +177,8 @@ class _Words:
                     columns[i] = self.words(n, 'd')
                 elif arg == 9:
                     columns[i] = [extra] * n
-                elif arg in (0, 1, 5, 8):
-                    offsets = self.narrow(n) if arg in (0, 5) else self.words(n)
+                elif arg in INT_FORMATS:
+                    offsets = self.words(n, INT_FORMATS[arg])
                     base = extra if extra is not None else 0
                     if offsets and base + max(offsets) >= 1 << 63:
                         raise ValueError('integer outside i64 range')
