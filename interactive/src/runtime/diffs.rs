@@ -201,6 +201,44 @@ impl Segments {
     }
 }
 
+/// Contributions to output rows past each one's first: the output row, the source and its row.
+/// The first are named by columns the caller already has, so a row that nothing is added to
+/// costs only its share of a gather.
+#[derive(Default)]
+pub(super) struct Extras {
+    at: Vec<usize>,
+    tags: Vec<usize>,
+    rows: Vec<usize>,
+}
+
+impl Extras {
+    pub(super) fn push(&mut self, at: usize, (tag, row): (usize, usize)) {
+        self.at.push(at);
+        self.tags.push(tag);
+        self.rows.push(row);
+    }
+
+    /// The rows `(tags, rows)` of `sources`, each with its extras added. The first result is the
+    /// output rows whose sums are not zero, or `None` when that is all of them. No source row is
+    /// zero, so without extras none can be.
+    pub(super) fn sum_nonzero(&self, h: &mut Heap, sources: &[&Handle], tags: &[usize], rows: &[usize]) -> (Option<Vec<usize>>, Handle) {
+        let first = h.gather(sources, tags, rows);
+        if self.at.is_empty() { return (None, first); }
+        let columns: Vec<_> = std::iter::once(&first).chain(sources.iter().copied()).collect();
+        let (kept, sums) = grouped(h, &columns, rows.len(), |cols| {
+            let mut sums: Vec<i64> = corgi::with_ints!(cols[0], |read| (0..rows.len()).map(read).collect());
+            with_diffs!(&cols[1..], |read| {
+                for ((&at, &tag), &row) in self.at.iter().zip(&self.tags).zip(&self.rows) {
+                    sums[at] = sums[at].wrapping_add(read(tag, row));
+                }
+            });
+            sums
+        });
+        h.release(first);
+        ((kept.len() < rows.len()).then_some(kept), sums)
+    }
+}
+
 /// Apply a common grouping to every leaf. A zero in one field alone
 /// cannot remove a row, so make a single selection for the whole product.
 fn grouped(h: &mut Heap, columns: &[&Handle], count: usize, fold: impl Fn(&[IntReader<'_>]) -> Vec<i64>) -> (Vec<usize>, Handle) {
@@ -376,6 +414,37 @@ mod tests {
         assert_eq!(&*h.ints(&counts), &[0]);
         assert_eq!(&*h.ints(&amounts), &[5]);
         assert_eq!(&*h.ints(&signed), &[i64::MIN]);
+    }
+
+    #[test]
+    fn extras_add_to_the_rows_they_name() {
+        let mut h = Heap::new();
+        let counts = h.i64(vec![1, -1, 2]);
+        let sums = h.i64(vec![5, -5, 7]);
+        let left = h.prod([counts, sums]);
+        let counts = h.i64(vec![-1, 4]);
+        let sums = h.i64(vec![-7, i64::MAX]);
+        let right = h.prod([counts, sums]);
+        let sources = [&left, &right];
+
+        // Without extras every row is kept.
+        let (kept, out) = Extras::default().sum_nonzero(&mut h, &sources, &[1, 0], &[0, 2]);
+        assert_eq!(kept, None);
+        let (counts, sums) = h.unpair(out);
+        assert_eq!(&*h.ints(&counts), &[-1, 2]);
+        assert_eq!(&*h.ints(&sums), &[-7, 7]);
+
+        // Row 0 cancels in full, row 1 in one field, row 2 has two extras and wraps.
+        let mut extras = Extras::default();
+        extras.push(0, (0, 1));
+        extras.push(1, (1, 0));
+        extras.push(2, (0, 0));
+        extras.push(2, (0, 2));
+        let (kept, out) = extras.sum_nonzero(&mut h, &sources, &[0, 0, 1], &[0, 0, 1]);
+        assert_eq!(kept, Some(vec![1, 2]));
+        let (counts, sums) = h.unpair(out);
+        assert_eq!(&*h.ints(&counts), &[0, 7]);
+        assert_eq!(&*h.ints(&sums), &[-2, i64::MIN + 11]);
     }
 
     #[test]

@@ -32,7 +32,7 @@ use differential_dataflow::trace::chunk::{pack_by_weight, Chunk, ChunkBatch};
 
 use corgi::{Handle, Heap, IntLane, Lens, OffsRef, Shape, Root, publish};
 use super::search::{endpoints, hash_offsets};
-use super::{container::{concat, CorgiContainer}, diffs::{Diffs, Segments, consolidate_runs}, EMPTY};
+use super::{container::{concat, CorgiContainer}, diffs::{Diffs, Extras, Segments, consolidate_runs}, EMPTY};
 
 #[cfg(test)]
 use crate::ir::Diff;
@@ -429,33 +429,36 @@ impl<T: ColTime> CorgiChunk<T> {
 
     /// Drop a candidate triple only if every component of its sum is zero.
     /// The survivors keep the candidate order and split at chunk boundaries.
+    /// `offs` are the candidates' rows in `srcs`, and `rows` those of their first diffs in `columns`.
     fn emit(
         h: &mut Heap, srcs: &[&Handle], columns: &[&Handle],
-        tags: &[usize], offs: &[usize], times: ColTimes<T>, groups: Segments,
+        tags: &[usize], offs: &[usize], rows: &[usize], times: ColTimes<T>, extras: &Extras,
         out: &mut VecDeque<Self>,
     ) {
         if times.is_empty() { return; }
-        let (kept, diffs) = groups.sum_nonzero(h, columns);
-        let n = kept.len();
-        let mut start = 0;
-        while start < n {
-            let end = (start + ROW_LIMIT).min(n);
-            let rows = &kept[start..end];
-            let kv = if n == times.len() {
-                h.gather(srcs, &tags[start..end], &offs[start..end])
-            } else {
-                let (tags, offs): (Vec<_>, Vec<_>) = rows.iter().map(|&r| (tags[r], offs[r])).unzip();
-                h.gather(srcs, &tags, &offs)
-            };
-            if start == 0 && end == n {
-                let diffs = Diffs::from_frame(publish(h, diffs).unwrap());
-                let times = if n == times.len() { times } else { times.gather(rows) };
-                out.push_back(Self::from_kv(h, kv, times, diffs));
-                return;
+        let (kept, diffs) = extras.sum_nonzero(h, columns, tags, rows);
+        let picked: (Vec<_>, Vec<_>);
+        let (tags, offs, times) = match kept {
+            None => (tags, offs, times),
+            Some(kept) => {
+                picked = kept.iter().map(|&r| (tags[r], offs[r])).unzip();
+                (&picked.0[..], &picked.1[..], times.gather(&kept))
             }
+        };
+        let n = times.len();
+        if n > 0 && n <= ROW_LIMIT {
+            let kv = h.gather(srcs, tags, offs);
+            let diffs = Diffs::from_frame(publish(h, diffs).unwrap());
+            out.push_back(Self::from_kv(h, kv, times, diffs));
+            return;
+        }
+        for start in (0..n).step_by(ROW_LIMIT) {
+            let end = (start + ROW_LIMIT).min(n);
+            let kv = h.gather(srcs, &tags[start..end], &offs[start..end]);
+            let mut t = ColTimes::new();
+            t.push_range(&times, start, end);
             let part = Diffs::span(h, &diffs, start..end);
-            out.push_back(Self::from_kv(h, kv, times.gather(rows), part));
-            start = end;
+            out.push_back(Self::from_kv(h, kv, t, part));
         }
         h.release(diffs);
     }
@@ -563,9 +566,9 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
         let (mut tags, mut offs) = (Vec::with_capacity(n1 + n2), Vec::with_capacity(n1 + n2));
         // Reserve time lanes for both inputs and shrink if fewer than half survive.
         // Diff frames are published at the size of the surviving results.
-        let (mut times, mut diffs) = (ColTimes::new(), Segments::default());
+        let (mut times, mut extras) = (ColTimes::new(), Extras::default());
         times.reserve(t1.width().max(t2.width()), n1 + n2);
-        let copy = |tags: &mut Vec<usize>, offs: &mut Vec<usize>, times: &mut ColTimes<T>, diffs: &mut Segments, side: usize, lo: usize, hi: usize| {
+        let copy = |tags: &mut Vec<usize>, offs: &mut Vec<usize>, times: &mut ColTimes<T>, side: usize, lo: usize, hi: usize| {
             let t = if side == 0 { t1 } else { t2 };
             if hi == lo + 1 {
                 tags.push(side);
@@ -576,7 +579,6 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
                 offs.extend(lo..hi);
                 times.push_range(t, lo, hi);
             }
-            for row in lo..hi { diffs.push((side, row)); diffs.seal(); }
         };
         // Stop as soon as either input is spent. This also leaves a final
         // exclusive run on the survivor for the next merge.
@@ -585,19 +587,19 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
             if p1 == n1 || p2 == n2 { break; }
             let (a_hi, b_hi) = (p1 + x, p2 + y);
             match (x, y) {
-                (_, 0) => copy(&mut tags, &mut offs, &mut times, &mut diffs, 0, p1, a_hi),
-                (0, _) => copy(&mut tags, &mut offs, &mut times, &mut diffs, 1, p2, b_hi),
+                (_, 0) => copy(&mut tags, &mut offs, &mut times, 0, p1, a_hi),
+                (0, _) => copy(&mut tags, &mut offs, &mut times, 1, p2, b_hi),
                 _ => {
                     // Both classes hold one `(key, val)`, sorted by time: merge on time, summing the
                     // diffs of equal times, which is the consolidation.
                     let (mut i, mut j) = (p1, p2);
                     while i < a_hi && j < b_hi {
                         match t1.cmp_cross(i, t2, j) {
-                            Ordering::Less => { copy(&mut tags, &mut offs, &mut times, &mut diffs, 0, i, i + 1); i += 1; }
-                            Ordering::Greater => { copy(&mut tags, &mut offs, &mut times, &mut diffs, 1, j, j + 1); j += 1; }
+                            Ordering::Less => { copy(&mut tags, &mut offs, &mut times, 0, i, i + 1); i += 1; }
+                            Ordering::Greater => { copy(&mut tags, &mut offs, &mut times, 1, j, j + 1); j += 1; }
                             Ordering::Equal => {
+                                extras.push(tags.len(), (1, j));
                                 tags.push(0); offs.push(i); times.push_ref(t1, i);
-                                diffs.push((0, i)); diffs.push((1, j)); diffs.seal();
                                 i += 1;
                                 j += 1;
                             }
@@ -611,8 +613,8 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
                         p2 = j;
                         break;
                     }
-                    if i < a_hi { copy(&mut tags, &mut offs, &mut times, &mut diffs, 0, i, a_hi); }
-                    if j < b_hi { copy(&mut tags, &mut offs, &mut times, &mut diffs, 1, j, b_hi); }
+                    if i < a_hi { copy(&mut tags, &mut offs, &mut times, 0, i, a_hi); }
+                    if j < b_hi { copy(&mut tags, &mut offs, &mut times, 1, j, b_hi); }
                 }
             }
             (p1, p2) = (a_hi, b_hi);
@@ -620,7 +622,7 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
 
         if times.len() * 2 < n1 + n2 { times.shrink_to_fit(); }
         let srcs = [&kv1, &kv2];
-        Self::emit(&mut h, &srcs, &[&d1, &d2], &tags, &offs, times, diffs, out);
+        Self::emit(&mut h, &srcs, &[&d1, &d2], &tags, &offs, &offs, times, &extras, out);
         drop(tags);
         drop(offs);
 
@@ -753,7 +755,7 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
         ctimes.advance_by(frontier, end);
         let srcs = [&ckv];
         let (mut tags, mut offs, mut rows) = (Vec::new(), Vec::new(), Vec::new());
-        let mut odiffs = Segments::default();
+        let mut extras = Extras::default();
         let mut order: Vec<usize> = Vec::new();
         let mut i = 0;
         for &g_end in &bounds {
@@ -764,22 +766,20 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
             let mut k = 0;
             while k < order.len() {
                 let rep = order[k];
-                odiffs.push((0, rep));
                 k += 1;
                 while k < order.len() && ctimes.cmp(order[k], rep) == Ordering::Equal {
-                    odiffs.push((0, order[k]));
+                    extras.push(rows.len(), (0, order[k]));
                     k += 1;
                 }
-                odiffs.seal();
                 tags.push(0); offs.push(i); rows.push(rep);
                 if rows.len() >= ROW_LIMIT {
-                    Self::emit(&mut h, &srcs, &[&cdiffs], &tags, &offs, ctimes.gather(&rows), std::mem::take(&mut odiffs), out);
+                    Self::emit(&mut h, &srcs, &[&cdiffs], &tags, &offs, &rows, ctimes.gather(&rows), &std::mem::take(&mut extras), out);
                     tags.clear(); offs.clear(); rows.clear();
                 }
             }
             i = g_end;
         }
-        if !rows.is_empty() { Self::emit(&mut h, &srcs, &[&cdiffs], &tags, &offs, ctimes.gather(&rows), odiffs, out); }
+        if !rows.is_empty() { Self::emit(&mut h, &srcs, &[&cdiffs], &tags, &offs, &rows, ctimes.gather(&rows), &extras, out); }
     }
 
     /// Pack by estimated column work, gathering only to split or concatenate.
