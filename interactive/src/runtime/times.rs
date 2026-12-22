@@ -192,7 +192,10 @@ impl Times {
     }
 
     /// Whether every coordinate held is at least `floor`'s, read from the lanes' bases alone. A lane
-    /// whose base is lower than its least value can report a false `false`.
+    /// whose base is lower than its least value can report a false `false`. Corgi stores base zero
+    /// for small values that vary, 150 to 200 for example, so this happens when a chunk spans
+    /// several small times. The cost is a rewrite that changes nothing. The lanes' least values
+    /// would be exact, if this comes to matter.
     pub(super) fn at_least(&self, floor: &[i64]) -> bool {
         self.lanes().iter().zip(floor).all(|(lane, floor)| lane.lane().base >= *floor)
     }
