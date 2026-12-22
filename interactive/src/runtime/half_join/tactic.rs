@@ -665,7 +665,7 @@ mod tests {
     fn rejects_an_extra_coordinate_even_when_time_is_unread() {
         let batch = Rc::new(batch(
             ints(&[1]), ints(&[2]),
-            [crate::server::host_point([0, 0, 1]).unwrap()].into_iter().collect(), vec![1],
+            Times::new(&[crate::server::host_point([0, 0, 1]).unwrap()], 3), vec![1],
         ));
         let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
         let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
@@ -681,12 +681,12 @@ mod tests {
         for change_data in [false, true] {
             let arranged = Rc::new(batch(
                 ints(&[1, 1]), f::product(vec![ints(&[8, 8]), ints(&[20, 21])]),
-                [t(0, 0), t(0, 0)].into_iter().collect(), vec![1, -1],
+                Times::new(&[t(0, 0), t(0, 0)], 2), vec![1, -1],
             ));
             let run = Run::new(ints(&[1; 4]), f::product(vec![
                 f::product(vec![ints(&[7; 4]), ints(&[10, 11, 12, 13])]),
                 lifted(&[(3, 0), (3, 0), (4, 0), if change_data { (5, 0) } else { (4, 0) }]),
-            ]), [t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }].into_iter().collect(), vec![1, -1, 1, -1].into());
+            ]), Times::new(&[t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }], 2), vec![1, -1, 1, -1].into());
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
             let lambda = Lambda::new("let (k, (((a, _), (b, _)), _)) = input in (k, (a, b))".into(), &corgi::Scope::default());
             let mut tactic = CorgiHalfJoinTactic::new(&lambda, 2, [Shape::Int, pair.clone(), pair], false, &Time::minimum());
@@ -703,7 +703,7 @@ mod tests {
         let arranged = Rc::new(batch(
             ints(&[1, 1, 1, 1, 1]),
             ints(&[50, 100, 200, 300, 400]),
-            [t(0, 1), t(0, 5), t(1, 0), t(2, 0), t(1, 2)].into_iter().collect(),
+            Times::new(&[t(0, 1), t(0, 5), t(1, 0), t(2, 0), t(1, 2)], 2),
             vec![1, 1, 1, 1, 1],
         ));
         // Updates of key 1 at (1, [0]) and at (0, [3]), each with its own time as data.
@@ -748,13 +748,13 @@ mod tests {
         let arranged_vals: Vec<i64> = (0..12).collect();
         let arranged = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![forced(
             keys(&arranged_keys), ints(&arranged_vals),
-            (0..4).flat_map(|_| [t(0, 0), t(1, 0), t(2, 0)]).collect(),
+            Times::new(&[t(0, 0), t(1, 0), t(2, 0)].iter().cloned().cycle().take(12).collect::<Vec<_>>(), 2),
             (0..4).flat_map(|_| [1, -1, 2]).collect(),
         )]));
         let update_keys: Vec<i64> = (0..6).collect();
         let updates = Run::from_key(
             keys(&update_keys), f::product(vec![ints(&update_keys), lifted(&[(1, 0); 6])]),
-            (0..6).map(|_| t(1, 0)).collect(), vec![2, -1, 2, -1, 2, -1].into(),
+            Times::constant(&t(1, 0), 2, 6), vec![2, -1, 2, -1, 2, -1].into(),
         );
         for strict in [false, true] {
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
@@ -789,12 +789,12 @@ mod tests {
         let arranged_vals: Vec<i64> = (0..8).collect();
         let arranged: Vec<NativeBatch> = (0..2).map(|half| Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![forced(
             keys(&arranged_keys), ints(&arranged_vals.iter().map(|v| v + 100 * half).collect::<Vec<_>>()),
-            (0..8).map(|_| t(0, 0)).collect(), vec![1; 8],
+            Times::constant(&t(0, 0), 2, 8), vec![1; 8],
         )]))).collect();
         let update_keys: Vec<i64> = (0..5).collect();
         let updates = Run::from_key(
             keys(&update_keys), f::product(vec![ints(&update_keys), lifted(&[(1, 0); 5])]),
-            (0..5).map(|_| t(1, 0)).collect(), vec![1; 5].into(),
+            Times::constant(&t(1, 0), 2, 5), vec![1; 5].into(),
         );
         let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
         let mut tactic = tactic(true, [pair, Shape::Int, Shape::Int]);
@@ -830,7 +830,7 @@ mod tests {
                         let ts: Vec<Time> = (0..n).map(|_| t(rng.below(4), rng.below(3))).collect();
                         let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
                         for i in 0..n { arranged_rows.push((ks[i], vs[i], ts[i].clone(), ds[i])); }
-                        Rc::new(CorgiChunk::from_columns(key_col(&ks), ints(&vs), ts.into_iter().collect(), ds.into()).test_parts(4))
+                        Rc::new(CorgiChunk::from_columns(key_col(&ks), ints(&vs), Times::new(&ts, 2), ds.into()).test_parts(4))
                     }).collect();
                     let n = 1 + rng.below(40) as usize;
                     let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
@@ -845,7 +845,7 @@ mod tests {
                     let mut lo = 0;
                     while lo < n {
                         let hi = (lo + 1 + rng.below(6) as usize).min(n);
-                        runs.push(Run::new(key_col(&ks[lo..hi]), f::product(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), ts[lo..hi].iter().cloned().collect(), ds[lo..hi].to_vec().into()));
+                        runs.push(Run::new(key_col(&ks[lo..hi]), f::product(vec![ints(&vs[lo..hi]), lifted(&ss[lo..hi])]), Times::new(&ts[lo..hi], 2), ds[lo..hi].to_vec().into()));
                         lo = hi;
                     }
                     let lower: Antichain<Time> = ts.iter().cloned().collect();
@@ -882,11 +882,11 @@ mod tests {
     fn nets_arranged_rows_that_cancel() {
         let vs: Vec<i64> = (0..50).collect();
         let batches: Vec<NativeBatch> = [(t(0, 0), 1), (t(1, 0), -1)].into_iter().map(|(time, diff)| {
-            Rc::new(batch(ints(&[1; 50]), ints(&vs), std::iter::repeat_n(time, 50).collect(), vec![diff; 50]))
+            Rc::new(batch(ints(&[1; 50]), ints(&vs), Times::constant(&time, 2, 50), vec![diff; 50]))
         }).collect();
         // One value more is added and stays.
-        let stays = Rc::new(batch(ints(&[1]), ints(&[99]), [t(1, 0)].into_iter().collect(), vec![1]));
-        let run = Run::new(ints(&[1; 3]), f::product(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), std::iter::repeat_n(t(2, 0), 3).collect(), vec![1; 3].into());
+        let stays = Rc::new(batch(ints(&[1]), ints(&[99]), Times::new(&[t(1, 0)], 2), vec![1]));
+        let run = Run::new(ints(&[1; 3]), f::product(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), Times::constant(&t(2, 0), 2, 3), vec![1; 3].into());
         let projection = Lambda::new("let (k, ((v0, v1), _)) = input in (k, (v0, v1))".into(), &corgi::Scope::default());
         let lower = Antichain::from_elem(t(2, 0));
         let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], false, &Time::minimum());
@@ -914,7 +914,7 @@ mod tests {
                 let vs: Vec<i64> = (0..n).map(|_| rng.below(100) as i64).collect();
                 let ts: Vec<Time> = (0..n).map(|_| t(rng.below(3), rng.below(3))).collect();
                 let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
-                Rc::new(batch(key_col(&ks), wide(&vs), ts.into_iter().collect(), ds))
+                Rc::new(batch(key_col(&ks), wide(&vs), Times::new(&ts, 2), ds))
             }).collect();
             let n = 30;
             let ks: Vec<i64> = (0..n).map(|_| rng.below(8) as i64).collect();
@@ -922,7 +922,7 @@ mod tests {
             let ss: Vec<(i64, i64)> = (0..n).map(|_| (2 + rng.below(2) as i64, 2 + rng.below(2) as i64)).collect();
             let ts: Vec<Time> = (0..n).map(|_| t(2, rng.below(3))).collect();
             let ds: Vec<Diff> = (0..n).map(|_| rng.diff()).collect();
-            let run = Run::new(key_col(&ks), f::product(vec![wide(&vs), lifted(&ss)]), ts.iter().cloned().collect(), ds.into());
+            let run = Run::new(key_col(&ks), f::product(vec![wide(&vs), lifted(&ss)]), Times::new(&ts, 2), ds.into());
             let lower: Antichain<Time> = ts.iter().cloned().collect();
             let key = if hashed { Shape::Prod(vec![Shape::Int, Shape::Int]) } else { Shape::Int };
             let shapes = [key, Shape::Prod(vec![Shape::Int; 4]), Shape::Prod(vec![Shape::Int; 4])];

@@ -80,7 +80,7 @@ impl CorgiContainer {
             times.push(time);
         }
         let Updates { keys, vals, diffs } = decoder.finish();
-        CorgiContainer { keys, vals, times: times.into_iter().collect(), diffs }
+        CorgiContainer { keys, vals, times: Times::new(&times, times.iter().map(|time| time.len()).max().unwrap_or(0)), diffs }
     }
 
     /// Test convenience: the container's updates, their keys and values printed as a feed writes

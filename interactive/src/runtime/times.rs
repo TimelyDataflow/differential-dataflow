@@ -44,16 +44,9 @@ impl std::fmt::Debug for Times {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.to_vec().fmt(f) }
 }
 
-/// A column as wide as its widest time.
-impl FromIterator<Time> for Times {
-    fn from_iter<I: IntoIterator<Item = Time>>(iter: I) -> Self {
-        let times: Vec<Time> = iter.into_iter().collect();
-        Self::new(&times, times.iter().map(|time| time.len()).max().unwrap_or(0))
-    }
-}
-
 impl Times {
-    /// Owned times as a column of `width` lanes.
+    /// Owned times as a column of `width` lanes. The width is the scope's, not the widest time's:
+    /// chunks merge only with chunks of the same width.
     pub fn new(times: &[Time], width: usize) -> Self {
         Self(build(|h| owned(h, times, width)).unwrap())
     }
@@ -367,7 +360,7 @@ mod tests {
     #[test]
     fn gather_across_widths() {
         let values = vec![t(0, &[]), t(1, &[2]), t(2, &[3, 4]), t(3, &[]), t(4, &[5, 6, 7])];
-        let (narrow, wide): (Times, Times) = (values[..2].iter().cloned().collect(), values.iter().cloned().collect());
+        let (narrow, wide): (Times, Times) = (Times::new(&values[..2], 2), Times::new(&values, 4));
         assert_eq!((narrow.width(), wide.width()), (2, 4));
         let mut h = Heap::new();
         let picked = gathered(&mut h, [&narrow, &wide].into_iter(), &[1, 0, 1, 0], &[4, 1, 2, 0], &[2], 4);
@@ -398,7 +391,7 @@ mod tests {
             t(0, &[1, 1, 1]), t(0, &[3, 1, 2]), t(0, &[3, 2, 1]),
             t(1, &[]), t(1, &[3]), t(1, &[3, 1]),
         ];
-        let store: Times = times.iter().cloned().collect();
+        let store = Times::new(&times, 4);
         for bound in &times {
             for or_equal in [false, true] {
                 let expected: Vec<_> = times.iter().map(|x| x < bound || (or_equal && x == bound)).collect();
@@ -432,7 +425,7 @@ mod tests {
     fn edge_operations_match_owned_times() {
         use differential_dataflow::dynamic::pointstamp::PointStampSummary;
         let times: Vec<T> = vec![t(0, &[]), t(0, &[2]), t(1, &[1, 1]), t(2, &[0, 3]), t(3, &[4]), t(1, &[5, 0, 2])];
-        let col: Times = times.iter().cloned().collect();
+        let col = Times::new(&times, 4);
         let steps = [
             PointStampSummary { retain: None, actions: vec![0, 0, 1] },
             PointStampSummary { retain: Some(2), actions: vec![1] },
@@ -454,7 +447,7 @@ mod tests {
         }
         // Each lane varies in both columns, in one, and in neither.
         let others: Vec<T> = [3u64, 0, 1, 5, 0, 0].iter().map(|&d| t(1, &[0, d])).collect();
-        let other: Times = others.iter().cloned().collect();
+        let other = Times::new(&others, 4);
         let mut h = Heap::new();
         let expected: Vec<T> = times.iter().zip(&others).map(|(x, y)| x.join(y)).collect();
         for (a, b) in [(&col, &other), (&other, &col)] {
@@ -480,7 +473,7 @@ mod tests {
             Antichain::from(vec![t(0, &[6]), t(1, &[2, 4]), t(3, &[0, 0, 1])]),
         ];
         for frontier in &frontiers {
-            let store: Times = times.iter().cloned().collect();
+            let store = Times::new(&times, 4);
             let expected: Vec<_> = times.iter().map(|x| frontier.less_equal(x)).collect();
             assert_eq!(store.beyond(frontier.borrow()), expected, "beyond {frontier:?}");
             let advanced = meet(frontier.borrow()).map_or(store.clone(), |meet| store.advanced(&from_coordinates(meet.into_iter())));
@@ -488,7 +481,7 @@ mod tests {
             for x in expected.iter_mut() { x.advance_by(frontier.borrow()); }
             assert_eq!(advanced.to_vec(), expected, "advance by {frontier:?}");
         }
-        let store: Times = times.iter().cloned().chain(times.iter().cloned()).collect();
+        let store = Times::new(&[&times[..], &times[..]].concat(), 4);
         for point in &times {
             let expected: Vec<_> = (0..store.len()).filter(|&i| store.get(i).less_equal(point)).collect();
             assert_eq!(store.through(point), expected);

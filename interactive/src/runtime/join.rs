@@ -653,7 +653,7 @@ mod tests {
                 "hashed" => Key::admit(pairs),
                 _ => Key::with_hashes(pairs, rows.iter().map(|r| r.0.rem_euclid(2))),
             };
-            let chunk = forced(keys, ints(rows.iter().map(|r| r.1)), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
+            let chunk = forced(keys, ints(rows.iter().map(|r| r.1)), Times::new(&rows.iter().map(|r| r.2.clone()).collect::<Vec<_>>(), 2), rows.iter().map(|r| r.3).collect());
             let batch = chunk.test_parts(7);
             all.extend(rows);
             Rc::new(batch)
@@ -664,7 +664,7 @@ mod tests {
     #[test]
     fn pin_only_the_block_including_its_continuations() {
         let make = |keys: &[i64]| CorgiChunk::from_columns(f::ints(keys.iter().copied()),
-            f::ints(0..keys.len() as i64), std::iter::repeat_n(Time::minimum(), keys.len()).collect(), vec![1; keys.len()].into());
+            f::ints(0..keys.len() as i64), Times::constant(&Time::minimum(), 1, keys.len()), vec![1; keys.len()].into());
         let driver = Rc::new(make(&[-9, 10, 11, 12, 20, 20, 20, 20, 20, 20, 20, 20, 21]).test_parts(5));
         let probe = Rc::new(make(&[-9, 0, 1, 2, 11, 12, 20, 25]).test_parts(2));
         let projection = Lambda::new("let (k, x, y) = input in (x, y)".into(), &corgi::Scope::default());
@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn keyed_reads_keep_shared_endpoints_across_chunks() {
         let make = |key, val| CorgiChunk::from_columns(f::ints([key]), f::ints([val]),
-            std::iter::once(Time::minimum()).collect(), vec![1].into());
+            Times::constant(&Time::minimum(), 1, 1), vec![1].into());
         let left = Rc::new(ChunkBatch::new(vec![make(-1, 0), make(7, 1), make(7, 2), make(i64::MAX, 3)]));
         let right = Rc::new(ChunkBatch::new(vec![make(-1, 0), make(1, 0), make(7, 4), make(7, 5), make(i64::MAX, 6)]));
         let projection = Lambda::new("let (k, x, y) = input in (x, y)".into(), &corgi::Scope::default());

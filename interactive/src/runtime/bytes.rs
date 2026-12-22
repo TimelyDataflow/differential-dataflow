@@ -184,7 +184,7 @@ mod test {
         let mut c = CorgiContainer::default();
         c.keys = ints([0, 1]);
         c.vals = ints([9, 5]);
-        c.times = [time(1, &[0]), time(0, &[1])].into_iter().collect();
+        c.times = crate::runtime::times::Times::new(&[time(1, &[0]), time(0, &[1])], 2);
         let pair = product(vec![ints([7, 0]), ints([0, -5])]);
         c.diffs = super::Diffs::from_frame(product(vec![ints([0, 1]), pair]));
         let back = round_trip(&c);

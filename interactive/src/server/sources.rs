@@ -149,7 +149,7 @@ mod tests {
             rows.push("2", None, -1).unwrap();
             let Updates { keys, vals, diffs } = rows.finish();
             let points = vec![x, y];
-            handle.give(InputContainer { keys, vals, diffs, times: points.iter().cloned().collect() });
+            handle.give(InputContainer { keys, vals, diffs, times: crate::runtime::times::Times::new(&points, 2) });
             handle.advance_to_frontier(&Antichain::new());
             while !probe.done() { worker.step(); }
             assert_eq!(*received.borrow(), [(Stamp::from(frontier), points)]);

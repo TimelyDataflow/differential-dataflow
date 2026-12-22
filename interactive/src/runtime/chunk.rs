@@ -757,7 +757,7 @@ fn time_words(h: &mut Heap, times: &Handle) -> Vec<Handle> {
 
 impl CorgiChunk {
     /// One sorted+consolidated chunk from columns already in corgi form (the column-native arrange
-    /// ingest — no transcode).
+    /// ingest — no transcode). All chunks of one arrangement must have the same time width.
     pub fn from_columns(keys: Root, vals: Root, times: Times, diffs: Diffs) -> Self {
         // An integer value is held as `i64`s, as an integer key is, so that readers may borrow it
         // whichever chunk of the arrangement it is in.
