@@ -664,6 +664,19 @@ fn scalar_explanations_sufficient_small() {
     assert!(!sizes.is_empty(), "expected some rows to explain");
 }
 
+#[test]
+fn scale_demands_only_nonzero_products() {
+    let src = r#"
+        output "result" = input 0 : (int, ((), (int, (int, int))))
+            | scale
+            | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+    "#;
+    let factor = |a, b| (int(1), format!("tuple(tuple(),tuple(0,tuple({a},{b})))"));
+    let inputs = vec![vec![factor(0, 7), factor(1, -1), factor(0, 0)]];
+    let sizes = assert_all_rows_sufficient(src, &inputs);
+    assert_eq!(sizes, [((int(1), "tuple(0,tuple(1,6))".into()), 2)]);
+}
+
 /// Collect (NEST): `(a, b)` rows group to `(a, [b…])`. Reversing a demanded
 /// list must demand all the members — which is exactly the non-min keyed
 /// lookup ("demand all same-key inputs"), so no new rule is needed; this
