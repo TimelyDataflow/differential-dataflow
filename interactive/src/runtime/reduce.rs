@@ -262,10 +262,12 @@ impl Retire<'_> {
     fn times(&self, h: &mut Heap, rows: &[At], base: usize) -> Handle {
         // There may be no output yet, and so no column to infer a shape from.
         if rows.is_empty() { return times::constant(h, &[], self.width, 0); }
-        let columns = if base == 0 { &self.input_times } else { &self.output_times };
+        // Output columns also start at zero when no input chunks remain.
+        let input = base < self.ins.len();
+        let columns = if input { &self.input_times } else { &self.output_times };
         let (tags, offsets): (Vec<_>, Vec<_>) = rows.iter().map(|at| (at.0 - base, at.1)).unzip();
         let times = h.gather(&columns.iter().collect::<Vec<_>>(), &tags, &offsets);
-        if base == 0 { times::as_of(h, times, &self.floor) } else { times }
+        if input { times::as_of(h, times, &self.floor) } else { times }
     }
     /// Whether the time with coordinates `time(j)` is at or beyond the upper bound.
     fn beyond(&self, time: impl Fn(usize) -> i64) -> bool {
@@ -1212,6 +1214,30 @@ mod tests {
     type VBatch<W> = Rc<ChunkBatch<VecChunk<u64, ((u64, u64), W), Time, Diff>>>;
     /// Output updates, netted: each key, value and time, as integers, with its diff.
     type Netted = BTreeMap<(Vec<u64>, Vec<u64>, Time), Diff>;
+
+    #[test]
+    fn retire_with_only_output_history() {
+        use crate::server::host_time;
+        let tactic = CorgiReduceTactic::new(
+            Reducer::Expr(Sugar::Count.lambda()), Sugar::Count.limit(),
+            (Shape::Int, Shape::Int), Shape::Int, host_time(5), 1,
+        );
+        // The last input for key 7 is gone. Only a previous output and a
+        // pending evaluation remain. The input read floor must not move the output.
+        let old = Rc::new(crate::runtime::chunk::batch(
+            f::ints([7]), f::ints([9]), crate::runtime::times::Times::new(&[host_time(1)], 1), vec![1],
+        ));
+        let due = host_time(2);
+        let mut pending = Vec::new();
+        let chunk = tactic.retire_range(
+            &[], &[old], &[], &[7], &[(7, &due)],
+            &Antichain::from_elem(host_time(2)), &Antichain::new(), &mut pending,
+        ).unwrap();
+        let result = chunk.pin(None).unwrap();
+        assert_eq!(result.times().to_vec(), vec![due]);
+        assert_eq!(&*result.diffs(), &[-1]);
+        assert!(pending.is_empty());
+    }
 
     #[test]
     fn integer_runs_sum_mixed_encodings() {
