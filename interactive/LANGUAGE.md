@@ -292,7 +292,8 @@ The reference form is `reduce((k, vals) -> out)`, or `reduce(limit n, (k, vals) 
 It groups rows by key.
 `vals` is the key's `List` of `(value, diff)` in value order, the values whose diffs do not sum to zero, and only the first `n` of them with a limit.
 `out` is a `List` of `(value, diff)`, the key's result, and a key whose `out` is empty has no row.
-Input diffs may be tuples. Output diffs must be integers.
+Input and output diffs can have different shapes. For example, a reduce can emit a pair of totals
+as its diff for a second reduce to consume. Each key's previous output is retracted field by field.
 
 | Sugar | Result per key | Expansion |
 |---|---|---|

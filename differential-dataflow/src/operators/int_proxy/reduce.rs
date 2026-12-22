@@ -536,7 +536,7 @@ enum Tick<T> {
     Done,
 }
 
-impl<T: Timestamp + Lattice, RIn: Clone, ROut: Semigroup + Clone, VIn: Copy + Ord, VOut: Copy + Ord> Sweep<T, RIn, ROut, VIn, VOut> {
+impl<T: Timestamp + Lattice, RIn: Clone, ROut: Clone, VIn: Copy + Ord, VOut: Copy + Ord> Sweep<T, RIn, ROut, VIn, VOut> {
     /// An empty sweep, to be `load`ed and reused for successive keys.
     pub fn new() -> Self {
         Sweep {
@@ -561,7 +561,7 @@ impl<T: Timestamp + Lattice, RIn: Clone, ROut: Semigroup + Clone, VIn: Copy + Or
         novel_times: impl Iterator<Item = T>,
         input: impl Iterator<Item = (VIn, T, RIn)>,
         output: impl Iterator<Item = (VOut, T, ROut)>,
-    ) where RIn: Semigroup {
+    ) where RIn: Semigroup, ROut: Semigroup {
         self.begin_load(owed, novel_times);
         self.load_output(output);
         self.input.load_iter(input, self.meet.as_ref());
@@ -624,9 +624,19 @@ impl<T: Timestamp + Lattice, RIn: Clone, ROut: Semigroup + Clone, VIn: Copy + Or
         self.input.load_compacted(edits);
     }
 
+    /// Install the prior output after the same meet advancement and consolidation.
+    pub fn load_compacted_output(&mut self, edits: impl Iterator<Item = (VOut, T, ROut)>) {
+        self.output.load_compacted(edits);
+    }
+
     /// Prior output edits. Compact as for [`Self::input_buffer`].
     pub fn output_buffer(&mut self) -> &mut Vec<((VOut, T), ROut)> {
         self.output.buffer_mut()
+    }
+
+    /// This round's output edits. Compact after [`Self::stage`].
+    pub fn produced_buffer(&mut self) -> &mut Vec<((VOut, T), ROut)> {
+        &mut self.produced
     }
 
     /// Input edits at the current crossing. Between [`Self::prepare_crossing`]
@@ -640,7 +650,7 @@ impl<T: Timestamp + Lattice, RIn: Clone, ROut: Semigroup + Clone, VIn: Copy + Or
     ///
     /// Times at or beyond `upper` that the schedule reaches are appended to `pended` for the caller
     /// to carry into a later round.
-    pub fn next_crossing(&mut self, upper: &Antichain<T>, pended: &mut Vec<T>) -> Option<T> where RIn: Semigroup {
+    pub fn next_crossing(&mut self, upper: &Antichain<T>, pended: &mut Vec<T>) -> Option<T> where RIn: Semigroup, ROut: Semigroup {
         let at = self.prepare_crossing(upper, pended)?;
         crate::consolidation::consolidate(self.input_buffer());
         crate::consolidation::consolidate(self.output_buffer());
@@ -696,6 +706,11 @@ impl<T: Timestamp + Lattice, RIn: Clone, ROut: Semigroup + Clone, VIn: Copy + Or
         self.close(&at, false, upper, pended);
         self.settle();
         Tick::Passed
+    }
+
+    /// After [`Self::finish_crossing`], whether no future step can observe a correction.
+    pub fn is_done(&self) -> bool {
+        self.seed_pos == self.seeds.len() && self.input.is_done() && self.output.is_done() && self.synth.is_empty()
     }
 
     /// The sweep's position: the least time any source still offers.
@@ -794,7 +809,7 @@ impl<T: Timestamp + Lattice, RIn: Clone, ROut: Semigroup + Clone, VIn: Copy + Or
     }
 
     /// The tentative output accumulation at the suspended time, including this sweep's corrections.
-    pub fn output_at(&self, at: &T, into: &mut Vec<(VOut, ROut)>) {
+    pub fn output_at(&self, at: &T, into: &mut Vec<(VOut, ROut)>) where ROut: Semigroup {
         for ((id, time), diff) in self.output.buffer().iter().chain(self.produced.iter()) {
             if time.less_equal(at) { into.push((*id, diff.clone())); }
         }
@@ -802,15 +817,24 @@ impl<T: Timestamp + Lattice, RIn: Clone, ROut: Semigroup + Clone, VIn: Copy + Or
     }
 
     /// Record the corrections evaluated at the suspended time, and collapse them by the meet.
-    pub fn commit(&mut self, at: &T, corrections: impl Iterator<Item = (VOut, ROut)>) {
+    pub fn commit(&mut self, at: &T, corrections: impl Iterator<Item = (VOut, ROut)>) where ROut: Semigroup {
+        if self.stage(at, corrections) {
+            crate::consolidation::consolidate(&mut self.produced);
+        }
+    }
+
+    /// Append corrections and advance their times. A true result means the
+    /// caller must consolidate [`Self::produced_buffer`] before stepping again.
+    pub fn stage(&mut self, at: &T, corrections: impl Iterator<Item = (VOut, ROut)>) -> bool {
         let before = self.produced.len();
         for (id, diff) in corrections { self.produced.push(((id, at.clone()), diff)); }
         if self.produced.len() > before {
             if let Some(meet) = self.meet.as_ref() {
                 for entry in self.produced.iter_mut() { (entry.0).1.join_assign(meet); }
             }
-            crate::consolidation::consolidate(&mut self.produced);
+            return true;
         }
+        false
     }
 
     /// Close a step: recompute the meet of everything still to come, and compact the reached set by

@@ -43,7 +43,9 @@ fn sum_requires_integer_values() {
             let src = format!(r#"output "total" = input 0 : (int, {value}) | sum;"#);
             let program = lower::lower_tree(parse::pipe::parse(&src));
             let error = Server::new().install(worker, "p", &program).unwrap_err();
-            assert!(error.contains("scale") && error.contains("Int"), "{value}: {error}");
+            // A product is a valid scale factor. The count reducer's integer fold rejects it.
+            let operation = if value == "(int, int)" { "reduce" } else { "scale" };
+            assert!(error.contains(operation) && error.contains("Int"), "{value}: {error}");
         }
     });
 }
