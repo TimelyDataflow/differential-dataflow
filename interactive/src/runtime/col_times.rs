@@ -13,13 +13,12 @@
 //! The partial order and the lattice operations are lane-wise, as a product of chains is distributive.
 
 use crate::coordinate::Coord;
+use crate::ir::Time;
 use std::cmp::Ordering;
-use std::marker::PhantomData;
 
 use differential_dataflow::dynamic::pointstamp::{PointStamp, PointStampSummary};
-use differential_dataflow::lattice::Lattice;
 use timely::progress::frontier::AntichainRef;
-use timely::progress::{PathSummary, Timestamp};
+use timely::progress::PathSummary;
 
 /// A timestamp that is a sequence of integer coordinates, each with minimum zero.
 /// Absent trailing coordinates are zero.
@@ -30,39 +29,12 @@ pub trait Lanes: Sized {
     fn from_coordinates(coords: impl Iterator<Item = u64>) -> Self;
 }
 
-impl Lanes for u64 {
-    fn coordinates(&self) -> impl Iterator<Item = u64> + '_ { std::iter::once(*self) }
-    fn from_coordinates(mut coords: impl Iterator<Item = u64>) -> Self { coords.next().unwrap_or(0) }
-}
-
-impl<const N: usize> Lanes for PointStamp<Coord, N> {
+impl Lanes for Time {
     fn coordinates(&self) -> impl Iterator<Item = u64> + '_ { self.iter().copied().map(u64::from) }
     // `new` strips trailing zeros, which is the canonical form.
     fn from_coordinates(coords: impl Iterator<Item = u64>) -> Self {
         PointStamp::new(coords.map(|x| Coord::try_from(x).expect("invalid time lane")).collect())
     }
-}
-
-/// A timestamp usable as a lane column: DD's time algebra plus [`Lanes`].
-pub trait ColTime: Timestamp + Lattice + Lanes {}
-impl<T: Timestamp + Lattice + Lanes> ColTime for T {}
-
-/// A path summary as lane operations: keep the first `retain` lanes (all if `None`), then add
-/// `adds[j]` to lane `j`, where lanes beyond the column's width start at zero. A result that
-/// overflows does not exist, as the owned summary's `None`.
-pub trait LaneSummary {
-    type Step: PathSummary<Self::Step> + TryFrom<u64> + Into<u64>;
-    fn lane_steps(&self) -> (Option<usize>, &[Self::Step]);
-}
-
-impl LaneSummary for u64 {
-    type Step = u64;
-    fn lane_steps(&self) -> (Option<usize>, &[u64]) { (None, std::slice::from_ref(self)) }
-}
-
-impl LaneSummary for PointStampSummary<Coord> {
-    type Step = Coord;
-    fn lane_steps(&self) -> (Option<usize>, &[Coord]) { (self.retain, &self.actions) }
 }
 
 /// Time as data. A fieldless product has no lane from which to infer its row count.
@@ -71,21 +43,20 @@ pub(crate) fn time_column(h: &mut corgi::Heap, lanes: Vec<corgi::Handle>, rows: 
 }
 
 /// A column of times as lanes: `lanes[j][i]` is coordinate `j` of row `i`.
-pub struct ColTimes<T> {
+pub struct ColTimes {
     lanes: Vec<Vec<u64>>,
     len: usize,
-    _t: PhantomData<T>,
 }
 
-impl<T> Default for ColTimes<T> {
-    fn default() -> Self { ColTimes { lanes: Vec::new(), len: 0, _t: PhantomData } }
+impl Default for ColTimes {
+    fn default() -> Self { ColTimes { lanes: Vec::new(), len: 0 } }
 }
 
-impl<T> Clone for ColTimes<T> {
-    fn clone(&self) -> Self { ColTimes { lanes: self.lanes.clone(), len: self.len, _t: PhantomData } }
+impl Clone for ColTimes {
+    fn clone(&self) -> Self { ColTimes { lanes: self.lanes.clone(), len: self.len } }
 }
 
-impl<T> ColTimes<T> {
+impl ColTimes {
     #[inline]
     pub(crate) fn new() -> Self { Self::default() }
 
@@ -115,7 +86,7 @@ impl<T> ColTimes<T> {
     }
 
     /// Append an owned time, each coordinate directly into its lane.
-    pub(crate) fn push(&mut self, t: &T) where T: Lanes {
+    pub(crate) fn push(&mut self, t: &Time) {
         let mut width = 0;
         for (j, x) in t.coordinates().enumerate() {
             if j == self.lanes.len() { self.lanes.push(vec![0; self.len]); }
@@ -149,14 +120,14 @@ impl<T> ColTimes<T> {
 
     /// Append `other`'s row `i`.
     #[inline]
-    pub(crate) fn push_ref(&mut self, other: &ColTimes<T>, i: usize) {
+    pub(crate) fn push_ref(&mut self, other: &ColTimes, i: usize) {
         self.widen(other.lanes.len());
         for (j, lane) in self.lanes.iter_mut().enumerate() { lane.push(other.at(j, i)); }
         self.len += 1;
     }
 
     /// Append rows `[s, e)` of `other`, one slice copy per lane.
-    pub(crate) fn push_range(&mut self, other: &ColTimes<T>, s: usize, e: usize) {
+    pub(crate) fn push_range(&mut self, other: &ColTimes, s: usize, e: usize) {
         if e <= s { return; }
         self.widen(other.lanes.len());
         for (j, lane) in self.lanes.iter_mut().enumerate() {
@@ -171,16 +142,16 @@ impl<T> ColTimes<T> {
     /// A new column of the selected rows, in selection order.
     pub(crate) fn gather(&self, rows: &[usize]) -> Self {
         let lanes = self.lanes.iter().map(|lane| rows.iter().map(|&i| lane[i]).collect()).collect();
-        ColTimes { lanes, len: rows.len(), _t: PhantomData }
+        ColTimes { lanes, len: rows.len() }
     }
 
     /// The owned time at row `i`. Reserve for boundaries where DD wants a timestamp.
-    pub fn get(&self, i: usize) -> T where T: Lanes {
-        T::from_coordinates(self.lanes.iter().map(|lane| lane[i]))
+    pub fn get(&self, i: usize) -> Time {
+        Time::from_coordinates(self.lanes.iter().map(|lane| lane[i]))
     }
 
-    /// Materialize the whole column to `Vec<T>`.
-    pub fn to_vec(&self) -> Vec<T> where T: Lanes {
+    /// Materialize the whole column to `Vec<Time>`.
+    pub fn to_vec(&self) -> Vec<Time> {
         (0..self.len).map(|i| self.get(i)).collect()
     }
 
@@ -198,7 +169,7 @@ impl<T> ColTimes<T> {
 
     /// Order this column's row `i` against `other`'s row `j`.
     #[inline]
-    pub(crate) fn cmp_cross(&self, i: usize, other: &ColTimes<T>, j: usize) -> Ordering {
+    pub(crate) fn cmp_cross(&self, i: usize, other: &ColTimes, j: usize) -> Ordering {
         for k in 0..self.lanes.len().max(other.lanes.len()) {
             match self.at(k, i).cmp(&other.at(k, j)) {
                 Ordering::Equal => continue,
@@ -216,7 +187,7 @@ impl<T> ColTimes<T> {
     /// Advance rows `0..end` by `frontier`, in place. Advancing by a frontier is the meet over its
     /// elements of the joins with each; in a product of chains that is the join with the elements'
     /// meet, so each lane takes a max with one constant. An empty frontier leaves rows unchanged.
-    pub(crate) fn advance_by(&mut self, frontier: AntichainRef<T>, end: usize) where T: Lanes {
+    pub(crate) fn advance_by(&mut self, frontier: AntichainRef<Time>, end: usize) {
         if frontier.is_empty() || end == 0 { return; }
         let mut meet: Option<Vec<u64>> = None;
         for f in frontier.iter() {
@@ -239,7 +210,7 @@ impl<T> ColTimes<T> {
     }
 
     /// For each row, whether some element of `frontier` is less than or equal to it.
-    pub(crate) fn beyond(&self, frontier: AntichainRef<T>) -> Vec<bool> where T: Lanes {
+    pub(crate) fn beyond(&self, frontier: AntichainRef<Time>) -> Vec<bool> {
         let mut beyond = vec![false; self.len];
         let mut dominated = vec![true; self.len];
         for f in frontier.iter() {
@@ -283,16 +254,16 @@ impl<T> ColTimes<T> {
 
     /// Apply a path summary to every row, in place. Returns the surviving row indices when some
     /// row's result overflowed and was dropped, and `None` when every row survived.
-    pub(crate) fn results_in<S: LaneSummary>(&mut self, step: &S) -> Option<Vec<usize>> {
-        let (retain, adds) = step.lane_steps();
-        if let Some(retain) = retain { self.truncate(retain); }
+    pub(crate) fn results_in(&mut self, step: &PointStampSummary<Coord>) -> Option<Vec<usize>> {
+        let adds = &step.actions;
+        if let Some(retain) = step.retain { self.truncate(retain); }
         self.widen(adds.len());
         let len = self.len;
         let mut alive: Option<Vec<bool>> = None;
         for (lane, add) in self.lanes.iter_mut().zip(adds) {
-            if *add == S::Step::default() { continue; }
+            if *add == Coord::default() { continue; }
             for (i, x) in lane.iter_mut().enumerate() {
-                let coord = S::Step::try_from(*x).ok().expect("invalid time lane");
+                let coord = Coord::try_from(*x).ok().expect("invalid time lane");
                 match add.results_in(&coord) {
                     Some(y) => *x = y.into(),
                     None => alive.get_or_insert_with(|| vec![true; len])[i] = false,
@@ -312,11 +283,9 @@ impl<T> ColTimes<T> {
     /// A column from lanes that each hold `len` rows.
     pub fn from_raw_lanes(lanes: Vec<Vec<u64>>, len: usize) -> Self {
         assert!(lanes.iter().all(|lane| lane.len() == len), "every lane must hold {len} rows");
-        ColTimes { lanes, len, _t: PhantomData }
+        ColTimes { lanes, len }
     }
-}
 
-impl ColTimes<crate::ir::Time> {
     /// Coordinate `k` of every row for Corgi, zero where the column is narrower.
     pub(crate) fn lane(&self, k: usize) -> Vec<i64> {
         match self.lanes.get(k) {
@@ -326,16 +295,16 @@ impl ColTimes<crate::ir::Time> {
     }
 }
 
-impl<T: Lanes> FromIterator<T> for ColTimes<T> {
-    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+impl FromIterator<Time> for ColTimes {
+    fn from_iter<I: IntoIterator<Item = Time>>(iter: I) -> Self {
         let mut out = ColTimes::new();
         for t in iter { out.push(&t); }
         out
     }
 }
 
-impl<'a, T: Lanes> FromIterator<&'a T> for ColTimes<T> {
-    fn from_iter<I: IntoIterator<Item = &'a T>>(iter: I) -> Self {
+impl<'a> FromIterator<&'a Time> for ColTimes {
+    fn from_iter<I: IntoIterator<Item = &'a Time>>(iter: I) -> Self {
         let mut out = ColTimes::new();
         for t in iter { out.push(t); }
         out
@@ -345,6 +314,7 @@ impl<'a, T: Lanes> FromIterator<&'a T> for ColTimes<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use differential_dataflow::lattice::Lattice;
     use timely::progress::Antichain;
 
     type T = crate::ir::Time;
@@ -356,8 +326,8 @@ mod tests {
     #[test]
     fn range_copy_and_gather_across_widths() {
         let values = vec![t(0, &[]), t(1, &[2]), t(2, &[3, 4]), t(3, &[]), t(4, &[5, 6, 7])];
-        let source: ColTimes<T> = values.iter().cloned().collect();
-        let mut copy: ColTimes<T> = std::iter::once(t(9, &[8, 7])).collect();
+        let source: ColTimes = values.iter().cloned().collect();
+        let mut copy: ColTimes = std::iter::once(t(9, &[8, 7])).collect();
         copy.push_range(&source, 1, 4);
         copy.push_range(&source, 2, 2);
         copy.push_range(&source, 0, 5);
@@ -367,8 +337,8 @@ mod tests {
         copy.clear();
         copy.push_range(&source, 4, 5);
         assert_eq!(copy.to_vec(), values[4..5]);
-        let narrow: ColTimes<T> = values[..2].iter().cloned().collect();
-        let mut wide: ColTimes<T> = std::iter::once(t(0, &[1, 2, 3])).collect();
+        let narrow: ColTimes = values[..2].iter().cloned().collect();
+        let mut wide: ColTimes = std::iter::once(t(0, &[1, 2, 3])).collect();
         wide.push_range(&narrow, 0, 2);
         assert_eq!(wide.to_vec(), vec![t(0, &[1, 2, 3]), values[0].clone(), values[1].clone()]);
         assert_eq!(source.gather(&[4, 0, 4]).to_vec(), vec![values[4].clone(), values[0].clone(), values[4].clone()]);
@@ -384,8 +354,8 @@ mod tests {
             t(0, &[1, 1, 1]), t(0, &[3, 1, 2]), t(0, &[3, 2, 1]),
             t(1, &[]), t(1, &[3]), t(1, &[3, 1]),
         ];
-        let store: ColTimes<T> = times.iter().cloned().collect();
-        let narrow: ColTimes<T> = times[..5].iter().cloned().collect();
+        let store: ColTimes = times.iter().cloned().collect();
+        let narrow: ColTimes = times[..5].iter().cloned().collect();
         for i in 0..times.len() {
             for j in 0..times.len() {
                 assert_eq!(times[i].cmp(&times[j]), store.cmp(i, j), "{:?} vs {:?}", times[i], times[j]);
@@ -403,7 +373,7 @@ mod tests {
     fn edge_operations_match_owned_times() {
         use differential_dataflow::dynamic::pointstamp::PointStampSummary;
         let times: Vec<T> = vec![t(0, &[]), t(0, &[2]), t(1, &[1, 1]), t(2, &[0, 3]), t(3, &[4]), t(1, &[5, 0, 2])];
-        let col: ColTimes<T> = times.iter().cloned().collect();
+        let col: ColTimes = times.iter().cloned().collect();
         let steps = [
             PointStampSummary { retain: None, actions: vec![0, 0, 1] },
             PointStampSummary { retain: Some(2), actions: vec![1] },
@@ -432,7 +402,7 @@ mod tests {
         let mut cut = col.clone();
         cut.truncate(2);
         assert_eq!(cut.to_vec(), vec![t(0, &[]), t(0, &[2]), t(1, &[1]), t(2, &[0]), t(3, &[4]), t(1, &[5])]);
-        let rebuilt = ColTimes::<T>::from_raw_lanes(col.raw_lanes().to_vec(), col.len());
+        let rebuilt = ColTimes::from_raw_lanes(col.raw_lanes().to_vec(), col.len());
         assert_eq!(rebuilt.to_vec(), times);
     }
 
@@ -449,7 +419,7 @@ mod tests {
             Antichain::from(vec![t(0, &[6]), t(1, &[2, 4]), t(3, &[0, 0, 1])]),
         ];
         for frontier in &frontiers {
-            let mut store: ColTimes<T> = times.iter().cloned().collect();
+            let mut store: ColTimes = times.iter().cloned().collect();
             let expected: Vec<_> = times.iter().map(|x| frontier.less_equal(x)).collect();
             assert_eq!(store.beyond(frontier.borrow()), expected, "beyond {frontier:?}");
             store.advance_by(frontier.borrow(), 5);
@@ -457,7 +427,7 @@ mod tests {
             for x in expected[..5].iter_mut() { x.advance_by(frontier.borrow()); }
             assert_eq!(store.to_vec(), expected, "advance by {frontier:?}");
         }
-        let store: ColTimes<T> = times.iter().cloned().chain(times.iter().cloned()).collect();
+        let store: ColTimes = times.iter().cloned().chain(times.iter().cloned()).collect();
         let rows: Vec<usize> = (0..store.len()).rev().collect();
         let actual: Antichain<T> = store.minimal(&rows).into_iter().map(|i| store.get(i)).collect();
         assert_eq!(store.minimal(&rows).len(), actual.len(), "one row per distinct minimal time");

@@ -28,7 +28,6 @@ use corgi::Root;
 use crate::runtime::chunk::{present_key, CorgiChunk, Key};
 use crate::runtime::col_times::ColTimes;
 use crate::runtime::container::CorgiContainer;
-use crate::ir::Time;
 use crate::runtime::diffs::Diffs;
 
 mod batcher;
@@ -37,13 +36,13 @@ mod tactic;
 pub(crate) use batcher::HalfJoinBatcher;
 pub(crate) use tactic::CorgiHalfJoinTactic;
 
-type CC = CorgiContainer<Time>;
-type NativeBatch = Rc<ChunkBatch<CorgiChunk<Time>>>;
+type CC = CorgiContainer;
+type NativeBatch = Rc<ChunkBatch<CorgiChunk>>;
 
 /// Released updates in the order the batcher held them. Identifiers can
 /// be out of order and updates from different chains can repeat. One
 /// extraction can release several runs.
-pub(crate) type Run = super::chunk::Indexed<Time>;
+pub(crate) type Run = super::chunk::Indexed;
 
 /// Rows `rows` of released columns, from a time chunk.
 struct Part<'a> {
@@ -102,6 +101,7 @@ mod test_util {
     use crate::ir::Diff;
     use crate::runtime::fixtures as f;
     use super::*;
+    use crate::ir::Time;
 
     /// The time `[outer, inner]`, at scope depth one.
     pub(super) fn t(outer: u64, inner: u64) -> Time { crate::server::host_point([outer, inner]).unwrap() }

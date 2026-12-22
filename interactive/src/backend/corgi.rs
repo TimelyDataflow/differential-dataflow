@@ -29,7 +29,6 @@ use crate::runtime::feed::Column;
 
 use crate::backend::Backend;
 use crate::runtime::chunk::{CorgiChunk, CorgiChunker};
-use crate::runtime::col_times::ColTime;
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::exchange::CorgiPact;
 use crate::runtime::half_join::{CorgiHalfJoinTactic, HalfJoinBatcher};
@@ -43,8 +42,8 @@ use crate::scope_ir as st;
 
 /// The corgi container on dataflow edges, and the columnar trace — the shorthands the `Backend`
 /// methods below are written in terms of.
-type CC = CorgiContainer<Time>;
-type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk<Time>>;
+type CC = CorgiContainer;
+type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk>;
 
 /// The compiled form of one `LinearOp`, at the shapes of the batches it reads, which install
 /// inferred. A chain compiles once, when the operator is built; every batch reuses the graph, and
@@ -230,12 +229,12 @@ fn step_back(t: &Time, out: &mut Antichain<Time>) {
 /// columns→rows→columns round-trip. The copied time lanes are advanced to `since` in
 /// place, one lane-wise max; a container's rows may then coincide, which the arrange
 /// that reads them consolidates.
-fn chunk_containers<'s, T: ColTime>(
-    stream: timely::dataflow::Stream<'s, T, Vec<Span<T, std::rc::Rc<ChunkBatch<CorgiChunk<T>>>>>>,
+fn chunk_containers<'s>(
+    stream: timely::dataflow::Stream<'s, Time, Vec<Span<Time, std::rc::Rc<ChunkBatch<CorgiChunk>>>>>,
     name: &str,
-    since: T,
-) -> Collection<'s, T, CorgiContainer<T>> {
-    let since = (since != T::minimum()).then(|| Antichain::from_elem(since));
+    since: Time,
+) -> Collection<'s, Time, CorgiContainer> {
+    let since = (since != Time::minimum()).then(|| Antichain::from_elem(since));
     stream
         .unary(Pipeline, name, move |_, _| {
             move |input, output| {
@@ -303,7 +302,7 @@ impl Backend for CorgiBackend {
             combined,
             CorgiPact,
             "CorgiArrange",
-            ChunkBatcher::<CorgiChunker<Time>, _>::new,
+            ChunkBatcher::<CorgiChunker, _>::new,
         ))
     }
 

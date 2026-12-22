@@ -12,10 +12,10 @@ use timely::Accountable;
 use timely::progress::Timestamp;
 
 use differential_dataflow::collection::containers::{Enter, Leave, Negate, ResultsIn};
-use crate::ir::Diff;
+use crate::ir::{Diff, Time};
 use super::diffs::{Diffs, consolidate_runs};
 
-use crate::runtime::col_times::{ColTimes, LaneSummary, Lanes};
+use crate::runtime::col_times::ColTimes;
 use crate::runtime::feed::print;
 
 /// Concatenate aligned columns a block at a time. A single block passes through.
@@ -36,43 +36,43 @@ pub(super) fn concat<const N: usize>(h: &mut Heap, columns: [Vec<corgi::Handle>;
 ///
 /// The resident payload of both dataflow edges and indexed runs. Arrangement
 /// identifiers and ordering guarantees belong to the enclosing run.
-pub struct CorgiContainer<T> {
+pub struct CorgiContainer {
     /// Key column (shared frame).
     pub keys: Root,
     /// Val column (shared frame).
     pub vals: Root,
     /// Per-update times as lanes (corgi never reads these; the Rust side keeps the lattice algebra).
-    pub times: ColTimes<T>,
+    pub times: ColTimes,
     /// Per-update diffs.
     pub diffs: Diffs,
 }
 
-impl<T> Default for CorgiContainer<T> {
+impl Default for CorgiContainer {
     fn default() -> Self {
         // Keys and values use empty unit sentinels. Diffs retain their integer shape.
         CorgiContainer { keys: EMPTY.clone(), vals: EMPTY.clone(), times: ColTimes::default(), diffs: Diffs::default() }
     }
 }
 
-impl<T> Clone for CorgiContainer<T> {
+impl Clone for CorgiContainer {
     fn clone(&self) -> Self {
         // Cloning a root increments its Arc count — columns are shared, not copied.
         CorgiContainer { keys: self.keys.clone(), vals: self.vals.clone(), times: self.times.clone(), diffs: self.diffs.clone() }
     }
 }
 
-impl<T: 'static> Accountable for CorgiContainer<T> {
+impl Accountable for CorgiContainer {
     #[inline]
     fn record_count(&self) -> i64 {
         self.times.len() as i64
     }
 }
 
-impl<T: Lanes + 'static> CorgiContainer<T> {
+impl CorgiContainer {
     /// Test convenience: a container from updates whose keys and values are written as a feed
     /// writes them, at the collection's shapes.
     #[cfg(test)]
-    pub(crate) fn from_updates(updates: Vec<((String, String), T, Diff)>, kshape: &corgi::Shape, vshape: &corgi::Shape) -> Self {
+    pub(crate) fn from_updates(updates: Vec<((String, String), Time, Diff)>, kshape: &corgi::Shape, vshape: &corgi::Shape) -> Self {
         let mut decoder = crate::runtime::feed::FeedDecoder::new(kshape, vshape);
         let mut times = ColTimes::new();
         for ((key, val), time, diff) in updates {
@@ -86,7 +86,7 @@ impl<T: Lanes + 'static> CorgiContainer<T> {
     /// Test convenience: the container's updates, their keys and values printed as a feed writes
     /// them.
     #[cfg(test)]
-    pub(crate) fn into_updates(self) -> Vec<((String, String), T, Diff)> {
+    pub(crate) fn into_updates(self) -> Vec<((String, String), Time, Diff)> {
         let rows = print(&self.keys).into_iter().zip(print(&self.vals));
         rows.zip(self.times.to_vec()).zip(self.diffs.ints().iter().copied()).map(|((row, time), diff)| (row, time, diff)).collect()
     }
@@ -185,32 +185,29 @@ impl<'de> serde::Deserialize<'de> for Updates {
 // Enter and Leave are identity for DDIR's same-Time
 // dynamic timestamp model (region entry doesn't change the time type; `leave_dynamic` pops the coord).
 
-impl<T: Timestamp> Negate for CorgiContainer<T> {
+impl Negate for CorgiContainer {
     fn negate(mut self) -> Self {
         self.diffs = self.diffs.negate();
         self
     }
 }
 
-impl<T: Timestamp> Enter<T, T> for CorgiContainer<T> {
+impl Enter<Time, Time> for CorgiContainer {
     type InnerContainer = Self;
     fn enter(self) -> Self {
         self
     }
 }
 
-impl<T: Timestamp> Leave<T, T> for CorgiContainer<T> {
+impl Leave<Time, Time> for CorgiContainer {
     type OuterContainer = Self;
     fn leave(self) -> Self {
         self
     }
 }
 
-impl<T: Timestamp> ResultsIn<T::Summary> for CorgiContainer<T>
-where
-    T::Summary: LaneSummary,
-{
-    fn results_in(mut self, step: &T::Summary) -> Self {
+impl ResultsIn<<Time as Timestamp>::Summary> for CorgiContainer {
+    fn results_in(mut self, step: &<Time as Timestamp>::Summary) -> Self {
         // The summary applies lane by lane; a row whose result overflows is dropped, as the
         // owned summary's `None` drops it.
         let Some(keep) = self.times.results_in(step) else { return self };

@@ -247,7 +247,7 @@ impl Extract for HalfJoinBatcher {
             lanes.resize(width, 0);
             lanes
         });
-        let bound_col: Option<ColTimes<Time>> = least.map(|b| std::iter::once(b.clone()).collect());
+        let bound_col: Option<ColTimes> = least.map(|b| std::iter::once(b.clone()).collect());
         let strict = self.strict;
 
         // Arrivals the bound already unblocks are released without entering the ladder.

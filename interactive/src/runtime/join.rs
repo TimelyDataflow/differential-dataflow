@@ -77,21 +77,22 @@ use std::rc::Rc;
 
 use differential_dataflow::operators::int_proxy::join::bilinear_wave;
 use differential_dataflow::operators::join::{Fresh, JoinTactic};
+use differential_dataflow::lattice::Lattice;
 use differential_dataflow::operators::ValueHistory;
 use differential_dataflow::trace::chunk::{Chunk, ChunkBatch};
 
 use corgi::{Root, publish, Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
-use crate::ir::{Diff, Lambda};
+use crate::ir::{Diff, Lambda, Time};
 use crate::lambda::compile_projection;
 use crate::runtime::chunk::{colliding_keys, CorgiChunk, Pinned};
-use crate::runtime::col_times::{ColTime, ColTimes};
+use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::diffs::pick;
 use crate::runtime::reduce::Matches;
 use crate::runtime::search::{block_start, collect_from, matching_ranges, matching_ranges_in};
 
-type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T>>>;
+type CBatch = Rc<ChunkBatch<CorgiChunk>>;
 
 /// Rows of each chunk of the input that gives the keys, per block of keys. Small under test, so
 /// that small inputs take many blocks; likewise the two bounds below.
@@ -104,11 +105,11 @@ const PAIRS: usize = if cfg!(test) { 7 } else { 1 << 18 };
 const LONG: usize = 16;
 
 /// A join over corgi chunks.
-pub(crate) struct CorgiJoinTactic<T> {
+pub(crate) struct CorgiJoinTactic {
     /// The projection, narrowed to what it reads, and what that is.
     projection: Rc<(Graph<NumOp>, Reads<3>)>,
     /// Both inputs are read as of this time.
-    since: T,
+    since: Time,
 }
 
 /// What a projection reads from the columns gathered for each match.
@@ -146,11 +147,11 @@ pub(super) fn gathered<'h>(h: &mut Heap<'h>, demand: &Demand, columns: impl Iter
     out
 }
 
-impl<T: ColTime> CorgiJoinTactic<T> {
+impl CorgiJoinTactic {
     /// A join by a projection over inputs of the key's and both values' shapes, both read as of
     /// `since`. A type error is a panic with corgi's message: install type-checked the program,
     /// so it is not reached.
-    pub(crate) fn new(projection: &Lambda, [k, v0, v1]: [Shape; 3], since: T) -> Self {
+    pub(crate) fn new(projection: &Lambda, [k, v0, v1]: [Shape; 3], since: Time) -> Self {
         let compiled = compile_projection(projection, &[k.clone(), v0.clone(), v1.clone()])
             .unwrap_or_else(|e| panic!("join projection: type error at shapes ({k}, {v0}, {v1}): {e}"));
         let input = Shape::Prod(vec![k, v0, v1]);
@@ -160,8 +161,8 @@ impl<T: ColTime> CorgiJoinTactic<T> {
     }
 }
 
-impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T>> for CorgiJoinTactic<T> {
-    fn prep(&mut self, input0: Vec<CBatch<T>>, input1: Vec<CBatch<T>>, _fresh: Fresh, meet: T) -> Box<dyn Iterator<Item = CorgiContainer<T>>> {
+impl JoinTactic<Time, CBatch, CBatch, CorgiContainer> for CorgiJoinTactic {
+    fn prep(&mut self, input0: Vec<CBatch>, input1: Vec<CBatch>, _fresh: Fresh, meet: Time) -> Box<dyn Iterator<Item = CorgiContainer>> {
         let floor: Vec<u64> = meet.join(&self.since).coordinates().collect();
         let batches = [input0, input1];
         let rows = batches.each_ref().map(|side| side.iter().flat_map(|b| &b.chunks).map(Chunk::len).sum::<usize>());
@@ -172,15 +173,15 @@ impl<T: ColTime> JoinTactic<T, CBatch<T>, CBatch<T>, CorgiContainer<T>> for Corg
 }
 
 /// One call's work: the join of two lists of batches, a window of keys at a time.
-struct Unit<T: ColTime> {
+struct Unit {
     projection: Rc<(Graph<NumOp>, Reads<3>)>,
-    batches: [Vec<CBatch<T>>; 2],
+    batches: [Vec<CBatch>; 2],
     /// Every time is read as its join with this.
     floor: Vec<u64>,
     /// The smaller input supplies keys. Resume at the first unread identifier.
     driver: usize,
     lower: Option<i64>,
-    block: Option<Block<T>>,
+    block: Option<Block>,
     /// The first key of the block that is in no window yet.
     next: usize,
     window: Option<Window>,
@@ -188,8 +189,8 @@ struct Unit<T: ColTime> {
 
 /// Both inputs' pins, matches and row counts for one block of identifiers.
 /// Matches and windows refer to positions in these exact pins until the block ends.
-struct Block<T> {
-    pins: [Vec<Pinned<T>>; 2],
+struct Block {
+    pins: [Vec<Pinned>; 2],
     found: [Matches; 2],
     held: Vec<usize>,
 }
@@ -224,9 +225,9 @@ struct Pairs {
 /// time, and nets each side's rows that the other side's remaining times cannot tell apart, so
 /// the work follows the netted accumulations. It works on time values and on names for values:
 /// here a value's name is its rank among the key's values as read, by one sort.
-fn replay<T: ColTime>(chunks: &[Vec<Pinned<T>>; 2], sides: &mut [Side; 2], k: usize, floor: &[u64], width: usize, reads: &[Demand], pairs: &mut Pairs) {
+fn replay(chunks: &[Vec<Pinned>; 2], sides: &mut [Side; 2], k: usize, floor: &[u64], width: usize, reads: &[Demand], pairs: &mut Pairs) {
     // Per side: the history, and a row holding each named value.
-    let mut histories = [ValueHistory::<u64, T, Diff>::new(), ValueHistory::new()];
+    let mut histories = [ValueHistory::<u64, Time, Diff>::new(), ValueHistory::new()];
     let mut named: [Vec<(usize, usize)>; 2] = [Vec::new(), Vec::new()];
     for side in 0..2 {
         let (mut tags, mut offsets, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
@@ -249,7 +250,7 @@ fn replay<T: ColTime>(chunks: &[Vec<Pinned<T>>; 2], sides: &mut [Side; 2], k: us
         let edits = order.iter().enumerate().map(|(q, &row)| {
             if q == 0 || starts[q] { names.push((tags[row], offsets[row])); }
             let lanes = chunks[side][tags[row]].times().raw_lanes();
-            let time = T::from_coordinates((0..width).map(|j| lanes.get(j).map_or(0, |lane| lane[offsets[row]]).max(floor.get(j).copied().unwrap_or(0))));
+            let time = Time::from_coordinates((0..width).map(|j| lanes.get(j).map_or(0, |lane| lane[offsets[row]]).max(floor.get(j).copied().unwrap_or(0))));
             (names.len() as u64 - 1, time, diffs[row])
         });
         histories[side].load_iter(edits, None);
@@ -258,7 +259,7 @@ fn replay<T: ColTime>(chunks: &[Vec<Pinned<T>>; 2], sides: &mut [Side; 2], k: us
         for piece in &mut sides[side].pieces[held] { *piece = (0, 0, 0, 0); }
     }
     let [left, right] = &mut histories;
-    bilinear_wave(left, right, |name0, name1, time: T, diff: Diff| {
+    bilinear_wave(left, right, |name0, name1, time: Time, diff: Diff| {
         pairs.rows.push([named[0][name0 as usize], named[1][name1 as usize]]);
         pairs.diffs.push(diff);
         pairs.times.extend(time.coordinates().chain(std::iter::repeat(0)).take(width));
@@ -283,13 +284,13 @@ fn part<'a>(found: &'a [(usize, Range<usize>)], window: &Range<usize>) -> &'a [(
 }
 
 /// The most coordinates any time read here has.
-fn width<T: ColTime>(chunks: &[Vec<Pinned<T>>; 2], floor: &[u64]) -> usize {
+fn width(chunks: &[Vec<Pinned>; 2], floor: &[u64]) -> usize {
     chunks.iter().flatten().map(|chunk| chunk.times().width()).fold(floor.len(), usize::max)
 }
 
 impl Side {
     /// Both signs must occur for any cancellation. Check whole pieces in place.
-    fn mixed<T: ColTime>(&self, chunks: &[Pinned<T>], key: usize) -> bool {
+    fn mixed(&self, chunks: &[Pinned], key: usize) -> bool {
         let mut sign = 0;
         let mut opposite = |d: Diff| {
             if sign == 0 { sign = d.signum(); }
@@ -308,7 +309,7 @@ impl Side {
     /// The rows `chunks` hold at `found` for the keys of `window` that `common` marks. A key
     /// whose rows can merge is netted by the value the projection reads, `demand`, and its time
     /// as read, at or after `floor`. The keys `colliding` marks are left as they are.
-    fn new<T: ColTime>(chunks: &[Pinned<T>], found: &Matches, window: &Range<usize>, common: &[bool], floor: &[u64], width: usize, demand: &Demand, colliding: &[bool]) -> Self {
+    fn new(chunks: &[Pinned], found: &Matches, window: &Range<usize>, common: &[bool], floor: &[u64], width: usize, demand: &Demand, colliding: &[bool]) -> Self {
         let keys = window.len();
         let mut starts = vec![0; keys + 1];
         for (key, _) in found.iter().flat_map(|found| part(found, window)) {
@@ -386,11 +387,11 @@ impl Side {
     }
 }
 
-impl<T: ColTime> Unit<T> {
+impl Unit {
     /// Read the next block of driving identifiers and advance `lower` past it.
     /// Each identifier includes all its updates on both sides. Return `None`
     /// when the driving input is exhausted.
-    fn read_block(&mut self) -> Option<Block<T>> {
+    fn read_block(&mut self) -> Option<Block> {
         let lo = self.lower?;
         let driver = self.driver;
         let other = 1 - driver;
@@ -494,7 +495,7 @@ impl<T: ColTime> Unit<T> {
     }
 
     /// The window's next pairs, as a container; `None` when it has no more.
-    fn pairs(&mut self) -> Option<CorgiContainer<T>> {
+    fn pairs(&mut self) -> Option<CorgiContainer> {
         let chunks = &self.block.as_ref()?.pins;
         let width = width(chunks, &self.floor);
         let Window { sides: [left, right], colliding, at, replayed } = self.window.as_mut()?;
@@ -620,8 +621,8 @@ impl<T: ColTime> Unit<T> {
     }
 }
 
-impl<T: ColTime> Iterator for Unit<T> {
-    type Item = CorgiContainer<T>;
+impl Iterator for Unit {
+    type Item = CorgiContainer;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -635,8 +636,6 @@ impl<T: ColTime> Iterator for Unit<T> {
 mod tests {
     use super::*;
     use timely::progress::Timestamp;
-    use differential_dataflow::lattice::Lattice;
-    use crate::ir::Time;
     use crate::runtime::{chunk::{Key, forced}, fixtures as f};
 
     /// A key, a value, a time and a diff. Under hashed identifiers the key `k` is held as `(k, 7k)`.
@@ -656,7 +655,7 @@ mod tests {
     /// One input: some batches of random rows over few keys, values and times, and the rows.
     /// Keys are integers; or pairs under their hash; or pairs under an identifier forged to
     /// `k % 2`, which several real keys then share.
-    fn input(rng: &mut Rng, batches: usize, rows: usize, keys: u64, identifiers: &str) -> (Vec<CBatch<Time>>, Vec<Row>) {
+    fn input(rng: &mut Rng, batches: usize, rows: usize, keys: u64, identifiers: &str) -> (Vec<CBatch>, Vec<Row>) {
         let mut all = Vec::new();
         let batches = (0..batches).map(|_| {
             let rows: Vec<Row> = (0..rows).map(|_| {

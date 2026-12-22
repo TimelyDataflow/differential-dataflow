@@ -184,7 +184,7 @@ struct Pass {
     active: Range<usize>,
     /// Arrangement chunks pinned for the active identifiers. Late and netted
     /// rows refer to positions in these pins across output containers.
-    chunks: Vec<Pinned<Time>>,
+    chunks: Vec<Pinned>,
     /// Each row's identifier, run, and place in the run; sorted by identifier. An identifier with
     /// at least [`LONG`] rows has them in time order. Rows equal in all that is read are one row.
     rows: Vec<(i64, u32, u32)>,

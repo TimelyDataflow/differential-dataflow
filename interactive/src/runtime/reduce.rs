@@ -106,9 +106,11 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use timely::progress::Antichain;
+use timely::PartialOrder;
+use timely::progress::{Antichain, Timestamp};
 
 use differential_dataflow::consolidation::consolidate;
+use differential_dataflow::lattice::Lattice;
 use differential_dataflow::operators::int_proxy::pending::Pending;
 use differential_dataflow::operators::int_proxy::reduce::Sweep;
 use differential_dataflow::operators::reduce::ReduceTactic;
@@ -117,14 +119,14 @@ use differential_dataflow::trace::{Builder, Description, Span};
 
 use corgi::{Root, Demand, Graph, NumOp, Shape, Handle, Heap};
 
-use crate::ir::{Diff, Reducer};
+use crate::ir::{Diff, Reducer, Time};
 use crate::lambda::compile_reduce;
 use crate::runtime::chunk::{colliding_keys, sort_consolidate, CorgiChunk, Pinned};
-use crate::runtime::col_times::{ColTime, ColTimes};
+use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::runtime::search::matching_ranges;
 use super::diffs::Segments;
 
-type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T>>>;
+type CBatch = Rc<ChunkBatch<CorgiChunk>>;
 
 /// A `(column, row)`. Unzip a batch of these references into source tags and row offsets for gather.
 type At = (usize, usize);
@@ -176,7 +178,7 @@ impl Reads {
 ///
 /// Both the keys and stored identifier lane are sorted; [`matching_ranges`] chooses between
 /// merging them and searching the keys in lockstep.
-fn search<T: ColTime>(chunks: &[&Pinned<T>], keys: &[i64]) -> Matches {
+fn search(chunks: &[&Pinned], keys: &[i64]) -> Matches {
     let mut scratch = Vec::new();
     chunks.iter().map(|chunk| {
         let mut found = Vec::new();
@@ -187,7 +189,7 @@ fn search<T: ColTime>(chunks: &[&Pinned<T>], keys: &[i64]) -> Matches {
 }
 
 /// A reduce over corgi chunks.
-pub(crate) struct CorgiReduceTactic<T: ColTime> {
+pub(crate) struct CorgiReduceTactic {
     /// The reducer's graph, narrowed to what it reads.
     graph: Graph<NumOp>,
     /// What the graph reads of its input.
@@ -198,36 +200,36 @@ pub(crate) struct CorgiReduceTactic<T: ColTime> {
     limit: Option<usize>,
     diff_shape: Shape,
     /// The input is read as of this time.
-    since: T,
+    since: Time,
     /// The times carried between retires, by key identifier.
-    pending: Pending<T, i64>,
+    pending: Pending<Time, i64>,
     /// Input rows per window.
     budget: usize,
 }
 
 /// One side's rows for a window, grouped by label.
-struct Rows<T> {
+struct Rows {
     /// Each row's chunk and row in it.
     src: Vec<At>,
-    times: ColTimes<T>,
+    times: ColTimes,
     /// Label `l` holds rows `starts[l]..starts[l + 1]`.
     starts: Vec<usize>,
 }
 
-impl<T> Rows<T> {
+impl Rows {
     fn new() -> Self { Rows { src: Vec::new(), times: ColTimes::default(), starts: Vec::new() } }
     fn of(&self, label: usize) -> Range<usize> { self.starts[label]..self.starts[label + 1] }
 }
 
 /// Output updates for one identifier range, with keys and values stored as row references.
-struct Shipped<T> { keys: Vec<At>, vals: Vec<At>, times: ColTimes<T>, diffs: Vec<Diff> }
+struct Shipped { keys: Vec<At>, vals: Vec<At>, times: ColTimes, diffs: Vec<Diff> }
 
 /// Pinned inputs, prior outputs and time bounds for one identifier range.
-struct Retire<'a, T: ColTime> {
+struct Retire<'a> {
     /// Input chunks, prior then novel; `ins[prior..]` are novel.
-    ins: Vec<&'a Pinned<T>>,
+    ins: Vec<&'a Pinned>,
     prior: usize,
-    outs: Vec<&'a Pinned<T>>,
+    outs: Vec<&'a Pinned>,
     /// The input then output chunks' key columns.
     key_cols: Vec<Handle>,
     input_diffs: Vec<Handle>,
@@ -244,9 +246,9 @@ struct Retire<'a, T: ColTime> {
     width: usize,
 }
 
-impl<T: ColTime> Retire<'_, T> {
+impl Retire<'_> {
     /// The chunk a row's `(column, row)` names: the input chunks, then the output chunks.
-    fn chunk(&self, column: usize) -> &Pinned<T> {
+    fn chunk(&self, column: usize) -> &Pinned {
         if column < self.ins.len() { self.ins[column] } else { self.outs[column - self.ins.len()] }
     }
     /// A chunk's time columns as they are read: `width` of them, each the stored column, which is
@@ -300,7 +302,7 @@ impl Held {
     /// chunk stores it. A row that is neither at or before that time, nor joins with it to a time
     /// at or beyond the upper bound, ends its key's candidacy. Later chunks hold novel rows, which
     /// are at their key's time.
-    fn new<T: ColTime>(retire: &Retire<T>, found: &Matches, base: usize, novel: usize, window: &Range<usize>, is: &mut [bool], times: &[u64]) -> Self {
+    fn new(retire: &Retire, found: &Matches, base: usize, novel: usize, window: &Range<usize>, is: &mut [bool], times: &[u64]) -> Self {
         let w = retire.width;
         // Candidacies end as rows are read; the keys whose rows are read are fixed first.
         let read = is.to_vec();
@@ -337,7 +339,7 @@ impl Held {
 }
 
 /// Which of the window's identifiers hold several real keys; empty when none can.
-fn collisions<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &Matches, window: &Range<usize>) -> Vec<bool> {
+fn collisions(retire: &Retire, in_found: &Matches, out_found: &Matches, window: &Range<usize>) -> Vec<bool> {
     let chunks = || retire.ins.iter().chain(&retire.outs);
     if !chunks().any(|chunk| chunk.ids_are_hashes()) { return Vec::new(); }
     let columns: Vec<&Root> = chunks().map(|chunk| chunk.keys()).collect();
@@ -347,11 +349,11 @@ fn collisions<T: ColTime>(retire: &Retire<T>, in_found: &Matches, out_found: &Ma
     if colliding.contains(&true) { colliding } else { Vec::new() }
 }
 
-impl<T: ColTime + Ord> CorgiReduceTactic<T> {
+impl CorgiReduceTactic {
     /// A reduce of input of these key and value shapes, read as of `since`. The reducer compiles
     /// here; a type error is a panic with corgi's message, which install's type check keeps from
     /// being reached.
-    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), diff_shape: Shape, since: T) -> Self {
+    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), diff_shape: Shape, since: Time) -> Self {
         let Reducer::Expr(lambda) = reducer;
         let compiled = compile_reduce(&lambda, &kshape, &vshape, &diff_shape)
             .unwrap_or_else(|e| panic!("reduce: type error at shapes ({kshape}, {vshape}): {e}"));
@@ -373,7 +375,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     /// several real keys is not treated as one-time.
     ///
     /// Reads time columns where they are stored, and builds no time.
-    fn one_time(&self, retire: &Retire<T>, idents: &[i64], window: &Range<usize>, in_found: &Matches, out_found: &Matches, owed: &[(i64, &T)], colliding: &[bool]) -> OneTime {
+    fn one_time(&self, retire: &Retire, idents: &[i64], window: &Range<usize>, in_found: &Matches, out_found: &Matches, owed: &[(i64, &Time)], colliding: &[bool]) -> OneTime {
         let w = retire.width;
         // Per key: no seed yet, one seed, or more.
         #[derive(Clone, Copy, PartialEq)]
@@ -421,7 +423,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     /// later rows with their times sent to `pend`.
     ///
     /// What the lambda returns is shipped beside the retractions; sealing the batch nets the two.
-    fn complete(&self, h: &mut Heap, retire: &Retire<T>, idents: &[i64], keys: &OneTime, pool: &mut Vec<Handle>, shipped: &mut Shipped<T>, pend: &mut Vec<(T, i64)>) {
+    fn complete(&self, h: &mut Heap, retire: &Retire, idents: &[i64], keys: &OneTime, pool: &mut Vec<Handle>, shipped: &mut Shipped, pend: &mut Vec<(Time, i64)>) {
         let w = retire.width;
         let OneTime { is, times, input, output } = keys;
         let time = |k: usize| &times[k * w..][..w];
@@ -491,7 +493,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let mut carried: Vec<&[u64]> = carried.chunks(w + 1).collect();
         carried.sort_unstable();
         carried.dedup();
-        pend.extend(carried.into_iter().map(|entry| (T::from_coordinates(entry[1..].iter().copied()), idents[entry[0] as usize])));
+        pend.extend(carried.into_iter().map(|entry| (Time::from_coordinates(entry[1..].iter().copied()), idents[entry[0] as usize])));
         if blocks.is_empty() {
             if let Some(sums) = netted { h.release(sums); }
             return;
@@ -527,7 +529,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     /// The lambda over lists of input values: each value where the input chunks hold it, with its
     /// diff, and per list its end and the row holding its key. Returns the output values, their
     /// diffs, and the lists with their ends among the output.
-    fn apply(&self, h: &mut Heap, retire: &Retire<T>, vals: impl ExactSizeIterator<Item = At>, diffs: Handle, mut blocks: Vec<(usize, usize, At)>) -> (Handle, Vec<Diff>, Vec<(usize, usize, At)>) {
+    fn apply(&self, h: &mut Heap, retire: &Retire, vals: impl ExactSizeIterator<Item = At>, diffs: Handle, mut blocks: Vec<(usize, usize, At)>) -> (Handle, Vec<Diff>, Vec<(usize, usize, At)>) {
         let vals = match self.reads.value {
             Demand::None => h.unit(vals.len()),
             _ => {
@@ -562,11 +564,11 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
 
     /// Evaluate a window's labels, each through a [`Sweep`], a round at a time: every label's
     /// next time at once.
-    fn replay(&self, h: &mut Heap, retire: &Retire<T>, idents: &[i64], input: &Rows<T>, output: &Rows<T>, owed: &[(i64, &T)], upper: &Antichain<T>, pool: &mut Vec<Handle>, shipped: &mut Shipped<T>, pend: &mut Vec<(T, i64)>) {
+    fn replay(&self, h: &mut Heap, retire: &Retire, idents: &[i64], input: &Rows, output: &Rows, owed: &[(i64, &Time)], upper: &Antichain<Time>, pool: &mut Vec<Handle>, shipped: &mut Shipped, pend: &mut Vec<(Time, i64)>) {
         /// One label's replay.
-        struct Replay<T> {
+        struct Replay {
             ident: i64,
-            sweep: Sweep<T, At, Diff, u64, u64>,
+            sweep: Sweep<Time, At, Diff, u64, u64>,
             /// Where the input chunks hold each input value, by its name: its rank among the label's.
             inputs: Vec<At>,
             /// Where the pool holds each output value, by its name; and the names by value hash.
@@ -574,7 +576,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             named: std::collections::HashMap<u64, Vec<u64>>,
             /// A row holding the label's key.
             key: At,
-            at: Option<T>,
+            at: Option<Time>,
         }
         /// The names of some output values, each asked as a replay, the value's hash, and where
         /// the pool holds it. A value takes the name its replay has for an equal value, or a new one.
@@ -583,7 +585,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         /// [call: equal rows] for each pair of pool columns. A value new to its replay is named
         /// without a comparison. A second round is needed only for values that met no name in the
         /// first and share a hash: the first of them is named, and the rest are compared with it.
-        fn name_all<T>(h: &Heap, live: &mut [Replay<T>], pool: &[Handle], asks: &[(usize, u64, At)]) -> Vec<u64> {
+        fn name_all(h: &Heap, live: &mut [Replay], pool: &[Handle], asks: &[(usize, u64, At)]) -> Vec<u64> {
             let mut names = vec![u64::MAX; asks.len()];
             // How many of its replay's names of its hash each ask has been compared with.
             let mut tried = vec![0; asks.len()];
@@ -640,15 +642,15 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             h.release(values);
             order
         };
-        let (mut live, loads): (Vec<Replay<T>>, Vec<_>) = (0..idents.len()).map(|label| {
+        let (mut live, loads): (Vec<Replay>, Vec<_>) = (0..idents.len()).map(|label| {
             let ident = idents[label];
             let lo = owed.partition_point(|o| o.0 < ident);
             let owed = owed[lo..].iter().take_while(move |o| o.0 == ident).map(|o| o.1.clone());
-            let mut novel: Vec<T> = input.of(label).filter(|&row| input.src[row].0 >= retire.prior).map(|row| input.times.get(row)).collect();
+            let mut novel: Vec<Time> = input.of(label).filter(|&row| input.src[row].0 >= retire.prior).map(|row| input.times.get(row)).collect();
             novel.sort();
             novel.dedup();
             // The label's rows are next in the sorted order, by value.
-            let (mut inputs, mut edits) = (Vec::new(), Vec::<((u64, T), At)>::new());
+            let (mut inputs, mut edits) = (Vec::new(), Vec::<((u64, Time), At)>::new());
             for q in input.of(label) {
                 let row = perm[q];
                 if starts[q] { inputs.push(input.src[row]); }
@@ -681,7 +683,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                     history.push((names[next], output.times.get(held[next].1), read(col - retire.ins.len(), row)));
                     next += 1;
                 }
-                history.sort_by(|a: &(u64, T, Diff), b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+                history.sort_by(|a: &(u64, Time, Diff), b| (a.0, &a.1).cmp(&(b.0, &b.1)));
                 if let Some(meet) = replay.sweep.begin_load(owed, novel.into_iter()) {
                     for ((_, time), _) in &mut edits { time.join_assign(meet); }
                 }
@@ -869,7 +871,7 @@ fn net_ints(
 /// receives the key, a representative row and the sum's index in the returned column.
 /// Keys and values are visited in order. Later rows are netted by their joins with the
 /// key's time. Each surviving join goes to `carried` as the key followed by its coordinates.
-fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usize], keys: &[usize], ends: &[i64], columns: &[Handle], diffs: &[Handle], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, usize)) -> Option<Handle> {
+fn net(h: &mut Heap, retire: &Retire, held: &Held, select: &[usize], keys: &[usize], ends: &[i64], columns: &[Handle], diffs: &[Handle], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, usize)) -> Option<Handle> {
     if select.is_empty() { return None; }
     let w = retire.width;
     debug_assert_eq!(keys.len(), ends.len());
@@ -963,7 +965,7 @@ fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usiz
     Some(column)
 }
 
-impl<T> Shipped<T> {
+impl Shipped {
     /// Ship a change: a row holding its key, its value in the pool, its time as coordinates, and its diff.
     fn push(&mut self, key: At, val: At, time: &[u64], diff: Diff) {
         self.keys.push(key);
@@ -976,8 +978,8 @@ impl<T> Shipped<T> {
 /// The rows of the input and output chunks for the keys `window` that `skip` does not mark, by label, and each label's key
 /// as an index into the window. A label is one real key: an identifier that holds several is
 /// split, by one sort of its rows' real keys.
-fn window_rows<T: ColTime>(h: &mut Heap, retire: &Retire<T>, in_found: &Matches, out_found: &Matches, window: Range<usize>, skip: &[bool], colliding: &[bool]) -> (Rows<T>, Rows<T>, Vec<usize>) {
-    let chunks: Vec<&Pinned<T>> = retire.ins.iter().chain(&retire.outs).copied().collect();
+fn window_rows(h: &mut Heap, retire: &Retire, in_found: &Matches, out_found: &Matches, window: Range<usize>, skip: &[bool], colliding: &[bool]) -> (Rows, Rows, Vec<usize>) {
+    let chunks: Vec<&Pinned> = retire.ins.iter().chain(&retire.outs).copied().collect();
     // (key, rank of the real key under it, chunk, rows)
     let mut runs: Vec<(usize, u64, usize, Range<usize>)> = Vec::new();
     for (chunk, found) in in_found.iter().chain(out_found).enumerate() {
@@ -1027,22 +1029,22 @@ fn window_rows<T: ColTime>(h: &mut Heap, retire: &Retire<T>, in_found: &Matches,
     (input, output, label_keys)
 }
 
-impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTactic<T> {
+impl ReduceTactic<Time, CBatch, CBatch> for CorgiReduceTactic {
     fn retire(
         &mut self,
-        source_batches: Vec<CBatch<T>>,
-        output_batches: Vec<CBatch<T>>,
-        input_batches: Vec<CBatch<T>>,
-        lower: &Antichain<T>,
-        upper: &Antichain<T>,
-        held: &Antichain<T>,
-    ) -> (Option<Span<T, CBatch<T>>>, Antichain<T>) {
+        source_batches: Vec<CBatch>,
+        output_batches: Vec<CBatch>,
+        input_batches: Vec<CBatch>,
+        lower: &Antichain<Time>,
+        upper: &Antichain<Time>,
+        held: &Antichain<Time>,
+    ) -> (Option<Span<Time, CBatch>>, Antichain<Time>) {
         // The recipe's frame: nothing held in the interval, nothing to do; otherwise take what is
         // due, and afterwards carry what was pended and report the frontier of what is carried.
         if held.elements().iter().all(|time| upper.less_equal(time)) { return (None, held.clone()); }
         let due = self.pending.activate(upper.borrow());
         if due.rows.is_empty() && input_batches.is_empty() { return (None, self.pending.frontier()); }
-        let owed: Vec<(i64, &T)> = due.rows.iter().map(|&(key, time)| (key, &due.times[time])).collect();
+        let owed: Vec<(i64, &Time)> = due.rows.iter().map(|&(key, time)| (key, &due.times[time])).collect();
         let mut pend = Vec::new();
 
         // Sort and consolidate each disjoint range before releasing its
@@ -1083,21 +1085,21 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
             lo = next;
         }
         self.pending.insert(pend);
-        let description = Description::new(lower.clone(), upper.clone(), Antichain::from_elem(T::minimum()));
+        let description = Description::new(lower.clone(), upper.clone(), Antichain::from_elem(Time::minimum()));
         (Some(Span::new(description, builder.done().map(Rc::new))), self.pending.frontier())
     }
 }
 
-impl<T: ColTime + Ord> CorgiReduceTactic<T> {
+impl CorgiReduceTactic {
     /// Reduce the sorted identifiers in `keys` for this retirement.
     /// Append deferred work to `pend`. Return `None` if there were no updates
     /// before consolidation, otherwise return the consolidated chunk.
     #[allow(clippy::too_many_arguments)]
     fn retire_range(
-        &self, source_batches: &[CBatch<T>], output_batches: &[CBatch<T>],
-        novel: &[Pinned<T>], keys: &[i64], owed: &[(i64, &T)],
-        lower: &Antichain<T>, upper: &Antichain<T>, pend: &mut Vec<(T, i64)>,
-    ) -> Option<CorgiChunk<T>> {
+        &self, source_batches: &[CBatch], output_batches: &[CBatch],
+        novel: &[Pinned], keys: &[i64], owed: &[(i64, &Time)],
+        lower: &Antichain<Time>, upper: &Antichain<Time>, pend: &mut Vec<(Time, i64)>,
+    ) -> Option<CorgiChunk> {
         // The caller keeps the novel input pinned across ranges. Keep the heap
         // and row references local so the history pins can drop after the gather.
         let prior_pins = CorgiChunk::pin_batches(source_batches, keys);
@@ -1179,7 +1181,6 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use timely::container::PushInto;
-    use timely::progress::Timestamp;
     use differential_dataflow::consolidation::consolidate_updates;
     use differential_dataflow::operators::int_proxy::reduce::ProxyReduceTactic;
     use differential_dataflow::operators::int_proxy::vec_backend::VecReduceBackend;
@@ -1187,7 +1188,6 @@ mod tests {
     use differential_dataflow::trace::chunk::vec::VecChunk;
     use differential_dataflow::trace::cursor::Cursor;
     use differential_dataflow::trace::Navigable;
-    use crate::ir::Time;
     use crate::parse::Reducer as Sugar;
     use crate::runtime::{chunk::{Key, forced}, fixtures as f};
 
@@ -1331,7 +1331,7 @@ mod tests {
     }
 
     /// One batch of the rows, with keys `(k, 7k)` identified by their hash, or forged to `k % 2`.
-    fn batch(rows: &[&Row], forged: bool) -> Option<CBatch<Time>> {
+    fn batch(rows: &[&Row], forged: bool) -> Option<CBatch> {
         if rows.is_empty() { return None; }
         let pairs = |pair: fn(&Row) -> (u64, u64)| f::product(vec![ints(rows.iter().map(|r| pair(r).0)), ints(rows.iter().map(|r| pair(r).1))]);
         let keys = pairs(|r| (r.0, r.0 * 7));
@@ -1419,7 +1419,7 @@ mod tests {
                         results
                     }
                     let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), Shape::Int, since.clone());
-                    let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: CBatch<Time>| {
+                    let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: CBatch| {
                         assert!(differential_dataflow::trace::chunk::is_graded(&batch.chunks));
                         let mut rows = Netted::new();
                         for chunk in batch.chunks.iter() {

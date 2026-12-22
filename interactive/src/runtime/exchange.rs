@@ -88,10 +88,10 @@ impl CorgiDistributor {
     }
 }
 
-impl<T: Clone + 'static> Distributor<CorgiContainer<T>> for CorgiDistributor {
-    fn partition<Ts: Clone, P: Push<Message<Ts, CorgiContainer<T>>>>(
+impl Distributor<CorgiContainer> for CorgiDistributor {
+    fn partition<Ts: Clone, P: Push<Message<Ts, CorgiContainer>>>(
         &mut self,
-        container: &mut CorgiContainer<T>,
+        container: &mut CorgiContainer,
         stamp: &Stamp<Ts>,
         pushers: &mut [P],
     ) {
@@ -143,7 +143,7 @@ impl<T: Clone + 'static> Distributor<CorgiContainer<T>> for CorgiDistributor {
     /// never a partial container waiting on a flush. Batching across containers would mean
     /// holding key columns per destination and concatenating them, which is the batcher's job one
     /// operator downstream — doing it here as well would just move the copy.
-    fn flush<Ts: Clone, P: Push<Message<Ts, CorgiContainer<T>>>>(&mut self, _stamp: &Stamp<Ts>, _pushers: &mut [P]) {}
+    fn flush<Ts: Clone, P: Push<Message<Ts, CorgiContainer>>>(&mut self, _stamp: &Stamp<Ts>, _pushers: &mut [P]) {}
 
     fn relax(&mut self) {
         self.order = Vec::new();
@@ -160,18 +160,17 @@ impl<T: Clone + 'static> Distributor<CorgiContainer<T>> for CorgiDistributor {
 /// correctly placed arrangements.
 pub(crate) struct CorgiPact;
 
-impl<Time, T> ParallelizationContract<Time, CorgiContainer<T>> for CorgiPact
+impl<Time> ParallelizationContract<Time, CorgiContainer> for CorgiPact
 where
     Time: Timestamp,
-    T: Clone + Send + 'static,
-    CorgiContainer<T>: timely::dataflow::channels::ContainerBytes,
+    CorgiContainer: timely::dataflow::channels::ContainerBytes,
 {
     type Pusher = Exchange<
         Time,
-        LogPusher<Box<dyn Push<Message<Time, CorgiContainer<T>>>>>,
+        LogPusher<Box<dyn Push<Message<Time, CorgiContainer>>>>,
         CorgiDistributor,
     >;
-    type Puller = LogPuller<Box<dyn timely::communication::Pull<Message<Time, CorgiContainer<T>>>>>;
+    type Puller = LogPuller<Box<dyn timely::communication::Pull<Message<Time, CorgiContainer>>>>;
 
     fn connect(self, worker: &Worker, identifier: usize, address: std::rc::Rc<[usize]>, logging: Option<TimelyLogger>) -> (Self::Pusher, Self::Puller) {
         connect(worker, identifier, address, logging, CorgiDistributor::default())
@@ -185,10 +184,10 @@ pub struct GatherPact;
 /// Pushes each non-empty container, as it stands, to the first worker.
 pub struct GatherDistributor;
 
-impl<T: Clone + 'static> Distributor<CorgiContainer<T>> for GatherDistributor {
-    fn partition<Ts: Clone, P: Push<Message<Ts, CorgiContainer<T>>>>(
+impl Distributor<CorgiContainer> for GatherDistributor {
+    fn partition<Ts: Clone, P: Push<Message<Ts, CorgiContainer>>>(
         &mut self,
-        container: &mut CorgiContainer<T>,
+        container: &mut CorgiContainer,
         stamp: &Stamp<Ts>,
         pushers: &mut [P],
     ) {
@@ -197,23 +196,22 @@ impl<T: Clone + 'static> Distributor<CorgiContainer<T>> for GatherDistributor {
         }
     }
 
-    fn flush<Ts: Clone, P: Push<Message<Ts, CorgiContainer<T>>>>(&mut self, _stamp: &Stamp<Ts>, _pushers: &mut [P]) {}
+    fn flush<Ts: Clone, P: Push<Message<Ts, CorgiContainer>>>(&mut self, _stamp: &Stamp<Ts>, _pushers: &mut [P]) {}
 
     fn relax(&mut self) {}
 }
 
-impl<Time, T> ParallelizationContract<Time, CorgiContainer<T>> for GatherPact
+impl<Time> ParallelizationContract<Time, CorgiContainer> for GatherPact
 where
     Time: Timestamp,
-    T: Clone + Send + 'static,
-    CorgiContainer<T>: timely::dataflow::channels::ContainerBytes,
+    CorgiContainer: timely::dataflow::channels::ContainerBytes,
 {
     type Pusher = Exchange<
         Time,
-        LogPusher<Box<dyn Push<Message<Time, CorgiContainer<T>>>>>,
+        LogPusher<Box<dyn Push<Message<Time, CorgiContainer>>>>,
         GatherDistributor,
     >;
-    type Puller = LogPuller<Box<dyn timely::communication::Pull<Message<Time, CorgiContainer<T>>>>>;
+    type Puller = LogPuller<Box<dyn timely::communication::Pull<Message<Time, CorgiContainer>>>>;
 
     fn connect(self, worker: &Worker, identifier: usize, address: std::rc::Rc<[usize]>, logging: Option<TimelyLogger>) -> (Self::Pusher, Self::Puller) {
         connect(worker, identifier, address, logging, GatherDistributor)
@@ -257,10 +255,10 @@ mod test {
 
     /// A pusher that keeps what it is given, so a test can inspect the partition directly.
     #[derive(Default)]
-    struct Collect<T>(Vec<CorgiContainer<T>>);
+    struct Collect(Vec<CorgiContainer>);
 
-    impl<Ts, T: 'static> timely::communication::Push<timely::dataflow::channels::Message<Ts, CorgiContainer<T>>> for Collect<T> {
-        fn push(&mut self, message: &mut Option<timely::dataflow::channels::Message<Ts, CorgiContainer<T>>>) {
+    impl<Ts> timely::communication::Push<timely::dataflow::channels::Message<Ts, CorgiContainer>> for Collect {
+        fn push(&mut self, message: &mut Option<timely::dataflow::channels::Message<Ts, CorgiContainer>>) {
             if let Some(message) = message.take() {
                 self.0.push(message.data);
             }
@@ -274,8 +272,8 @@ mod test {
     /// Partition `updates`, of keys of shape `key` and `Int` values, across `peers` destinations
     /// and read each destination back.
     fn partition(updates: Vec<Update>, key: &Shape, peers: usize) -> Vec<Vec<Update>> {
-        let mut container = CorgiContainer::<Time>::from_updates(updates, key, &Shape::Int);
-        let mut pushers: Vec<Collect<Time>> = (0..peers).map(|_| Collect::default()).collect();
+        let mut container = CorgiContainer::from_updates(updates, key, &Shape::Int);
+        let mut pushers: Vec<Collect> = (0..peers).map(|_| Collect::default()).collect();
         let mut distributor = CorgiDistributor::default();
         distributor.partition(&mut container, &timely::progress::Stamp::from_elem(0u64), &mut pushers);
         pushers
@@ -362,8 +360,8 @@ mod test {
     /// either way so no row is sent twice.
     #[test]
     fn the_input_is_consumed() {
-        let mut container = CorgiContainer::<Time>::from_updates(scalar_updates(50), &Shape::Int, &Shape::Int);
-        let mut pushers: Vec<Collect<Time>> = (0..4).map(|_| Collect::default()).collect();
+        let mut container = CorgiContainer::from_updates(scalar_updates(50), &Shape::Int, &Shape::Int);
+        let mut pushers: Vec<Collect> = (0..4).map(|_| Collect::default()).collect();
         let mut distributor = CorgiDistributor::default();
         distributor.partition(&mut container, &timely::progress::Stamp::from_elem(0u64), &mut pushers);
         assert_eq!(container.times.len(), 0, "partition left rows in the input container");
@@ -374,8 +372,8 @@ mod test {
     /// An empty container is a no-op, not a panic or a stream of empty messages.
     #[test]
     fn empty_containers_ship_nothing() {
-        let mut container = CorgiContainer::<Time>::default();
-        let mut pushers: Vec<Collect<Time>> = (0..4).map(|_| Collect::default()).collect();
+        let mut container = CorgiContainer::default();
+        let mut pushers: Vec<Collect> = (0..4).map(|_| Collect::default()).collect();
         let mut distributor = CorgiDistributor::default();
         distributor.partition(&mut container, &timely::progress::Stamp::from_elem(0u64), &mut pushers);
         assert!(pushers.iter().all(|p| p.0.is_empty()));
