@@ -9,8 +9,8 @@
 //! Shapes start at the program's sources, from their ascriptions or from the caller, and follow
 //! from each operator's rule. Slots are typed by corgi's typer (`crate::lambda::slot_shape`), so a
 //! shape here is the shape the corgi backend would compile against. Feedback variables take
-//! the shape of what is bound to them, found by iterating to a fixed point, unless they declare
-//! one. A declared variable or export is checked against the shape inferred for its value.
+//! the shape of what is bound to them, found by iterating to a fixed point. Variable and
+//! export declarations constrain the key and value. The binding supplies the diff.
 //!
 //! A collection whose shape cannot be determined is `None`, and the reason is recorded as
 //! *unknown*: some source upstream has no shape. Shapes that are known but disagree (a slot
@@ -122,10 +122,22 @@ pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shap
 fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level, at: &str, problems: &mut Problems) -> ScopeShapes {
     let level = parent.enter(s.kind);
     for shape in imports.iter_mut().flatten() { shape.time = level.width(); }
-    // A declared variable starts at its declared shape; any other takes the shape bound to it.
-    let mut vars: Vec<Option<CollShape>> = s.vars.iter().map(|v| v.shape.clone().map(|(k, v)| CollShape::new(k, v, level))).collect();
-    if vars.iter().any(Option::is_none) {
+    // Infer from bindings before seeding otherwise untyped cycles with declarations.
+    // A declaration constrains only the row, so preserve any inferred product diff.
+    let mut vars = vec![None; s.vars.len()];
+    if !vars.is_empty() {
         vars = infer_variables(s, &imports, vars, level, at);
+        let mut seeded = false;
+        for (var, shape) in s.vars.iter().zip(&mut vars) {
+            if let Some((key, val)) = &var.shape {
+                seeded |= shape.is_none();
+                let diff = shape.take().map_or(Shape::Int, |bound| bound.diff);
+                *shape = Some(CollShape { key: key.clone(), val: val.clone(), time: level.width(), diff });
+            }
+        }
+        if seeded {
+            vars = infer_variables(s, &imports, vars, level, at);
+        }
     }
     // Report diagnostics in source order once feedback shapes have settled.
     loop {
@@ -152,6 +164,7 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             let value = shapes.of(&b.value);
             match (&vars[b.var], value) {
                 (None, Some(v)) => { vars[b.var] = Some(v); changed = true; }
+                (Some(old), Some(v)) if old.diff != v.diff => pass.conflicts.push(format!("{at}: variable `{}` is bound with diff {} but used with diff {}", s.vars[b.var].name, v.diff, old.diff)),
                 (Some(old), Some(v)) if *old != v => pass.conflicts.push(format!("{at}: variable `{}` is bound at ({}, {}) but declared or used at ({}, {})", s.vars[b.var].name, v.key, v.val, old.key, old.val)),
                 (None, None) => pass.unknown.push(format!("{at}: variable `{}` has no shape", s.vars[b.var].name)),
                 _ => {}
@@ -219,11 +232,17 @@ fn infer_variables(s: &st::Scope, imports: &[Option<CollShape>], vars: Vec<Optio
         let mut ignored = Problems::default();
         let changed = if i >= count {
             let var = i - count;
-            if shapes.vars[var].is_some() { false }
-            else if let Some(value) = binds[var].and_then(|r| shapes.of(r)) {
-                shapes.vars[var] = Some(value);
-                true
-            } else { false }
+            let value = binds[var].and_then(|r| shapes.of(r));
+            match (&mut shapes.vars[var], value) {
+                (slot @ None, Some(value)) => { *slot = Some(value); true }
+                // A declaration can seed a cycle that feeds a product-valued binding.
+                // Refine the scalar default once. Further disagreements are conflicts.
+                (Some(old), Some(value)) if old.diff == Shape::Int && value.diff != Shape::Int => {
+                    old.diff = value.diff;
+                    true
+                }
+                _ => false,
+            }
         } else {
             match &s.items[i] {
                 st::Item::Op(node) => {
@@ -481,6 +500,22 @@ mod tests {
         assert!(problems.conflicts.iter().any(|e| e.contains("variable `reach`")), "{problems:?}");
         let (_, problems) = shapes_of(&REACH.replace("output \"result\" =", "output \"result\" : ((int), ()) ="));
         assert!(problems.conflicts.iter().any(|e| e.contains("output `result`")), "{problems:?}");
+    }
+
+    #[test]
+    fn declared_cycle_can_feed_a_product_binding() {
+        let p = lower::lower_tree(parse::pipe::parse(r#"
+            r: {
+                var y : (int, ());
+                var z : (int, int);
+                set z = z;
+                set y = z | map((k, v) -> (k, ((), (1, v)))) | scale;
+            }
+            output t = r::y | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+        "#));
+        let (shapes, problems) = infer(&p, &|_| None);
+        assert!(problems.conflicts.is_empty() && problems.unknown.is_empty(), "{problems:?}");
+        assert_eq!(shapes.exports[0].as_ref().unwrap().val, Shape::Prod(vec![Shape::Int; 2]));
     }
 
     #[test]

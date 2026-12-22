@@ -99,7 +99,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
 | `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
 | `name: { ... }` | another spelling of a loop |
-| `var x;` or `var x : (k, v);` | declare a feedback variable, optionally with its shape |
+| `var x;` or `var x : (k, v);` | declare a feedback variable, optionally specifying its key and value shapes. The binding determines the diff |
 | `set x = expr;` | bind a feedback variable |
 | `enum ...;`, `type ...;` | declare types |
 

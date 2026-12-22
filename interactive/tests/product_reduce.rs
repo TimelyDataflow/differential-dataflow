@@ -118,3 +118,21 @@ fn direct_and_netted_products_share_a_window() {
         ]);
     });
 }
+
+#[test]
+fn feedback_annotation_preserves_the_bound_diff() {
+    for declaration in ["var y;", "var y : (int, ());"] {
+        let src = format!(r#"
+            let x = input 0 : (int, int) | map((k,v) -> (k,((),(1,v)))) | scale;
+            r: {{ {declaration} set y = x; }}
+            output totals = r::y | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+        "#);
+        let mut program = lower::lower_tree(parse::pipe::parse(&src));
+        for optimize in [false, true] {
+            if optimize { interactive::passes::optimize(&mut program); }
+            let rows = vec!["1 val=5 diff=-1".into(), "1 val=12".into()];
+            let data = interactive::server::evaluate(timely::Config::process(1), &program, &[rows]);
+            assert_eq!(data["totals"].rows(), [("1".into(), "tuple(0,7)".into(), 1)]);
+        }
+    }
+}
