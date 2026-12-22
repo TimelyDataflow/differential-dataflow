@@ -10,7 +10,7 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::batcher::{Batcher, Extract};
 use differential_dataflow::batcher::merge::{MergeLadder, Merger};
 
-use corgi::{Heap, Handle, Lens, Run as Survey, Root, publish};
+use corgi::{Heap, Handle, Lens, Root, publish};
 use crate::runtime::{EMPTY, diffs::{Diffs, consolidate_runs}, container::concat};
 
 use crate::runtime::col_times::{ColTimes, Lanes};
@@ -162,28 +162,32 @@ impl Merger for TimeMerger {
         let mut h = Heap::new();
         let (a, ad) = live_rows(&mut h, &list1);
         let (b, bd) = live_rows(&mut h, &list2);
-        let (mut tags, mut offs, mut diffs) = (Vec::new(), Vec::new(), Vec::new());
-        for run in h.survey(&a, &b) {
-            match run {
-                Survey::A(lo, hi) => {
-                    tags.resize(tags.len() + (hi - lo), 0);
+        let n = ad.len() + bd.len();
+        let (mut tags, mut offs, mut diffs) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+        let (left, right) = h.survey(&a, &b);
+        let (mut i, mut j) = (0, 0);
+        for (x, y) in left.into_iter().zip(right) {
+            let (end_a, end_b) = (i + x, j + y);
+            if x == 0 || y == 0 {
+                let (side, lo, hi, src) = if y == 0 { (0, i, end_a, &ad) } else { (1, j, end_b, &bd) };
+                if hi == lo + 1 {
+                    tags.push(side);
+                    offs.push(lo);
+                    diffs.push(src[lo]);
+                } else {
+                    tags.resize(tags.len() + (hi - lo), side);
                     offs.extend(lo..hi);
-                    diffs.extend_from_slice(&ad[lo..hi]);
+                    diffs.extend_from_slice(&src[lo..hi]);
                 }
-                Survey::B(lo, hi) => {
-                    tags.resize(tags.len() + (hi - lo), 1);
-                    offs.extend(lo..hi);
-                    diffs.extend_from_slice(&bd[lo..hi]);
-                }
-                Survey::Both(alo, ahi, blo, bhi) => {
-                    let d: Diff = ad[alo..ahi].iter().chain(&bd[blo..bhi]).copied().fold(0, Diff::wrapping_add);
-                    if d != 0 {
-                        tags.push(0);
-                        offs.push(alo);
-                        diffs.push(d);
-                    }
+            } else {
+                let d = ad[i..end_a].iter().chain(&bd[j..end_b]).copied().fold(0, Diff::wrapping_add);
+                if d != 0 {
+                    tags.push(0);
+                    offs.push(i);
+                    diffs.push(d);
                 }
             }
+            (i, j) = (end_a, end_b);
         }
         for lo in (0..diffs.len()).step_by(TIME_TARGET) {
             let hi = (lo + TIME_TARGET).min(diffs.len());
