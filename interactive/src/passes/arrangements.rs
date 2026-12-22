@@ -404,17 +404,15 @@ fn cluster_arranges(scope: &Scope, selected: &[usize]) -> Vec<usize> {
                 Ref::Import(_) | Ref::Var(_) => None,
             };
             let mut target = place.map_or(head, |i| next[i]);
-            if !matches!(anchor, Ref::Local(_)) {
-                if let Some((_, previous)) = previous_entry.filter(|(p, _)| *p == place) {
-                    target = next[previous];
-                    let mut memo = std::collections::HashMap::new();
-                    while rank[target] <= rank[moving] && target != moving
-                        && derives(scope, target, &Ref::Local(previous), &mut memo) {
-                        target = next[target];
-                    }
+            if let Some((_, previous)) = previous_entry.filter(|(p, _)| *p == place) {
+                target = next[previous];
+                let mut memo = std::collections::HashMap::new();
+                while rank[target] <= rank[moving] && target != moving
+                    && derives(scope, target, &Ref::Local(previous), &mut memo) {
+                    target = next[target];
                 }
-                previous_entry = Some((place, moving));
             }
+            previous_entry = Some((place, moving));
             let mut memo = std::collections::HashMap::new();
             while rank[target] <= rank[moving] && target != moving
                 && derives(scope, target, anchor, &mut memo) {
