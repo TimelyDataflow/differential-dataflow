@@ -150,7 +150,9 @@ impl<T> ColTimes<T> {
     /// Append `other`'s row `i`.
     #[inline]
     pub(crate) fn push_ref(&mut self, other: &ColTimes<T>, i: usize) {
-        self.push_range(other, i, i + 1);
+        self.widen(other.lanes.len());
+        for (j, lane) in self.lanes.iter_mut().enumerate() { lane.push(other.at(j, i)); }
+        self.len += 1;
     }
 
     /// Append rows `[s, e)` of `other`, one slice copy per lane.

@@ -30,7 +30,7 @@ use timely::progress::frontier::AntichainRef;
 
 use differential_dataflow::trace::chunk::{pack_by_weight, Chunk, ChunkBatch};
 
-use corgi::{Handle, Heap, IntLane, Lens, OffsRef, Run, Shape, Root, publish};
+use corgi::{Handle, Heap, IntLane, Lens, OffsRef, Shape, Root, publish};
 use super::search::{endpoints, hash_offsets};
 use super::{container::{concat, CorgiContainer}, diffs::{Diffs, Segments, consolidate_runs}, EMPTY};
 
@@ -546,7 +546,7 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
     /// Merge of the two front chunks through their shared horizon, FULLY consolidating equal
     /// `(key, val, time)` triples and pushing back the survivor's suffix (the fueled-merger
     /// contract). Batched: [`corgi::Heap::survey`] reports the interleaving of the two `(key, val)`
-    /// columns as maximal ranges exclusive to one side and equal classes as their ranges on BOTH
+    /// columns as pairs of counts, for maximal runs exclusive to one side or one equal class on both
     /// sides, so rows only one side holds are copied by range, and only the classes both sides
     /// hold — where consolidation can happen — are merged row by row, on their times, which corgi
     /// does not own. The shape is walked once per level per chunk, never once per row.
@@ -559,34 +559,38 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
         let (t1, d1) = (c1.times(), c1.diff_column().import(&mut h));
         let (t2, d2) = (c2.times(), c2.diff_column().import(&mut h));
 
-        let runs = h.survey(&kv1, &kv2);
+        let (left, right) = h.survey(&kv1, &kv2);
         let (mut tags, mut offs) = (Vec::with_capacity(n1 + n2), Vec::with_capacity(n1 + n2));
         // Reserve time lanes for both inputs and shrink if fewer than half survive.
         // Diff frames are published at the size of the surviving results.
         let (mut times, mut diffs) = (ColTimes::new(), Segments::default());
         times.reserve(t1.width().max(t2.width()), n1 + n2);
-        // Where the survivor's pushed-back suffix starts: the last run, if it is exclusive.
-        let (mut p1, mut p2) = (n1, n2);
         let copy = |tags: &mut Vec<usize>, offs: &mut Vec<usize>, times: &mut ColTimes<T>, diffs: &mut Segments, side: usize, lo: usize, hi: usize| {
             let t = if side == 0 { t1 } else { t2 };
-            tags.resize(tags.len() + (hi - lo), side);
-            offs.extend(lo..hi);
-            times.push_range(t, lo, hi);
+            if hi == lo + 1 {
+                tags.push(side);
+                offs.push(lo);
+                times.push_ref(t, lo);
+            } else {
+                tags.resize(tags.len() + (hi - lo), side);
+                offs.extend(lo..hi);
+                times.push_range(t, lo, hi);
+            }
             for row in lo..hi { diffs.push((side, row)); diffs.seal(); }
         };
-        for (r, run) in runs.iter().enumerate() {
-            let last = r + 1 == runs.len();
-            match *run {
-                Run::A(lo, hi) => {
-                    if last { p1 = lo; } else { copy(&mut tags, &mut offs, &mut times, &mut diffs, 0, lo, hi); }
-                }
-                Run::B(lo, hi) => {
-                    if last { p2 = lo; } else { copy(&mut tags, &mut offs, &mut times, &mut diffs, 1, lo, hi); }
-                }
-                Run::Both(a_lo, a_hi, b_lo, b_hi) => {
+        // Stop as soon as either input is spent. This also leaves a final
+        // exclusive run on the survivor for the next merge.
+        let (mut p1, mut p2) = (0, 0);
+        for (x, y) in left.into_iter().zip(right) {
+            if p1 == n1 || p2 == n2 { break; }
+            let (a_hi, b_hi) = (p1 + x, p2 + y);
+            match (x, y) {
+                (_, 0) => copy(&mut tags, &mut offs, &mut times, &mut diffs, 0, p1, a_hi),
+                (0, _) => copy(&mut tags, &mut offs, &mut times, &mut diffs, 1, p2, b_hi),
+                _ => {
                     // Both classes hold one `(key, val)`, sorted by time: merge on time, summing the
                     // diffs of equal times, which is the consolidation.
-                    let (mut i, mut j) = (a_lo, b_lo);
+                    let (mut i, mut j) = (p1, p2);
                     while i < a_hi && j < b_hi {
                         match t1.cmp_cross(i, t2, j) {
                             Ordering::Less => { copy(&mut tags, &mut offs, &mut times, &mut diffs, 0, i, i + 1); i += 1; }
@@ -611,11 +615,9 @@ impl<T: ColTime> Chunk for CorgiChunk<T> {
                     if j < b_hi { copy(&mut tags, &mut offs, &mut times, &mut diffs, 1, j, b_hi); }
                 }
             }
+            (p1, p2) = (a_hi, b_hi);
         }
 
-        // The survey can be large. Its last use precedes materializing the
-        // output columns, so do not retain it across that allocation peak.
-        drop(runs);
         if times.len() * 2 < n1 + n2 { times.shrink_to_fit(); }
         let srcs = [&kv1, &kv2];
         Self::emit(&mut h, &srcs, &[&d1, &d2], &tags, &offs, times, diffs, out);
