@@ -536,7 +536,7 @@ enum Tick<T> {
     Done,
 }
 
-impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VIn: Copy + Ord, VOut: Copy + Ord> Sweep<T, RIn, ROut, VIn, VOut> {
+impl<T: Timestamp + Lattice, RIn: Clone, ROut: Semigroup + Clone, VIn: Copy + Ord, VOut: Copy + Ord> Sweep<T, RIn, ROut, VIn, VOut> {
     /// An empty sweep, to be `load`ed and reused for successive keys.
     pub fn new() -> Self {
         Sweep {
@@ -561,7 +561,20 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
         novel_times: impl Iterator<Item = T>,
         input: impl Iterator<Item = (VIn, T, RIn)>,
         output: impl Iterator<Item = (VOut, T, ROut)>,
-    ) {
+    ) where RIn: Semigroup {
+        self.begin_load(owed, novel_times);
+        self.load_output(output);
+        self.input.load_iter(input, self.meet.as_ref());
+    }
+
+    /// Reset both histories and return the meet of the ascending seed times.
+    /// Keep raw novel times even when advancing edits to the meet cancels them.
+    /// Load both histories before the first [`Self::prepare_crossing`].
+    pub fn begin_load(
+        &mut self,
+        owed: impl Iterator<Item = T>,
+        novel_times: impl Iterator<Item = T>,
+    ) -> Option<&T> {
         // Merge the two ascending seed sources, deduplicated.
         self.seeds.clear();
         let mut owed = owed.peekable();
@@ -595,16 +608,50 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
         // be advanced by it at load.
         let mut meet: Option<T> = None;
         update_meet(&mut meet, self.seed_meets.first());
-        self.input.load_iter(input, meet.as_ref());
-        self.output.load_iter(output, meet.as_ref());
+        self.input.clear();
+        self.output.clear();
         self.meet = meet;
+        self.meet.as_ref()
+    }
+
+    /// Load output edits grouped by value, advancing and consolidating at the seed meet.
+    pub fn load_output(&mut self, edits: impl Iterator<Item = (VOut, T, ROut)>) where ROut: Semigroup {
+        self.output.load_iter(edits, self.meet.as_ref());
+    }
+
+    /// Install input edits grouped by value after advancing and consolidating at the seed meet.
+    pub fn load_compacted_input(&mut self, edits: impl Iterator<Item = (VIn, T, RIn)>) {
+        self.input.load_compacted(edits);
+    }
+
+    /// Prior output edits. Compact as for [`Self::input_buffer`].
+    pub fn output_buffer(&mut self) -> &mut Vec<((VOut, T), ROut)> {
+        self.output.buffer_mut()
+    }
+
+    /// Input edits at the current crossing. Between [`Self::prepare_crossing`]
+    /// and [`Self::finish_crossing`] replace these with their consolidation
+    /// by (value, time). This can be batched across independent sweeps.
+    pub fn input_buffer(&mut self) -> &mut Vec<((VIn, T), RIn)> {
+        self.input.buffer_mut()
     }
 
     /// Advance to the next in-interval time that needs evaluating, or `None` once the key is spent.
     ///
     /// Times at or beyond `upper` that the schedule reaches are appended to `pended` for the caller
     /// to carry into a later round.
-    pub fn next_crossing(&mut self, upper: &Antichain<T>, pended: &mut Vec<T>) -> Option<T> {
+    pub fn next_crossing(&mut self, upper: &Antichain<T>, pended: &mut Vec<T>) -> Option<T> where RIn: Semigroup {
+        let at = self.prepare_crossing(upper, pended)?;
+        crate::consolidation::consolidate(self.input_buffer());
+        crate::consolidation::consolidate(self.output_buffer());
+        self.finish_crossing(&at, upper, pended);
+        Some(at)
+    }
+
+    /// Step to the next crossing and advance buffered times by the
+    /// current meet. Consolidate both history buffers across the wave
+    /// before calling [`Self::finish_crossing`] for each returned time.
+    pub fn prepare_crossing(&mut self, upper: &Antichain<T>, pended: &mut Vec<T>) -> Option<T> {
         loop {
             // A crossing leaves its step half-finished, because `settle` must see the corrections
             // the caller commits. Finishing it is the first thing the next call does.
@@ -639,8 +686,14 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
         // partially ordered times, advancing the prior times by the meet can move one from before
         // the interval to beyond it, and no later round rediscovers its joins with this round's
         // seeds: there both are prior. The joins are at or beyond `at`, so `close` pends them.
-        self.close(&at, reached, upper, pended);
-        if reached { return Tick::Crossing(at); }
+        if reached {
+            if let Some(meet) = self.meet.as_ref() {
+                self.input.advance_times(meet);
+                self.output.advance_times(meet);
+            }
+            return Tick::Crossing(at);
+        }
+        self.close(&at, false, upper, pended);
         self.settle();
         Tick::Passed
     }
@@ -690,6 +743,12 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
         reached || self.reached.iter().any(|t| t.less_equal(at))
     }
 
+    /// Close a prepared crossing using only times that survived compaction.
+    /// Now evaluate, commit corrections and prepare the next crossing.
+    pub fn finish_crossing(&mut self, at: &T, upper: &Antichain<T>, pended: &mut Vec<T>) {
+        self.close(at, true, upper, pended);
+    }
+
     /// Close `at` forward under joins — clause one of `round_coverage`, the join-closure.
     ///
     /// Against the REACHED (seed-derived) times always, reached or not: an unreached time joined
@@ -708,10 +767,6 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
         self.temporary.extend(self.reached.iter()
             .filter(|t| !t.less_equal(at)).map(|t| t.join(at)));
         if reached {
-            if let Some(meet) = self.meet.as_ref() {
-                self.input.advance_buffer_by(meet);
-                self.output.advance_buffer_by(meet);
-            }
             self.temporary.extend(self.input.buffer().iter().map(|((_, t), _)| t)
                 .filter(|t| !t.less_equal(at)).map(|t| t.join(at)));
             self.temporary.extend(self.output.buffer().iter().map(|((_, t), _)| t)
@@ -731,7 +786,7 @@ impl<T: Timestamp + Lattice, RIn: Semigroup + Clone, ROut: Semigroup + Clone, VI
     }
 
     /// The input accumulation at the suspended time.
-    pub fn input_at(&self, at: &T, into: &mut Vec<(VIn, RIn)>) {
+    pub fn input_at(&self, at: &T, into: &mut Vec<(VIn, RIn)>) where RIn: Semigroup {
         for ((id, time), diff) in self.input.buffer().iter() {
             if time.less_equal(at) { into.push((*id, diff.clone())); }
         }

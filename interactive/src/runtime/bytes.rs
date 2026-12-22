@@ -220,6 +220,20 @@ mod test {
         }
     }
 
+    #[test]
+    fn round_trip_nested_diffs() {
+        use crate::runtime::fixtures::{ints, product};
+        let mut c = CorgiContainer::<Time>::default();
+        c.keys = ints([0, 1]);
+        c.vals = ints([9, 5]);
+        c.times = [time(1, &[0]), time(0, &[1])].into_iter().collect();
+        let pair = product(vec![ints([7, 0]), ints([0, -5])]);
+        c.diffs = super::Diffs::from_frame(product(vec![ints([0, 1]), pair]));
+        let back = round_trip(&c);
+        assert_eq!(back.diffs, c.diffs);
+        assert_eq!(back.times.to_vec(), c.times.to_vec());
+    }
+
     /// An empty container is a legal message: timely can hand one to the encoder, and what comes
     /// back must be empty rather than malformed.
     #[test]

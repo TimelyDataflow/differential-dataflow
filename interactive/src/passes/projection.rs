@@ -17,6 +17,7 @@ use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 #[derive(Clone, Debug)]
 struct Site {
     shape: (Shape, Shape),
+    diff: Shape,
     presence: usize,
     key: Vec<usize>,
     val: Vec<usize>,
@@ -157,6 +158,7 @@ impl Builder {
         let val_ids = (0..width(&val)).map(|_| self.fact()).collect();
         Site {
             shape: (key, val),
+            diff: Shape::Int,
             presence,
             key: key_ids,
             val: val_ids,
@@ -164,7 +166,7 @@ impl Builder {
     }
 
     fn shape_site(&mut self, shape: &CollShape) -> Site {
-        self.site(shape.key.clone(), shape.val.clone())
+        Site { diff: shape.diff.clone(), ..self.site(shape.key.clone(), shape.val.clone()) }
     }
 
     fn edge(&mut self, from: usize, to: usize) {
@@ -681,8 +683,8 @@ fn rewrite_scope(scope: &mut st::Scope, plan: &PlannedScope, live: &[bool]) -> u
             (Item::Op(Node::Reduce { input, reducer, .. }), PlannedItem::Op { output, .. }) => {
                 if needs_mask(&output.shape.1, &output.val, live) {
                     let value = mask_part("input", &output.shape.1, &output.val, live);
-                    let shape = &plan.at(input).expect("reduce input").shape;
-                    *reducer = reducer.project(&Projection::parse(&value).expect("a value mask"), &shape.0, &shape.1);
+                    let site = plan.at(input).expect("reduce input");
+                    *reducer = reducer.project(&Projection::parse(&value).expect("a value mask"), &site.shape.0, &site.shape.1, &site.diff);
                     masked += output.val.iter().filter(|&&id| !live[id]).count();
                 }
             }
@@ -800,7 +802,7 @@ fn fuse_reduce_maps(scope: &mut st::Scope, shapes: &ScopeShapes, level: Level) -
         if projections.is_empty() { continue; }
         let Item::Op(Node::Reduce { input, reducer, .. }) = &mut scope.items[j] else { unreachable!() };
         let Some(shape) = shapes.of(input) else { continue };
-        for projection in &projections { *reducer = reducer.project(projection, &shape.key, &shape.val); }
+        for projection in &projections { *reducer = reducer.project(projection, &shape.key, &shape.val, &shape.diff); }
         changed += projections.len();
         let Item::Op(Node::Linear { ops, .. }) = &mut scope.items[i] else { unreachable!() };
         ops.drain(..projections.len());
