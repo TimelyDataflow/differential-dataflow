@@ -88,7 +88,7 @@ use crate::runtime::chunk::{colliding_keys, CorgiChunk, Pinned};
 use crate::runtime::col_times::{ColTime, ColTimes};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::reduce::Matches;
-use crate::runtime::search::matching_ranges;
+use crate::runtime::search::{block_start, collect_from, matching_ranges, matching_ranges_in};
 
 type CBatch<T> = Rc<ChunkBatch<CorgiChunk<T, Diff>>>;
 
@@ -373,31 +373,33 @@ impl<T: ColTime> Unit<T> {
         let driver = self.driver;
         let other = 1 - driver;
         let mut scan = CorgiChunk::scan(&self.batches[driver], lo);
-        let lanes: Vec<_> = scan.pins.iter().map(|ch| ch.ids()).collect();
-        let starts: Vec<_> = lanes.iter().map(|lane| lane.partition_point(|id| *id < lo)).collect();
-        // Jump gaps in sparse drivers before choosing a cut on the probe side.
-        let first = lanes.iter().zip(&starts).filter_map(|(lane, &s)| lane.get(s).copied()).min()?;
-        let mut hi = scan.end.min(CorgiChunk::read_end(&self.batches[other], first));
-        // An inclusive cut includes the whole run at the row budget.
-        for (lane, &start) in lanes.iter().zip(&starts) {
-            if let Some(&id) = lane.get(start + BLOCK) { hi = hi.min(id); }
+        // Jump gaps before choosing a probe-side cut. Include the whole
+        // run of the identifier at the row budget on each driving lane.
+        let mut first = None;
+        let mut hi = scan.end;
+        let mut parts = Vec::with_capacity(scan.pins.len());
+        for chunk in &scan.pins {
+            let lane = chunk.ids();
+            let (start, next, cut) = block_start(lane, lo, BLOCK);
+            if let Some(key) = next { first = Some(first.map_or(key, |x: i64| x.min(key))); }
+            if let Some(key) = cut { hi = hi.min(key); }
+            parts.push((lane, start..start));
         }
+        hi = hi.min(CorgiChunk::read_end(&self.batches[other], first?));
         self.lower = hi.checked_add(1);
-        let parts: Vec<_> = lanes.iter().zip(starts).map(|(lane, start)| {
-            let end = start + lane[start..].partition_point(|id| *id <= hi);
-            (start, &lane[start..end])
-        }).collect();
-        let mut keys: Vec<_> = parts.iter().flat_map(|(_, part)| part.iter().copied()).collect();
+        let mut keys = Vec::new();
+        for (lane, rows) in &mut parts {
+            rows.end = collect_from(*lane, rows.start, hi, &mut keys);
+        }
         if parts.len() > 1 { keys.sort_unstable(); }
         keys.dedup();
         if keys.is_empty() { return None; }
 
         let mut scratch = Vec::new();
         let mut found: [Matches; 2] = Default::default();
-        for (start, part) in parts {
+        for (lane, rows) in parts {
             let mut hits = Vec::new();
-            matching_ranges(&keys, part, &mut scratch, &mut hits);
-            for (_, rows) in &mut hits { *rows = rows.start + start..rows.end + start; }
+            matching_ranges_in(&keys, lane, rows, &mut scratch, &mut hits);
             found[driver].push(hits);
         }
         let mut pins: [Vec<_>; 2] = Default::default();
@@ -409,7 +411,7 @@ impl<T: ColTime> Unit<T> {
         for side in [driver, other] {
             for chunk in &pins[side][found[side].len()..] {
                 let mut hits = Vec::new();
-                matching_ranges(&keys, &chunk.ids(), &mut scratch, &mut hits);
+                matching_ranges(&keys, chunk.ids(), &mut scratch, &mut hits);
                 found[side].push(hits);
             }
         }
@@ -641,7 +643,7 @@ mod tests {
             let keys = match identifiers {
                 "integer" => Key::admit(ints(rows.iter().map(|r| r.0))),
                 "hashed" => Key::admit(pairs),
-                _ => Key { hashes: Some(rows.iter().map(|r| r.0.rem_euclid(2)).collect()), data: pairs },
+                _ => Key::with_hashes(pairs, rows.iter().map(|r| r.0.rem_euclid(2))),
             };
             let chunk = forced(keys, ints(rows.iter().map(|r| r.1)), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
             let batch = chunk.test_parts(7);

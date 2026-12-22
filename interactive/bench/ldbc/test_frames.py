@@ -2,6 +2,7 @@
 and the same as the rows fed as text."""
 import argparse
 from pathlib import Path
+import struct
 import sys
 import tempfile
 
@@ -29,11 +30,27 @@ def text_row(row):
     return 'tuple(' + ','.join(map(term, row)) + ')'
 
 
+def check_integer_frames():
+    # The server can narrow columns further than the feed encoder does.
+    for code, base, payload, want in [
+        (5, -128, bytes([0, 128, 255]) + bytes(5), [-128, 0, 127]),
+        (8, -(1 << 63), struct.pack('<3Q', 0, 1 << 63, (1 << 64) - 1), [-(1 << 63), 0, (1 << 63) - 1]),
+        (9, -7, b'', [-7] * 3),
+    ]:
+        keys = struct.pack('<8sQQQq', b'CORGIAR2', 3, 0, code, base) + payload
+        vals = struct.pack('<8sQQQ', b'CORGIAR2', 3, 1, 0)
+        frame = struct.pack('<4Q', 3, 0, len(keys), len(vals)) + keys + vals + struct.pack('<3q', 1, 1, 1)
+        assert decode([('data', frame)]) == [[k, [], 1] for k in want]
+        encoded = encode_frame(('int', 'unit'), want, [1] * 3)
+        assert decode([('data', encoded)]) == [[k, [], 1] for k in want]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--workers', type=int, default=1)
     args = parser.parse_args()
+    check_integer_frames()
     shape = (parse_shape(SHAPE), 'unit')
     diffs = [1, 3, -2, 1]
     with tempfile.TemporaryDirectory() as folder:

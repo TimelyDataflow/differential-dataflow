@@ -22,6 +22,7 @@
 //! refill), so `gather_lanes` source indices stay valid for the whole call. The `Chunk` contract
 //! permits this — "consume at least one input; the harness may re-invoke."
 
+#[cfg(test)]
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -32,7 +33,8 @@ use timely::progress::frontier::AntichainRef;
 use differential_dataflow::difference::Semigroup;
 use differential_dataflow::trace::chunk::{pack_by_weight, Chunk, ChunkBatch};
 
-use corgi::{Handle, Heap, Lens, Run, Shape, Root, publish};
+use corgi::{Handle, Heap, IntLane, Lens, OffsRef, Run, Shape, Root, publish};
+use super::search::{endpoints, hash_offsets};
 use super::{container::CorgiContainer, EMPTY};
 
 use crate::runtime::col_times::{ColTime, ColTimes};
@@ -79,7 +81,7 @@ const INGEST: usize = 1 << 24;
 #[cfg_attr(test, derive(Clone))]
 pub struct Indexed<T, R> {
     columns: CorgiContainer<T, R>,
-    hashes: Option<Vec<i64>>,
+    hashes: Option<Vec<u64>>,
 }
 
 impl<T, R> Indexed<T, R> {
@@ -109,13 +111,13 @@ impl<T, R> Indexed<T, R> {
         h.prod([k, v])
     }
 
-    /// Identifiers in row order. Borrow stored hashes or dense integers,
-    /// expanding byte and constant encodings on demand.
-    pub(crate) fn ids(&self) -> Cow<'_, [i64]> {
+    /// Identifiers in row order. A resident hash is an offset from i64::MIN.
+    /// Integer keys lend their original offsets, including singleton products.
+    pub(crate) fn ids(&self) -> IntLane<'_> {
         match &self.hashes {
-            Some(hashes) => Cow::Borrowed(hashes),
-            None if self.times().is_empty() => Cow::Borrowed(&[]),
-            None => self.keys().root().ints(),
+            Some(hashes) => hash_lane(hashes),
+            None if self.times().is_empty() => IntLane { base: 0, offs: OffsRef::U0(&[]) },
+            None => self.keys().root().int_reader().lane(),
         }
     }
 
@@ -204,24 +206,10 @@ impl<T, R> std::ops::Deref for Pinned<T, R> {
 impl<T, R> CorgiChunk<T, R> {
     fn from_indexed(data: Indexed<T, R>) -> Self {
         let rows = data.times().len();
-        let bounds = (rows != 0).then(|| {
-            debug_assert!(data.ids().is_sorted());
-            if let Some(hashes) = &data.hashes {
-                return (hashes[0], hashes[rows - 1]);
-            }
-            // The key is an integer, possibly inside singleton products.
-            // Gather just the endpoints before widening bytes or constants.
-            let mut key = data.keys().root();
-            while let Some(child) = key.child(0) { key = child; }
-            let mut h = Heap::new();
-            let leaf = key.import(&mut h);
-            let ends = h.gather(&[&leaf], &[0, 0], &[0, rows - 1]);
-            let ids = h.ints(&ends);
-            (ids[0], ids[1])
-        });
+        let bounds = (rows != 0).then(|| endpoints(data.ids()));
         // Published Corgi frames already have a byte image. Reading its length borrows it.
         let non_time_bytes = data.keys().encoded().unwrap().len() + data.vals().encoded().unwrap().len()
-            + rows * (size_of::<R>() + usize::from(data.hashes.is_some()) * size_of::<i64>());
+            + rows * (size_of::<R>() + usize::from(data.hashes.is_some()) * size_of::<u64>());
         let time_width = data.times().width();
         let size = ColumnSize { rows, time_width, non_time_bytes };
         Self { entry: Rc::new(Entry { size, bounds, data }), weight: size.estimate() }
@@ -915,7 +903,8 @@ impl<T, R> Default for CorgiChunker<T, R> {
 /// ties. Merge, advance and settle permute both together without rehashing.
 pub(super) struct Key {
     pub data: Root,
-    pub hashes: Option<Vec<i64>>,
+    /// Signed routing hashes stored with the top bit flipped, in signed sort order.
+    pub hashes: Option<Vec<u64>>,
 }
 
 fn integer(s: &Shape) -> bool {
@@ -926,12 +915,23 @@ fn integer(s: &Shape) -> bool {
     }
 }
 
+fn hash_lane(hashes: &[u64]) -> IntLane<'_> {
+    IntLane { base: i64::MIN, offs: OffsRef::U64(hashes) }
+}
+
 impl Key {
+    /// Supply logical hashes to force collisions in tests.
+    #[cfg(test)]
+    pub(crate) fn with_hashes(data: Root, hashes: impl IntoIterator<Item = i64>) -> Self {
+        let hashes = hashes.into_iter().map(|x| x.abs_diff(i64::MIN)).collect();
+        Self { data, hashes: Some(hashes) }
+    }
+
     pub(super) fn admit(data: Root) -> Self {
         if integer(&data.root().shape()) { return Self { data, hashes: None }; }
         let mut h = Heap::new();
         let key = data.import(&mut h);
-        let hashes = h.row_hashes(&key).into_iter().map(|x| x as i64).collect();
+        let hashes = h.row_hashes(&key).into_iter().map(|x| x ^ (1u64 << 63)).collect();
         Self { data, hashes: Some(hashes) }
     }
 
@@ -940,17 +940,17 @@ impl Key {
             Self { data: publish(h, presented).unwrap(), hashes: None }
         } else {
             let (ids, key) = h.unpair(presented);
-            let hashes = Some(h.ints(&ids).into_owned());
+            let hashes = Some(hash_offsets(h.int_reader(&ids).lane()));
             h.release(ids);
             Self { data: publish(h, key).unwrap(), hashes }
         }
     }
 }
 
-fn present<'h>(h: &mut Heap<'h>, data: &'h Root, hashes: Option<&'h [i64]>) -> Handle {
+fn present<'h>(h: &mut Heap<'h>, data: &'h Root, hashes: Option<&'h [u64]>) -> Handle {
     let key = data.import(h);
     if let Some(ids) = hashes {
-        let lane = h.borrow_i64(ids);
+        let lane = h.borrow_ints(hash_lane(ids));
         h.prod([lane, key])
     } else { key }
 }
@@ -960,7 +960,7 @@ fn present<'h>(h: &mut Heap<'h>, data: &'h Root, hashes: Option<&'h [i64]>) -> H
 ///
 /// An integer, including one wrapped in singleton products, is its own identifier.
 /// A hash would cost another eight bytes per row. [`Indexed::ids`] reads the integer
-/// lane directly, expanding byte and constant columns on demand.
+/// lane directly, including byte and constant columns.
 ///
 /// For any other shape, prepend the routing hash to form `(hash, key)`. Sorting
 /// puts colliding keys next to one another and compares the real keys to break
@@ -971,6 +971,7 @@ fn present<'h>(h: &mut Heap<'h>, data: &'h Root, hashes: Option<&'h [i64]>) -> H
 /// move them together, so the hash is computed only once, at admission.
 pub(super) fn present_key(h: &mut Heap, key: Handle) -> Handle {
     if integer(&h.logical_shape(&key)) { return key; }
+    // This is a new logical column, not the resident offset vector.
     let hashes = h.row_hashes(&key).into_iter().map(|x| x as i64).collect();
     let ids = h.i64(hashes);
     h.prod([ids, key])
@@ -1099,6 +1100,15 @@ mod test {
     use differential_dataflow::trace::implementations::spine_fueled::Merger;
     use std::collections::BTreeMap;
 
+    fn values(ids: IntLane) -> Vec<i64> {
+        let value = |x: u64| i64::try_from(i128::from(ids.base) + i128::from(x)).unwrap();
+        match ids.offs {
+            OffsRef::U0(xs) => vec![ids.base; xs.len()],
+            OffsRef::U8(xs) => xs.iter().map(|&x| value(x.into())).collect(),
+            OffsRef::U64(xs) => xs.iter().copied().map(value).collect(),
+        }
+    }
+
     fn xorshift(s: &mut u64) -> u64 { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; *s }
 
     /// An integer column of these values.
@@ -1156,7 +1166,7 @@ mod test {
         CorgiChunk::settle(&mut input, true, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].weight(), weight);
-        assert_eq!(out[0].full().ids().as_ref(), &[0, 1, 2]);
+        assert_eq!(values(out[0].full().ids()), &[0, 1, 2]);
         let mut settled = VecDeque::new();
         CorgiChunk::settle(&mut out, true, &mut settled);
         assert_eq!(settled[0].weight(), weight);
@@ -1175,8 +1185,8 @@ mod test {
         assert!(out[1].weight() > SETTLE_TARGET);
         assert_eq!(out[1].bounds(), Some((3, 3)));
         assert_eq!(out[1].full().vals().root().child(0).unwrap().len(), 40 * SETTLE_TARGET + 1);
-        assert_eq!(out[0].full().ids().as_ref(), &[0, 1, 2]);
-        assert_eq!(out[2].full().ids().as_ref(), &[4, 5]);
+        assert_eq!(values(out[0].full().ids()), &[0, 1, 2]);
+        assert_eq!(values(out[2].full().ids()), &[4, 5]);
     }
 
     #[test]
@@ -1184,24 +1194,34 @@ mod test {
         let empty = CorgiChunk::<u64, i64>::default();
         let empty = empty.full();
         assert!(!empty.ids_are_hashes());
-        assert!(empty.ids().is_empty());
+        assert!(empty.ids().offs.is_empty());
 
         let units = Indexed::<u64, i64>::new(f::unit(0), f::unit(0), ColTimes::default(), vec![]);
         assert!(units.ids_are_hashes());
-        assert!(units.ids().is_empty());
+        assert!(units.ids().offs.is_empty());
+    }
+
+    #[test]
+    fn resident_hash_offsets_survive_presentation_and_split() {
+        let data = f::unit(3);
+        let words = [0, 1u64 << 63, u64::MAX];
+        let mut h = Heap::new();
+        let presented = present(&mut h, &data, Some(&words));
+        let key = Key::split(&mut h, presented);
+        assert_eq!(key.hashes.as_deref(), Some(words.as_slice()));
     }
 
     #[test]
     fn chunk_orders_by_identifier_then_declared_key() {
         // (1, 0) and (3, 0) collide. Only the repeated (3, 0) consolidates.
-        let keys = Key {
-            data: f::product(vec![f::ints([3, 1, 2, 3]), f::ints([0; 4])]),
-            hashes: Some(vec![7, 7, -1, 7]),
-        };
+        let keys = Key::with_hashes(
+            f::product(vec![f::ints([3, 1, 2, 3]), f::ints([0; 4])]),
+            [7, 7, -1, 7],
+        );
         let chunk = forced(keys, f::unit(4), [0u64; 4].into_iter().collect(), vec![1; 4]);
         let chunk = chunk.full();
         assert!(chunk.ids_are_hashes());
-        assert_eq!(&*chunk.ids(), &[-1, 7, 7]);
+        assert_eq!(values(chunk.ids()), &[-1, 7, 7]);
         assert_eq!(&*chunk.keys().root().child(0).unwrap().ints(), &[2, 1, 3]);
         assert_eq!(chunk.diffs(), &[1, 1, 2]);
     }
@@ -1217,7 +1237,7 @@ mod test {
         assert_eq!(c.times.to_vec(), vec![0, 1, 2]);
         assert_eq!(c.diffs, vec![1, -1, 2]);
         let again = Indexed::new(c.keys, c.vals, c.times, c.diffs);
-        assert_eq!(again.ids(), run.ids());
+        assert_eq!(values(again.ids()), values(run.ids()));
     }
 
     #[test]
@@ -1241,7 +1261,7 @@ mod test {
         let pins = CorgiChunk::pin_batches(&batches, &[-5, 7]);
         drop(batches); // The reads keep their columns alive independently.
         assert_eq!(pins.len(), 4);
-        assert_eq!(pins.iter().map(|p| p.ids().iter().filter(|&&id| id == 7).count()).sum::<usize>(), 3);
+        assert_eq!(pins.iter().map(|p| values(p.ids()).iter().filter(|&&id| id == 7).count()).sum::<usize>(), 3);
     }
 
     #[test]
@@ -1262,7 +1282,7 @@ mod test {
             let pins = scan.pins;
             let mut ids = Vec::new();
             for pin in &pins {
-                ids.extend(pin.ids().iter().copied().filter(|id| (lo..=hi).contains(id)));
+                ids.extend(values(pin.ids()).iter().copied().filter(|id| (lo..=hi).contains(id)));
             }
             ids.sort_unstable();
             reads.push((hi, pins.len(), ids));
@@ -1284,7 +1304,7 @@ mod test {
         let ch = CorgiChunk::from_columns(keys, f::unit(3), (0u64..3).collect(), vec![1i64; 3]);
         let read = ch.full();
         assert!(read.ids_are_hashes());
-        let ids = read.ids();
+        let ids = values(read.ids());
         assert_eq!(ch.bounds(), Some((ids[0], ids[2])));
         let row = 1;
         let mut h = Heap::new();
@@ -1292,7 +1312,7 @@ mod test {
         let one = h.gather_rows(&k, &[row]);
         let hydrated = Indexed::new(publish(&mut h, one).unwrap(), f::unit(1),
             read.times().gather(&[row]), vec![read.diffs()[row]]);
-        assert_eq!(&*hydrated.ids(), &[ids[row]]);
+        assert_eq!(values(hydrated.ids()), &[ids[row]]);
         assert_eq!(hydrated.keys().root().shape(), read.keys().root().shape());
     }
 
@@ -1442,11 +1462,11 @@ mod test {
         let key = Indexed::new(root.clone(), f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
         assert!(std::sync::Arc::ptr_eq(key.keys(), &root));
         assert!(!key.ids_are_hashes());
-        assert_eq!(&*key.ids(), &[9, 6, 3, 0]);
-        assert!(matches!(key.ids(), Cow::Owned(_)));
+        assert_eq!(values(key.ids()), &[9, 6, 3, 0]);
+        assert!(matches!(key.ids().offs, OffsRef::U8(&[9, 6, 3, 0])));
         let ch = CorgiChunk::from_columns(root, f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
         let ch = ch.full();
-        assert_eq!(&*ch.ids(), &[0, 3, 6, 9]);
+        assert_eq!(values(ch.ids()), &[0, 3, 6, 9]);
         assert!(!ch.ids_are_hashes());
         assert_eq!(ch.keys().root().shape(), Shape::Prod(vec![Shape::Int]));
     }
@@ -1470,7 +1490,7 @@ mod test {
                     assert_eq!(c.bounds(), Some((x, x)));
                     assert_eq!(c.full().keys().root().shape(), shape);
                     assert!(!c.full().ids_are_hashes());
-                    assert_eq!(&*c.full().ids(), &[x]);
+                    assert_eq!(values(c.full().ids()), &[x]);
                     c
                 };
                 let mut input = VecDeque::from([chunk(7), chunk(255)]);
@@ -1480,7 +1500,7 @@ mod test {
                 assert_eq!(packed.len(), 1);
                 assert_eq!(packed[0].full().keys().root().shape(), shape);
                 assert!(!packed[0].full().ids_are_hashes());
-                assert_eq!(&*packed[0].full().ids(), &[7, 255]);
+                assert_eq!(values(packed[0].full().ids()), &[7, 255]);
             }
         }
     }
@@ -1489,20 +1509,17 @@ mod test {
     fn constant_and_dense_ids_through_merge_advance_and_pack() {
         for step in [0, 3] {
             let chunk = |n: usize, start: i64, time: u64| {
-                let keys = if step == 0 {
-                    // A singleton product around a constant integer lane.
-                    let words = vec![u64::from_le_bytes(*b"CORGIAR1"), n as u64, 1, 1, 0, 4, start as u64, 0];
-                    Root::new(corgi::ValidatedValue::from_words(words, crate::runtime::LOCAL).unwrap())
-                } else {
-                    f::product(vec![f::ints((0..n as i64).map(|i| start + step * i))])
-                };
+                let keys = f::product(vec![f::ints((0..n as i64).map(|i| start + step * i))]);
+                if step == 0 {
+                    assert!(matches!(keys.root().int_reader().lane().offs, OffsRef::U0(_)));
+                }
                 CorgiChunk::from_columns(keys, f::unit(n), (time..time + n as u64).collect(), vec![1i64; n])
             };
             let ids = |c: &CorgiChunk<u64, i64>, expected: &[i64]| {
                 assert_eq!(c.bounds(), Some((expected[0], expected[expected.len() - 1])));
                 let c = c.full();
                 assert!(!c.ids_are_hashes());
-                assert_eq!(&*c.ids(), expected);
+                assert_eq!(values(c.ids()), expected);
             };
             let keys = [1, 1 + step, 1 + 2 * step, 1 + 3 * step];
             let mut left = VecDeque::from([chunk(4, 1, 0)]);
@@ -1538,7 +1555,7 @@ mod test {
             CorgiChunk::settle(&mut input, true, &mut packed);
             assert_eq!(packed.len(), 2);
             assert_eq!(packed[0].len_(), SETTLE_TARGET);
-            assert!(packed[0].full().ids().iter().copied().eq((0..SETTLE_TARGET as i64).map(|i| 1 + step * i)));
+            assert!(values(packed[0].full().ids()).iter().copied().eq((0..SETTLE_TARGET as i64).map(|i| 1 + step * i)));
             ids(&packed[1], &[last, last + step]);
         }
     }
@@ -1548,11 +1565,11 @@ mod test {
         let leaf = f::ints([-3, 0, 5, 9]);
         for col in [leaf.clone(), f::product(vec![leaf.clone()]),
                     f::product(vec![f::product(vec![leaf])])] {
-            let Cow::Borrowed(xs) = col.root().ints() else { panic!("expected dense input") };
+            let OffsRef::U8(xs) = col.root().int_reader().lane().offs else { panic!("expected bytes") };
             let pointer = xs.as_ptr();
             let key = Indexed::new(col, f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
-            let Cow::Borrowed(lane) = key.ids() else { panic!("expected borrowed identifiers") };
-            assert_eq!(lane, &[-3, 0, 5, 9]);
+            let OffsRef::U8(lane) = key.ids().offs else { panic!("expected borrowed bytes") };
+            assert_eq!(values(key.ids()), &[-3, 0, 5, 9]);
             assert_eq!(lane.as_ptr(), pointer);
         }
     }
@@ -1575,7 +1592,7 @@ mod test {
             let presented = present_key(&mut h, v);
             let key = Indexed::from_key(Key::split(&mut h, presented), f::unit(4), (0u64..4).collect(), vec![1i64; 4]);
             assert!(!key.ids_are_hashes());
-            assert!(matches!(key.ids(), Cow::Owned(xs) if xs == [0, 0, 1, 1]));
+            assert!(matches!(key.ids().offs, OffsRef::U8(&[0, 0, 1, 1])));
             assert_eq!(key.keys(), &keys);
             assert_eq!(CorgiChunk::from_indexed(key).bounds(), Some((0, 1)));
         }

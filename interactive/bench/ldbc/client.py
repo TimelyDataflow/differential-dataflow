@@ -8,6 +8,10 @@ import threading
 import time
 
 
+MAGIC = b'CORGIAR2'
+I64_MIN = -(1 << 63)
+
+
 def term(value):
     if type(value) is int:
         return str(value)
@@ -53,15 +57,22 @@ def parse_shape(text):
 
 def _encode_column(shape, values):
     """Breadth-first descriptors, then list lengths, then dense leaves."""
-    header = bytearray(struct.pack('<8sQ', b'CORGIAR1', len(values)))
+    header = bytearray(struct.pack('<8sQ', MAGIC, len(values)))
     controls, leaves = bytearray(), bytearray()
     queue = [(shape, values)]
     for shape, values in queue:
         n = len(values)
         if shape == 'int':
-            narrow = isinstance(values, bytes) or all(0 <= v < 256 for v in values)
-            header += struct.pack('<2Q', 0, int(not narrow))
-            leaves += bytes(values) + bytes(-n % 8) if narrow else struct.pack(f'<{n}q', *values)
+            if isinstance(values, bytes) or all(0 <= v < 256 for v in values):
+                header += struct.pack('<2Q', 0, 0)
+                leaves += bytes(values) + bytes(-n % 8)
+            elif any(v < 0 for v in values):
+                # Unsigned offsets from the signed minimum cover every i64.
+                header += struct.pack('<2Qq', 0, 8, I64_MIN)
+                leaves += struct.pack(f'<{n}Q', *(v - I64_MIN for v in values))
+            else:
+                header += struct.pack('<2Q', 0, 1)
+                leaves += struct.pack(f'<{n}q', *values)
         elif shape == 'float':
             header += struct.pack('<2Q', 0, 2)
             leaves += struct.pack(f'<{n}d', *values)
@@ -129,14 +140,14 @@ class _Words:
     def column(self, size, rows):
         """Read one server image, deriving child counts before reading leaves."""
         end = self.at + size
-        if self.words(2) != (int.from_bytes(b'CORGIAR1', 'little'), rows):
+        if self.words(2) != (int.from_bytes(MAGIC, 'little'), rows):
             raise ValueError('invalid image header')
         nodes, count = [], 1
         while len(nodes) < count:
             kind, arg = self.words(2)
             extra = None
-            if kind == 0 and arg in (3, 4):
-                extra = self.words(2, 'q')
+            if kind == 0 and arg in (5, 8, 9):
+                extra, = self.words(1, 'q')  # Base of byte, word or constant integers.
             elif kind == 2 and arg == 2:
                 extra = self.word()
             elif kind == 3 and self.word():
@@ -164,11 +175,18 @@ class _Words:
         for i, (kind, arg, extra, _) in enumerate(nodes):
             if kind == 0:
                 n = counts[i]
-                if extra is not None:
-                    a, b = extra
-                    columns[i] = [a + b*j for j in range(n)]
+                if arg == 2:
+                    columns[i] = self.words(n, 'd')
+                elif arg == 9:
+                    columns[i] = [extra] * n
+                elif arg in (0, 1, 5, 8):
+                    offsets = self.narrow(n) if arg in (0, 5) else self.words(n)
+                    base = extra if extra is not None else 0
+                    if offsets and base + max(offsets) >= 1 << 63:
+                        raise ValueError('integer outside i64 range')
+                    columns[i] = [base + x for x in offsets] if base else offsets
                 else:
-                    columns[i] = self.narrow(n) if arg == 0 else self.words(n, 'q' if arg == 1 else 'd')
+                    raise ValueError(f'unknown leaf encoding {arg}')
         if self.at != end:
             raise ValueError('invalid image length')
         for i in reversed(range(count)):
