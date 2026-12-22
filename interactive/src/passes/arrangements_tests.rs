@@ -301,3 +301,26 @@ fn invariants_cross_regions_inside_a_loop() {
     assert_eq!(scope.items.len(), 2);
     p.root.check_indexes(None).unwrap();
 }
+
+#[test]
+fn siblings_share_indexes_of_several_exports_of_one_child() {
+    let p = rewrite(r#"
+        let x = input 0 : (int, int);
+        let parts = region {
+            let small = x | filter((_, v) -> (v, 10) lt);
+            let large = x | filter((_, v) -> (v, 10) ge);
+            let other = x | negate;
+        };
+        let one = region { let r = parts::small | join(parts::large) | join(parts::other, (k, (l, r)) -> (k, r)); };
+        let two = region { let r = parts::small | join(parts::large) | join(parts::other, (k, (l, r)) -> (k, l)); };
+        output "one" = one::r;
+        output "two" = two::r;
+    "#, hoist(), 3);
+    // The indexes follow the child in export order.
+    let exports: Vec<_> = p.root.items.iter().filter_map(|i| match i {
+        Item::Op(Node::Arrange(Ref::ChildExport(0, e))) => Some(*e), _ => None,
+    }).collect();
+    assert_eq!(exports, [0, 1, 2]);
+    assert!(p.root.items[1..4].iter().all(|i| matches!(i, Item::Op(Node::Arrange(_)))));
+    p.root.check_indexes(None).unwrap();
+}
