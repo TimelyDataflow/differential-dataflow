@@ -417,7 +417,7 @@ fn execute(
             }
             ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::PerRow { lanes, least, width } } => server.has_input(&prog, &input).and_then(|()| {
                 server.validate_batch(&prog, &input, &least, width)?;
-                let times = interactive::runtime::col_times::ColTimes::from_raw_lanes(lanes, columns.len());
+                let times = interactive::runtime::times::Times::from_lanes(lanes, columns.len())?;
                 let interactive::runtime::container::Updates { keys, vals, diffs } = columns;
                 server.feed_container(&prog, &input, HostContainer { keys, vals, times, diffs })?;
                 Ok(format!("fed {} rows to {prog:?} input {input} at their times",
@@ -662,14 +662,14 @@ fn start_tail(
                         let HostContainer { keys, vals, times, diffs } = std::mem::take(data);
                         let updates = Updates { keys, vals, diffs };
                         // Stored times can omit trailing zeros. Every change on the wire carries its full time.
-                        let lanes = times.raw_lanes();
+                        let lanes = times.to_lanes();
                         match format {
-                            ReadFormat::Corgi => out("data", frame::encode_at_width(&updates, lanes, width)),
+                            ReadFormat::Corgi => out("data", frame::encode_at_width(&updates, &lanes, width)),
                             ReadFormat::Columns => {
                                 let mut points = String::from("[");
                                 for i in 0..times.len() {
                                     if i > 0 { points.push_str(", "); }
-                                    write_tail_time(&mut points, lanes, width, i);
+                                    write_tail_time(&mut points, &lanes, width, i);
                                 }
                                 points.push(']');
                                 send(response, &tag, "data", format!("times={points} diffs={:?} keys={:?} vals={:?}", updates.diffs, Column(updates.keys.root()), Column(updates.vals.root())));
@@ -677,7 +677,7 @@ fn start_tail(
                             ReadFormat::Rows => {
                                 let lines = render_rows_with(&updates, |line, i| {
                                     line.push_str(" time=");
-                                    write_tail_time(line, lanes, width, i);
+                                    write_tail_time(line, &lanes, width, i);
                                 });
                                 for line in lines { send(response, &tag, "data", line); }
                             }
