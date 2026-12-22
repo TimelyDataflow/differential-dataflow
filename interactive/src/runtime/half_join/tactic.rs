@@ -113,7 +113,7 @@ use crate::runtime::chunk::{CorgiChunk, Pinned};
 use crate::runtime::col_times::{ColTimes, Lanes};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::join::{gathered, Reads};
-use crate::runtime::search::matching_ranges;
+use crate::runtime::search::{append_run, endpoints, matching_ranges};
 use crate::shapes::time_shape;
 
 use super::{NativeBatch, Run, CC};
@@ -305,9 +305,9 @@ impl Unit {
             let (mut run, mut row) = self.next;
             while run < runs.len() && rows.len() < PASS {
                 let ids = runs[run].ids();
-                let end = ids.len().min(row + (PASS - rows.len()));
-                rows.extend((row..end).map(|row| (ids[row], run as u32, row as u32)));
-                (run, row) = if end == ids.len() { (run + 1, 0) } else { (run, end) };
+                let end = ids.offs.len().min(row + (PASS - rows.len()));
+                append_run(ids, row..end, run as u32, &mut rows);
+                (run, row) = if end == ids.offs.len() { (run + 1, 0) } else { (run, end) };
             }
             self.next = (run, row);
             if rows.is_empty() { return false; }
@@ -421,7 +421,7 @@ impl Unit {
                 let (lane, stored) = (chunk.ids(), chunk.times().raw_lanes());
                 assert!(stored.len() <= width, "half_join: a time wider than its scope");
                 // Clip to this request even when the chunk spans several requests.
-                let (least, greatest) = (lane[0], lane[lane.len() - 1]);
+                let (least, greatest) = endpoints(lane);
                 let start = active.partition_point(|&id| id < least);
                 let end = active.partition_point(|&id| id <= greatest);
                 let ids = &active[start..end];
@@ -430,7 +430,7 @@ impl Unit {
                 // FIND, once for the chunk: both lists ascend, and are searched together.
                 let (found, first) = pass.found.get_or_insert_with(|| {
                     let mut found = Vec::new();
-                    matching_ranges(ids, &lane, &mut Vec::new(), &mut found);
+                    matching_ranges(ids, lane, &mut Vec::new(), &mut found);
                     (found, 0)
                 });
                 q = q.max(within.start);
@@ -742,7 +742,10 @@ mod tests {
     /// checks, and strictness, signed diffs and candidate order survive them.
     #[test]
     fn colliding_keys_are_checked_after_time_filtering() {
-        let keys = |ks: &[i64]| Key { hashes: Some(vec![42; ks.len()]), data: f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) };
+        let keys = |ks: &[i64]| Key::with_hashes(
+            f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]),
+            std::iter::repeat_n(42, ks.len()),
+        );
         let arranged_keys: Vec<i64> = (0..4).flat_map(|k| [k; 3]).collect();
         let arranged_vals: Vec<i64> = (0..12).collect();
         let arranged = Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![forced(
@@ -780,7 +783,10 @@ mod tests {
     fn identifiers_that_collide_and_that_do_not() {
         // Real keys 0 and 1 share identifier 0; every other key is its own identifier.
         let hash = |k: i64| if k < 2 { 0 } else { k };
-        let keys = |ks: &[i64]| Key { hashes: Some(ks.iter().map(|&k| hash(k)).collect::<Vec<_>>()), data: f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]) };
+        let keys = |ks: &[i64]| Key::with_hashes(
+            f::product(vec![ints(ks), ints(&ks.iter().map(|k| k * 7).collect::<Vec<_>>())]),
+            ks.iter().copied().map(hash),
+        );
         let arranged_keys: Vec<i64> = (0..4).flat_map(|k| [k; 2]).collect();
         let arranged_vals: Vec<i64> = (0..8).collect();
         let arranged: Vec<NativeBatch> = (0..2).map(|half| Rc::new(differential_dataflow::trace::chunk::ChunkBatch::new(vec![forced(

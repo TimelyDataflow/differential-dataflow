@@ -5,7 +5,7 @@
 //! ```
 //!
 //! Every quantity is little-endian. `keys` and `vals` are each one column in corgi's
-//! self-describing encoding (`CORGIAR1`), so a decoder reads their shapes from the bytes.
+//! self-describing encoding (`CORGIAR2`), so a decoder reads their shapes from the bytes.
 //! The times are `lanes` columns of `rows` words, one per coordinate. A timestamped feed
 //! supplies one point per row. Tails use the declared width, at least one lane.
 //! Snapshots and time=now use zero.

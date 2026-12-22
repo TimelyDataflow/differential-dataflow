@@ -174,7 +174,9 @@ on WebSocket it is one binary message holding both. The kinds:
 | `progress` | a tail's frontier advances | the full frontier, one point after another |
 
 A `data` payload is `u64 rows | u64 lanes | u64 key_bytes | u64 val_bytes | keys | vals | i64*rows diffs | u64*rows*lanes times`, all little-endian.
-`keys` and `vals` are each one column in Corgi's self-describing byte encoding (`CORGIAR1`), so a client reads their shapes from the bytes.
+`keys` and `vals` are each one column in Corgi's self-describing byte encoding (`CORGIAR2`), so a client reads their shapes from the bytes.
+Clients sending integer columns must encode unsigned offsets from a base no greater than any value.
+For signed words, use `i64::MIN` as the base and flip the high bit of each word. The separate `diffs` section still holds plain signed words.
 A `peek` frame has no times (`lanes` is 0).
 A `tail` frame has one column of `rows` words per time coordinate.
 The tail schema includes `width=<n>` for widths greater than one.

@@ -177,7 +177,7 @@ fn search<T: ColTime>(chunks: &[&Pinned<T, Diff>], keys: &[i64]) -> Matches {
     chunks.iter().map(|chunk| {
         let mut found = Vec::new();
         if chunk.diffs().is_empty() { return found; }
-        matching_ranges(keys, &chunk.ids(), &mut scratch, &mut found);
+        matching_ranges(keys, chunk.ids(), &mut scratch, &mut found);
         found
     }).collect()
 }
@@ -856,8 +856,7 @@ impl<T: ColTime + Ord> ReduceTactic<T, CBatch<T>, CBatch<T>> for CorgiReduceTact
             remaining = tail;
             let mut keys = Vec::new();
             for chunk in &novel.pins {
-                let ids = chunk.ids();
-                keys.extend_from_slice(&ids[ids.partition_point(|&id| id < lo)..ids.partition_point(|&id| id <= hi)]);
+                super::search::collect_keys(chunk.ids(), lo, hi, &mut keys);
             }
             keys.extend(due_here.iter().map(|o| o.0));
             keys.sort_unstable();
@@ -1067,7 +1066,7 @@ mod tests {
         if rows.is_empty() { return None; }
         let pairs = |pair: fn(&Row) -> (u64, u64)| f::product(vec![ints(rows.iter().map(|r| pair(r).0)), ints(rows.iter().map(|r| pair(r).1))]);
         let keys = pairs(|r| (r.0, r.0 * 7));
-        let keys = if forged { Key { hashes: Some(rows.iter().map(|r| (r.0 % 2) as i64).collect()), data: keys } } else { Key::admit(keys) };
+        let keys = if forged { Key::with_hashes(keys, rows.iter().map(|r| (r.0 % 2) as i64)) } else { Key::admit(keys) };
         let chunk = forced(keys, pairs(|r| r.1), rows.iter().map(|r| r.2.clone()).collect(), rows.iter().map(|r| r.3).collect());
         Some(Rc::new(chunk.test_parts(7)))
     }
