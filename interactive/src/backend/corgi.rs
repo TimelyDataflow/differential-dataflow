@@ -287,19 +287,21 @@ impl Backend for CorgiBackend {
     }
 
     fn arrange<'s>(c: Collection<'s, Time, CC>) -> Self::Arr<'s> {
-        // This is the backend's ONE inter-worker data movement. `CorgiPact` partitions each
-        // container by the structural hash of its key column and gathers each destination's rows
-        // into fresh contiguous columns, so every update for a key reaches one worker and both
-        // sides of a join agree which. Every other operator here is key-local given correctly
-        // placed arrangements, which is why substituting this for `Pipeline` is the whole of
-        // multi-worker support. At one worker timely's `Exchange` short-circuits to a direct
-        // push, so the single-worker path costs nothing.
-        //
-        // Column-native ingest: `CorgiChunker` sort-consolidates each input `CorgiContainer`'s
-        // columns straight into a `CorgiChunk` (no drain-to-rows), then the standard chunk batcher +
-        // builder. No columns→rows→columns round-trip at the arrangement boundary.
+        // Consolidation changes record counts. Do it before Timely accounts
+        // for messages at exchange, and also when one worker bypasses exchange.
+        let combined = c.inner.unary(Pipeline, "CorgiCombine", |_, _| {
+            move |input, output| {
+                input.for_each(|cap, data| {
+                    if let Some(mut local) = crate::runtime::chunk::precombine(data) {
+                        if !local.times.is_empty() { output.session(&cap).give_container(&mut local); }
+                    } else {
+                        output.session(&cap).give_container(data);
+                    }
+                });
+            }
+        });
         Arr::built(arrange_core::<_, CC, _, CTrace>(
-            c.inner,
+            combined,
             CorgiPact,
             "CorgiArrange",
             ChunkBatcher::<CorgiChunker<Time>, _>::new,
