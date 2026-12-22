@@ -260,7 +260,8 @@ mod test {
     /// for. (Times and diffs are genuinely per-row data and are counted separately.)
     #[test]
     fn key_columns_cost_their_payload() {
-        let updates = (0..1000i64).map(|i| ((i.to_string(), (i * 2).to_string()), time(0, &[]), 1)).collect();
+        // Span more than u32::MAX to exercise word storage at every supported width.
+        let updates = (0..1000i64).map(|i| i << 32).map(|i| ((i.to_string(), (i * 2).to_string()), time(0, &[]), 1)).collect();
         let c = CorgiContainer::<Time, Diff>::from_updates(updates, &corgi::Shape::Int, &corgi::Shape::Int);
         assert_eq!(c.keys.encoded().unwrap().len(), 32 + 8 * 1000);
         assert_eq!(c.vals.encoded().unwrap().len(), 32 + 8 * 1000);
