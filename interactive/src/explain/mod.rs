@@ -152,6 +152,7 @@ fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], 
                 // The cloned child declares the same imports, with the parent-
                 // side refs mapped into the output parent.
                 let cloned_imports: Vec<Import> = child.imports.iter().map(|imp| Import {
+                    algebra: imp.algebra,
                     name: imp.name.clone(),
                     shape: imp.shape.clone(),
                     from: match &imp.from {
@@ -399,7 +400,7 @@ impl Sb {
     }
     fn import(&mut self, name: String, from: Source) -> Ref {
         let k = self.s.imports.len();
-        self.s.imports.push(Import { name, from, shape: None });
+        self.s.imports.push(Import { algebra: Default::default(), name, from, shape: None });
         Ref::Import(k)
     }
     fn export(&mut self, name: String, value: Ref) -> usize {
@@ -769,6 +770,9 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
 /// The explanation loop inserts one coordinate between the root coordinates and all user loops.
 /// As in [`explain_with`], unsupported operators can still panic.
 pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String> {
+    if p.root.imports.iter().any(|i| i.algebra != crate::shapes::Algebra::Sum) {
+        return Err("explain does not support lattice inputs".into());
+    }
     let width = p.root_width();
     assert!(p.root.root_feedback().is_none(), "explain does not cover feedback variables at a program's root");
     let (shapes, problems) = crate::shapes::infer(p, &|_| None);
@@ -1036,6 +1040,7 @@ impl<'a> Reverse<'a> {
                         let contrib = ex.emit_lookup_join_function(dep, &side, out_len, lambda, self.root_width);
                         self.contribs.entry(target).or_default().push(contrib);
                     }
+                    LinearOp::ScaleMin => unreachable!("lattice inputs rejected before explanation"),
                     LinearOp::FlatMap(_) | LinearOp::Scale => {
                         let target = resolve(self.orig, path, input);
                         let side = self.side(&target);

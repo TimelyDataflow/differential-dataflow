@@ -72,7 +72,7 @@ impl Printer<'_> {
         Ok(match expr {
             Expr::Input(crate::scope_ir::InputId::Number(n)) => format!("input {n}"),
             Expr::Input(crate::scope_ir::InputId::Name(name)) => format!("input {}", quoted(name)?),
-            Expr::TypedSource(source, key, val) => format!("{} : {}", self.expression(source)?, self.row(&(key.clone(), val.clone()))?),
+            Expr::TypedSource(source, key, val, op) => format!("{} : {}{}", self.expression(source)?, self.row(&(key.clone(), val.clone()))?, op.declaration()),
             Expr::Name(name) => name.clone(),
             Expr::Path(parts, absolute) => format!("{}{}", if *absolute { "::" } else { "" }, parts.join("::")),
             Expr::ResolvedPath { .. } => return Err("parsed view unexpectedly contains a lowered path".into()),
@@ -107,6 +107,7 @@ impl Printer<'_> {
                     format!("{input} | reduce({}{lambda})", super::limit_text(reducer.limit()))
                 }
             }
+            Expr::ScaleMin(input) => format!("{} | scale(min)", self.expression(input)?),
             Expr::Negate(input) | Expr::Scale(input) | Expr::Lift(input) | Expr::Arrange(input) => {
                 let word = match expr { Expr::Negate(_) => "negate", Expr::Scale(_) => "scale", Expr::Lift(_) => "lift", _ => "arrange" };
                 format!("{} | {word}", self.expression(input)?)

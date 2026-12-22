@@ -75,7 +75,7 @@ impl Part<'_> {
             out.push(Run::from_key(
                 Key::split(&mut h, keys), publish(&mut h, vals).unwrap(),
                 ColTimes::from_raw_lanes(lanes, rows.len()),
-                Diffs::span(&mut h, &d, rows),
+                self.diffs.algebra().span(&mut h, &d, rows),
             ));
         }
     }
@@ -93,7 +93,7 @@ fn gather_rows(c: &CC, rows: &[usize]) -> CC {
     CorgiContainer {
         keys, vals,
         times: c.times.gather(rows),
-        diffs: Diffs::gather(&mut h, &diffs, rows),
+        diffs: c.diffs.algebra().gather(&mut h, &diffs, rows),
     }
 }
 

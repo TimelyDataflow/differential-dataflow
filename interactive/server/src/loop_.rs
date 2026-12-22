@@ -44,6 +44,10 @@ fn latest_snapshot_time(server: &Server, name: &str) -> Result<HostTime, String>
 
 type TailKey = (ConnectionId, String);
 
+/// Each shard must validate the original batch against the live handle.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct BatchInfo { rows: usize, all_ones: bool }
+
 /// A control record that is safe to send through Timely. Response senders stay
 /// in worker 0's `responses` map and are recovered with `token` after replay.
 /// Parse failures are records too: replaying them preserves each session's
@@ -56,7 +60,7 @@ enum Work {
         command: Result<PreparedCommand, String>,
         connection_id: ConnectionId,
         /// Original logical row count retained when a batch is sharded.
-        logical_count: Option<usize>,
+        batch_info: Option<BatchInfo>,
     },
     /// One worker's part of a group: each command as `Request` would carry it, run back to back
     /// with one answer.
@@ -64,7 +68,7 @@ enum Work {
         token: u64,
         reqid: String,
         connection_id: ConnectionId,
-        members: Vec<(ServerCommand, Option<usize>)>,
+        members: Vec<(ServerCommand, Option<BatchInfo>)>,
     },
     SessionEnded(ConnectionId),
     Shutdown,
@@ -80,6 +84,7 @@ impl Work {
                 command: Ok(PreparedCommand::Server(ServerCommand::FeedBatch { prog, input, columns, times })),
                 ..
             } => {
+                let info = BatchInfo { rows: columns.len(), all_ones: columns.diffs.all_ones() };
                 (0..peers).map(|target| {
                     let rows: Vec<_> = (target..columns.len()).step_by(peers).collect();
                     let times = match &times {
@@ -94,7 +99,7 @@ impl Work {
                     };
                     (target as u64, Work::Request {
                         token, reqid: reqid.clone(), command: Ok(PreparedCommand::Server(command)),
-                        connection_id, logical_count: Some(columns.len()),
+                        connection_id, batch_info: Some(info),
                     })
                 }).collect()
             }
@@ -105,13 +110,13 @@ impl Work {
                 for command in members {
                     let member = Work::Request {
                         token, reqid: reqid.clone(), command: Ok(PreparedCommand::Server(command)),
-                        connection_id, logical_count: None,
+                        connection_id, batch_info: None,
                     };
                     for (target, part) in member.distribute(peers) {
-                        let Work::Request { command: Ok(PreparedCommand::Server(shard)), logical_count, .. } = part else {
+                        let Work::Request { command: Ok(PreparedCommand::Server(shard)), batch_info, .. } = part else {
                             unreachable!("a command distributes as commands");
                         };
-                        parts[target as usize].push((shard, logical_count));
+                        parts[target as usize].push((shard, batch_info));
                     }
                 }
                 parts.into_iter().enumerate().map(|(target, part)| {
@@ -195,7 +200,7 @@ pub fn run_worker(
                     reqid,
                     command,
                     connection_id,
-                    logical_count,
+                    batch_info,
                 } => {
                     let response = if worker.index() == 0 {
                         responses.remove(&token)
@@ -212,7 +217,7 @@ pub fn run_worker(
                         &mut tails,
                         worker,
                         &mut shutdown,
-                        logical_count,
+                        batch_info,
                     );
                 }
                 Work::Group { token, reqid, connection_id, members } => {
@@ -258,7 +263,7 @@ pub fn run_worker(
                             reqid,
                             command: kind,
                             connection_id,
-                            logical_count: None,
+                            batch_info: None,
                         });
                     }
                     Ok(ControlEvent::SessionEnded(connection)) => {
@@ -305,9 +310,9 @@ fn dispatch(
     tails: &mut HashMap<TailKey, Tail>,
     worker: &mut Worker,
     shutdown: &mut bool,
-    logical_count: Option<usize>,
+    batch_info: Option<BatchInfo>,
 ) {
-    let result = execute(command, connection_id, reqid, response.clone(), catalog, server, tails, worker, shutdown, logical_count);
+    let result = execute(command, connection_id, reqid, response.clone(), catalog, server, tails, worker, shutdown, batch_info);
     answer(response.as_ref(), reqid, result);
 }
 
@@ -315,7 +320,7 @@ fn dispatch(
 /// command runs, as it would on its own: some refusals are decided on worker 0 alone (a one-row
 /// feed's time), and stopping there would leave the workers at different commands.
 fn execute_group(
-    members: Vec<(ServerCommand, Option<usize>)>,
+    members: Vec<(ServerCommand, Option<BatchInfo>)>,
     connection_id: ConnectionId,
     reqid: &str,
     server: &mut Server,
@@ -325,7 +330,7 @@ fn execute_group(
 ) -> Result<String, String> {
     let count = members.len();
     let mut failures = Vec::new();
-    for (position, (command, logical_count)) in members.into_iter().enumerate() {
+    for (position, (command, batch_info)) in members.into_iter().enumerate() {
         let word = match &command {
             ServerCommand::Feed { .. } | ServerCommand::FeedBatch { .. } | ServerCommand::Load { .. } => "feed",
             ServerCommand::Seal { .. } => "seal",
@@ -333,7 +338,7 @@ fn execute_group(
             ServerCommand::Spin => "spin",
             _ => "command",
         };
-        if let Err(error) = execute(Ok(PreparedCommand::Server(command)), connection_id, reqid, None, None, server, tails, worker, shutdown, logical_count) {
+        if let Err(error) = execute(Ok(PreparedCommand::Server(command)), connection_id, reqid, None, None, server, tails, worker, shutdown, batch_info) {
             failures.push(format!("command {} ({word}): {error}", position + 1));
         }
     }
@@ -365,7 +370,7 @@ fn execute(
     tails: &mut HashMap<TailKey, Tail>,
     worker: &mut Worker,
     shutdown: &mut bool,
-    logical_count: Option<usize>,
+    batch_info: Option<BatchInfo>,
 ) -> Result<String, String> {
     match command {
         Err(error) => Err(error),
@@ -404,24 +409,27 @@ fn execute(
                         Some(time) => time,
                         None => server.input_time(&prog, &input)?.clone(),
                     };
+                    if let Some(info) = batch_info { server.validate_input_diffs(&prog, &input, info.all_ones)?; }
                     // Batches arrive sharded. A single row enters the collection once.
-                    if logical_count.is_some() || worker.index() == 0 {
+                    if batch_info.is_some() || worker.index() == 0 {
                         server.feed_columns_at(&prog, &input, columns, &point)?;
                     }
                     let time = wire_time(&point);
-                    match logical_count {
-                        Some(rows) => Ok(format!("fed {rows} rows to {prog:?} input {input} at t={time}")),
+                    match batch_info {
+                        Some(BatchInfo { rows, .. }) => Ok(format!("fed {rows} rows to {prog:?} input {input} at t={time}")),
                         None => Ok(format!("fed {prog:?} input {input} at t={time}")),
                     }
                 })
             }
             ServerCommand::FeedBatch { prog, input, columns, times: FeedTimes::PerRow { lanes, least, width } } => server.has_input(&prog, &input).and_then(|()| {
+                let info = batch_info.expect("a timed batch retains its logical row count");
+                server.validate_input_diffs(&prog, &input, info.all_ones)?;
                 server.validate_batch(&prog, &input, &least, width)?;
                 let times = interactive::runtime::col_times::ColTimes::from_raw_lanes(lanes, columns.len());
                 let interactive::runtime::container::Updates { keys, vals, diffs } = columns;
                 server.feed_container(&prog, &input, HostContainer { keys, vals, times, diffs })?;
                 Ok(format!("fed {} rows to {prog:?} input {input} at their times",
-                    logical_count.expect("a timed batch retains its logical row count")))
+                    info.rows))
             }),
             // Collective: every worker moves its own handle. Nothing is waited for.
             ServerCommand::Seal { prog, input, frontier } => server.has_input(&prog, &input).and_then(|()| {
@@ -795,6 +803,9 @@ mod tests {
                 if worker.index() == 0 {
                     for (name, program) in [
                         ("tiny", r#"output "out" = input 0 : (int, ());"#),
+                        ("presence", r#"output x = input 0 : (int, int) diff present
+                            | map((k,v) -> (k,((),v))) | scale(min)
+                            | reduce((_, vals) -> vals map ((_,d) -> (d,1)));"#),
                         ("scc", include_str!("../../examples/programs/scc.ddp")),
                     ] {
                         let load = Cmd::Load {
@@ -811,7 +822,7 @@ mod tests {
                 run_worker(worker, (worker.index() == 0).then_some(rx), &catalog);
                 assert!(worker.next_dataflow_index() > 1, "only the control flow ran");
                 if worker.index() == 0 {
-                    for _ in 0..2 {
+                    for _ in 0..3 {
                         let Out::Line(line) = replies.try_recv().unwrap() else { panic!() };
                         assert!(line.contains("ok installed"), "{line}");
                     }
@@ -841,6 +852,39 @@ mod tests {
     }
 
     #[test]
+    fn reject_entire_sharded_presence_batch() {
+        let guards = timely::execute(timely::Config::process(2), |worker| {
+            let src = "output x = input 0 : (int, int) diff present | min;";
+            let program = interactive::lower::lower_tree(interactive::parse::pipe::parse(src));
+            let mut server = Server::new();
+            server.install(worker, "p", &program).unwrap();
+            let shape = program.root.imports[0].shape.as_ref().unwrap();
+            for timed in [false, true] {
+                let mut decoder = FeedDecoder::new(&shape.0, &shape.1);
+                decoder.push("1", Some("4"), 1).unwrap();
+                decoder.push("2", Some("9"), -1).unwrap();
+                let columns = decoder.finish();
+                let times = if timed {
+                    FeedTimes::PerRow { lanes: vec![vec![0, 1]], least: vec![host_time(0)], width: 1 }
+                } else { FeedTimes::Shared(Some(host_time(0))) };
+                let command = ServerCommand::FeedBatch { prog: "p".into(), input: 0.into(), columns, times };
+                let work = Work::Request {
+                    token: 0, reqid: "f".into(), connection_id: 0, batch_info: None,
+                    command: Ok(PreparedCommand::Server(command)),
+                };
+                let Work::Request { command, batch_info, .. } =
+                    work.distribute(2).swap_remove(worker.index()).1 else { unreachable!() };
+                let err = execute(command, 0, "f", None, None, &mut server, &mut HashMap::new(),
+                    worker, &mut false, batch_info).unwrap_err();
+                assert!(err.contains("diff present"), "{err}");
+            }
+            server.seal("p", &0.into(), &timely::progress::Antichain::new()).unwrap();
+            assert!(server.snapshot_as_of(worker, "p::x", &host_time(1)).unwrap().is_empty());
+        }).unwrap();
+        for result in guards.join() { result.unwrap(); }
+    }
+
+    #[test]
     fn timed_batch_distributes_rows_and_replicates_its_bounds() {
         let program = interactive::parse::pipe::parse(r#"output "x" = input 0 : (int, ());"#);
         let shape = interactive::lower::lower_tree(program).root.imports[0].shape.clone().unwrap();
@@ -851,11 +895,11 @@ mod tests {
             prog: "p".into(), input: InputId::Number(0), columns: decoder.finish(), times: times.clone(),
         };
         let work = Work::Request {
-            token: 0, reqid: "f".into(), connection_id: 0, logical_count: None,
+            token: 0, reqid: "f".into(), connection_id: 0, batch_info: None,
             command: prepare(command),
         };
         for (target, work) in work.distribute(3) {
-            let Work::Request { logical_count: Some(4), command: Ok(PreparedCommand::Server(
+            let Work::Request { batch_info: Some(BatchInfo { rows: 4, all_ones: true }), command: Ok(PreparedCommand::Server(
                 ServerCommand::FeedBatch { columns, times: FeedTimes::PerRow { lanes, least, width }, .. }
             )), .. } = work else { panic!("expected a shard of the four-row batch") };
             let rows: Vec<_> = (target as usize..4).step_by(3).collect();

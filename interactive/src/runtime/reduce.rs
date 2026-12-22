@@ -1,5 +1,9 @@
 //! The corgi reduce: DD's [`ReduceTactic`], over corgi chunks.
 //!
+//! Input groups combine by the declared algebra. A sum can cancel, while
+//! every nonempty group of proposals or facts survives. Outputs always
+//! use signed sums so the reducer can retract its previous answer.
+//!
 //! # The algorithm, with times as columns of integers
 //!
 //! A time is a row of integer coordinates, one column to a coordinate, and a missing coordinate
@@ -39,9 +43,9 @@
 //!
 //!   3. EVALUATE the keys of kind (a), all together, each at its seed, called `at`
 //!      a. take each input row r of the key with time(r) <= at
-//!         [call: sort by (key, value)], sum the indexed diffs of equal values, drop zeros
+//!         [call: sort by (key, value)], fold the indexed diffs of equal values, drop zero sums
 //!         a key that one novel chunk holds already has its list
-//!         unit values with no later rows use the key boundaries as sum segments
+//!         unit values with no later rows use the key boundaries as segments
 //!      b. [call: lambda] over the keys' lists
 //!         wanted(key) = its rows, (value, diff)
 //!      c. ship wanted(key) at time `at`, and the key's output rows with time <= at, negated;
@@ -49,15 +53,15 @@
 //!
 //!   4. PENDS of kind (a), by value, so that cancelling rows pend nothing
 //!      [call: sort by (key, value)] the later rows, input and output alike
-//!      sum diffs per (key, value, time ∨ seed); pend (time ∨ seed, key) for each nonzero sum
+//!      fold diffs per (key, value, time ∨ seed) and pend (time ∨ seed, key) for each survivor
 //!
 //!   5. REPLAY the keys of kind (b), each through DD's [`Sweep`], a round at a time
 //!      [call: sort by (key, value)] the keys' input rows: a value's name is its rank
 //!      [call: hash, equal rows] the keys' output rows: equal values share a name
-//!      [call: sum segments] compact input by (label, name, advanced time), preserving raw seeds
+//!      [call: fold segments] compact input by (label, name, advanced time), preserving raw seeds
 //!      each round steps the live sweeps to their next crossings
-//!        [call: sum segments] compact the advanced input buffers, then close each crossing
-//!        [call: sum segments] combine visible rows by (label, name), then apply the limit
+//!        [call: fold segments] compact the advanced input buffers, then close each crossing
+//!        [call: fold segments] combine visible rows by (label, name), then apply the limit
 //!        [call: lambda] over each key's input as of its time
 //!        [call: hash, equal rows] name the values returned
 //!        ship what the key wants, less what it has, at its time; and tell its sweep
@@ -82,7 +86,7 @@
 //!
 //! * Kind (a) is on the time columns where the batches store them: it builds no time value, and
 //!   copies no row. It is exact: step 4 drops a pend whose rows cancel.
-//! * Kind (b) goes through its times in order once, keeping a running sum per value and
+//! * Kind (b) goes through its times in order once, keeping a running diff per value and
 //!   compacting as it goes. That is [`Sweep`], which is exact, and is the reference: see the
 //!   recipe in DD's `int_proxy::reduce`. This is the one place that builds time values: the
 //!   sweep takes them. Each input edit indexes the loaded or compacted diff column.
@@ -115,6 +119,7 @@ use differential_dataflow::operators::reduce::ReduceTactic;
 use differential_dataflow::trace::chunk::{ChunkBatch, ChunkBatchBuilder};
 use differential_dataflow::trace::{Builder, Description, Span};
 
+use crate::shapes::{Algebra, DiffShape};
 use corgi::{Root, Demand, Graph, NumOp, Shape, Handle, Heap};
 
 use crate::ir::{Diff, Reducer};
@@ -196,7 +201,7 @@ pub(crate) struct CorgiReduceTactic<T: ColTime> {
     project_values: bool,
     /// How many of each key's first values the graph is handed, if not all.
     limit: Option<usize>,
-    diff_shape: Shape,
+    diff_shape: DiffShape,
     /// The input is read as of this time.
     since: T,
     /// The times carried between retires, by key identifier.
@@ -351,15 +356,15 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
     /// A reduce of input of these key and value shapes, read as of `since`. The reducer compiles
     /// here; a type error is a panic with corgi's message, which install's type check keeps from
     /// being reached.
-    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), diff_shape: Shape, since: T) -> Self {
+    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), diff_shape: DiffShape, since: T) -> Self {
         let Reducer::Expr(lambda) = reducer;
-        let compiled = compile_reduce(&lambda, &kshape, &vshape, &diff_shape)
+        let compiled = compile_reduce(&lambda, &kshape, &vshape, diff_shape.column())
             .unwrap_or_else(|e| panic!("reduce: type error at shapes ({kshape}, {vshape}): {e}"));
         // The graph rebuilt to read only what it reads, and the demand saying what that is.
-        let input = Shape::Prod(vec![kshape, Shape::List(Box::new(Shape::Prod(vec![vshape, diff_shape.clone()])))]);
+        let input = Shape::Prod(vec![kshape, Shape::List(Box::new(Shape::Prod(vec![vshape, diff_shape.column().clone()])))]);
         // A limit observes whole-value order and entry boundaries. Demand alone does not prove
         // that merging those entries is valid; the sum analysis also checks disappearing groups.
-        let project_values = limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
+        let project_values = diff_shape.algebra() == Algebra::Sum && limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
         let narrowed = corgi::narrow(compiled, &Demand::All)
             .unwrap_or_else(|e| panic!("reduce: narrowing a compiled graph at {input}: {e}"));
         CorgiReduceTactic { diff_shape, graph: narrowed.graph, reads: Reads::new(narrowed.input, &input), project_values, limit, since, pending: Pending::default(), budget: 1 << 20 }
@@ -448,10 +453,10 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             }
         }
         let (mut open, mut start) = (usize::MAX, 0);
-        // Direct rows share their value locations. The remaining rows index a single sum column.
+        // Direct rows share their value locations. The remaining rows index a single consolidated column.
         let direct = vals.len();
         let mut selected = Vec::new();
-        let netted = net(h, retire, input, &rows, &segment_keys, &ends, &retire.sort_cols, &retire.input_diffs, 0, &mut carried, |k, at, offset| {
+        let netted = net(h, self.diff_shape.algebra(), retire, input, &rows, &segment_keys, &ends, &retire.sort_cols, &retire.input_diffs, 0, &mut carried, |k, at, offset| {
             if open != k {
                 (open, start) = (k, vals.len());
                 blocks.push((k, start, at));
@@ -485,7 +490,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
                 }
             }
         });
-        let later = net(h, retire, output, &rows, &segment_keys, &ends, &pool[..retire.outs.len()], &retire.output_diffs, retire.ins.len(), &mut carried, |_, _, _| unreachable!("the rows are not at or before their key's time"));
+        let later = net(h, Algebra::Sum, retire, output, &rows, &segment_keys, &ends, &pool[..retire.outs.len()], &retire.output_diffs, retire.ins.len(), &mut carried, |_, _, _| unreachable!("the rows are not at or before their key's time"));
         if let Some(later) = later { h.release(later); }
         // Each key pends a time once, however many of its values carry it.
         let mut carried: Vec<&[u64]> = carried.chunks(w + 1).collect();
@@ -698,7 +703,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         for (replay, edits) in live.iter_mut().zip(histories) {
             replay.sweep.load_compacted_input(edits.into_iter().map(|((v, t), d)| (v, t, d)));
         }
-        let mut buffered = h.empty_for(&self.diff_shape);
+        let mut buffered = h.empty_for(self.diff_shape.column());
         let mut current = Vec::new();
         let mut entries = Vec::new();
         loop {
@@ -738,7 +743,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             // and each value already has exactly one nonzero diff.
             let (kept, sums) = if entries.len() == h.rows(&buffered) {
                 ((0..entries.len()).collect(), h.share(&buffered))
-            } else { segments.sum_nonzero(h, &[&buffered]) };
+            } else { segments.fold_nonzero(h, &[&buffered], self.diff_shape.algebra()) };
             let (mut vals, mut offsets, mut blocks) = (Vec::new(), Vec::new(), Vec::new());
             let limit = self.limit.unwrap_or(usize::MAX);
             let (mut open, mut start) = (usize::MAX, 0);
@@ -804,7 +809,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
 /// Sort and identify equal (value, time) runs independently for each key.
 /// Only source indices cross the boundary to Corgi. Recycle the vectors
 /// in place, assigning dense offsets in the new column to survivors.
-fn compact<T: Ord>(h: &mut Heap, segments: &mut Segments, sources: &[&Handle], buffers: &mut [&mut Vec<((u64, T), At)>], tag: usize, shape: &Shape) -> Handle {
+fn compact<T: Ord>(h: &mut Heap, segments: &mut Segments, sources: &[&Handle], buffers: &mut [&mut Vec<((u64, T), At)>], tag: usize, shape: &DiffShape) -> Handle {
     segments.clear();
     for buffer in buffers.iter_mut() {
         buffer.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -814,8 +819,8 @@ fn compact<T: Ord>(h: &mut Heap, segments: &mut Segments, sources: &[&Handle], b
         }
         buffer.dedup_by(|a, b| a.0 == b.0);
     }
-    if sources.is_empty() { return h.empty_for(shape); }
-    let (keep, sums) = segments.sum_nonzero(h, sources);
+    if sources.is_empty() { return h.empty_for(shape.column()); }
+    let (keep, sums) = segments.fold_nonzero(h, sources, shape.algebra());
     let (mut group, mut row) = (0, 0);
     for buffer in buffers {
         buffer.retain_mut(|(_, at)| {
@@ -829,7 +834,7 @@ fn compact<T: Ord>(h: &mut Heap, segments: &mut Segments, sources: &[&Handle], b
     sums
 }
 
-/// All edits are visible and each input diff is one integer.
+/// All edits are visible and each input diff is a signed sum.
 /// Fold directly into the result slab while walking each key's value runs.
 /// Unit values have one run per key. Other values use the sort permutation.
 fn net_ints(
@@ -865,11 +870,11 @@ fn net_ints(
 /// segment has one key in `keys` and an exclusive end in `ends`, in ascending key order.
 ///
 /// The rows' values are in `columns`, column `c` of a row being `columns[c - base]`. Each key's
-/// rows are grouped by value. For each nonzero sum at or before the key's time, `value`
-/// receives the key, a representative row and the sum's index in the returned column.
+/// rows are grouped by value. For each surviving group at or before the key's time, `value`
+/// receives the key, a representative row and the group's index in the returned column.
 /// Keys and values are visited in order. Later rows are netted by their joins with the
 /// key's time. Each surviving join goes to `carried` as the key followed by its coordinates.
-fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usize], keys: &[usize], ends: &[i64], columns: &[Handle], diffs: &[Handle], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, usize)) -> Option<Handle> {
+fn net<T: ColTime>(h: &mut Heap, op: Algebra, retire: &Retire<T>, held: &Held, select: &[usize], keys: &[usize], ends: &[i64], columns: &[Handle], diffs: &[Handle], base: usize, carried: &mut Vec<u64>, mut value: impl FnMut(usize, At, usize)) -> Option<Handle> {
     if select.is_empty() { return None; }
     let w = retire.width;
     debug_assert_eq!(keys.len(), ends.len());
@@ -878,7 +883,7 @@ fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usiz
     // below therefore use input locations, whose column numbers start at 0.
     let visible = held.joins.is_empty();
     debug_assert!(!visible || base == 0);
-    let scalar = visible && h.logical_shape(&diffs[0]) == Shape::Int;
+    let scalar = visible && op == Algebra::Sum && h.logical_shape(&diffs[0]) == Shape::Int;
     let unit = visible && h.logical_shape(&columns[0]) == Shape::Unit;
     let at = |i: usize| held.at[select[i]];
     if scalar && unit {
@@ -887,10 +892,10 @@ fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usiz
     let (tags, offsets): (Vec<_>, Vec<_>) = select.iter().map(|&row| (held.at[row].0 - base, held.at[row].1)).unzip();
     let sources: Vec<_> = diffs.iter().collect();
     // For unit values (including a proven projection to unit), the key
-    // boundaries already partition the sums unless some rows lie later.
+    // boundaries already partition the groups unless some rows lie later.
     if unit {
         let groups: Vec<_> = ends.iter().map(|&end| end as usize).collect();
-        let (keep, sums) = super::diffs::sum_indexed(h, &sources, &tags, &offsets, &groups);
+        let (keep, sums) = super::diffs::fold_indexed(h, &sources, &tags, &offsets, &groups, op);
         for (offset, group) in keep.into_iter().enumerate() {
             value(keys[group], held.at[select[groups[group] - 1]], offset);
         }
@@ -902,7 +907,7 @@ fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usiz
     if scalar {
         return Some(net_ints(h, diffs, keys, ends, |i| at(perm[i]), |i| starts[i], value));
     }
-    // Without deferred times each sorted run is exactly one sum. Reuse
+    // Without deferred times each sorted run is exactly one group. Reuse
     // the gather buffers in permutation order and recover the key by rank.
     if visible {
         let (mut tags, mut offsets) = (tags, offsets);
@@ -914,7 +919,7 @@ fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usiz
             if i > 0 && starts[i] { groups.push(i); }
         }
         groups.push(perm.len());
-        let (keep, sums) = super::diffs::sum_indexed(h, &sources, &tags, &offsets, &groups);
+        let (keep, sums) = super::diffs::fold_indexed(h, &sources, &tags, &offsets, &groups, op);
         let mut key = 0;
         for (offset, group) in keep.into_iter().enumerate() {
             let end = groups[group];
@@ -951,7 +956,7 @@ fn net<T: ColTime>(h: &mut Heap, retire: &Retire<T>, held: &Held, select: &[usiz
             groups.push((k, run[0]));
         }
     }
-    let (keep, column) = sums.sum_nonzero(h, &sources);
+    let (keep, column) = sums.fold_nonzero(h, &sources, op);
     for (offset, group) in keep.into_iter().enumerate() {
         let (k, row) = groups[group];
         if held.later[row] == BEFORE { value(k, held.at[row], offset); }
@@ -1104,6 +1109,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
         let output_pins = CorgiChunk::pin_batches(output_batches, keys);
         let prior = prior_pins.len();
         let ins: Vec<_> = prior_pins.iter().chain(novel).collect();
+        debug_assert!(ins.iter().all(|c| c.algebra() == self.diff_shape.algebra()));
         let outs: Vec<_> = output_pins.iter().collect();
         let mut h = Heap::new();
         let whole: Vec<_> = ins.iter().map(|chunk| chunk.vals().import(&mut h)).collect();
@@ -1169,7 +1175,7 @@ impl<T: ColTime + Ord> CorgiReduceTactic<T> {
             let (tags, offsets): (Vec<_>, Vec<_>) = shipped.vals.into_iter().unzip();
             let vals = h.gather(&pool.iter().collect::<Vec<_>>(), &tags, &offsets);
             let diffs = h.i64(shipped.diffs);
-            sort_consolidate(&mut h, output_keys, vals, shipped.times, diffs)
+            sort_consolidate(&mut h, Algebra::Sum, output_keys, vals, shipped.times, diffs)
         })
     }
 }
@@ -1251,7 +1257,7 @@ mod tests {
             assert_eq!(Some(at), scalar.next_crossing(&upper, &mut pending));
             assert_eq!(at, i);
             assert!(indexed.input_buffer().len() <= 2);
-            let sums = compact(&mut h, &mut segments, &[&raw, &buffered], &mut [indexed.input_buffer()], 1, &Shape::Int);
+            let sums = compact(&mut h, &mut segments, &[&raw, &buffered], &mut [indexed.input_buffer()], 1, &DiffShape::SIGNED);
             h.release(buffered);
             buffered = sums;
             indexed.finish_crossing(&at, &upper, &mut pending);
@@ -1278,10 +1284,10 @@ mod tests {
             ("(vals map (((v, _), _) -> v) fold_max, 1) enlist", None, false),
         ] {
             let lambda = crate::ir::Lambda::new(format!("let (_, vals) = input in {body}"), &corgi::Scope::default());
-            let tactic = CorgiReduceTactic::new(Reducer::Expr(lambda), limit, shape.clone(), Shape::Int, Time::minimum());
+            let tactic = CorgiReduceTactic::new(Reducer::Expr(lambda), limit, shape.clone(), DiffShape::SIGNED, Time::minimum());
             assert_eq!(tactic.project_values, expected, "{body}, limit={limit:?}");
         }
-        let tactic = CorgiReduceTactic::new(Reducer::Expr(Sugar::Count.lambda()), None, shape, Shape::Int, Time::minimum());
+        let tactic = CorgiReduceTactic::new(Reducer::Expr(Sugar::Count.lambda()), None, shape, DiffShape::SIGNED, Time::minimum());
         assert!(tactic.project_values);
     }
 
@@ -1418,7 +1424,7 @@ mod tests {
                         }
                         results
                     }
-                    let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), Shape::Int, since.clone());
+                    let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), DiffShape::SIGNED, since.clone());
                     let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: CBatch<Time>| {
                         assert!(differential_dataflow::trace::chunk::is_graded(&batch.chunks));
                         let mut rows = Netted::new();

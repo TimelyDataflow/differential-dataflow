@@ -30,9 +30,9 @@ This program is the [`sum`](examples/recipes/sum.ddp) recipe.
 ## Collections
 
 A collection is a multiset of rows, each a `(key, value)` pair, that changes over time.
-Each update carries a row, a time and a diff. Inputs and published outputs use signed integer diffs.
-Inside a program, a diff can also be a nonempty tuple of diffs. Addition and negation act field by field.
-A row is present when any field of its accumulated diff is nonzero.
+Each update carries a row, a time and a diff. Inputs default to signed integer diffs. Published outputs always use them.
+Inside a program, an additive diff can also be a nonempty tuple of additive diffs. Addition and negation act field by field.
+For additive diffs, a row is present when any field of its accumulated diff is nonzero.
 
 Operators that group rows, such as `join`, `reduce` and `min`, group them by key.
 When the whole row should be the key, use the unit value: `((a, b), ())` is a row keyed by the pair `(a, b)`.
@@ -126,6 +126,35 @@ An input must declare its shape.
 A program does not name the traces it reads.
 The client feeds an input by its label, or the load binds it to another program's output instead, as `load p from p.ddp edges=graph::edges`.
 A bound input's shape must match the shape the output is published at.
+
+### Insert-only inputs
+
+Two optional declarations let a writable input combine repeated updates without counting copies.
+Neither supports retractions or loading from a published trace.
+
+| Declaration | Feed diff | What `reduce` sees for each distinct row |
+|---|---|---|
+| `input 0 : (k, v) diff present` | Only +1 | `()` once the row has appeared |
+| `input 0 : (k, v) diff min(int)` | Any integer | The least proposal so far, including zero or negative values |
+
+An omitted feed diff still means +1. With `diff min(int)`, feeding `diff=-3` proposes −3.
+There is no proposal for absence. Even the largest integer is a valid first proposal.
+
+Use `scale(min)` on a presence input to turn `(k, (v, candidate))` into `(k, v)` with `candidate` as its minimum diff.
+For example, find the smallest neighbor of each source in a growing graph.
+
+```
+let edges = input 0 : (int, int) diff present;
+let labels = edges | map((src, dst) -> (src, ((), dst))) | scale(min) | arrange;
+output result = labels | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+```
+
+Each worker can combine candidates for the same source and time before exchange.
+The arrangement keeps minima. The final `reduce` retracts the old result and inserts the new one when a smaller neighbor arrives.
+Use ordinary `min` on a signed input if edges can disappear.
+
+Combine only collections with matching diffs. Use `reduce` to return to signed diffs before a join, negation, ordinary `scale` or publication.
+Explanation queries require signed inputs.
 
 ### Collection functions (experimental)
 
@@ -224,7 +253,7 @@ Use `reduce` to return to integer diffs before a join, a half join or publicatio
 
 `delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
-`a + b` is the union of two collections, adding diffs.
+`a + b` is the union of two collections, combining diffs by their declared operation.
 It is its own operator, as it reads two inputs, and `a - b` is sugar for `a + (b | negate)`.
 
 The operators in this group are functions of data: a result at time `t` depends only on the input's rows at `t`, not on when they arrived.
@@ -290,7 +319,7 @@ Neither form needs its own arrangement.
 
 The reference form is `reduce((k, vals) -> out)`, or `reduce(limit n, (k, vals) -> out)`.
 It groups rows by key.
-`vals` is the key's `List` of `(value, diff)` in value order, the values whose diffs do not sum to zero, and only the first `n` of them with a limit.
+`vals` is the key's `List` of `(value, diff)` in value order, truncated to the first `n` entries if a limit is given. Zero sums disappear. Every nonempty group of facts or proposals survives.
 `out` is a `List` of `(value, diff)`, the key's result, and a key whose `out` is empty has no row.
 Input diffs may be tuples. Output diffs must be integers.
 

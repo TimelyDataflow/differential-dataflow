@@ -85,8 +85,7 @@ impl Server {
         if let Some(i) = container.times.beyond(frontier.borrow()).iter().position(|valid| !valid) {
             return Err(format!("cannot feed at time {}: input {prog:?}/{input} has frontier {}", progress::coordinates(&container.times.get(i)), progress::frontier_text(frontier.iter())));
         }
-        self.programs.get_mut(prog).unwrap().inputs.get_mut(input).unwrap().give(container);
-        Ok(())
+        self.programs.get_mut(prog).unwrap().inputs.get_mut(input).unwrap().give(container)
     }
 
     /// Bulk-load at the destination input's sole frontier point (`time=now`).
@@ -130,9 +129,14 @@ impl Server {
         time: &HostTime,
     ) -> Result<u64, String> {
         self.validate_feed(prog, input, time)?;
+        let algebra = self.writable_input(prog, input)?.algebra;
         if self.loads_from_trace(source) {
+            if algebra != crate::shapes::Algebra::Sum {
+                return Err("a signed trace cannot supply a lattice input".into());
+            }
             return self.load_trace(&mut worker.clone(), prog, input, source, diff, time);
         }
+        self.validate_input_diffs(prog, input, diff == 1)?;
         let (index, peers) = (worker.index(), worker.peers());
         let mine = |e: u64| (e as usize) % peers == index;
         let target = &self.programs[prog].inputs[input];
@@ -214,6 +218,11 @@ impl Server {
             return Err(format!("cannot feed at time {}: input {prog:?}/{input} has width {} and frontier {}", progress::coordinates(time), handle.width, progress::frontier_text(handle.frontier())));
         }
         Ok(())
+    }
+
+    /// Check the whole batch on each worker before admitting its shard.
+    pub fn validate_input_diffs(&self, prog: &str, input: &InputId, all_ones: bool) -> Result<(), String> {
+        self.writable_input(prog, input)?.check_diffs(all_ones)
     }
 
     fn writable_input(&self, prog: &str, input: &InputId) -> Result<&ServerInput, String> {

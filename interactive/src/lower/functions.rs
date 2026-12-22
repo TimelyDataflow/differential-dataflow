@@ -66,7 +66,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         let mut args = Vec::new();
         for (label, (key, val)) in inputs {
             let input = Expr::Input(st::InputId::Name(label.clone()));
-            args.push(Stmt::Let(label, Expr::TypedSource(Box::new(input), key, val)));
+            args.push(Stmt::Let(label, Expr::TypedSource(Box::new(input), key, val, Default::default())));
         }
         args.append(&mut body);
         let (mut program, work) = lower_body(args, &funcs, width);

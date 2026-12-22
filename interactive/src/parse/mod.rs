@@ -30,7 +30,7 @@ pub enum Expr {
     /// An input, by its label: `input N` or `input "name"`. The label is the input's identity.
     Input(crate::scope_ir::InputId),
     /// Shape ascription on an input: `input N : (key_shape, val_shape)`.
-    TypedSource(Box<Expr>, corgi::Shape, corgi::Shape),
+    TypedSource(Box<Expr>, corgi::Shape, corgi::Shape, crate::shapes::Algebra),
     Name(String),
     /// A scope path. The bool marks a leading `::`.
     Path(Vec<String>, bool),
@@ -45,6 +45,7 @@ pub enum Expr {
     Negate(Box<Expr>),
     /// Consume the integer factor in the value. See `LinearOp::Scale`.
     Scale(Box<Expr>),
+    ScaleMin(Box<Expr>),
     /// Replace each row with the lambda's list of complete `(key, val)` rows.
     FlatMap(Box<Expr>, Lambda),
     /// Pair each row's value with its whole time. See `LinearOp::Lift`.

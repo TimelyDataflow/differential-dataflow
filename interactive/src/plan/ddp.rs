@@ -341,7 +341,7 @@ impl Printer<'_> {
                     };
                     let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| (s.key.clone(), s.val.clone()))).ok_or("source shape unknown")?;
                     let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
-                    writeln!(out, "{indent}let {name} = {source} : {};{index}", self.row(&shape)?).unwrap();
+                    writeln!(out, "{indent}let {name} = {source} : {}{};{index}", self.row(&shape)?, imp.algebra.declaration()).unwrap();
                     defined.insert(name.clone());
                 }
                 Source::Parent(_) => {},
@@ -413,7 +413,7 @@ impl Printer<'_> {
                         LinearOp::Project(l) => ("map", Some(l)), LinearOp::Filter(l) => ("filter", Some(l)),
                         LinearOp::FlatMap(l) => ("flatmap", Some(l)),
                         LinearOp::JoinFunction(l) => ("join_function", Some(l)), LinearOp::Negate => ("negate", None),
-                        LinearOp::Scale => ("scale", None), LinearOp::Lift => ("lift", None),
+                        LinearOp::Scale => ("scale", None), LinearOp::ScaleMin => ("scale(min)", None), LinearOp::Lift => ("lift", None),
                     };
                     expr += &format!(" | {word}");
                     if let Some(l) = lambda { expr += &format!("({})", self.lambda(l, shape)?); }
@@ -436,7 +436,7 @@ impl Printer<'_> {
             Node::Reduce { input, reducer, limit } => {
                 let word = match reducer {
                     Reducer::Expr(l) => {
-                        let input = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
+                        let input = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff.column().clone()])))]));
                         format!("reduce({}{})", limit_text(*limit), self.lambda(l, input)?)
                     }
                 };

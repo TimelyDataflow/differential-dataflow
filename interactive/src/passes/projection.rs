@@ -166,7 +166,7 @@ impl Builder {
     }
 
     fn shape_site(&mut self, shape: &CollShape) -> Site {
-        Site { diff: shape.diff.clone(), ..self.site(shape.key.clone(), shape.val.clone()) }
+        Site { diff: shape.diff.column().clone(), ..self.site(shape.key.clone(), shape.val.clone()) }
     }
 
     fn edge(&mut self, from: usize, to: usize) {
@@ -492,7 +492,7 @@ fn build_scope(
                                     builder.scalar_lambda(&after, &[&before], lambda);
                                 }
                                 LinearOp::Negate => builder.identity(&after, &before),
-                                LinearOp::Scale => builder.scale(&after, &before),
+                                LinearOp::Scale | LinearOp::ScaleMin => builder.scale(&after, &before),
                                 LinearOp::Lift => builder.lift(&after, &before),
                                 LinearOp::FlatMap(lambda) => {
                                     builder.presence(&after, &before);
@@ -802,7 +802,7 @@ fn fuse_reduce_maps(scope: &mut st::Scope, shapes: &ScopeShapes, level: Level) -
         if projections.is_empty() { continue; }
         let Item::Op(Node::Reduce { input, reducer, .. }) = &mut scope.items[j] else { unreachable!() };
         let Some(shape) = shapes.of(input) else { continue };
-        for projection in &projections { *reducer = reducer.project(projection, &shape.key, &shape.val, &shape.diff); }
+        for projection in &projections { *reducer = reducer.project(projection, &shape.key, &shape.val, shape.diff.column()); }
         changed += projections.len();
         let Item::Op(Node::Linear { ops, .. }) = &mut scope.items[i] else { unreachable!() };
         ops.drain(..projections.len());

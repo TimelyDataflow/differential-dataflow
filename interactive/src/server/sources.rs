@@ -30,6 +30,7 @@ pub(super) const COLUMN_BATCH: usize = 1 << 16;
 /// An installed program's input, or a diagnostic source's: an input of corgi
 /// containers at one shape, the input's declared one or its source's.
 pub(super) struct ServerInput {
+    pub(super) algebra: crate::shapes::Algebra,
     handle: InputHandle,
     capabilities: InputCapabilities,
     /// The shape of every update the input holds.
@@ -38,8 +39,8 @@ pub(super) struct ServerInput {
 }
 
 impl ServerInput {
-    pub(super) fn new((handle, capability): (InputHandle, InputCapability), shape: RowShape, width: usize) -> Self {
-        ServerInput { handle, capabilities: InputCapabilities(vec![capability]), shape, width }
+    pub(super) fn new((handle, capability): (InputHandle, InputCapability), shape: RowShape, width: usize, algebra: crate::shapes::Algebra) -> Self {
+        ServerInput { algebra, handle, capabilities: InputCapabilities(vec![capability]), shape, width }
     }
 
     /// Add fed `columns` at `time`. Their shapes must be the input's, as its declaration says.
@@ -51,18 +52,41 @@ impl ServerInput {
         let Updates { keys, vals, diffs } = columns;
         let n = diffs.len();
         let times = crate::runtime::col_times::ColTimes::from_raw_lanes((0..self.width).map(|j| vec![time.get(j).copied().map_or(0, u64::from); n]).collect(), n);
-        self.give(InputContainer { keys, vals, times, diffs });
+        self.give(InputContainer { keys, vals, times, diffs })
+    }
+
+    pub(super) fn check_diffs(&self, all_ones: bool) -> Result<(), String> {
+        if self.algebra == crate::shapes::Algebra::Present && !all_ones {
+            return Err("diff present accepts only +1 updates".into());
+        }
         Ok(())
     }
 
     /// Send a container, which must have the input's shape.
-    pub(super) fn give(&mut self, mut container: InputContainer) {
+    pub(super) fn give(&mut self, mut container: InputContainer) -> Result<(), String> {
+        use crate::shapes::Algebra;
+        let n = container.diffs.len();
+        if container.keys.len() != n || container.vals.len() != n || container.times.len() != n {
+            return Err("feed: key, value, time and diff columns must have equal lengths".into());
+        }
+        if container.diffs.algebra() != Algebra::Sum || container.diffs.frame().root().shape() != corgi::Shape::Int {
+            return Err("feed: expected an integer transport column".into());
+        }
+        match self.algebra {
+            Algebra::Present => {
+                self.check_diffs(container.diffs.all_ones())?;
+                container.diffs = crate::runtime::diffs::Diffs::present(n);
+            }
+            Algebra::Min => container.diffs = container.diffs.into_min(),
+            Algebra::Sum => {}
+        }
         if !container.times.is_empty() {
             assert!(!self.capabilities.0.is_empty(), "a finished input cannot send rows");
             let shape = (container.keys.root().shape(), container.vals.root().shape());
             assert!(shape == self.shape, "a container of shape {} reached an input of shape {}", fmt_shape(&shape), fmt_shape(&self.shape));
             self.handle.activate().session(&self.capabilities).give_container(&mut container);
         }
+        Ok(())
     }
 
     pub(super) fn frontier(&self) -> impl Iterator<Item = &HostTime> {
@@ -109,7 +133,7 @@ impl Server {
             (handle, arranged.trace)
         });
         self.traces.insert(name.to_string(), trace);
-        let input = ServerInput::new(handle, shape.clone(), 1);
+        let input = ServerInput::new(handle, shape.clone(), 1, crate::shapes::Algebra::Sum);
         self.shapes.insert(name.to_string(), shape);
         self.outputs.insert(name.to_string(), Output { width: 1, owner: name.to_string(), probe: probe.clone(), since: Antichain::from_elem(HostTime::from(self.diagnostics_epoch)) });
         (input, dataflow_id, probe)
@@ -138,7 +162,7 @@ mod tests {
                         received.borrow_mut().push((stamp.clone(), rows.times.to_vec()));
                     }
                 }).probe_with(&probe);
-                ServerInput::new(handle, shape.clone(), 2)
+                ServerInput::new(handle, shape.clone(), 2, crate::shapes::Algebra::Sum)
             });
             let x = host_time(2);
             let y = host_point([0, 2]).unwrap();
@@ -149,7 +173,7 @@ mod tests {
             rows.push("2", None, -1).unwrap();
             let Updates { keys, vals, diffs } = rows.finish();
             let points = vec![x, y];
-            handle.give(InputContainer { keys, vals, diffs, times: points.iter().collect() });
+            handle.give(InputContainer { keys, vals, diffs, times: points.iter().collect() }).unwrap();
             handle.advance_to_frontier(&Antichain::new());
             while !probe.done() { worker.step(); }
             assert_eq!(*received.borrow(), [(Stamp::from(frontier), points)]);

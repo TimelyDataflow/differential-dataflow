@@ -37,6 +37,8 @@ pub enum LinearOp {
     Negate,
     /// Keep the key and time, take (value, factor) to value and multiply the diff by factor.
     Scale,
+    /// Use the integer factor as a minimum contribution from a present row.
+    ScaleMin,
     /// Each row becomes the lambda's list of complete `(key, val)` rows.
     FlatMap(Lambda),
     /// Pair each value with its whole time: `(key, val)` becomes `(key, (val, time))`.

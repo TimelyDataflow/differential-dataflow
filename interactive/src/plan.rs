@@ -366,7 +366,10 @@ impl Slots {
 fn quote(text: &str) -> String { format!("\"{}\"", text.chars().flat_map(char::escape_default).collect::<String>()) }
 fn row((key, val): &RowShape) -> String { format!("({key}, {val})") }
 fn shape(shape: Option<CollShape>) -> String {
-    shape.map(|s| format!("({}, {}); time = {} integer lanes; diff = int", s.key, s.val, s.time)).unwrap_or_else(|| "unknown".into())
+    shape.map(|s| {
+        let diff = if s.diff == crate::shapes::DiffShape::SIGNED { "int".to_string() } else { s.diff.to_string() };
+        format!("({}, {}); time = {} integer lanes; diff = {diff}", s.key, s.val, s.time)
+    }).unwrap_or_else(|| "unknown".into())
 }
 
 struct Names {
@@ -419,6 +422,7 @@ fn linear(op: &LinearOp) -> String {
         LinearOp::Filter(l) => format!("filter({})", source_lambda(l)),
         LinearOp::Negate => "negate".into(),
         LinearOp::Scale => "scale".into(),
+        LinearOp::ScaleMin => "scale(min)".into(),
         LinearOp::FlatMap(l) => format!("flatmap({})", source_lambda(l)),
         LinearOp::Lift => "lift".into(),
         LinearOp::JoinFunction(l) => format!("join_function({})", source_lambda(l)),
@@ -456,7 +460,7 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::
                 let name = match op {
                     LinearOp::Project(_) => "map", LinearOp::Filter(_) => "filter",
                     LinearOp::FlatMap(_) => "flatmap", LinearOp::JoinFunction(_) => "join_function",
-                    LinearOp::Negate => "negate", LinearOp::Scale => "scale", LinearOp::Lift => "lift",
+                    LinearOp::Negate => "negate", LinearOp::Scale => "scale", LinearOp::ScaleMin => "scale(min)", LinearOp::Lift => "lift",
                 };
                 printed.push(match op {
                     LinearOp::Project(l) | LinearOp::Filter(l) | LinearOp::FlatMap(l) | LinearOp::JoinFunction(l) =>
@@ -477,7 +481,7 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::
             format!("{} | half_join({}, strict={strict}, {})", names.of(stream), names.of(arrangement), slots.lambda(projection, input, &format!("{at}/half_join")))
         }
         Node::Reduce { input, reducer: Reducer::Expr(l), limit } => {
-            let input_shape = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
+            let input_shape = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff.column().clone()])))]));
             format!("{} | reduce({}{})", names.of(input), ddp::limit_text(*limit), slots.lambda(l, input_shape, &format!("{at}/reduce")))
         }
         _ => self::node(node, names)

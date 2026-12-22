@@ -119,6 +119,9 @@ pub type RowShape = (corgi::Shape, corgi::Shape);
 /// A value brought into a scope — `enter_region` (+ `enter_dynamic` if iterating).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Import {
+    /// Only a root input declares an algebra. Child imports inherit it.
+    #[serde(default)]
+    pub algebra: crate::shapes::Algebra,
     pub name: String,
     pub from: Source,
     /// Optional external encoding contract; unlike derived intermediate shapes,
@@ -424,6 +427,9 @@ impl Program {
                 .find(|import| matches!(&import.from, Source::Input(id) if id.label() == label))
                 .ok_or_else(|| format!("binding names no input {label:?}"))?;
             if import.shape.is_none() { return Err(format!("input {label:?} declares no shape")); }
+            if import.algebra != crate::shapes::Algebra::Sum {
+                return Err(format!("input {label:?} requires a writable lattice input, trace {trace:?} has signed diffs"));
+            }
             import.from = Source::Trace(trace.to_string());
         }
         Ok(())
@@ -514,6 +520,7 @@ fn dump_scope_body(s: &Scope, indent: usize) {
                             LinearOp::Project(_) => "project", LinearOp::Filter(_) => "filter",
                             LinearOp::Negate => "negate",
                             LinearOp::Scale => "scale",
+                            LinearOp::ScaleMin => "scale(min)",
                             LinearOp::FlatMap(_) => "flatmap",
                             LinearOp::Lift => "lift", LinearOp::JoinFunction(_) => "join_function",
                         }).collect();
@@ -556,8 +563,8 @@ mod tests {
             kind: ScopeKind::Loop,
             name: "reach".into(),
             imports: vec![
-                Import { name: "edges".into(), from: Source::Parent(Ref::Import(0)), shape: None },
-                Import { name: "roots".into(), from: Source::Parent(Ref::Import(1)), shape: None },
+                Import { algebra: Default::default(), name: "edges".into(), from: Source::Parent(Ref::Import(0)), shape: None },
+                Import { algebra: Default::default(), name: "roots".into(), from: Source::Parent(Ref::Import(1)), shape: None },
             ],
             vars: vec![Var { name: "reach".into(), shape: None }],
             items: vec![
@@ -575,8 +582,8 @@ mod tests {
         };
         let root = Scope {
             imports: vec![
-                Import { name: "0".into(), from: Source::Input(0.into()), shape: None },
-                Import { name: "1".into(), from: Source::Input(1.into()), shape: None },
+                Import { algebra: Default::default(), name: "0".into(), from: Source::Input(0.into()), shape: None },
+                Import { algebra: Default::default(), name: "1".into(), from: Source::Input(1.into()), shape: None },
             ],
             items: vec![Item::Sub(inner)], // item 0 = the reach sub-scope
             exports: vec![Export { name: "result".into(), value: Ref::ChildExport(0, 0), shape: None }],
