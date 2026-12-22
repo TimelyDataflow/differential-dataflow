@@ -198,6 +198,12 @@ impl Times {
         beyond
     }
 
+    /// Whether every coordinate held is at least `floor`'s, read from the lanes' bases alone. A lane
+    /// whose base is lower than its least value can report a false `false`.
+    pub(super) fn at_least(&self, floor: &[i64]) -> bool {
+        self.lanes().iter().zip(floor).all(|(lane, floor)| lane.lane().base >= *floor)
+    }
+
     /// The rows at or before `point`.
     pub(crate) fn through(&self, point: &Time) -> Vec<usize> {
         let mut through = vec![true; self.len()];

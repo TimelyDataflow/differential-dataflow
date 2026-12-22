@@ -599,6 +599,13 @@ impl Chunk for CorgiChunk {
         done: bool,
         out: &mut VecDeque<Self>,
     ) {
+        // Advancing joins every time with the frontier's meet. Chunks the join leaves alone move
+        // as they are, until one it changes: a later update stays later, and distinct, because an
+        // unchanged time is at or past the meet in every coordinate.
+        let meet = times::meet(frontier);
+        while input.front().is_some_and(|chunk| meet.as_ref().is_none_or(|meet| chunk.full().times().at_least(meet))) {
+            out.extend(input.pop_front());
+        }
         // Concatenate the pushed-back carry with the newly-arrived chunks, then advance/consolidate
         // each *complete* `(key, val)` group; withhold the last group as the carry unless `done`.
         let chunks: Vec<_> = input.iter().map(Self::full).collect();
@@ -630,16 +637,12 @@ impl Chunk for CorgiChunk {
         // Advance + consolidate each complete group. All rows of a group share `(key, val)`, and
         // advancing can reorder a group's times, so each group's rows are re-sorted by time and
         // equal times sum. Surviving rows are gathered.
-        let times = match times::meet(frontier) {
-            Some(mut meet) => {
-                // A reader in a loop can hold a frontier with more coordinates than these times.
-                // Leaving those at zero is as good: every time the reader may still ask about is
-                // past them already.
-                meet.truncate(chunks[0].times().width());
-                times::as_of(&mut h, times, &meet)
-            }
-            None => times,
-        };
+        // A reader in a loop can hold a frontier with more coordinates than these times.
+        // Leaving those at zero is as good: every time the reader may still ask about is
+        // past them already.
+        let mut meet = meet.expect("an empty frontier changes no time");
+        meet.truncate(chunks[0].times().width());
+        let times = times::as_of(&mut h, times, &meet);
         let bounds: Vec<i64> = bounds.into_iter().map(|end| end as i64).collect();
         let words = time_words(&mut h, &times);
         let sortable = if words.is_empty() { h.unit(n) } else { h.prod(words) };
@@ -1872,6 +1875,22 @@ mod test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn advance_moves_chunks_ahead_of_the_first_change() {
+        // One (key, value) across four chunks. Only the third time changes, and it meets the fourth.
+        let times = [[1, 2, 3], [2, 1, 4], [3, 2, 0], [3, 2, 1]].map(|t| crate::server::host_point(t).unwrap());
+        let chunks = times.clone().map(|time| CorgiChunk::from_columns(
+            ints(vec![7]), ints(vec![8]), Times::constant(&time, 3, 1), vec![5i64].into()));
+        let frontier = Antichain::from_elem(crate::server::host_point([1, 1, 1]).unwrap());
+        let (mut input, mut out) = (VecDeque::from(chunks.clone()), VecDeque::new());
+        CorgiChunk::advance(&mut input, frontier.borrow(), true, &mut out);
+        assert!(input.is_empty());
+        assert_eq!(out.len(), 3);
+        assert!((0..2).all(|i| Rc::ptr_eq(&out[i].entry, &chunks[i].entry)));
+        let last = out[2].full();
+        assert_eq!((last.times().len(), last.times().get(0), last.diffs()[0]), (1, times[3].clone(), 10));
     }
 
     #[test]
