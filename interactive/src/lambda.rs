@@ -438,6 +438,20 @@ pub(crate) fn compile_predicate(cond: &Lambda, kshape: &Shape, vshape: &Shape) -
     }
 }
 
+/// Compile `op`'s lambda at the row it reads, with times of `width` coordinates. `None` for the
+/// ops without one.
+pub(crate) fn compile_linear(op: &crate::ir::LinearOp, kshape: &Shape, vshape: &Shape, width: usize) -> Res<Option<Graph<NumOp>>> {
+    use crate::ir::LinearOp;
+    let (what, graph) = match op {
+        LinearOp::Project(p) => ("map", compile_projection(p, &[kshape.clone(), vshape.clone()]).map(|c| c.graph().clone())),
+        LinearOp::Filter(cond) => ("filter", compile_predicate(cond, kshape, vshape)),
+        LinearOp::FlatMap(list) => ("flatmap", compile_flatmap(list, kshape, vshape)),
+        LinearOp::JoinFunction(lambda) => ("join_function", compile_join_function(lambda, kshape, vshape, width)),
+        LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => return Ok(None),
+    };
+    graph.map(Some).map_err(|e| format!("{what}: type error at shapes ({kshape}, {vshape}): {e}"))
+}
+
 /// Compile a projection over `rows`, the shapes of `(key, val)` or `(key, val0, val1)`: input
 /// `Prod(rows)`, output `Prod([newkey, newval])`. The result is compiled at that input, so the
 /// join backends narrow it without compiling it again.
