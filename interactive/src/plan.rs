@@ -305,9 +305,9 @@ impl Report {
             row(name, &Measurement { elapsed, runs: 1, changes: 0 });
         }
         for pass in Pass::ALL { row(&format!("  {}", pass.name()), self.timings.pass(pass)); }
-        writeln!(out, "Fixed-point rounds: optimizer={}, initial hoisting={}, projection={}",
+        writeln!(out, "Fixed-point rounds: optimizer={}, initial hoisting={}. Projection sweeps={}",
             self.timings.optimizer_rounds, self.timings.hoist_rounds, self.timings.projection_rounds).unwrap();
-        out.push_str("Pass totals include projection's optimizer calls and rejected candidates. Do not add them to stages.\n");
+        out.push_str("Pass totals include mask cleanup and rejected candidates. Do not add them to stages.\n");
         out.push_str("Shape inference includes schedule and projection checks; snapshot inference is in report snapshots.\n");
         out.push_str("Changes count rewrite observations (bulk compositions count once); stage changes count accepted rewrites.\n");
         out.push_str("Zero runs means not called. Projection includes provider/shape checks even when switched off.\n");

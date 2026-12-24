@@ -3,7 +3,7 @@
 use interactive::server::host_time;
 use timely::progress::Antichain;
 use corgi::Shape;
-use interactive::{ir::{LinearOp, Reducer}, lower, parse, passes::projection};
+use interactive::{ir::{LinearOp, Reducer}, lower, parse, passes::{projection, fusion}};
 use interactive::scope_ir::{Item, Node, Ref};
 use interactive::server::Server;
 
@@ -17,7 +17,7 @@ fn latest_write_stores_only_the_payload_and_suppresses_unchanged_payloads() {
     let mut original = lower::lower_tree(parse::pipe::parse(text));
     interactive::passes::optimize(&mut original);
     let mut projected = original.clone();
-    assert!(projection::pushdown(&mut projected, &|_| None).unwrap() > 0);
+    assert!(fusion::reduce_maps(&mut projected, &|_| None) > 0);
     let Ref::Local(index) = projected.root.exports[0].value else { panic!("a local reduce") };
     assert!(matches!(&projected.root.items[index], Item::Op(Node::Reduce { reducer: Reducer::Expr(_), .. })));
     assert_eq!(projection::pushdown(&mut projected, &|_| None).unwrap(), 0);
@@ -102,9 +102,26 @@ fn fusion_requires_one_reader_an_unchanged_key_and_a_value_projection() {
         let text = format!("let rows = input 0 : (int, (int, int)); let best = rows | min; output \"out\" = best | map({map}); {extra}");
         let mut program = lower::lower_tree(parse::pipe::parse(&text));
         interactive::passes::optimize(&mut program);
-        projection::pushdown(&mut program, &|_| None).unwrap();
+        fusion::reduce_maps(&mut program, &|_| None);
         let Ref::Local(index) = program.root.exports[0].value else { panic!("local output") };
         assert_eq!(matches!(&program.root.items[index], Item::Op(Node::Reduce { .. })), fused, "{map}; {extra}");
         if !fused { assert!(matches!(&program.root.items[index], Item::Op(Node::Linear { ops, .. }) if matches!(ops.last(), Some(LinearOp::Project(_))))); }
     }
+}
+
+#[test]
+fn reduce_fusion_has_its_own_entry_point() {
+    let text = r#"let a = input 0 : (int, (int,int));
+        output "m" = a | min | map((k, (x, _)) -> (k, x));"#;
+    let mut program = lower::lower_tree(parse::pipe::parse(text));
+    let n = program.op_count();
+    assert_eq!(
+        interactive::passes::fusion::reduce_maps(&mut program, &|_| None),
+        1
+    );
+    assert_eq!(program.op_count(), n - 1);
+    assert_eq!(
+        interactive::passes::fusion::reduce_maps(&mut program, &|_| None),
+        0
+    );
 }

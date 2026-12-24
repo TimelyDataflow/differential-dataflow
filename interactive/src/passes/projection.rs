@@ -1,10 +1,6 @@
-//! Field demand over the scope IR, computed in Rust so that an installed program can be
-//! rewritten using an in-process demand closure.
-//!
-//! Lambda input demand comes from Corgi's typed demand transform. Unknown or
-//! unsupported lambda shapes conservatively read their entire input.
-
-use std::collections::VecDeque;
+//! A single backward sweep over all readers, followed by mask insertion.
+//! Scalar expressions receive the union of requested result fields. The
+//! diagnostic graph can separately enumerate every possible dependency.
 
 use corgi::Shape;
 
@@ -39,18 +35,14 @@ impl Site {
         }
     }
 
-    fn field_paths(&self) -> Vec<(usize, Vec<usize>)> {
-        let mut fields = Vec::new();
-        for (side, shape) in [&self.shape.0, &self.shape.1].into_iter().enumerate() {
-            for (index, &id) in self.fields(side).iter().enumerate() {
-                let path = match shape {
-                    Shape::Prod(_) => vec![side, index],
-                    _ => vec![side],
-                };
-                fields.push((id, path));
-            }
-        }
-        fields
+    fn request(&self, live: impl Fn(usize) -> bool) -> corgi::Demand {
+        use corgi::Demand;
+        let field = |&id: &usize| if live(id) { Demand::All } else { Demand::None };
+        let part = |shape: &Shape, ids: &[usize]| match shape {
+            Shape::Prod(_) => Demand::Prod(ids.iter().map(field).collect()),
+            _ => ids.first().map(field).unwrap_or(Demand::None),
+        };
+        Demand::Prod(vec![part(&self.shape.0, &self.key), part(&self.shape.1, &self.val)])
     }
 }
 
@@ -106,33 +98,63 @@ pub struct DemandGraph {
 impl DemandGraph {
     /// The in-process mirror of `demand.ddp`.
     pub fn closure(&self) -> Vec<bool> {
+        self.solve(&[])
+    }
+
+    fn solve(&self, calls: &[Call]) -> Vec<bool> {
         let mut next = vec![Vec::new(); self.facts];
-        for &(from, to) in &self.edges {
-            next[from].push(to);
-        }
+        for &(from, to) in &self.edges { next[from].push(to); }
         let mut live = vec![false; self.facts];
-        let mut queue = VecDeque::new();
-        for &id in &self.seeds {
-            if !live[id] {
-                live[id] = true;
-                queue.push_back(id);
-            }
-        }
-        while let Some(id) = queue.pop_front() {
-            for &target in &next[id] {
-                if !live[target] {
-                    live[target] = true;
-                    queue.push_back(target);
+        let mut queue = self.seeds.clone();
+        // Each fact is expanded at most once, including across feedback.
+        let spread = |queue: &mut Vec<usize>, live: &mut [bool], next: &[Vec<usize>]| {
+            while let Some(id) = queue.pop() {
+                if !live[id] {
+                    live[id] = true;
+                    queue.extend_from_slice(&next[id]);
                 }
             }
+        };
+        spread(&mut queue, &mut live, &next);
+        for call in calls.iter().rev() {
+            let out = &call.output;
+            if out.key.iter().chain(&out.val).any(|&id| live[id]) {
+                queue.extend(call.inputs(&out.request(|id| live[id])));
+            }
+            // Only feedback can introduce a new request after a producer
+            // has been visited. In that case keep all its arguments via a
+            // single shared edge list, without revisiting the expression.
+            let guard = next.len();
+            for &id in out.key.iter().chain(&out.val) {
+                if !live[id] { next[id].push(guard); }
+            }
+            next.push(call.slots.iter().flatten().copied().collect());
+            live.push(false);
+            spread(&mut queue, &mut live, &next);
         }
+        live.truncate(self.facts);
         live
+    }
+}
+
+struct Call {
+    output: Site,
+    lambda: Lambda,
+    shapes: Vec<Shape>,
+    slots: Vec<Vec<usize>>,
+}
+
+impl Call {
+    fn inputs(&self, request: &corgi::Demand) -> impl Iterator<Item = usize> + '_ {
+        graph_fields(&self.lambda, &self.shapes, request).into_iter()
+            .filter_map(|(slot, field)| self.slots[slot].get(field).copied())
     }
 }
 
 #[derive(Default)]
 struct Builder {
     graph: DemandGraph,
+    calls: Vec<Call>,
 }
 
 impl Default for DemandGraph {
@@ -154,8 +176,10 @@ impl Builder {
 
     fn site(&mut self, key: Shape, val: Shape) -> Site {
         let presence = self.fact();
-        let key_ids = (0..width(&key)).map(|_| self.fact()).collect();
-        let val_ids = (0..width(&val)).map(|_| self.fact()).collect();
+        let key_ids: Vec<_> = (0..width(&key)).map(|_| self.fact()).collect();
+        let val_ids: Vec<_> = (0..width(&val)).map(|_| self.fact()).collect();
+        // Presence factors out dependencies common to every output field.
+        for &id in key_ids.iter().chain(&val_ids) { self.edge(id, presence); }
         Site {
             shape: (key, val),
             diff: Shape::Int,
@@ -180,9 +204,7 @@ impl Builder {
     }
 
     fn presence(&mut self, from: &Site, input: &Site) {
-        for id in from.all() {
-            self.edge(id, input.presence);
-        }
+        self.edge(from.presence, input.presence);
     }
 
     fn identity(&mut self, from: &Site, input: &Site) {
@@ -194,9 +216,7 @@ impl Builder {
                     self.edge(o, i);
                 }
             } else {
-                for &o in out {
-                    self.require(o, input);
-                }
+                self.require(from.presence, input);
             }
         }
     }
@@ -211,7 +231,7 @@ impl Builder {
     fn scale(&mut self, from: &Site, input: &Site) {
         self.key_identity(from, input);
         // The factor affects multiplicity even when the output value is unread.
-        for id in from.all() { self.edge(id, input.val[1]); }
+        self.edge(from.presence, input.val[1]);
         for &id in &from.val { self.edge(id, input.val[0]); }
     }
 
@@ -225,29 +245,19 @@ impl Builder {
     }
 
     fn opaque(&mut self, from: &Site, inputs: &[&Site]) {
-        for id in from.all() {
-            for input in inputs {
-                self.require(id, input);
-            }
-        }
+        for input in inputs { self.require(from.presence, input); }
     }
 
     fn lambda(&mut self, from: &Site, inputs: &[&Site], lambda: &Lambda) {
-        for (output_id, path) in from.field_paths() {
-            for (slot, field) in lambda_fields(lambda, inputs, &path) {
-                if let Some(&id) = slot_fields(inputs, slot).and_then(|fields| fields.get(field)) {
-                    self.edge(output_id, id);
-                }
-            }
-        }
+        let shapes = input_shapes(inputs);
+        let slots = (0..shapes.len()).map(|i| slot_fields(inputs, i).unwrap().to_vec()).collect();
+        self.calls.push(Call { output: from.clone(), lambda: lambda.clone(), shapes, slots });
     }
 
     fn scalar_lambda(&mut self, from: &Site, inputs: &[&Site], lambda: &Lambda) {
-        for (slot, field) in lambda_fields(lambda, inputs, &[]) {
+        for (slot, field) in graph_fields(lambda, &input_shapes(inputs), &corgi::Demand::All) {
             if let Some(&id) = slot_fields(inputs, slot).and_then(|fields| fields.get(field)) {
-                for source_id in from.all() {
-                    self.edge(source_id, id);
-                }
+                self.edge(from.presence, id);
             }
         }
     }
@@ -263,40 +273,29 @@ impl Builder {
         self.presence(from, arrangement);
         // Keys decide matching. The operator always consumes a lifted stream,
         // including its data time, even when the projection drops the time.
-        for id in from.all() {
-            for &key in stream.key.iter().chain(&arrangement.key) {
-                self.edge(id, key);
-            }
-            self.edge(
-                id,
-                *stream
-                    .val
-                    .get(1)
-                    .ok_or("projection: half_join has no time field")?,
-            );
+        let id = from.presence;
+        for &key in stream.key.iter().chain(&arrangement.key) {
+            self.edge(id, key);
         }
+        self.edge(
+            id,
+            *stream
+                .val
+                .get(1)
+                .ok_or("projection: half_join has no time field")?,
+        );
         let Shape::Prod(stream_parts) = &stream.shape.1 else {
             return Err("projection: half_join stream value is not (value, time)".into());
         };
         let [stream_value, time] = stream_parts.as_slice() else {
             return Err("projection: half_join stream value is not (value, time)".into());
         };
-        let shapes = [stream.shape.0.clone(), stream_value.clone(), arrangement.shape.1.clone(), time.clone()];
-        let columns = lambda.on_half_join_columns();
-        for (output_id, path) in from.field_paths() {
-            for (slot, field) in graph_fields(&columns, &shapes, &path) {
-                let source = match slot {
-                    0 => stream.key.get(field),
-                    1 => stream.val.first(),
-                    2 => arrangement.val.get(field),
-                    3 => stream.val.get(1),
-                    _ => None,
-                };
-                if let Some(&source) = source {
-                    self.edge(output_id, source);
-                }
-            }
-        }
+        let shapes = vec![stream.shape.0.clone(), stream_value.clone(), arrangement.shape.1.clone(), time.clone()];
+        let slots = vec![
+            stream.key.clone(), vec![stream.val[0]; width(stream_value)],
+            arrangement.val.clone(), vec![stream.val[1]; width(time)],
+        ];
+        self.calls.push(Call { output: from.clone(), lambda: lambda.on_half_join_columns(), shapes, slots });
         Ok(())
     }
 }
@@ -320,48 +319,16 @@ fn all_lambda_fields(shapes: &[Shape]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-fn output_demand(shape: &Shape, path: &[usize]) -> Option<corgi::Demand> {
-    let Some((&field, tail)) = path.split_first() else {
-        return Some(corgi::Demand::All);
-    };
-    let Shape::Prod(parts) = shape else {
-        return None;
-    };
-    let chosen = output_demand(parts.get(field)?, tail)?;
-    Some(corgi::Demand::Prod(
-        parts
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                if i == field {
-                    chosen.clone()
-                } else {
-                    corgi::Demand::None
-                }
-            })
-            .collect(),
-    ))
-}
-
-/// Input slot and top-level field index for one demanded output path. If Corgi
-/// cannot prove the demand, every input field is treated as read.
-fn graph_fields(lambda: &Lambda, shapes: &[Shape], output_path: &[usize]) -> Vec<(usize, usize)> {
+/// Keep all fields if Corgi cannot establish a narrower request.
+fn graph_fields(lambda: &Lambda, shapes: &[Shape], demand: &corgi::Demand) -> Vec<(usize, usize)> {
     let all = || all_lambda_fields(shapes);
-    let Ok(graph) = lambda.graph() else {
-        return all();
-    };
+    let Ok(graph) = lambda.graph() else { return all() };
     let input_shape = Shape::Prod(shapes.to_vec());
-    let Ok(output_shape) = corgi::shape_of(graph, &input_shape) else {
-        return all();
-    };
-    let Some(demand) = output_demand(&output_shape, output_path) else {
-        return all();
-    };
     // Prove patterns at the original type before asking which input fields are read.
     let Ok(compiled) = corgi::compile(graph.as_ref().clone(), &input_shape) else {
         return all();
     };
-    let Ok(analysis) = corgi::analyze_demand(compiled.graph(), &input_shape, &demand) else {
+    let Ok(analysis) = corgi::analyze_demand(compiled.graph(), &input_shape, demand) else {
         return all();
     };
     // Requests retain original field positions; projected_shape compacts them.
@@ -389,19 +356,12 @@ fn graph_fields(lambda: &Lambda, shapes: &[Shape], output_path: &[usize]) -> Vec
     fields
 }
 
-fn lambda_fields(lambda: &Lambda, inputs: &[&Site], output_path: &[usize]) -> Vec<(usize, usize)> {
-    // A linear lambda has two row slots from one site; a join lambda has a
-    // shared key and one value slot from each of two sites.
-    let shapes = match inputs {
+fn input_shapes(inputs: &[&Site]) -> Vec<Shape> {
+    match inputs {
         [site] => vec![site.shape.0.clone(), site.shape.1.clone()],
-        [left, right] => vec![
-            left.shape.0.clone(),
-            left.shape.1.clone(),
-            right.shape.1.clone(),
-        ],
-        _ => return Vec::new(),
-    };
-    graph_fields(lambda, &shapes, output_path)
+        [left, right] => vec![left.shape.0.clone(), left.shape.1.clone(), right.shape.1.clone()],
+        _ => unreachable!("linear or join"),
+    }
 }
 
 fn known(shape: &Option<CollShape>, where_: &str) -> Result<CollShape, String> {
@@ -517,11 +477,7 @@ fn build_scope(
                     Node::Arrange(r) => {
                         let input = plan.at(r)?;
                         builder.identity(&output, input);
-                        for id in output.all() {
-                            for &key in &input.key {
-                                builder.edge(id, key);
-                            }
-                        }
+                        for &key in &input.key { builder.edge(output.presence, key); }
                     }
                     Node::Join {
                         left,
@@ -531,10 +487,8 @@ fn build_scope(
                         let (left, right) = (plan.at(left)?, plan.at(right)?);
                         builder.presence(&output, left);
                         builder.presence(&output, right);
-                        for id in output.all() {
-                            for &key in left.key.iter().chain(&right.key) {
-                                builder.edge(id, key);
-                            }
+                        for &key in left.key.iter().chain(&right.key) {
+                            builder.edge(output.presence, key);
                         }
                         builder.lambda(&output, &[left, right], &projection.on_join_columns());
                     }
@@ -772,50 +726,6 @@ fn rewrite_scope(scope: &mut st::Scope, plan: &PlannedScope, live: &[bool]) -> u
     masked
 }
 
-/// Fuse value maps before computing field demand. A shared reduction, a
-/// changed key, or a map that computes anything beyond tuple wiring is left alone.
-fn fuse_reduce_maps(scope: &mut st::Scope, shapes: &ScopeShapes, level: Level) -> usize {
-    let mut dead = vec![false; scope.items.len()];
-    let mut changed = 0;
-    let mut counts = super::structural::use_counts(scope, &dead);
-    // Redirection can make a later map read a reduce directly. Its input shape is
-    // still the shape at its original edge, including any projection fused earlier.
-    let input_shapes: Vec<_> = scope.items.iter().map(|item| match item {
-        Item::Op(Node::Linear { input, .. }) => shapes.of(input),
-        _ => None,
-    }).collect();
-    for i in 0..scope.items.len() {
-        if let (Item::Sub(child), ItemShapes::Sub(shapes)) = (&mut scope.items[i], &shapes.items[i]) {
-            changed += fuse_reduce_maps(child, shapes, level.enter(child.kind));
-        }
-        let Item::Op(Node::Linear { input: Ref::Local(j), ops }) = &scope.items[i] else { continue };
-        let j = *j;
-        if counts[j] != 1 || !matches!(&scope.items[j], Item::Op(Node::Reduce { .. })) { continue; }
-        let Some(shape) = &input_shapes[i] else { continue };
-        let Ok(steps) = shapes::linear_shapes(ops, shape.key.clone(), shape.val.clone(), level) else { continue };
-        let mut projections = Vec::new();
-        for (op, (key, val)) in ops.iter().zip(&steps) {
-            let LinearOp::Project(lambda) = op else { break };
-            let Some(projection) = Projection::of(lambda, &Shape::Prod(vec![key.clone(), val.clone()])).and_then(|p| p.value(key, val)) else { break };
-            projections.push(projection);
-        }
-        if projections.is_empty() { continue; }
-        let Item::Op(Node::Reduce { input, reducer, .. }) = &mut scope.items[j] else { unreachable!() };
-        let Some(shape) = shapes.of(input) else { continue };
-        for projection in &projections { *reducer = reducer.project(projection, &shape.key, &shape.val, &shape.diff); }
-        changed += projections.len();
-        let Item::Op(Node::Linear { ops, .. }) = &mut scope.items[i] else { unreachable!() };
-        ops.drain(..projections.len());
-        if ops.is_empty() {
-            scope.for_each_ref(|r| if matches!(r, Ref::Local(k) if *k == i) { *r = Ref::Local(j); });
-            dead[i] = true;
-            counts = super::structural::use_counts(scope, &dead);
-        }
-    }
-    super::structural::compact(scope, &dead);
-    changed
-}
-
 fn remap_ref(r: &mut Ref, remap: &[usize]) {
     match r {
         Ref::Local(i) | Ref::ChildExport(i, _) => {
@@ -843,54 +753,42 @@ pub fn demand_graph(
     for export in &plan.exports {
         builder.graph.seeds.extend(export.all());
     }
+    // Only diagnostics need every hypothetical output-to-input edge.
+    for call in &builder.calls {
+        for &output in call.output.key.iter().chain(&call.output.val) {
+            let request = call.output.request(|id| id == output);
+            builder.graph.edges.extend(call.inputs(&request).map(|id| (output, id)));
+        }
+    }
     Ok(builder.graph)
 }
 
-/// Replace dead tuple fields in producer lambdas by unit and fuse value maps into
-/// reduces, alternating to a fixed point. Returns the number of field masks and fused
-/// maps. On a shape disagreement or failure to converge within 16 rounds the original
-/// is restored. Masks can leave adjacent maps and identity masks behind; `run` follows
-/// this pass with the optimizer passes it runs.
+/// Run one projection sweep. The caller controls repetition and scheduling.
+/// A rejected candidate leaves the original program intact.
 pub fn pushdown(
     program: &mut st::Program,
     source: &dyn Fn(&Source) -> Option<st::RowShape>,
 ) -> Result<usize, String> {
-    pushdown_timed(program, source, &mut super::Measurement::default())
+    let (shapes, problems) = shapes::infer(program, source);
+    if !problems.conflicts.is_empty() || !problems.unknown.is_empty() { return Ok(0); }
+    let mut candidate = program.clone();
+    let masked = sweep(&mut candidate, &shapes)?;
+    if masked > 0 {
+        let (checked, problems) = shapes::infer(&candidate, source);
+        if !problems.conflicts.is_empty() || !problems.unknown.is_empty() || checked.exports != shapes.exports {
+            return Ok(0);
+        }
+        *program = candidate;
+    }
+    Ok(masked)
 }
 
-pub(super) fn pushdown_timed(
-    program: &mut st::Program,
-    source: &dyn Fn(&Source) -> Option<st::RowShape>,
-    inference: &mut super::Measurement,
-) -> Result<usize, String> {
-    let root = program.root_width();
-    let original = program.clone();
-    let (mut shapes, problems) = inference.infer(program, source);
-    if !problems.conflicts.is_empty() || !problems.unknown.is_empty() {
-        return Ok(0);
-    }
-    let exports = shapes.exports.clone();
-    let mut changed = 0;
-    for _ in 0..16 {
-        let fused = fuse_reduce_maps(&mut program.root, &shapes, Level::root(root));
-        let (checked, problems) = inference.infer(program, source);
-        if !problems.conflicts.is_empty() || !problems.unknown.is_empty() || checked.exports != exports { break; }
-        let mut builder = Builder::default();
-        let Ok(plan) = build_scope(&mut builder, &program.root, &checked, None, Level::root(root)) else { break };
-        for export in &plan.exports {
-            builder.graph.seeds.extend(export.all());
-        }
-        let live = builder.graph.closure();
-        let masked = rewrite_scope(&mut program.root, &plan, &live);
-        let (checked, problems) = inference.infer(program, source);
-        if !problems.conflicts.is_empty() || !problems.unknown.is_empty() || checked.exports != exports { break; }
-        changed += fused + masked;
-        if fused + masked == 0 { return Ok(changed); }
-        shapes = checked;
-    }
-    // Projection is optional. Never leave a rejected or partially converged rewrite.
-    *program = original;
-    Ok(0)
+pub(super) fn sweep(program: &mut st::Program, shapes: &ScopeShapes) -> Result<usize, String> {
+    let mut builder = Builder::default();
+    let plan = build_scope(&mut builder, &program.root, shapes, None, Level::root(program.root_width()))?;
+    for export in &plan.exports { builder.graph.seeds.extend(export.all()); }
+    let live = builder.graph.solve(&builder.calls);
+    Ok(rewrite_scope(&mut program.root, &plan, &live))
 }
 
 #[cfg(test)]
@@ -899,7 +797,35 @@ mod tests {
     use crate::{lower, parse};
 
     #[test]
-    fn masking_and_reduce_fusion_reach_a_fixed_point() {
+    fn projection_only_visits_a_shared_producer_once() {
+        let text = r#"let rows = input 0 : (int, (int, int, int));
+            let shared = rows | map((k,v) -> (k,v));
+            output "a" = shared | map((k, v) -> (k, v.0));
+            output "b" = shared | map((k, v) -> (k, v.2));"#;
+        let mut program = lower::lower_tree(parse::pipe::parse(text));
+        let config = super::super::Config::parse("none,projection").unwrap();
+        let runs = super::super::run(&mut program, &|_| None, &config,
+            &crate::server::host_time(0), &mut |_, _, _| {});
+        assert_eq!(runs.projection_rounds, 1);
+        assert_eq!(runs.optimizer_rounds, 1);
+        assert_eq!(runs.projection.changes, 1);
+        let (checked, _) = shapes::infer(&program, &|_| None);
+        let shared = checked.of(&Ref::Local(0)).unwrap();
+        assert_eq!(shared.val, Shape::Prod(vec![Shape::Int, Shape::Unit, Shape::Int]));
+    }
+
+    #[test]
+    fn projection_does_not_absorb_a_reduce_consumer() {
+        let text = r#"let rows = input 0 : (int, (int, int));
+            output "a" = rows | min | map((k, (x, y)) -> (k, x));"#;
+        let mut program = lower::lower_tree(parse::pipe::parse(text));
+        let before = program.op_count();
+        assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 1);
+        assert_eq!(program.op_count(), before);
+    }
+
+    #[test]
+    fn masking_leaves_the_reduction_in_place() {
         let text = r#"let rows = input 0 : (int, int);
             let dead = rows | map((k,v) -> ((k,v),v)) | distinct;
             output "out" = rows;"#;
@@ -936,9 +862,12 @@ mod tests {
             &corgi::Scope::default(),
         );
         let shapes = [Shape::Prod(vec![Shape::Int, Shape::Int]), Shape::Unit];
-        assert_eq!(graph_fields(&lambda, &shapes, &[0, 0]), vec![(0, 0)]);
-        assert_eq!(graph_fields(&lambda, &shapes, &[0, 1]), vec![(0, 1)]);
-        assert!(graph_fields(&lambda, &shapes, &[1]).is_empty());
+        let mut builder = Builder::default();
+        let out = builder.site(shapes[0].clone(), Shape::Unit);
+        let request = |n| out.request(|id| id == n);
+        assert_eq!(graph_fields(&lambda, &shapes, &request(out.key[0])), vec![(0, 0)]);
+        assert_eq!(graph_fields(&lambda, &shapes, &request(out.key[1])), vec![(0, 1)]);
+        assert!(graph_fields(&lambda, &shapes, &request(out.presence)).is_empty());
     }
 
     #[test]

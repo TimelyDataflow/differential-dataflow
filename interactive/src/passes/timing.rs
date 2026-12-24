@@ -67,7 +67,7 @@ impl Pass {
 }
 
 /// Stage times exclude observer callbacks. Pass times are nested within the stages;
-/// they include optimizer calls made by projection, even on rejected candidates.
+/// projection includes checking the candidate when a field was masked.
 /// Shape inference covers the schedule and projection checks, excluding report snapshots.
 #[derive(Clone, Debug, Default)]
 pub struct Timings {
@@ -82,7 +82,7 @@ pub struct Timings {
     pub optimizer_rounds: usize,
     /// Hoisting rounds before structural fusion, including the final stable round.
     pub hoist_rounds: usize,
-    /// Projection/optimizer alternations, including the final stable round.
+    /// Number of projection sweeps (zero or one per preparation).
     pub projection_rounds: usize,
 }
 
