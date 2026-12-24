@@ -15,7 +15,7 @@
 -let known_idx2 = known_map2 | arrange;
 +let known_rows = known_join | filter((same, _) -> same) | map((_, (pair, row)) -> ((pair, row), ()));
 +let known_idx2 = known_rows | arrange;
- let known_reduce = known_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let known_reduce = known_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let known = known_reduce | map(((pair, row), ()) -> (pair, row));
  let marked_map = known | map(((who, _), row) -> (who, (row, 1)));
 @@ -31,8 +29,7 @@

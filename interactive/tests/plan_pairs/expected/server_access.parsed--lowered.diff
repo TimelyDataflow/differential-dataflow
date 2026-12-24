@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,19 +1,42 @@
+@@ -1,19 +1,40 @@
  enum Access = Owner | Edit | View;
  enum Member = User int | Group int;
 +-- Time lanes: epoch.
@@ -16,17 +16,15 @@
 +    let beyond = barred_idx | join(members_idx, (_grp, (doc, who)) -> (who, doc));
 +    let barred_map = ::blocks | map((doc, who) -> (who, doc));
 +    let barred_rows = barred_map + beyond;
-+    let barred_map2 = barred_rows | map((k, v) -> ((k, v), ()));
-+    let barred_idx2 = barred_map2 | arrange;
-+    let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
-+    let barred_map3 = barred_reduce | map((kv, ()) -> kv);
-+    set barred = barred_map3;
++    let barred_idx2 = barred_rows | arrange;
++    let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++    set barred = barred_reduce;
 +};
  let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
 -let barring = loop {
 -    var barred : (Member, int);
 -    let beyond = barred | join(members, (_grp, (doc, who)) -> (who, doc));
--    set barred = (blocks | map((doc, who) -> (who, doc))) + beyond | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+-    set barred = (blocks | map((doc, who) -> (who, doc))) + beyond | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 +let sharing = loop {
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var allowed : ((Member, int), Access);

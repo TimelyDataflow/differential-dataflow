@@ -88,25 +88,7 @@ impl Printer<'_> {
             Expr::Join(left, right, l) => format!("{} | join({}, {})", self.expression(left)?, self.expression(right)?, self.parsed_lambda(l)?),
             Expr::HalfJoin(stream, arrangement, strict, l) if l.returns_input() => format!("{} | half_join({}, {})", self.expression(stream)?, self.expression(arrangement)?, u8::from(*strict)),
             Expr::HalfJoin(stream, arrangement, strict, l) => format!("{} | half_join({}, {}, {})", self.expression(stream)?, self.expression(arrangement)?, u8::from(*strict), self.parsed_lambda(l)?),
-            // Call sites supply the concrete shapes used to choose the reduction plan.
-            Expr::Reduce(input, crate::parse::Reducer::Distinct) if self.params.is_some() => format!("{} | distinct", self.expression(input)?),
-            Expr::Reduce(input, crate::parse::Reducer::Count) if self.params.is_some() => format!("{} | count", self.expression(input)?),
-            Expr::Reduce(input, reducer) => {
-                let lambda = if matches!(reducer, crate::parse::Reducer::Distinct) {
-                    self.parsed_lambda(&crate::reducers::unit_distinct())?
-                } else { self.parsed_lambda(&reducer.lambda())? };
-                let input = self.expression(input)?;
-                if matches!(reducer, crate::parse::Reducer::Distinct) {
-                    // Parsed syntax has no inferred shapes. Key by the whole record,
-                    // which also preserves unit-valued distinct's meaning.
-                    format!("{input} | map((k, v) -> ((k, v), ())) | reduce({lambda}) | map((kv, ()) -> kv)")
-                } else if matches!(reducer, crate::parse::Reducer::Count) {
-                    // Parsed syntax has no inferred shapes. Count projects its values away.
-                    format!("{input} | map((k, _) -> (k, ())) | reduce({lambda})")
-                } else {
-                    format!("{input} | reduce({}{lambda})", super::limit_text(reducer.limit()))
-                }
-            }
+            Expr::Reduce(input, reducer) => format!("{} | reduce({}{})", self.expression(input)?, super::limit_text(reducer.limit()), self.parsed_lambda(&reducer.lambda())?),
             Expr::Negate(input) | Expr::Scale(input) | Expr::Lift(input) | Expr::Arrange(input) => {
                 let word = match expr { Expr::Negate(_) => "negate", Expr::Scale(_) => "scale", Expr::Lift(_) => "lift", _ => "arrange" };
                 format!("{} | {word}", self.expression(input)?)

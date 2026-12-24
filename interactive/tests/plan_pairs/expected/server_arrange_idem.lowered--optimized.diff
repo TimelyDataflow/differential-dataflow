@@ -43,7 +43,7 @@
 +    let cong = bsig_idx | join(reps, (_, (id, rep)) -> (id, rep));
 +    let arranged_join = ::producing_idx | join(eq_idx, (_, (_, cls)) -> (cls, ()));
      let arranged_idx = arranged_join | arrange;
-     let arranged = arranged_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+     let arranged = arranged_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 -    let arr_cls_map = ::arr | map((a, c) -> (c, a));
 -    let arr_cls_idx = arr_cls_map | arrange;
 -    let eq_idx3 = eq | arrange;

@@ -13,7 +13,7 @@ let seen_idx3 = seen_join2 | arrange;
 let seen = seen_idx3 | join(tags, (_, ((rid, created, start, end), (t, name))) -> ((rid, t), (name, created, start, end)));
 let before_rows = seen | filter((_, (_, created, start, _)) -> (created, start) lt) | map((key, _) -> (key, ()));
 let before_idx = before_rows | arrange;
-let before = before_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+let before = before_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 let during = seen | filter((_, (_, created, start, end)) -> ((created, start) ge, (created, end) lt) all);
 let during_idx = during | arrange;
 let fresh_join = during_idx | join(before, arg -> let _call0 = let input = arg in let (key, (row, ())) = input in (key, row) in ((_call0.0.0, ()), (_call0.1.0, (), (), ())));

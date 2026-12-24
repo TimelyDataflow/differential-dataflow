@@ -6,17 +6,14 @@ use crate::shapes::{self, ScopeShapes};
 use corgi::Shape;
 
 pub(super) type Functions = HashMap<String, Template>;
-type Reducers = HashMap<Vec<String>, Vec<(usize, crate::reducers::ByShape)>>;
 
 pub(super) struct Template {
     pub(super) root: st::Scope,
     params: Vec<String>,
-    reducers: Reducers,
 }
 
 #[derive(Default)]
 pub(super) struct Pending {
-    pub(super) by_shape: Reducers,
     pub(super) path: Vec<usize>,
     calls: Vec<(Vec<usize>, String, String)>,
 }
@@ -85,7 +82,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
             let issue = issue.strip_prefix("root: ").unwrap_or(issue);
             return Err(format!("function `{name}`: {}", name_shapes(issue, &params)));
         }
-        let template = Template { root: program.root, params, reducers: work.by_shape };
+        let template = Template { root: program.root, params };
         template.check_inputs(&format!("function `{name}`"), &inferred, &template.params)?;
         funcs.insert(name, template);
     }
@@ -181,9 +178,6 @@ impl Template {
                 export.shape = None;
                 child.exports.push(export);
             }
-        }
-        for (suffix, sites) in &self.reducers {
-            work.by_shape.insert([path, suffix].concat(), sites.clone());
         }
         let mut indices = work.path.clone();
         indices.push(parent.items.len());

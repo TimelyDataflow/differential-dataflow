@@ -12,7 +12,7 @@ let pred = dist::dist | map(((rid, u, cost), ()) -> (u, (rid, cost))) | join(wei
 let targets = request | map(((rid, _, to), ()) -> ((rid, to), ())) | join(best, (key, ((), _)) -> (key, ()));
 let back = loop {
     let up = back | join(pred, ((rid, _), ((), u)) -> ((rid, u), ()));
-    set back = targets + up | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+    set back = targets + up | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 };
 let next = pred | join(back::back, ((rid, v), (u, ())) -> ((rid, u), v)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 let first = request | map(((rid, from, _), ()) -> ((rid, from), ())) | join(back::back, ((rid, from), ((), ())) -> ((rid, from, from enlist), ()));
