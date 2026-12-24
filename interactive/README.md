@@ -331,14 +331,16 @@ The host publishes the join result by building a separate index.
    The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
    `reducers::finish_lowering` expands shape-dependent operations and supplies the indexes each reader requires.
    For example, a unit-valued `distinct` ends in an indexed reduce, while a whole-record `distinct` ends in a map back to the original key.
-3. The server checks the submitted tree, runs `passes::run`, and validates the result.
-   [`validate`](src/validate.rs) lists what must hold for a program to render, and the renderer takes only a program that has passed it.
-   A program that fails is refused with its problems, before any operator is built.
+3. The server checks the submitted tree, runs `passes::run`, and checks the result.
    The optional passes may share or remove arrangements.
    With all of them off, the lowered tree already supplies every required index.
 4. The renderer reads each index where the tree supplies it.
    A row reader of an arrangement receives its updates.
    The renderer may still build indexes for root publication and to net root feedback.
+
+Both checks in step 3 are in [`validate`](src/validate.rs), which lists what must hold for a program to render.
+The renderer takes only a program that has passed it.
+A program that fails is refused with its problems, before any operator is built.
 
 `Node::inputs` describes what each operand requires.
 `Node::indexed` describes what each operator produces.
