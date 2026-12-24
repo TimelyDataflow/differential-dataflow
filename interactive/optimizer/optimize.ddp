@@ -1,7 +1,7 @@
 -- One scope, in dependency order. The payload of a pure operator identifies
 -- everything but its inputs. The children are ordered and may repeat.
 -- Boundary ids (imports, variables and child exports) are negative.
-enum Op = Arrange | Reduce int | Inspect int | Other int;
+enum Op = Arrange | Reduce int | Inspect int | Other int | Linear int;
 
 -- An arrange has no work if its input already supplies an index.
 -- Follow a chain to the first build, reduction or imported trace.
@@ -59,6 +59,22 @@ func live {
     output keep = walk::seen;
 }
 
+-- Count uses after sharing and liveness. Roots (including child imports)
+-- and repeated ports each contribute a use. Never fuse across a scope.
+func fuse_linear {
+    input terms : (int, (Op, List(int)));
+    input roots : (int, ());
+    input names : (int, int);
+    input keep : (int, ());
+    let nodes = terms(id, term) * ?keep(id, _) |- (id, term);
+    let edges = nodes | flatmap((id, (_, kids)) -> (id, kids) cap_list);
+    let uses = edges(id, kid) * names(kid, rep) |- (rep, id);
+    let exits = roots(id, _) * names(id, rep) |- (rep, ());
+    let readers = (exits + (uses(rep, _) |- (rep, ()))) | count;
+    let linear = nodes(id, (Linear(_), _)) |- (id, ());
+    output links = uses(a, b) * ?linear(a, _) * ?linear(b, _) * ?readers(a, 1) |- (b, a);
+}
+
 let terms = input 0 : (int, (Op, List(int)));
 let roots = input 1 : (int, ());
 let traces = input 2 : (int, ());
@@ -67,3 +83,5 @@ let same = call share_equal { terms = terms, aliases = reuse::moves };
 let needed = call live { terms = terms, roots = roots, names = same::names };
 output "names" = same::names;
 output "keep" = needed::keep;
+let fusion = call fuse_linear { terms = terms, roots = roots, names = same::names, keep = needed::keep };
+output "fuse" = fusion::links;

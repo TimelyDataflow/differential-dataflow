@@ -78,6 +78,7 @@ fn rewrite(scope: &mut Scope, optimizer: &Program) {
             Node::Arrange(_) => "inject(0,tuple())".to_string(),
             Node::Reduce { .. } => format!("inject(1,{})", operators.entry(op).or_insert(i)),
             Node::Inspect { .. } => format!("inject(2,{i})"),
+            Node::Linear { .. } => format!("inject(4,{})", operators.entry(op).or_insert(i)),
             _ => format!("inject(3,{})", operators.entry(op).or_insert(i)),
         };
         terms.push(format!("{i} val=tuple({tag},list({}))", kids.join(",")));
@@ -103,7 +104,7 @@ fn rewrite(scope: &mut Scope, optimizer: &Program) {
         assert!(to <= from);
         assert_eq!(names.insert(from, to), None);
     }
-    let keep: HashSet<_> = result["keep"]
+    let mut keep: HashSet<_> = result["keep"]
         .rows()
         .into_iter()
         .map(|(id, _, diff)| {
@@ -112,7 +113,26 @@ fn rewrite(scope: &mut Scope, optimizer: &Program) {
         })
         .collect();
 
-    // Keep original operators and labels. Renumber surviving references,
+    // DDIR picks disjoint chains. Assemble them in dependency order, so
+    // the input of each link already carries all its predecessors' steps.
+    let mut links = result["fuse"].rows().into_iter().map(|(to, from, diff)| {
+        assert_eq!(diff, 1);
+        (to.parse::<usize>().unwrap(), from.parse::<usize>().unwrap())
+    }).collect::<Vec<_>>();
+    links.sort_unstable();
+    for (to, from) in links {
+        let (before, after) = scope.items.split_at_mut(to);
+        let Item::Op(Node::Linear { input: src, ops: prefix }) = &mut before[from] else { unreachable!() };
+        let Item::Op(Node::Linear { input, ops }) = &mut after[0] else { unreachable!() };
+        let Ref::Local(i) = input else { unreachable!() };
+        assert_eq!(names[&(*i as i64)], from as i64);
+        assert!(keep.remove(&(from as i64)));
+        *input = src.clone();
+        prefix.append(ops);
+        std::mem::swap(prefix, ops);
+    }
+
+    // Keep surviving operators and labels. Renumber surviving references,
     // including imports on the child side and exports on the parent side.
     let mut new = HashMap::new();
     scope.items = std::mem::take(&mut scope.items)

@@ -1,6 +1,6 @@
 # A DDIR optimizer written in DDIR
 
-The example lowers a program, runs [three rules](optimize.ddp) on its scopes, and prints the original and rewritten plans. Ordinary installs continue to use the Rust passes. From the repository root, run
+The example lowers a program, runs [four rules](optimize.ddp) on its scopes, and prints the original and rewritten plans. Ordinary installs continue to use the Rust passes. From the repository root, run
 
 ```sh
 cargo run --release -p interactive --example optimizer -- interactive/optimizer/chain.ddp
@@ -28,8 +28,9 @@ This distinction matters for testing. Feeding pretty-printed DDP through the fro
 | `reuse_index` | Redirect an arrange to an earlier index | An arrange, reduce or bound trace already supplies the index. |
 | `share_equal` | Choose the earliest equivalent local definition | Operator payloads and all corresponding input definitions agree. The earliest definition is in scope for every reader. |
 | `live` | Keep representatives reachable from roots | Exports, feedback bindings, child imports and inspect effects are roots. Client inputs and scope boundaries stay in place. |
+| `fuse_linear` | Combine a Linear with its sole Linear consumer | Count readers on live representatives, including each output, binding, child import and repeated input port. |
 
-The DDIR outputs are a representative per definition and the set to retain. Rust applies those edits, renumbers references and checks export shapes. The example operates on valid, fully shaped input. It keeps child scopes intact and treats feedback as a boundary, so the graph within a scope is acyclic.
+The DDIR outputs give each definition a representative, the set to retain and the links to fuse. Rust assembles the selected chains in dependency order, appending the original steps at each link. A shared prefix stays available to all readers. This packs a sequence of steps into one dataflow operator. Scalar composition is a separate rewrite. Rust applies those edits, renumbers references and checks export shapes. The example operates on valid, fully shaped input. It keeps child scopes intact and treats feedback as a boundary, so the graph within a scope is acyclic.
 
 ## Extending the example
 
@@ -37,7 +38,7 @@ For a new scope rewrite, try to state the corresponding rule as a named DDIR fun
 
 Some useful tests of this boundary remain open.
 
-- Fusing linear chains needs a way to assemble a new operator. Today's output can only select and redirect existing definitions.
+- Composing adjacent maps within a chain needs an operation on scalar graphs.
 - Hoisting and sharing across scopes need parent links, indexed imports and information about time and effects.
 - Projection and scalar simplification need shapes and facts about the expression graph. An opaque equality token cannot say which fields a function reads.
 - Dropping impossible strict half-join work at the read floor needs the installation context.
