@@ -64,7 +64,7 @@ the views in [`diag.ddp`](diag.ddp) are installed as program `diag`, so
 trace. `DDIR_WORKERS` selects the number of worker
 threads (default 1). `DDIR_PASSES` chooses the passes install runs on each program
 (default `all,-projection`; for example `none` or `all,-projection`, with names `dead-code`, `structural`,
-`collapse-parent-arranges`, `hoist-invariant`, `compose-maps`,
+`collapse-parent-arranges`, `hoist-invariant`, `compose-maps`, `redundant-reduces`,
 `projection` and `as-of-drop`; `hoist-arranges` is an alias for `hoist-invariant`).
 `dead-code` is on by default and runs before structural fusion in every optimizer
 round, removing unread computations and bindings while keeping root inputs.
