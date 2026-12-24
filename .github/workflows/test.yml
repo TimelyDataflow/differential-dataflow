@@ -104,6 +104,8 @@ jobs:
       # report is skipped (it prints, it does not assert).
       - name: Explanation suite (release, incl. ignored)
         run: cargo test --release -p interactive --test explain -- --include-ignored --skip report_demand_excess
+      - name: DDIR optimizer example and plan survey
+        run: cargo test --release -p interactive --example optimizer -- --include-ignored
       # Multitemporal programs against brute-force oracles, ignored by default as they run slowly in
       # debug: bitemporal balances and tri-temporal SCC with nested loops, at several worker counts.
       - name: Multitemporal oracles
