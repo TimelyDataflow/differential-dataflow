@@ -357,6 +357,25 @@ It leaves any existing `Arrange` nodes in place, and they reuse the trace at ins
 
 ### Optional rewrites
 
+The server's `DDIR_PASSES` and `ddir-plan --passes` start with the same defaults
+and apply comma-separated switches from left to right. The default is currently
+`all,-projection`. Use `projection` to add projection to the defaults,
+`none,projection` to run it alone, or `none` to turn off all optional rewrites.
+Lowering and shape checks still run. A pass name enables it and a leading
+`-` disables it.
+
+`passes::projection::pushdown` runs one backward sweep over field demand.
+It combines requests from readers before asking each producer which inputs
+it needs. If feedback adds a request after a scalar expression has been
+visited, the sweep conservatively keeps that expression's inputs. Callers
+choose whether to run another sweep.
+
+When masks change, the preparation schedule runs the enabled cleanups for
+linear chains, map composition and dead code once each. It checks shapes
+and exports before accepting the result. Folding a map into a reduction
+can save a separate arrangement. That rewrite is available separately as
+`passes::fusion::reduce_maps` and is outside the preparation schedule.
+
 The `dead-code` pass runs before `structural` in each optimizer round, after the
 initial invariant-hoisting phase, so dead readers cannot inflate fusion's use
 counts. Its analysis walks each scope backward once; a separate transform removes
@@ -444,8 +463,8 @@ When reloading emitted DDP, supply the same width and bindings.
 
 `ddir-plan --timings file.ddp` adds wall times, call counts, rewrite counts, and
 fixed-point rounds. The table separates parsing, lowering, preparation stages,
-report snapshots/diffs, source context, and printing. Pass totals include calls
-made by projection, including rejected candidates; they are subtotals of the
+report snapshots/diffs, source context, and printing. Pass totals include cleanup calls
+for projection candidates, even rejected ones. They are subtotals of the
 stages, so do not add both. Shape inference includes schedule and projection
 checks; inference for report snapshots stays in the snapshot row. Times exclude
 file I/O. With `--emit-ddp`, the table goes to stderr, leaving DDP stdout unchanged.
@@ -454,10 +473,10 @@ Default reports, stage diffs, and plan-pairs snapshots never contain timings.
 Changes use the stage's `Change` observations: structural rewrites count one per
 observation, map canonicalization counts one per rewrite (a bulk composition is
 one), binding/import cleanup counts removed bindings, and projection/as-of count
-masks/fusions and inserted filters. Pass counts include attempted rewrites; stage
+masks and inserted filters. Pass counts include attempted rewrites; stage
 counts describe accepted changes. Disabled passes have zero calls. A disabled
-projection stage still checks providers and shapes. Fixed-point rounds include
-the final stable round; optimizer totals include projection's optimizer calls.
+projection stage still checks providers and shapes. Optimizer rounds include
+the final stable round. The projection counter reports sweeps.
 `passes::run` returns `Timings`; because it receives lowered IR, the plan frontend
 supplies the lowering measurement. `report_program` leaves parse and lowering
 counts at zero. Collection uses clocks around calls, never around individual items.

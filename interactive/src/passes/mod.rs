@@ -5,6 +5,7 @@ mod dead_code;
 mod arrangements;
 mod canonical;
 pub mod projection;
+pub mod fusion;
 pub(crate) mod reduce_demand;
 mod as_of;
 mod timing;
@@ -194,24 +195,32 @@ pub fn run(
     if !config.projection { changes.push(Change::Off("projection")); }
     else if valid {
         let mut candidate = program.clone();
-        let mut masked = 0;
-        let mut converged = false;
-        for _ in 0..16 {
-            timings.projection_rounds += 1;
-            let count = projection::pushdown_timed(&mut candidate, source, timings.pass_mut(Pass::ShapeInference)).unwrap_or(0);
-            if count == 0 { converged = true; break; }
-            // Masks expose optimizer rewrites. In turn, merging identical masks can
-            // give a reduce one reader and make its remaining map fusible.
-            optimize_with(&mut candidate, source, config, &mut timings, &mut |_, _, _, _, _, _| {});
-            if !accept(&candidate, &mut timings) { break; }
-            masked += count;
+        timings.projection_rounds += 1;
+        match projection::sweep(&mut candidate, &shapes) {
+            Ok(0) => changes.push(Change::NoProjection),
+            Ok(masked) => {
+                // A mask can introduce a new Linear on a concat arm or turn a map
+                // into identity. Schedule these cleanups once, independently of demand.
+                if config.structural {
+                    timings.pass_mut(Pass::Structural).rewrites(|| structural::pack(&mut candidate.root));
+                }
+                if config.compose_maps {
+                    let (types, problems) = timings.pass_mut(Pass::ShapeInference).infer(&candidate, source);
+                    if problems.conflicts.is_empty() && problems.unknown.is_empty() {
+                        let level = crate::level::Level::root(candidate.root_width());
+                        timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::canonical_linear(&mut candidate.root, &types, level));
+                    }
+                }
+                if config.dead_code {
+                    timings.pass_mut(Pass::DeadCode).rewrites(|| dead_code::run(&mut candidate.root));
+                }
+                if accept(&candidate, &mut timings) {
+                    changes.push(Change::Masked(masked));
+                    *program = candidate;
+                } else { changes.push(Change::Rejected); }
+            }
+            Err(_) => changes.push(Change::Rejected),
         }
-        if converged {
-            if masked > 0 {
-                changes.push(Change::Masked(masked));
-                *program = candidate;
-            } else { changes.push(Change::NoProjection); }
-        } else { changes.push(Change::Rejected); }
     } else { changes.push(Change::Skipped); }
     timings.projection.record(start.elapsed(), changes.iter().map(Change::count).sum());
     timings.observe("after projection", program, &changes, observe);

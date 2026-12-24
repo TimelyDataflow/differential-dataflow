@@ -58,6 +58,20 @@ pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super:
     compact(scope, &dead);
 }
 
+/// One walk to share newly identical masks and coalesce adjacent linear steps.
+pub(super) fn pack(scope: &mut Scope) -> usize {
+    let mut count = 0;
+    for item in &mut scope.items {
+        if let Item::Sub(child) = item { count += pack(child); }
+    }
+    let mut dead = vec![false; scope.items.len()];
+    let mut note = |_: &Scope, _: &'static str, _: usize, _: usize| count += 1;
+    dedup(scope, &mut dead, &mut note);
+    fuse(scope, &mut dead, &mut note);
+    compact(scope, &dead);
+    count
+}
+
 /// Count, for each item, the references to it (`Local` or `ChildExport`)
 /// from LIVE holders only. Dead items keep their (stale, already-redirected-
 /// around) input refs until `compact`, and counting those would make a
