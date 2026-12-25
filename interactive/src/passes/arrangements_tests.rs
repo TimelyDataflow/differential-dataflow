@@ -278,7 +278,7 @@ fn invariants_cross_regions_inside_a_loop() {
             set previous = x;
             let r = region {
                 let inner = region {
-                    let m = x | map((k, v) -> (v, ()));
+                    let m = x | map((k, v) -> v);
                     let c = m | count;
                     let changing = previous | negate;
                     let timed = x | lift;
@@ -290,7 +290,7 @@ fn invariants_cross_regions_inside_a_loop() {
         output "timed" = w::r::inner::timed;
     "#, hoist(), 0);
     assert!(matches!(p.root.items.as_slice(), [
-        Item::Op(Node::Linear { .. }), Item::Op(Node::Arrange(_)), Item::Op(Node::Reduce { .. }), Item::Sub(_)
+        Item::Op(Node::Linear { .. }), Item::Op(Node::Linear { .. }), Item::Op(Node::Arrange(_)), Item::Op(Node::Reduce { .. }), Item::Sub(_)
     ]));
     let mut scope = &p.root;
     for name in ["w", "r", "inner"] {

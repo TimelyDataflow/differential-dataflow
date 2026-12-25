@@ -17,11 +17,11 @@ let posts   = sides | join(tag_by_name, (_, (side, t)) -> (t, side))
                     | map((key, _) -> (key, ()));      -- one tag per side; (message, tag) is a set
 
 -- Messages per person and side; how many others in the same group they know.
-let counts  = posts | map(((rid, s, who, _, k), ()) -> ((rid, s, who, k), ())) | count;
+let counts  = posts | map(((rid, s, who, _, k), ()) -> (rid, s, who, k)) | count;
 let members = counts | map(((rid, s, who, _), _) -> ((rid, s, who), ()));
 let degree  = members | map(((rid, s, who), ()) -> (who, (rid, s)))
                       | join(friend, (who, ((rid, s), (f, _))) -> ((rid, s, f), who))
-                      | join(members, ((rid, s, _), (who, ())) -> ((rid, s, who), ()))
+                      | join(members, ((rid, s, _), (who, ())) -> (rid, s, who))
                       | count;
 let sized   = counts | map(((rid, s, who, k), n) -> ((rid, s, who), (n, k)));
 let social  = sized | join(degree, (key, ((n, k), d)) -> (key, (n, k, d)))

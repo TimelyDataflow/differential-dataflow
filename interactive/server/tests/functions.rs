@@ -101,7 +101,7 @@ p end-load
 l load why x=prod::rows explain begin
 func pick<K,V> {
     input rows : (K,V);
-    output counts = rows | count;
+    output counts = rows | map((k, _) -> k) | count;
     output least = rows | min;
 }
 let r = region { let rows = x; };

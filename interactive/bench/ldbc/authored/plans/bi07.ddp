@@ -17,7 +17,7 @@ let answers = marked | map(((rid, m), ()) -> (m, rid)) | join(replies, (_, (rid,
 let fresh   = answers - (answers | join(marked, (key, ((), ())) -> (key, ())));
 let counts  = fresh | map(((rid, r), ()) -> (r, rid))
                     | join(tags_of, (_, (rid, t)) -> (t, rid))
-                    | join(tag, (_, (rid, (name, _))) -> ((rid, name), ())) | count;
+                    | join(tag, (_, (rid, (name, _))) -> (rid, name)) | count;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked  = counts | map(((rid, name), n) -> (rid, (n neg, name)))

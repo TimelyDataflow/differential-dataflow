@@ -47,7 +47,7 @@ let inclass = request | map(((rid, _, _, cls, _, _), ()) -> (cls, rid))
                       | join(message, (m, (rid, (_, _, who, _, _, _, _, _, _, _, _, _, _))) -> ((rid, who), m))
                       | join(people, ((rid, who), (m, ())) -> (m, (rid, who)));
 let counts  = inclass | join(tags_of, (_, ((rid, who), t)) -> (t, (rid, who)))
-                      | join(tag, (_, ((rid, who), (name, _))) -> ((rid, who, name), ())) | count;
+                      | join(tag, (_, ((rid, who), (name, _))) -> (rid, who, name)) | count;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked  = counts | map(((rid, who, name), n) -> (rid, (n neg, name, who)))

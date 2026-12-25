@@ -22,7 +22,7 @@ let seen   = request | map(((rid, who, start, days), ()) -> (who, (rid, start, (
 let before = seen | filter((_, (_, created, start, _)) -> (created, start) lt) | map((key, _) -> (key, ())) | distinct;
 let during = seen | filter((_, (_, created, start, end)) -> ((created, start) ge, (created, end) lt) all);
 let fresh  = during - (during | join(before, (key, (row, ())) -> (key, row)));
-let counts = fresh | map(((rid, _), (name, _, _, _)) -> ((rid, name), ())) | count;
+let counts = fresh | map(((rid, _), (name, _, _, _)) -> (rid, name)) | count;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked = counts | map(((rid, name), n) -> (rid, (n neg, name)))

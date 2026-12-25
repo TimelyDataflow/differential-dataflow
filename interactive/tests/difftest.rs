@@ -483,7 +483,13 @@ impl Gen {
                 60..=62 => same_shape("arrange".into()),
                 // `distinct` keeps each `(key, val)` record once.
                 63..=69 => same_shape("distinct".into()),
-                70..=73 => { let same = val == Sh::Int; val = Sh::Int; Op::Plain { text: "count".into(), same_shape: same } }
+                // `count` counts whole rows: here each key alone, or each `(key, val)`.
+                70..=73 => {
+                    let same = val == Sh::Int;
+                    val = Sh::Int;
+                    let text = if self.rng.chance(50) { "map((k, _) -> k) | count" } else { "count | map(((k, _), n) -> (k, n))" };
+                    Op::Plain { text: text.into(), same_shape: same }
+                }
                 74..=78 => same_shape("min".into()),
                 79..=82 => {
                     let elem = val.clone();
@@ -591,7 +597,7 @@ impl Gen {
                 // Its rows may carry negative diffs.
                 Op::Plain { text, .. } if text.starts_with("join_function(") => pos = false,
                 Op::Plain { text, .. } if text == "distinct" => pos = true,
-                Op::Plain { text, .. } if ["count", "min", "collect"].contains(&text.as_str()) || text.starts_with("reduce(") => pos = true,
+                Op::Plain { text, .. } if ["min", "collect"].contains(&text.as_str()) || text.contains("| count") || text.starts_with("count |") || text.starts_with("reduce(") => pos = true,
                 _ => {}
             }
         }

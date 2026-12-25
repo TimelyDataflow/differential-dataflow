@@ -49,7 +49,7 @@ search: {
                         | join(window, (rid, (((a, b), when, score), (start, end))) -> ((rid, a, b), (when, score, start, end)))
                         | filter((_, (when, _, start, end)) -> ((when, start) ge, (when, end) le) all)
                         | map((key, (_, score, _, _)) -> (key, score));
-    let summed = inside | join_function((key, score) -> ((key, ()), (0, 0), score) enlist) | count;
+    let summed = inside | join_function((key, score) -> (key, (0, 0), score) enlist) | count;
     let scores = summed + ((wanted - (wanted | join(summed, (key, ((), _)) -> (key, ())))) | map((key, ()) -> (key, 0)));
     let cost   = scores | map((key, s) -> (key, (2.0, (s, 2) add to_float) div));
     let grow   = steps | join(cost, ((rid, _, next), ((side, c), w)) -> ((rid, side, next, (c, w) add), ()));

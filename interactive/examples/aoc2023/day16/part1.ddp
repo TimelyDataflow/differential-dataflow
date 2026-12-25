@@ -22,4 +22,4 @@ beam: {
 
 output "result" = beam::l | map(((r, c, _), _) -> ((r, c), ()))
     | join(cells, (rc, (_, _)) -> (rc, ())) | distinct
-    | map(_ -> ((), ())) | count | arrange | inspect(part1);
+    | map(_ -> ()) | count | arrange | inspect(part1);

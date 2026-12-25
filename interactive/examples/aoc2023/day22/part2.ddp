@@ -32,16 +32,16 @@ let sup = s1 | join(rest, (up, ((lo, req), mz)) -> ((lo, up, (req, mz) eq), ()))
     | filter(((_, _, hit), _) -> (hit, 1) eq) | map(((lo, up, _), _) -> ((lo, up), ()));
 -- (lower, upper)
 
-let uniq2 = sup | map(((_, up), _) -> (up, ())) | count | filter((_, n) -> (n, 1) eq) | map((k, _) -> (k, ()));
+let uniq2 = sup | map(((_, up), _) -> up) | count | filter((_, n) -> (n, 1) eq) | map((k, _) -> (k, ()));
 
 let supL = sup | map(((lo, up), _) -> (lo, up));      -- (lower, upper)
-let supcnt = sup | map(((_, up), _) -> (up, ())) | count;  -- (b, #supporters)
+let supcnt = sup | map(((_, up), _) -> up) | count;  -- (b, #supporters)
 let seed = sup | map(((lo, up), _) -> (up, lo)) | join(uniq2, (b, (a, ())) -> ((a, b), ()));
 -- (a, b): b uniquely supported by a
 
 trans: {
     let fell = st | map(((a, b), _) -> (b, a)) | join(supL, (_, (a, c)) -> ((a, c), ()))
-        | map((k, _) -> (k, ())) | count;
+        | map((k, _) -> k) | count;
     -- ((a, b), #supporters of b falling with a)
     let full = fell | map(((a, b), n) -> (b, (a, n)))
         | join(supcnt, (b, ((a, n), m)) -> ((a, b, (n, m) eq), ()))
@@ -49,4 +49,4 @@ trans: {
     set st = seed + full | distinct;
 }
 
-output "result" = trans::st | map(_ -> ((), ())) | count | arrange | inspect(part2);
+output "result" = trans::st | map(_ -> ()) | count | arrange | inspect(part2);

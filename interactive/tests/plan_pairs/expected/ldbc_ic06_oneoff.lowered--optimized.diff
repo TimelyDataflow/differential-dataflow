@@ -16,7 +16,7 @@
  let with_it_map = request | map(((rid, _, name), ()) -> (name, rid));
  let with_it_idx = with_it_map | arrange;
  let with_it_join = with_it_idx | join(by_name, (_, (rid, t)) -> (t, rid));
-@@ -31,13 +28,11 @@
+@@ -31,14 +28,11 @@
  let with_it_join3 = with_it_idx3 | join(message, (m, ((rid, t), (kind, _, author, _, _, _, _, _, _, _, _, _, _))) -> ((rid, author), (kind, m, t)));
  let with_it_filter = with_it_join3 | filter((_, (kind, _, _)) -> (kind, 0) eq);
  let with_it_idx4 = with_it_filter | arrange;
@@ -26,9 +26,10 @@
  let with_it_idx5 = with_it | arrange;
  let others_join = with_it_idx5 | join(tags_of, (_, ((rid, t), other)) -> ((rid, t, other), ()));
 -let others_filter = others_join | filter(((_, t, other), ()) -> (t, other) ne);
--let others_map = others_filter | map(((rid, _, other), ()) -> ((rid, other), ()));
--let others_idx = others_map | arrange;
-+let others_rows = others_join | filter(((_, t, other), ()) -> (t, other) ne) | map(((rid, _, other), ()) -> ((rid, other), ()));
+-let others_map = others_filter | map(((rid, _, other), ()) -> (rid, other));
+-let others_map2 = others_map | map(x -> (x, ()));
+-let others_idx = others_map2 | arrange;
++let others_rows = others_join | filter(((_, t, other), ()) -> (t, other) ne) | map(((a, _, b), _) -> ((a, b), ()));
 +let others_idx = others_rows | arrange;
  let others = others_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
  let ranked_map = others | map(((rid, other), n) -> (other, (rid, n)));

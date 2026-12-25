@@ -3,7 +3,7 @@ func pair_up<K, A, B> {
     input right : (K, B);
 
     output pairs = left | join(right);
-    output counts = pairs | count;
+    output counts = pairs | map((k, _) -> k) | count;
 }
 
 let people = input 0 : (int, int);

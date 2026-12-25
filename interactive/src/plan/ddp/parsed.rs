@@ -89,6 +89,7 @@ impl Printer<'_> {
             Expr::HalfJoin(stream, arrangement, strict, l) if l.returns_input() => format!("{} | half_join({}, {})", self.expression(stream)?, self.expression(arrangement)?, u8::from(*strict)),
             Expr::HalfJoin(stream, arrangement, strict, l) => format!("{} | half_join({}, {}, {})", self.expression(stream)?, self.expression(arrangement)?, u8::from(*strict), self.parsed_lambda(l)?),
             Expr::Reduce(input, crate::parse::Reducer::Distinct) => format!("{} | distinct", self.expression(input)?),
+            Expr::Reduce(input, crate::parse::Reducer::Count) => format!("{} | count", self.expression(input)?),
             Expr::Reduce(input, reducer) => format!("{} | reduce({}{})", self.expression(input)?, super::limit_text(reducer.limit()), self.parsed_lambda(&reducer.lambda())?),
             Expr::Negate(input) | Expr::Scale(input) | Expr::Lift(input) | Expr::Arrange(input) => {
                 let word = match expr { Expr::Negate(_) => "negate", Expr::Scale(_) => "scale", Expr::Lift(_) => "lift", _ => "arrange" };

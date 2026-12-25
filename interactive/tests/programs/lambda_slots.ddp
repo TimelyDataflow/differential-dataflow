@@ -15,7 +15,7 @@ output "filter" = pairs | filter((a, b) -> (a, b) lt);
 output "flatmap" = pairs | flatmap(row -> let (a, b) = row in let l = (a enlist, b enlist, (a, b) add enlist) append in (row.0, ((0, l len) range, l) zip) cap_list);
 stepped: {
     let delayed = pairs | delay((_, b) -> (0, (256, b call bit_length) mul));
-    set counted = delayed | count;
+    set counted = delayed | map((a, _) -> a) | count;
 }
 output "delay" = stepped::counted;
 output "comment" = pairs | map((a, b) -> (a,

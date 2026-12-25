@@ -381,7 +381,7 @@ fn report_demand_excess() {
 /// needs.
 const INDEG_ROW: &str = r#"
     let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
-    output "result" = edges | map((_, dst) -> (dst, ())) | count;
+    output "result" = edges | map((_, dst) -> dst) | count;
 "#;
 
 /// A declared input the program never reads: no demand reaches it, so its demand set binds only
@@ -486,7 +486,7 @@ fn min_then_count_explanations_sufficient() {
     const MIN_COUNT: &str = r#"
         let i0 = input 0 : (int, int);
         s: { let step = x | join(i0, (k, (l, e)) -> (e, l)); set x = (i0 + step) | min; }
-        output "result" = s::x | map((k, l) -> ((l), ())) | count;
+        output "result" = s::x | map((k, l) -> (l)) | count;
     "#;
     let sizes = assert_all_rows_sufficient(MIN_COUNT, &[vec![(int(2), int(4)), (int(4), int(1))]]);
     assert!(!sizes.is_empty());
@@ -501,7 +501,7 @@ fn min_then_count_explanations_sufficient() {
 fn restricted_rows_keep_their_counts() {
     const COUNT_MIN: &str = r#"
         let i0 = input 0 : (int, int);
-        let counts = i0 | count;
+        let counts = i0 | map((k, _) -> k) | count;
         let r = (counts - i0) | min;
         output "result" = r;
     "#;
@@ -645,7 +645,7 @@ fn lambda_explanations_sufficient_small() {
 /// (lifted host forms) read whole by a filter.
 const SCALARS: &str = r#"
     let pairs = input 0 : (int, int);
-    let counted = pairs | filter((_, v) -> (v, 3) gt) | count;
+    let counted = pairs | filter((_, v) -> (v, 3) gt) | map((k, _) -> k) | count;
     let lists = pairs | map((k, v) -> (k, (v, 2) mul)) | collect;
     let flat = lists | flatmap((k, l) -> (k, l) cap_list);
     inner: {
@@ -719,7 +719,7 @@ fn delay_explanations_sufficient() {
 /// Root `join_function` and `delay` with one-coordinate time tuples, through the rewrite.
 const ROOT_TIMES: &str = r#"
     let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));
-    let degree = edges | join_function((src, _) -> ((src, ()), (0), 1) enlist) | count;
+    let degree = edges | join_function((src, _) -> (src, (0), 1) enlist) | count;
     let later = edges | delay((_, dst) -> ((dst, 100) rem)) | map((src, dst) -> (dst, src));
     output "result" = later | join(degree, (dst, (src, n)) -> (src, (dst, n)));
 "#;

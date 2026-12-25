@@ -969,7 +969,7 @@ mod tests {
     fn reduction_expressions_conservatively_keep_input_values() {
         let source = "let x = input 0 : (int, (int, int)) | map((k, v) -> (k, v));\n";
         // A reduce is handed its values, so they count as read. Dropping them first leaves them unread.
-        for (reduce, masks) in [("count", 0), ("distinct", 0), ("map((k, _) -> (k, ())) | count", 2)] {
+        for (reduce, masks) in [("count", 0), ("distinct", 0), ("map((k, _) -> (k, ())) | reduce((_, vals) -> vals)", 2)] {
             let text = format!("{source}output \"out\" = x | {reduce};\n");
             let mut program = lower::lower_tree(parse::pipe::parse(&text));
             assert_eq!(pushdown(&mut program, &|_| None).unwrap(), masks, "{reduce}");
@@ -980,7 +980,7 @@ mod tests {
     fn an_unexported_inspect_still_reads_its_input() {
         let text = "let x = input 0 : (int, (int, int)) | map((k, v) -> (k, v));
                     let seen = x | inspect(seen);
-                    output \"out\" = x | count;";
+                    output \"out\" = x | map((k, _) -> k) | count;";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 0);
     }
@@ -988,7 +988,7 @@ mod tests {
     #[test]
     fn count_keeps_its_grouping_key() {
         let text = "let x = input 0 : ((int, int), ()) | map((k, v) -> (k, v));
-                    output \"out\" = x | count | map(((a, _), n) -> ((a), n));";
+                    output \"out\" = x | map((k, _) -> k) | count | map(((a, _), n) -> ((a), n));";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         // Count still groups by both key fields. Its reader projects the key.
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 0);
@@ -999,7 +999,7 @@ mod tests {
         let text = "let source = input 0 : ((int, int), ());
                     let left = source | map((row, ()) -> (row, ()));
                     let merged = source + left;
-                    let counted = source | count;
+                    let counted = source | map((k, _) -> k) | count;
                     output \"merged\" = merged | map((row, ()) -> (row.0, ()));
                     output \"counts\" = counted | map(((a, _), n) -> (a, n));";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
@@ -1024,7 +1024,7 @@ mod tests {
         let text = "let x = input 0 : ((int, int), ())
                     | map((row, ()) -> (row, ()));
                     output \"out\" = x | distinct
-                    | map((row, ()) -> (row.0, ())) | count;";
+                    | map((row, ()) -> row.0) | count;";
         let mut original = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut original);
         let mut projected = original.clone();
@@ -1052,7 +1052,7 @@ mod tests {
                     toy: {
                         set state = (initial) + (state | filter((row, ()) -> 0));
                     }
-                    output \"out\" = toy::state | map((row, ()) -> ((row.0), ())) | count;";
+                    output \"out\" = toy::state | map((row, ()) -> (row.0)) | count;";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
         assert!(pushdown(&mut program, &|_| None).unwrap() >= 2);
@@ -1065,7 +1065,7 @@ mod tests {
     fn flatmap_reads_only_the_list_it_explodes() {
         let text = "let x = input 0 : (int, (List(int), List(int)))
                     | map((k, v) -> (k, v));
-                    output \"out\" = x | flatmap((k, v) -> (k, v.0) cap_list) | count;";
+                    output \"out\" = x | flatmap((k, v) -> (k, v.0) cap_list) | map((k, _) -> (k, ())) | reduce((_, vals) -> vals);";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 1);
     }
@@ -1087,7 +1087,7 @@ mod tests {
                     | map(((k, y, z), ()) -> (k, (y, z)));
                     output \"out\" = a | lift
                     | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t)))
-                    | map((k, _) -> (k, ())) | count;";
+                    | map((k, _) -> k) | count;";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
         // The count's input needs neither the payload nor the joined data time in the output.
@@ -1102,7 +1102,7 @@ mod tests {
         let text = r#"let rows = input 0 : (int, ());
             output "out" = rows | lift
                 | half_join(rows, 0, (k, (_, t)) -> (k, ((), t)))
-                | map((k, _) -> (k, ())) | count;"#;
+                | map((k, _) -> k) | count;"#;
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
         // The unread time can be masked on the first pass. The unit payload must
@@ -1122,7 +1122,7 @@ mod tests {
                     | map(((k, y, z), ()) -> (k, (y, z)));
                     output \"out\" = a | lift
                     | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t)))
-                    | map((k, _) -> (k, ())) | count;";
+                    | map((k, _) -> k) | count;";
         let mut original = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut original);
         let mut projected = original.clone();

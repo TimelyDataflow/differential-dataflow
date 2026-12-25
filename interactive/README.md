@@ -330,7 +330,7 @@ The host publishes the join result by building a separate index.
 2. `lower_tree_at_width` resolves dependencies into an ordered scope tree and applies the load's bindings.
    The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
    Its last step supplies the indexes each reader requires and does not already have.
-   No step depends on the shapes of the data: `count` is one reduce, by the key as written, and `distinct` is one reduce by the whole row.
+   No step depends on the shapes of the data: `count` and `distinct` are each one reduce, by the whole row.
 3. The server checks the submitted tree, runs `passes::run`, and checks the result.
    The optional passes may share or remove arrangements.
    With all of them off, the lowered tree already supplies every required index.

@@ -91,7 +91,7 @@ fn an_index_needs_pairs_and_says_so() {
         }))).expect("a refusal, not a panic")
     };
     // Each error names the operator as the program does, not the `arrange` that lowering adds.
-    for (op, name) in [("arrange", "arrange"), ("count", "count"), ("min", "min"), ("collect", "collect"),
+    for (op, name) in [("arrange", "arrange"), ("min", "min"), ("collect", "collect"),
         ("reduce((k, vs) -> vs)", "reduce"), ("join(x)", "join"), ("lift", "lift"), ("scale", "scale"), ("map(x -> x)", "output `out`")] {
         let error = refused(&format!("let x = input 0 : int; output \"out\" = x | {op};"));
         let expected = format!("{name} needs rows of (key, val), and these are Int");
@@ -126,17 +126,30 @@ fn functions_take_and_give_any_row() {
     }
 }
 
-/// `count` groups by the first of two fields, however they are written.
+/// `count` counts each row, however many fields it has and however they are written.
 #[test]
-fn two_fields_are_a_key_and_a_value() {
-    for shape in ["(int, int)", "Cell"] {
-        let text = format!("struct Cell = {{ row: int, col: int }};\nlet cells = input 0 : {shape}; output \"out\" = cells | count;");
-        let report = plan::report(&text, &|_| None, &Config::none()).unwrap();
-        assert!(report.stages.last().unwrap().problems.is_empty(), "{shape}");
-        let whole = format!("struct Cell = {{ row: int, col: int }};\nlet cells = input 0 : {shape}; output \"out\" = cells | map(c -> (c, ())) | count;");
-        let whole = plan::report(&whole, &|_| None, &Config::none()).unwrap();
-        assert_ne!(report.exports["out"], whole.exports["out"], "{shape}");
+fn count_counts_each_row() {
+    // Each `x` has the rows `x, x` and `x, 0`, written below as one number. The input holds 3 twice.
+    let expected = [(0, 2), (10, 1), (11, 1), (30, 2), (33, 2), (50, 1), (55, 1)].map(|(x, n)| (x.to_string(), n.to_string(), 1));
+    for (row, zero, pattern) in [
+        ("(x, x)", "(x, 0)", "(x, y)"),
+        ("(x, x, 1)", "(x, 0, 1)", "(x, y, _)"),
+        ("((x, x), ())", "((x, 0), ())", "((x, y), ())"),
+    ] {
+        let text: &'static str = Box::leak(format!(r#"
+            let xs = input 0 : List(int) | flatmap(w -> w);
+            let rows = (xs | map(x -> {row})) + (xs | map(x -> {zero}));
+            output "out" = rows | count | map(({pattern}, n) -> (((x, 10) mul, y) add, n));
+        "#).into_boxed_str());
+        for config in [Config::none(), Config::default(), Config::all()] {
+            for workers in [1, 2] { assert_eq!(run(text, config, workers), expected, "{row}: {config:?}"); }
+        }
     }
+    let bare = run("output \"out\" = input 0 : List(int) | flatmap(w -> w) | count;", Config::default(), 1);
+    assert_eq!(bare, [(0, 1), (1, 1), (3, 2), (5, 1)].map(|(x, n)| (x.to_string(), n.to_string(), 1)));
+    let fields = "struct Cell = { row: int, col: int }; output \"out\" = input 0 : Cell | count;";
+    let shape = plan::report(fields, &|_| None, &Config::none()).unwrap().exports["out"].clone();
+    assert_eq!(shape.to_string(), "((Int, Int), Int)");
 }
 
 /// Each row that a program computes needs the same inputs, however the rows between are written.
@@ -216,8 +229,8 @@ fn whole_rows_as_keys_keep_every_answer() {
         let r = region {{ let joined = wrapped | join(mixed | map(r -> (r, 1)), (r, ((), n)) -> (r, n)); let same = once; }};
         output "out" = (r::joined | map((({pattern}), n) -> (0, (a, n))))
             + (loop1::seen | map(r -> (r, ())) | map((({pattern}), ()) -> (1, (a, 0))))
-            + (r::same | map(r -> (r, ())) | count | map((({pattern}), n) -> (2, (a, n))))
-            + (rows | join_function(({pattern}) -> ({row_a}, (0), a) enlist) | map(r -> (r, ())) | count | map((({pattern}), n) -> (3, (a, n))));
+            + (r::same | count | map((({pattern}), n) -> (2, (a, n))))
+            + (rows | join_function(({pattern}) -> ({row_a}, (0), a) enlist) | count | map((({pattern}), n) -> (3, (a, n))));
     "#, row_a = row.replace('x', "a"));
     let mut answers = Vec::new();
     for (row, pattern) in [("(x, (x, 2) mul)", "a, _"), ("(x, x, 1)", "a, _, _"), ("((x, 7), ())", "(a, _), ()")] {
@@ -287,7 +300,7 @@ fn distinct_gives_each_row_once() {
         let text: &'static str = Box::leak(format!(r#"
             let xs = input 0 : List(int) | flatmap(w -> w);
             let rows = (xs | map(x -> {row})) + (xs | map(x -> {zero}));
-            output "out" = rows | distinct | map({pattern} -> (x, ())) | count;
+            output "out" = rows | distinct | map({pattern} -> x) | count;
         "#).into_boxed_str());
         for config in [Config::none(), Config::default(), Config::all()] {
             for workers in [1, 2] { assert_eq!(run(text, config, workers), expected, "{row}: {config:?}"); }

@@ -4,7 +4,7 @@
 -- input 0: (r, pos, code), 1-indexed
 
 let chars = input 0 : ((int, int, int), ()) | map(((r, pos, code), ()) -> ((r, pos), code));
-let lens = chars | map(((r, _), _) -> (r, ())) | count;   -- (r, len)
+let lens = chars | map(((r, _), _) -> r) | count;   -- (r, len)
 
 let ktab = chars | map(_ -> ((), ())) | distinct
     | flatmap(_ -> (0, 34) range map (k -> ((), k)));

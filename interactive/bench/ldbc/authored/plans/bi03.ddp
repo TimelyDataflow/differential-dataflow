@@ -31,7 +31,7 @@ let inclass  = request | map(((rid, cls, _), ()) -> (cls, rid))
 let counts   = inclass | map(((rid, m), ()) -> (m, rid))
                        | join(root_of, (_, (rid, root)) -> (root, rid))
                        | join(message, (_, (rid, (_, _, _, _, _, _, _, _, f, _, _, _, _))) -> ((rid, f), ()))
-                       | join(local, (key, ((), ())) -> (key, ())) | count;
+                       | join(local, (key, ((), ())) -> key) | count;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked   = counts | map(((rid, f), n) -> (f, (rid, n)))
