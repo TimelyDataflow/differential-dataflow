@@ -127,7 +127,8 @@ pub fn emit_ddp(text: &str, source: &dyn Fn(&str) -> Option<RowShape>, passes: &
 }
 
 fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&str) -> Option<RowShape>, passes: &Config, as_of: HostTime) -> Result<Report, String> {
-    program.check_feedback()?;
+    // Planning walks the program's references, so they must lead somewhere.
+    crate::validate::structure(&program).map_err(|problems| problems.join("; "))?;
     let width = program.root_width();
     if as_of.len() > width { return Err("root width must contain the as-of point".into()); }
     let mut catalog = BTreeMap::new();
@@ -168,6 +169,11 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
     let valid = problems.is_empty() && unresolved.is_empty() && stages[1].problems.is_empty();
     let exports = stages[1].shapes.exports.clone();
     for stage in &mut stages { stage.problems.extend(problems.iter().cloned()); }
+    // The last stage is what install would render, so hold it to what install requires.
+    let last = stages.last_mut().unwrap();
+    if unresolved.is_empty() && last.problems.is_empty() {
+        if let Err(problems) = crate::validate::validate(&last.program, &resolve) { last.problems = problems; }
+    }
     let exports = if valid {
         stages.last().unwrap().program.root.exports.iter().zip(exports).filter_map(|(export, shape)| {
             shape.map(|shape| (export.name.clone(), (shape.key, shape.val)))

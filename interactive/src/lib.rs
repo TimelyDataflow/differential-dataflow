@@ -28,6 +28,8 @@ pub mod parse;
 pub mod lower;
 // `infer` and every collection's shape (`CollShape`, `ScopeShapes`, `Problems`).
 pub mod shapes;
+// `validate`: what must hold for a program to render, and the `Valid` program the renderer takes.
+pub mod validate;
 
 // Scope-tree rewriting: one module, with `passes::run` as the preparation entry point.
 // `optimize` runs just the optimizer; `projection` also exposes the demand analysis.

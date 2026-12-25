@@ -36,7 +36,7 @@ use crate::runtime::half_join::{CorgiHalfJoinTactic, HalfJoinBatcher};
 use crate::runtime::join::CorgiJoinTactic;
 use differential_dogs3::operators::half_join::half_join_with_tactic;
 use crate::runtime::reduce::CorgiReduceTactic;
-use crate::lambda::{compile_flatmap, compile_join_function, compile_predicate, compile_projection};
+use crate::lambda::compile_linear;
 use corgi::{Graph, NumOp, Shape};
 use crate::ir::{Lambda, LinearOp, Reducer, Time};
 use crate::scope_ir as st;
@@ -57,18 +57,10 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// `op` compiled at the shapes `kshape` and `vshape` it reads. A type error is a panic with
-    /// corgi's message: install type-checked the program, so it is not reached. `level` is the
+    /// corgi's message: validation compiled it first, so it is not reached. `level` is the
     /// op's root width and loop depth, which fix the width of a time as data.
     fn new(op: &LinearOp, kshape: Shape, vshape: Shape, level: Level) -> Plan {
-        let (k, v) = (&kshape, &vshape);
-        let (what, graph) = match op {
-            LinearOp::Project(p) => ("map", Some(compile_projection(p, &[kshape.clone(), vshape.clone()]).map(|c| c.graph().clone()))),
-            LinearOp::Filter(cond) => ("filter", Some(compile_predicate(cond, k, v))),
-            LinearOp::FlatMap(list) => ("flatmap", Some(compile_flatmap(list, k, v))),
-            LinearOp::JoinFunction(lambda) => ("join_function", Some(compile_join_function(lambda, k, v, level.width()))),
-            LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => ("", None),
-        };
-        let graph = graph.map(|g| g.unwrap_or_else(|e| panic!("{what}: type error at shapes ({kshape}, {vshape}): {e}")));
+        let graph = compile_linear(op, &kshape, &vshape, level.width()).unwrap_or_else(|e| panic!("{e}"));
         Plan { shape: (kshape, vshape), graph }
     }
 
@@ -401,17 +393,17 @@ pub(crate) enum CorgiImport<'s> {
     Export(Arr<'s>),
 }
 
-/// Render the root scope `s` with the corgi substrate ([`crate::backend::render_tree`]) at the
-/// `shapes` install inferred, and arrange each export. A published export arrives as its
+/// Render a valid program with the corgi substrate ([`crate::backend::render_tree`]) at the
+/// shapes validation found, and arrange each export. A published export arrives as its
 /// producer's arrangement, which the program's `arrange`s, joins, and reduces read in place; an
 /// export that is already an arrangement is returned as it is. Shape ascriptions are the
 /// driver's to check, before it renders.
 pub(crate) fn render_program<'s>(
-    program: &st::Program,
+    valid: &crate::validate::Valid<'_>,
     scope: Scope<'s, Time>,
     imports: Vec<CorgiImport<'s>>,
-    shapes: &crate::shapes::ScopeShapes,
 ) -> Vec<Arranged<'s, ExportTrace>> {
+    let (program, shapes) = (valid.program(), valid.shapes());
     let s = &program.root;
     assert_eq!(s.imports.len(), imports.len());
     let imports = imports.into_iter().map(|imp| match imp {

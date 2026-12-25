@@ -49,12 +49,6 @@ impl Server {
         if name.is_empty() || name.contains("::") {
             return Err(format!("a program name must be non-empty and contain no `::`, got {:?}", name));
         }
-        // Each output is published under its own name. The language refuses two outputs of one
-        // name, but a program built as IR, such as an explanation, may not.
-        let mut outputs = std::collections::HashSet::new();
-        if let Some(e) = prog.root.exports.iter().find(|e| !outputs.insert(&e.name)) {
-            return Err(format!("program {name:?} has two outputs named {:?}", e.name));
-        }
         prog.check_root_width(name, |key| self.source_width(key))?;
         // An input is fed from outside, so it says what it holds, as a table declares its columns.
         for imp in &prog.root.imports {
@@ -65,6 +59,9 @@ impl Server {
                 ));
             }
         }
+        // Nothing below may walk the program's references until they are known to lead somewhere.
+        let invalid = |problems: Vec<String>| format!("program {name:?} is not valid: {}", problems.join("; "));
+        crate::validate::structure(prog).map_err(invalid)?;
         // Validate every import before installing any diagnostic source.
         let mut diagnostics = Vec::new();
         for imp in &prog.root.imports {
@@ -94,19 +91,21 @@ impl Server {
                 }
             }
         }
-        self.check_program(name, prog)?;
+        let published = |source: &st::Source| match source {
+            st::Source::Trace(t) => self.source_shape(t),
+            _ => None,
+        };
+        crate::validate::check(prog, &published).map_err(invalid)?;
         // Validate the submitted program before any pass can remove an invalid binding.
         // Workers have the current provider shapes and as-of. A pass panic must return
         // an install error, before creating sources or changing the server's catalog.
         let mut optimized = prog.clone();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::passes::run(&mut optimized, &|source| match source {
-                st::Source::Trace(t) => self.source_shape(t),
-                _ => None,
-            }, &self.passes, &as_of, &mut |_, _, _| {});
+            crate::passes::run(&mut optimized, &published, &self.passes, &as_of, &mut |_, _, _| {});
         })).map_err(|_| format!("program {:?} panicked during preparation", name))?;
         let prog = &optimized;
-        let (scope_shapes, export_shapes) = self.check_program(name, prog)?;
+        // What is rendered is what is validated: from here on nothing about the program can fail.
+        let valid = crate::validate::validate(prog, &published).map_err(invalid)?;
         for key in diagnostics {
             if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
         }
@@ -169,7 +168,7 @@ impl Server {
                     .collect();
 
                 // Each export is published as the arrangement the program built, or arranged once.
-                let exports = crate::backend::corgi::render_program(prog, scope, imports, &scope_shapes);
+                let exports = crate::backend::corgi::render_program(&valid, scope, imports);
                 let published: Vec<_> = root
                     .exports
                     .iter()
@@ -191,8 +190,8 @@ impl Server {
                 (published, inputs)
             });
 
-        for (export_name, shape) in export_shapes {
-            self.shapes.insert(output_name(name, &export_name), shape);
+        for (export_name, shape) in valid.outputs() {
+            self.shapes.insert(output_name(name, export_name), shape);
         }
         for (export_name, trace, tap) in published {
             self.outputs.insert(export_name.clone(), Output { width: root_width, owner: name.to_string(), probe: output_probes.remove(&export_name).unwrap(), since: Antichain::from_elem(as_of.clone()) });
@@ -218,55 +217,5 @@ impl Server {
             },
         );
         Ok(())
-    }
-
-    /// Check index inputs and infer the shapes of `prog`'s collections, before anything is installed. An imported trace
-    /// takes the shape it is published at; a declared import must match it. Returns the shapes,
-    /// for rendering, and the shape of each export; or the conflicts that leave the program
-    /// without meaning, or the collections whose shape nothing determines.
-    fn check_program(&self, name: &str, prog: &st::Program) -> Result<(crate::shapes::ScopeShapes, Vec<(String, RowShape)>), String> {
-        prog.root.check_indexes(None)?;
-        let published = |t: &str| self.source_shape(t);
-        for imp in &prog.root.imports {
-            if let (st::Source::Trace(t), Some(declared)) = (&imp.from, &imp.shape) {
-                if let Some(shape) = published(t) {
-                    if shape != *declared {
-                        return Err(format!(
-                            "program {:?} declares input {:?}, bound to {:?}, as {} but it is published as {}",
-                            name, imp.name, t, fmt_shape(declared), fmt_shape(&shape)
-                        ));
-                    }
-                }
-            }
-        }
-        let (shapes, problems) = crate::shapes::infer(prog, &|src| match src {
-            st::Source::Trace(t) => published(t),
-            _ => None,
-        });
-        if !problems.conflicts.is_empty() {
-            return Err(format!("program {:?} has conflicting shapes: {}", name, problems.conflicts.join("; ")));
-        }
-        if !problems.unknown.is_empty() {
-            return Err(format!("program {:?} has collections without a shape: {}", name, problems.unknown.join("; ")));
-        }
-        // Inference also serves abstract programs. Rendering requires data layouts.
-        fn concrete(s: &crate::shapes::ScopeShapes) -> bool {
-            use crate::shapes::ItemShapes;
-            s.imports.iter().chain(&s.vars).flatten().all(|row| row.key.is_concrete() && row.val.is_concrete())
-                && s.items.iter().all(|item| match item {
-                    ItemShapes::Sub(child) => concrete(child),
-                    ItemShapes::Op(_) => true,
-                })
-        }
-        if !concrete(&shapes) {
-            return Err(format!("program {name:?} needs concrete shapes before installation"));
-        }
-        let exports = prog.root.exports.iter().zip(&shapes.exports)
-            .map(|(e, s)| {
-                let c = s.as_ref().expect("every collection has a shape (checked above)");
-                (e.name.clone(), (c.key.clone(), c.val.clone()))
-            })
-            .collect();
-        Ok((shapes, exports))
     }
 }

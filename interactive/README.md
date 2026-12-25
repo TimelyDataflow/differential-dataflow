@@ -338,6 +338,10 @@ The host publishes the join result by building a separate index.
    A row reader of an arrangement receives its updates.
    The renderer may still build indexes for root publication and to net root feedback.
 
+Both checks in step 3 are in [`validate`](src/validate.rs), which lists what must hold for a program to render.
+The renderer takes only a program that has passed it.
+A program that fails is refused with its problems, before any operator is built.
+
 `Node::inputs` describes what each operand requires.
 `Node::indexed` describes what each operator produces.
 `Scope::check_indexes` follows these guarantees through imports and rejects a missing index.
