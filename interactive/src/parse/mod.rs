@@ -43,7 +43,7 @@ pub enum Expr {
     Reduce(Box<Expr>, Reducer),
     Filter(Box<Expr>, Lambda),
     Negate(Box<Expr>),
-    /// Consume the integer factor in the value. See `LinearOp::Scale`.
+    /// Multiply each row's diff by its value, leaving its key as the row. See `LinearOp::Scale`.
     Scale(Box<Expr>),
     /// Replace each row with the lambda's list of complete rows.
     FlatMap(Box<Expr>, Lambda),

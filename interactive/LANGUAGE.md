@@ -12,10 +12,8 @@ For the commands that load programs, feed them and read them, see the [server re
 let sales = input 0 : (int, int);    -- (store, amount)
 
 output "total" = sales
-    | map((store, amount) -> (store, ((), amount)))
-    | scale                         -- the row is `(store, ())`, and `amount` multiplies its diff
-    | map((store, ()) -> store)
-    | count;                        -- the sum of each store's diffs
+    | scale     -- the row is `store`, and `amount` multiplies its diff
+    | count;    -- the sum of each store's diffs
 ```
 
 A session loads it, feeds rows at times, closes those times, and reads the result:
@@ -37,7 +35,7 @@ A collection is a multiset of rows that changes over time.
 A row can have any shape.
 `map`, `flatmap`, `filter`, `join_function`, `+`, `distinct` and `count` take rows of any shape.
 The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and the reductions `min`, `collect` and `reduce`.
-So do `lift` and `scale`, which act on the value, and each `output`, which is published as an index.
+So do `lift` and `scale`, which read the value, and each `output`, which is published as an index.
 Write `map(x -> (x, ()))` to use a whole row as the key.
 Each update carries a row, a time and a diff. Inputs and published outputs use signed integer diffs.
 Inside a program, a diff can also be a nonempty tuple of diffs. Addition and negation act field by field.
@@ -223,22 +221,22 @@ The expansions below assume a single coordinate.
 | `map((k, v) -> (k2, v2))` | `join_function((k, v) -> ((k2, v2), (0), 1) enlist)` |
 | `filter((k, v) -> mask)` | `join_function((k, v) -> (mask, ((k, v), (0), 1)) enlist filter)` |
 | `flatmap((k, v) -> rows)` | `join_function((k, v) -> rows map (r -> (r, (0), 1)))` |
-| `scale` with integer factor | `join_function((k, (v, r)) -> ((k, v), (0), r) enlist)` |
+| `scale` with integer factor | `join_function((x, r) -> (x, (0), r) enlist)` |
 | `negate` | `join_function((k, v) -> ((k, v), (0), -1) enlist)` |
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
 At greater widths, replace `(0)` with a tuple of zeros, such as `(0, 0)` one loop down.
 
-The `scale` operator takes `(k, (v, r))` to `(k, v)` at the same time and multiplies the diff by `r`.
+The `scale` operator takes `(x, r)` to the row `x`, of any shape, at the same time and multiplies the diff by `r`.
 Either the diff or `r` must be an integer. The other can be a tuple, in which case each field is scaled.
-For example, retracting two copies of `(k, (v, 3))` retracts six copies of `(k, v)`.
+For example, retracting two copies of `((k, v), 3)` retracts six copies of `(k, v)`.
 
 To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and group on `()` within each key.
 
 ```
 output totals = input 0 : (int, int)
-    | map((k, v) -> (k, ((), (1, v))))
+    | map((k, v) -> ((k, ()), (1, v)))
     | scale
     | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 ```
@@ -339,7 +337,7 @@ The optimizer lets readers share the index it groups by, where they make the row
 When the rows are `(k, ())`, it groups them by `k` instead, and a reader by `k` shares that index.
 For other rows, write `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` to have the same rows indexed by `k`.
 
-To sum the integer values of each key, multiply each row's diff by its value with `scale`, and then `count` the keys, as [`sum`](examples/recipes/sum.ddp) does.
+To sum the integer values of each key, write `scale | count`: `scale` leaves the key as the row, with its diff multiplied by the value, and `count` adds up the diffs, as [`sum`](examples/recipes/sum.ddp) does.
 A row whose diffs sum to zero is not present, so a total of zero is absent.
 There is no `max` or top-k operator; negate the value and use `min` or `reduce(limit n, ...)`, through a tree of groups for large inputs ([`top_k`](examples/recipes/top_k.ddp)).
 

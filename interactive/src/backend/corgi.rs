@@ -106,10 +106,9 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, kernels: &[Option<Kernel
                 changed = true;
             }
             LinearOp::Scale => {
-                let (values, factors) = h.unpair(vals);
-                diffs = Diffs::scale_column(&mut h, diffs, factors);
+                diffs = Diffs::scale_column(&mut h, diffs, vals);
                 changed = true;
-                vals = values;
+                (keys, vals) = split_row(&mut h, keys);
             }
             // A time as data is the root coordinates and one per loop, as the column is.
             LinearOp::Lift => {

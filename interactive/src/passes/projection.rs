@@ -211,10 +211,11 @@ impl Builder {
     }
 
     fn scale(&mut self, from: &Site, input: &Site) {
-        self.key_identity(from, input);
-        // The factor affects multiplicity even when the output value is unread.
-        for id in from.all() { self.edge(id, input.val[1]); }
-        for &id in &from.val { self.edge(id, input.val[0]); }
+        self.presence(from, input);
+        // The factor affects multiplicity even when the output row is unread.
+        for id in from.all() { for &factor in &input.val { self.edge(id, factor); } }
+        // The input's key is the output row, a pair.
+        for side in 0..2 { for &id in from.fields(side) { self.edge(id, input.key[side]); } }
     }
 
     fn lift(&mut self, from: &Site, input: &Site) {

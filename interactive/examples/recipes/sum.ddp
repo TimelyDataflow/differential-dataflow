@@ -6,7 +6,5 @@
 let sales = input 0 : (int, int);   -- (store, amount); a refund is a negative amount
 
 output "total" = sales
-    | map((store, amount) -> (store, ((), amount)))
-    | scale                         -- the row is `(store, ())`, and `amount` multiplies its diff
-    | map((store, ()) -> store)
-    | count;                        -- the sum of each store's diffs
+    | scale     -- the row is `store`, and `amount` multiplies its diff
+    | count;    -- the sum of each store's diffs
