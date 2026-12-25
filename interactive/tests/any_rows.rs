@@ -179,6 +179,18 @@ fn explain_covers_rows_without_a_key_inside_a_program() {
     interactive::explain::try_explain_with(&lower::lower_tree(parse::pipe::parse(text)), Default::default()).unwrap();
 }
 
+/// A total of each key: `scale` leaves the key as a row, and `count` adds up its diffs.
+#[test]
+fn scale_and_count_make_a_sum() {
+    let text = "let xs = input 0 : List(int) | flatmap(w -> w); output \"out\" = xs | map(x -> (x, x)) | scale | count;";
+    // The input holds 1, 0, 3, 3 and 5. The total for 0 is zero, so its row is absent.
+    let expected = [(1, 1), (3, 6), (5, 5)].map(|(x, n)| (x.to_string(), n.to_string(), 1));
+    for config in [Config::none(), Config::default(), Config::all()] { assert_eq!(run(text, config, 2), expected); }
+    // One index, whose key is the row `scale` makes, and no map after it.
+    let plan = plan::report("output \"out\" = input 0 : (int, int) | scale | count;", &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text;
+    assert_eq!((plan.matches("| arrange;").count(), plan.matches("| map(").count()), (1, 1), "{plan}");
+}
+
 /// A `distinct` of bare rows is an index, and each reader that pairs the rows again uses that index:
 /// one reader or several, also in a region.
 #[test]
@@ -221,6 +233,7 @@ fn whole_rows_as_keys_keep_every_answer() {
         let rows = xs | map(x -> {row});
         let once = rows | distinct;
         let wrapped = once | map(r -> (r, ()));
+        let scaled = rows | map(({pattern}) -> ({row_a}, a)) | scale;
         let mixed = (once + (rows | negate) + rows) | filter(({pattern}) -> (a, 0) gt);
         loop1: {{
             let near = seen | map(({pattern}) -> (a, 1) sub) | filter(x -> (x, 0) gt) | map(x -> {row});
@@ -230,7 +243,9 @@ fn whole_rows_as_keys_keep_every_answer() {
         output "out" = (r::joined | map((({pattern}), n) -> (0, (a, n))))
             + (loop1::seen | map(r -> (r, ())) | map((({pattern}), ()) -> (1, (a, 0))))
             + (r::same | count | map((({pattern}), n) -> (2, (a, n))))
-            + (rows | join_function(({pattern}) -> ({row_a}, (0), a) enlist) | count | map((({pattern}), n) -> (3, (a, n))));
+            + (rows | join_function(({pattern}) -> ({row_a}, (0), a) enlist) | count | map((({pattern}), n) -> (3, (a, n))))
+            + (scaled | count | map((({pattern}), n) -> (4, (a, n))))
+            + (scaled | map(r -> (r, ())) | join(wrapped, (r, _) -> r) | map(({pattern}) -> (5, (a, 0))));
     "#, row_a = row.replace('x', "a"));
     let mut answers = Vec::new();
     for (row, pattern) in [("(x, (x, 2) mul)", "a, _"), ("(x, x, 1)", "a, _, _"), ("((x, 7), ())", "(a, _), ()")] {
@@ -262,7 +277,8 @@ fn an_output_needs_a_key_under_every_config() {
 #[test]
 fn wrapping_after_a_filter_reaches_a_fixed_point() {
     let config = Config { structural: false, ..Config::all() };
-    for body in ["edges | distinct", "edges | filter((a, b) -> (a, b) lt) | distinct", "edges | arrange | negate | filter((a, b) -> (a, b) lt) | distinct",
+    for body in ["edges | distinct", "edges | scale | count", "edges | scale | filter(a -> (a, 0) gt) | distinct | map(a -> (a, ()))", "edges | map(e -> (e, 2)) | scale | distinct",
+        "edges | filter((a, b) -> (a, b) lt) | distinct", "edges | arrange | negate | filter((a, b) -> (a, b) lt) | distinct",
         "edges | lift | distinct | map((a, _) -> (a, a))", "edges | map((a, b) -> (b, a)) | filter((a, b) -> (a, b) lt) | negate | distinct | join(edges)"] {
         plan::report(&format!("let edges = input 0 : (int, int); output \"out\" = {body};"), &|_| None, &config).unwrap();
     }

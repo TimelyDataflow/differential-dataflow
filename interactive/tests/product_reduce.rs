@@ -8,7 +8,7 @@ fn signed_products_at_incomparable_times() {
             let src = r#"
                 let x = input 0 : (int, int);
                 output totals = x
-                    | map((k,v) -> (k, ((), (1, (v, (v,v) mul)))))
+                    | map((k,v) -> ((k, ()), (1, (v, (v,v) mul))))
                     | scale
                     | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
             "#;
@@ -40,7 +40,7 @@ fn first_live_product_across_retires() {
     timely::execute_directly(|worker| {
         let src = r#"
             let x = input 0 : (int, (int, int));
-            let a = x | map((k,(v,z)) -> (k,(v,(1,z)))) | scale | arrange;
+            let a = x | map((k,(v,z)) -> ((k,v),(1,z))) | scale | arrange;
             output first = a | reduce(limit 1, (_, vals) -> vals map ((v,d) -> ((v,d),1)));
             output counts = a | reduce(limit 1, (_, vals) -> vals map ((v,d) -> ((v,d.0),1)));
         "#;
@@ -73,12 +73,12 @@ fn first_live_product_across_retires() {
 #[test]
 fn unsupported_product_boundaries_are_rejected_on_install() {
     timely::execute_directly(|worker| {
-        let input = "let x = input 0 : (int, int) | map((k,v) -> (k,((),(1,v)))) | scale;";
+        let input = "let x = input 0 : (int, int) | map((k,v) -> ((k,()),(1,v))) | scale;";
         for (output, message) in [
             ("x", "publication"),
             ("x + (x | reduce((_, vals) -> ((), 1) enlist))", "matching diffs"),
             ("x | join(x, (k,_) -> (k,()))", "join requires integer diffs"),
-            ("x | map((k,_) -> (k,((),(1,1)))) | scale", "scalar operand"),
+            ("x | map((k,_) -> ((k,()),(1,1))) | scale", "scalar operand"),
         ] {
             let src = format!("{input} output answer = {output};");
             let program = lower::lower_tree(parse::pipe::parse(&src));
@@ -94,7 +94,7 @@ fn direct_and_netted_products_share_a_window() {
         use interactive::server::host_time;
         let src = r#"
             output totals = input 0 : (int, int)
-                | map((k,v) -> (k, ((), (1,v))))
+                | map((k,v) -> ((k, ()), (1,v)))
                 | scale
                 | reduce((_, vals) -> vals map ((_,d) -> (d,1)));
         "#;
@@ -123,7 +123,7 @@ fn direct_and_netted_products_share_a_window() {
 fn feedback_annotation_preserves_the_bound_diff() {
     for declaration in ["var y;", "var y : (int, ());"] {
         let src = format!(r#"
-            let x = input 0 : (int, int) | map((k,v) -> (k,((),(1,v)))) | scale;
+            let x = input 0 : (int, int) | map((k,v) -> ((k,()),(1,v))) | scale;
             r: {{ {declaration} set y = x; }}
             output totals = r::y | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
         "#);

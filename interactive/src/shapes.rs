@@ -360,12 +360,9 @@ pub(crate) fn linear_shapes(ops: &[LinearOp], mut row: Shape, level: Level) -> R
             },
             LinearOp::Negate => {}
             LinearOp::Scale => {
-                let (k, v) = pair(&row).map_err(|e| format!("scale {e}"))?;
-                let v = match v {
-                    Shape::Prod(mut fields) if fields.len() == 2 && diff_shape(&fields[1]) => fields.swap_remove(0),
-                    other => return Err(format!("scale: expected (value, Int or product of Int), got {other}")),
-                };
-                row = Shape::Prod(vec![k, v]);
+                let (x, factor) = pair(&row).map_err(|e| format!("scale {e}"))?;
+                if !diff_shape(&factor) { return Err(format!("scale: expected (row, Int or product of Int), got {row}")); }
+                row = x;
             }
             LinearOp::FlatMap(t) => match slot_shape(t, &row)? {
                 Shape::List(e) => row = *e,
@@ -423,10 +420,10 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
                     let mut diff = c.diff;
                     for (op, row) in ops.iter().zip(&steps) {
                         if let LinearOp::Scale = op {
-                            let Ok((_, Shape::Prod(pair))) = pair(row) else { unreachable!() };
-                            if pair[1] != Shape::Int {
+                            let (_, factor) = pair(row).expect("typed above");
+                            if factor != Shape::Int {
                                 if diff != Shape::Int { return fail("scale requires one scalar operand".into()); }
-                                diff = pair[1].clone();
+                                diff = factor;
                             }
                         }
                     }
@@ -570,7 +567,7 @@ mod tests {
                 var y : (int, ());
                 var z : (int, int);
                 set z = z;
-                set y = z | map((k, v) -> (k, ((), (1, v)))) | scale;
+                set y = z | map((k, v) -> ((k, ()), (1, v))) | scale;
             }
             output t = r::y | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
         "#));

@@ -1093,7 +1093,7 @@ impl<'a> Reverse<'a> {
                         } else {
                             // Reading past the singleton gives zero at the factor's shape.
                             // Compare the whole factor so (0, 7) and (1, -1) both contribute.
-                            slot(2, &[], |_| "let zero = (1, v.1 enlist) get in ((v.1, zero) ne, (k.0, v.0)) enlist filter".into())
+                            slot(2, &[], |_| "let zero = (1, v enlist) get in ((v, zero) ne, k.0) enlist filter".into())
                         };
                         let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
                         let contrib = ex.emit_lookup_flatmap(dep, &side, out_len, &list);

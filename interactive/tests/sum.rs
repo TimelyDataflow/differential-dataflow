@@ -7,9 +7,9 @@ fn signed_sums_at_product_times() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
         let src = r#"
-            let amounts = input "amounts" : (int, int) | map((k, v) -> (k, ((), v)));
-            output "root" = amounts | scale | map((k, ()) -> k) | count;
-            nested: { set total = amounts | scale | map((k, ()) -> k) | count; }
+            let amounts = input "amounts" : (int, int);
+            output "root" = amounts | scale | count;
+            nested: { set total = amounts | scale | count; }
             output "nested" = nested::total;
         "#;
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
@@ -39,8 +39,8 @@ fn signed_sums_at_product_times() {
 #[test]
 fn sum_requires_integer_values() {
     timely::execute_directly(|worker| {
-        for value in ["()", "float", "(int, int)", "List(int)"] {
-            let src = format!(r#"output "total" = input 0 : (int, {value}) | map((k, v) -> (k, ((), v))) | scale | map((k, ()) -> k) | count;"#);
+        for value in ["()", "float", "(int, int)", "((), int)", "List(int)"] {
+            let src = format!(r#"output "total" = input 0 : (int, {value}) | scale | count;"#);
             let program = lower::lower_tree(parse::pipe::parse(&src));
             let error = Server::new().install(worker, "p", &program).unwrap_err();
             assert!(error.contains("scale") && error.contains("Int"), "{value}: {error}");
@@ -51,7 +51,7 @@ fn sum_requires_integer_values() {
 #[test]
 fn scale_preserves_values_and_multiplies_signed_diffs() {
     let src = r#"
-        let x = input 0 : (int, (int, int));
+        let x = input 0 : (int, (int, int)) | map((k, (v, r)) -> ((k, v), r));
         output rows = x | scale;
         output totals = x | scale | map((k, _) -> k) | count;
     "#;

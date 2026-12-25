@@ -667,11 +667,11 @@ fn scalar_explanations_sufficient_small() {
 #[test]
 fn scale_demands_only_nonzero_products() {
     let src = r#"
-        output "result" = input 0 : (int, ((), (int, (int, int))))
+        output "result" = input 0 : ((int, ()), (int, (int, int)))
             | scale
             | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
     "#;
-    let factor = |a, b| (int(1), format!("tuple(tuple(),tuple(0,tuple({a},{b})))"));
+    let factor = |a, b| ("tuple(1,tuple())".to_string(), format!("tuple(0,tuple({a},{b}))"));
     let inputs = vec![vec![factor(0, 7), factor(1, -1), factor(0, 0)]];
     let sizes = assert_all_rows_sufficient(src, &inputs);
     assert_eq!(sizes, [((int(1), "tuple(0,tuple(1,6))".into()), 2)]);

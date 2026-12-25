@@ -213,7 +213,7 @@ fn sum_in_a_function_lowers_without_time() {
     let src = r#"
         func totals<K> {
             input rows : (K, int);
-            output total = rows | map((k, v) -> (k, ((), v))) | scale | map((k, ()) -> k) | count;
+            output total = rows | scale | count;
         }
         let t = call totals { rows = input 0 : ((int, int), int) };
         output result = t::total;

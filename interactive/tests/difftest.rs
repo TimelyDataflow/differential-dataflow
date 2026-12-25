@@ -3,7 +3,7 @@
 //!
 //! **What a seed generates.** One case, the same every time for the same seed: a program over up
 //! to six declared inputs (int pairs, `(int, int)`, a list key, a declared sum, floats), with a
-//! few `let`s of `map`, `filter`, `flatmap`, `join`, `negate`, concat and difference,
+//! few `let`s of `map`, `filter`, `flatmap`, `join`, `negate`, `scale`, concat and difference,
 //! `arrange`, the reductions (`distinct`, `count`, `min`, `collect`, `reduce` by a lambda),
 //! `delay` and `join_function`, and small iterative scopes (reachability or label propagation,
 //! sometimes nested); and its feeds, 3 to 30 epochs of inserts and retractions over small values,
@@ -479,7 +479,16 @@ impl Gen {
                     val = Sh::Tup(vec![Sh::Int, elem]);
                     Op::Plain { text: format!("flatmap(row -> let {input} = row in let l = {list} in (row.0, ((0, l len) range, l) zip) cap_list)"), same_shape: false }
                 }
-                55..=59 => same_shape("negate".into()),
+                55..=57 => same_shape("negate".into()),
+                // `scale` leaves the row beside the factor: the whole `(key, val)`, or the key to be counted.
+                58 => {
+                    let factor = if self.rng.chance(50) { self.mask(&env, 1) } else { self.rng.pick(&["2", "-1", "0"]).to_string() };
+                    same_shape(format!("map(row -> let {input} = row in (row, {factor})) | scale"))
+                }
+                59 => {
+                    if val != Sh::Int { continue; }
+                    same_shape("scale | count".into())
+                }
                 60..=62 => same_shape("arrange".into()),
                 // `distinct` keeps each `(key, val)` record once.
                 63..=69 => same_shape("distinct".into()),
@@ -593,7 +602,7 @@ impl Gen {
                     let other = named(other);
                     pos = pos && other.is_none_or(|c| c.positive);
                 }
-                Op::Plain { text, .. } if text == "negate" => pos = false,
+                Op::Plain { text, .. } if text == "negate" || text.ends_with("| scale") => pos = false,
                 // Its rows may carry negative diffs.
                 Op::Plain { text, .. } if text.starts_with("join_function(") => pos = false,
                 Op::Plain { text, .. } if text == "distinct" => pos = true,
