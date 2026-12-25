@@ -106,6 +106,7 @@ impl Server {
         let prog = &optimized;
         // What is rendered is what is validated: from here on nothing about the program can fail.
         let valid = crate::validate::validate(prog, &published).map_err(invalid)?;
+        let output_shapes: Vec<_> = valid.outputs().map(|(export, shape)| (output_name(name, export), shape)).collect();
         for key in diagnostics {
             if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
         }
@@ -168,7 +169,7 @@ impl Server {
                     .collect();
 
                 // Each export is published as the arrangement the program built, or arranged once.
-                let exports = crate::backend::corgi::render_program(&valid, scope, imports);
+                let exports = crate::backend::corgi::render_program(valid, scope, imports);
                 let published: Vec<_> = root
                     .exports
                     .iter()
@@ -190,9 +191,7 @@ impl Server {
                 (published, inputs)
             });
 
-        for (export_name, shape) in valid.outputs() {
-            self.shapes.insert(output_name(name, export_name), shape);
-        }
+        self.shapes.extend(output_shapes);
         for (export_name, trace, tap) in published {
             self.outputs.insert(export_name.clone(), Output { width: root_width, owner: name.to_string(), probe: output_probes.remove(&export_name).unwrap(), since: Antichain::from_elem(as_of.clone()) });
             if let Some(tap) = tap { self.taps.insert(export_name.clone(), tap); }

@@ -17,8 +17,10 @@
 //!    built on its behalf.
 //! 6. **Shapes.** Every collection has a known, concrete shape, and all uses of it agree: with
 //!    each other, with declarations, and with what the program's sources supply.
-//! 7. **Lambdas.** Every lambda compiles at the shapes it reads, as the renderer compiles it.
+//! 7. **Lambdas.** Every lambda compiles at the shapes it reads.
 //!    Finding shapes already types every lambda, so no program is known to fail only here.
+//!
+//! [`Valid`] keeps the compiled lambdas, and the renderer uses those: it compiles nothing.
 //!
 //! Later properties are meaningful only if earlier ones hold, so checking stops at the first of
 //! three groups (1 to 4, then 5 and 6, then 7) with a problem, and reports all of that group's.
@@ -27,23 +29,37 @@
 //! that the program's name is free, that each trace it imports exists and can be read as of the
 //! program's start, and that no trace has more time coordinates than the program.
 
-use corgi::{Demand, Shape};
+use corgi::Shape;
 use crate::ir::Reducer;
-use crate::lambda::{compile_linear, compile_projection, compile_reduce};
+use crate::lambda::{half_join_kernel, join_kernel, linear_kernels, reduce_kernel, Kernel, ReduceKernel};
 use crate::level::Level;
 use crate::scope_ir::{Item, Node, Program, Ref, RowShape, Scope, ScopeKind, Source};
 use crate::shapes::{self, ItemShapes, ScopeShapes};
 
-/// A program with the properties above, and the shapes of its collections.
-/// Only [`validate`] makes one.
+/// A program with the properties above, the shapes of its collections, and its lambdas compiled
+/// at those shapes. Only [`validate`] makes one.
 pub struct Valid<'a> {
     program: &'a Program,
     shapes: ScopeShapes,
+    code: Vec<Code>,
+}
+
+/// The compiled lambdas of a scope item, as [`ItemShapes`] is its shapes.
+pub(crate) enum Code {
+    /// An operator without lambdas.
+    None,
+    /// One per op of the chain; `None` for the ops without a lambda.
+    Linear(Vec<Option<Kernel>>),
+    /// A join's or half join's projection.
+    Join(Kernel),
+    Reduce(ReduceKernel),
+    /// A child scope's items.
+    Sub(Vec<Code>),
 }
 
 impl<'a> Valid<'a> {
-    pub fn program(&self) -> &'a Program { self.program }
-    pub fn shapes(&self) -> &ScopeShapes { &self.shapes }
+    /// The program, and the compiled lambdas of the root's items, for the renderer to consume.
+    pub(crate) fn into_code(self) -> (&'a Program, Vec<Code>) { (self.program, self.code) }
     /// Each output's name and row shape.
     pub fn outputs(&self) -> impl Iterator<Item = (&'a str, RowShape)> + '_ {
         self.program.root.exports.iter().zip(&self.shapes.exports).map(|(export, shape)| {
@@ -58,8 +74,8 @@ impl<'a> Valid<'a> {
 pub fn validate<'a>(program: &'a Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> Result<Valid<'a>, Vec<String>> {
     let shapes = check(program, source)?;
     let mut problems = Vec::new();
-    lambdas(&program.root, &shapes, Level::root(program.root_width()), "root", &mut problems);
-    if problems.is_empty() { Ok(Valid { program, shapes }) } else { Err(problems) }
+    let code = lambdas(&program.root, &shapes, Level::root(program.root_width()), "root", &mut problems);
+    if problems.is_empty() { Ok(Valid { program, shapes, code }) } else { Err(problems) }
 }
 
 /// Check all but the lambdas' compilation, which a pass may yet change: enough to run the passes.
@@ -201,47 +217,44 @@ fn known(scope: &Scope, shapes: &ScopeShapes, at: &str, problems: &mut Vec<Strin
     }
 }
 
-fn lambdas(scope: &Scope, shapes: &ScopeShapes, parent: Level, at: &str, problems: &mut Vec<String>) {
+/// Compile the lambdas of a scope's items. Those that do not compile are reported in `problems`,
+/// and the result is then of no use.
+fn lambdas(scope: &Scope, shapes: &ScopeShapes, parent: Level, at: &str, problems: &mut Vec<String>) -> Vec<Code> {
     let level = parent.enter(scope.kind);
-    for (i, (item, shape)) in scope.items.iter().zip(&shapes.items).enumerate() {
-        match (item, shape) {
-            (Item::Op(node), _) => if let Err(e) = compiles(node, shapes, level) {
-                problems.push(format!("{}: {e}", place(scope, at, i)));
-            },
-            (Item::Sub(child), ItemShapes::Sub(shapes)) => lambdas(child, shapes, level, &format!("{at}/{}", child.name), problems),
-            (Item::Sub(_), ItemShapes::Op(_)) => unreachable!("a scope's shapes are a scope's"),
-        }
-    }
+    scope.items.iter().zip(&shapes.items).enumerate().map(|(i, (item, inner))| match (item, inner) {
+        (Item::Op(node), _) => compile(node, shapes, level).unwrap_or_else(|e| {
+            problems.push(format!("{}: {e}", place(scope, at, i)));
+            Code::None
+        }),
+        (Item::Sub(child), ItemShapes::Sub(inner)) => Code::Sub(lambdas(child, inner, level, &format!("{at}/{}", child.name), problems)),
+        (Item::Sub(_), ItemShapes::Op(_)) => unreachable!("a scope's shapes are a scope's"),
+    }).collect()
 }
 
-/// Compile the lambdas of `node` with the calls the renderer makes.
-fn compiles(node: &Node, shapes: &ScopeShapes, level: Level) -> Result<(), String> {
+/// Compile the lambdas of `node` at the shapes of its inputs.
+fn compile(node: &Node, shapes: &ScopeShapes, level: Level) -> Result<Code, String> {
     let row = |r: &Ref| shapes.of(r).expect("every collection has a shape (checked above)");
-    match node {
+    Ok(match node {
         Node::Linear { input, ops } => {
             let input = row(input);
-            let steps = shapes::linear_shapes(ops, input.key, input.val, level)?;
-            for (op, (key, val)) in ops.iter().zip(&steps) { compile_linear(op, key, val, level.width())?; }
+            Code::Linear(linear_kernels(ops, input.key, input.val, level)?)
         }
         Node::Join { left, right, projection } => {
             let (left, right) = (row(left), row(right));
-            let compiled = compile_projection(&projection.on_join_columns(), &[left.key, left.val, right.val])?;
-            corgi::narrow(compiled, &Demand::All)?;
+            Code::Join(join_kernel(projection, [left.key, left.val, right.val])?)
         }
         Node::HalfJoin { stream, arrangement, projection, .. } => {
             let (stream, arranged) = (row(stream), row(arrangement));
+            // The stream's value is `(val, time)`, as `lift` makes it; the projection reads the val.
             let Shape::Prod(mut fields) = stream.val else { return Err(format!("a stream value of shape {}, not (val, time)", stream.val)) };
-            let columns = [stream.key, fields.swap_remove(0), arranged.val, shapes::time_shape(level.width())];
-            let compiled = compile_projection(&projection.on_half_join_columns(), &columns)?;
-            corgi::narrow(compiled, &Demand::All)?;
+            Code::Join(half_join_kernel(projection, [stream.key, fields.swap_remove(0), arranged.val], level.width())?)
         }
-        Node::Reduce { input, reducer: Reducer::Expr(lambda), .. } => {
+        Node::Reduce { input, reducer: Reducer::Expr(lambda), limit } => {
             let input = row(input);
-            corgi::narrow(compile_reduce(lambda, &input.key, &input.val, &input.diff)?, &Demand::All)?;
+            Code::Reduce(reduce_kernel(lambda, [&input.key, &input.val, &input.diff], *limit)?)
         }
-        Node::Arrange(_) | Node::Concat(_) | Node::Inspect { .. } => {}
-    }
-    Ok(())
+        Node::Arrange(_) | Node::Concat(_) | Node::Inspect { .. } => Code::None,
+    })
 }
 
 /// An item, by its position and the statement it came from.
