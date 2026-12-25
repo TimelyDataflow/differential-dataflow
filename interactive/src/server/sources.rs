@@ -33,12 +33,12 @@ pub(super) struct ServerInput {
     handle: InputHandle,
     capabilities: InputCapabilities,
     /// The shape of every update the input holds.
-    pub(super) shape: RowShape,
+    pub(super) shape: ColumnShapes,
     pub(super) width: usize,
 }
 
 impl ServerInput {
-    pub(super) fn new((handle, capability): (InputHandle, InputCapability), shape: RowShape, width: usize) -> Self {
+    pub(super) fn new((handle, capability): (InputHandle, InputCapability), shape: ColumnShapes, width: usize) -> Self {
         ServerInput { handle, capabilities: InputCapabilities(vec![capability]), shape, width }
     }
 
@@ -95,7 +95,7 @@ impl ServerInput {
 impl Server {
     /// Build a diagnostic source's dataflow, one input arranged and published as trace `name` of `shape`, as
     /// corgi chunks. Returns the input, the dataflow's id, and the probe on its arrangement.
-    pub(super) fn install_source(&mut self, worker: &mut Worker, name: &str, shape: RowShape) -> (ServerInput, usize, ProbeHandle<HostTime>) {
+    pub(super) fn install_source(&mut self, worker: &mut Worker, name: &str, shape: ColumnShapes) -> (ServerInput, usize, ProbeHandle<HostTime>) {
         let probe = ProbeHandle::new();
         let dataflow_id = worker.next_dataflow_index();
         self.note_dataflow(dataflow_id, name);

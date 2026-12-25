@@ -460,7 +460,7 @@ impl Kernel {
     /// Evaluate a linear op's lambda on a batch held as the two [`columns`](crate::shapes::columns)
     /// of its rows.
     pub(crate) fn eval(&self, h: &mut Heap<'_>, keys: Handle, vals: Handle) -> Handle {
-        let input = if crate::shapes::pair(&self.input).is_ok() { h.prod([keys, vals]) } else { h.release(vals); keys };
+        let input = if crate::shapes::is_pair(&self.input) { h.prod([keys, vals]) } else { h.release(vals); keys };
         let shape = h.logical_shape(&input);
         assert!(shape == self.input, "a batch of shape {shape} reached an operator compiled at {}", self.input);
         h.eval(&self.graph, input).unwrap()
@@ -537,7 +537,7 @@ pub(crate) fn compile_projection(lambda: &Lambda, row: &Shape) -> Res<corgi::Com
 
 /// Hold rows as the two [`columns`](crate::shapes::columns) their shape says.
 pub(crate) fn split_row(h: &mut Heap<'_>, row: Handle) -> (Handle, Handle) {
-    if crate::shapes::pair(&h.logical_shape(&row)).is_ok() { return h.unpair(row); }
+    if crate::shapes::is_pair(&h.logical_shape(&row)) { return h.unpair(row); }
     let vals = h.unit(h.rows(&row));
     (row, vals)
 }

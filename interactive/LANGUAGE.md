@@ -42,10 +42,16 @@ A row is present when any field of its accumulated diff is nonzero.
 Operators that group rows, such as `join`, `reduce` and `min`, group them by key.
 When the whole row should be the key, use the unit value: `((a, b), ())` is a row keyed by the pair `(a, b)`.
 
+Any row of exactly two fields is a key and a value, whatever its fields are called.
+With `struct Cell = { row: int, col: int }`, `cells | count` counts the cells in each `row`.
+Write `cells | map(c -> (c, ())) | count` to count each cell.
+With one field, or three or more, `cells | count` is an error, as those rows have no key.
+
 ### Shapes
 
 Every collection has a shape, such as `int` or `(key_shape, val_shape)`.
 An input whose rows are not pairs is fed each row as the key, with no value.
+An output's rows must be pairs, so an input that a load binds to an output must declare a pair, such as `(int, ())`.
 
 | Shape | Meaning |
 |---|---|
@@ -105,7 +111,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
 | `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
 | `name: { ... }` | another spelling of a loop |
-| `var x;` or `var x : (k, v);` | declare a feedback variable, optionally specifying its key and value shapes. The binding determines the diff |
+| `var x;` or `var x : shape;` | declare a feedback variable, optionally specifying the shape of its rows. The binding determines the diff |
 | `set x = expr;` | bind a feedback variable |
 | `enum ...;`, `type ...;` | declare types |
 
@@ -121,8 +127,8 @@ Each output name must be unique, even when mixing the two forms.
 
 | Source | Meaning |
 |---|---|
-| `input N : (k, v)` | the input labelled `N`, with its shape |
-| `input "name" : (k, v)` | the input labelled `name`, an identifier, with its shape |
+| `input N : shape` | the input labelled `N`, with its shape |
+| `input "name" : shape` | the input labelled `name`, an identifier, with its shape |
 | `name`, `scope::name` | a binding in this scope, an enclosing one, or a child scope's result |
 
 An input's label is its identity, and the order inputs are written in never matters.
@@ -169,6 +175,15 @@ Argument expressions use the caller’s bindings.
 DDIR matches the arguments against the declared shapes and infers the output shapes.
 Here `matches::pairs` has shape `(int, (int, List(int)))` and `matches::counts` has shape `(int, int)`.
 Only the named outputs are visible to the caller.
+A function's outputs are not published, so their rows can have any shape:
+
+```ddp
+func unique<T> {
+    input rows : T;
+    output once = rows | map(x -> (x, ())) | distinct | map((x, ()) -> x);
+}
+```
+
 A function can call other functions and cannot capture collections from its caller.
 
 Each call expands to a region at the caller's time.

@@ -93,6 +93,10 @@ pub(crate) fn check(program: &Program, source: &dyn Fn(&Source) -> Option<RowSha
     // Only a trace's shape comes from outside; an input's must be declared.
     let (shapes, found) = shapes::infer(program, &|from| source(from).filter(|_| matches!(from, Source::Trace(_))));
     if !found.conflicts.is_empty() { problems.push(format!("conflicting shapes: {}", found.conflicts.join("; "))); }
+    // A published output is an index. A function's outputs, which inference also sees, are not.
+    for (export, shape) in program.root.exports.iter().zip(&shapes.exports) {
+        if let Some(Err(e)) = shape.as_ref().map(|s| s.pair()) { problems.push(format!("root: output `{}` {e}", export.name)); }
+    }
     if !found.unknown.is_empty() { problems.push(format!("collections without a shape: {}", found.unknown.join("; "))); }
     // The rest follow from what is reported above, if anything is.
     if problems.is_empty() { known(&program.root, &shapes, "root", &mut problems); }

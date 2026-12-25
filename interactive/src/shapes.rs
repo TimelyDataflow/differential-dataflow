@@ -77,6 +77,9 @@ impl CollShape {
     }
 }
 
+/// Whether a row has a key and a value: it is a tuple of two fields.
+pub fn is_pair(row: &Shape) -> bool { matches!(row, Shape::Prod(fields) if fields.len() == 2) }
+
 /// The key and value of a row that has them.
 pub fn pair(row: &Shape) -> Result<(Shape, Shape), String> {
     match row {
@@ -176,7 +179,16 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
         for (i, item) in s.items.iter().enumerate() {
             let here = format!("{at}/n{i}");
             let shape = match item {
-                st::Item::Op(node) => ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass)),
+                st::Item::Op(node) => {
+                    if let st::Node::Arrange(r) = node {
+                        // Lowering arranges what an operator reads as an index, so name that
+                        // operator: the author may not have written an `arrange`.
+                        if let Some(Err(e)) = shapes.of(r).map(|c| c.pair()) {
+                            pass.conflicts.push(format!("{here}: {} {e}", index_reader(s, i)));
+                        }
+                    }
+                    ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass))
+                }
                 st::Item::Sub(child) => {
                     let name = format!("{at}/{}", child.name);
                     // A nested import takes its value's shape. If it also declares one, they must match.
@@ -227,15 +239,26 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
                 (None, Some(row)) => row.clone(),
                 (None, None) => return None,
             };
-            // An output is published as an index.
-            if at == "root" {
-                if let Err(problem) = pair(&row) { pass.conflicts.push(format!("{at}: output `{}` {problem}", e.name)); }
-            }
             Some(CollShape { row, time: parent.width(), diff })
         }).collect();
         problems.unknown.extend(pass.unknown);
         problems.conflicts.extend(pass.conflicts);
         return shapes;
+    }
+}
+
+/// The word for the first operator in `s` that reads item `i` as an index, or `arrange` if none does.
+fn index_reader(s: &st::Scope, i: usize) -> &'static str {
+    use crate::parse::Reducer as Word;
+    let reads = |node: &st::Node| node.inputs().any(|(r, access)| access == st::Access::Index && *r == st::Ref::Local(i));
+    let reader = s.items.iter().find_map(|item| match item { st::Item::Op(node) if reads(node) => Some(node), _ => None });
+    match reader {
+        Some(st::Node::Join { .. }) => "join",
+        Some(st::Node::HalfJoin { .. }) => "half_join",
+        Some(st::Node::Reduce { reducer: Reducer::Expr(lambda), .. }) =>
+            [(Word::Min, "min"), (Word::Distinct, "distinct"), (Word::Count, "count"), (Word::Collect, "collect")]
+                .into_iter().find(|(word, _)| word.lambda() == *lambda).map_or("reduce", |(_, name)| name),
+        _ => "arrange",
     }
 }
 
@@ -425,10 +448,8 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
             Some(first)
         }
         st::Node::Inspect { input: r, .. } => shapes.of(r),
-        st::Node::Arrange(r) => {
-            let c = shapes.of(r)?;
-            match c.pair() { Ok(_) => Some(c), Err(e) => fail(format!("arrange {e}")) }
-        }
+        // `infer_scope` reports an arrangement of other rows.
+        st::Node::Arrange(r) => shapes.of(r).filter(|c| is_pair(&c.row)),
         st::Node::Join { left, right, projection } => {
             let (l, r) = (shapes.of(left)?, shapes.of(right)?);
             if l.diff != Shape::Int || r.diff != Shape::Int { return fail("join requires integer diffs".into()); }

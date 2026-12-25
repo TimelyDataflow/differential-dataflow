@@ -125,7 +125,7 @@ impl Published {
 
 /// The shapes of the two columns rows are fed and published as: a key's and a value's. An input
 /// whose rows are not pairs is fed the row as the key, and a unit value.
-pub type RowShape = (corgi::Shape, corgi::Shape);
+pub type ColumnShapes = (corgi::Shape, corgi::Shape);
 
 /// A container of corgi columns at the program time, as a published trace's readers see them.
 pub type HostContainer = crate::runtime::container::CorgiContainer;
@@ -138,7 +138,7 @@ enum Origin {
     Diagnostics,
 }
 
-fn fmt_shape((k, v): &RowShape) -> String {
+fn fmt_shape((k, v): &ColumnShapes) -> String {
     format!("({k}, {v})")
 }
 
@@ -257,7 +257,7 @@ pub struct Server {
     programs: HashMap<String, Installed>,
     /// Published trace name -> the shape of its rows: inferred from its producer's program, or
     /// fixed by the diagnostic schema.
-    shapes: HashMap<String, RowShape>,
+    shapes: HashMap<String, ColumnShapes>,
     /// Trace name -> number of installed programs importing it (the drop gate).
     importers: HashMap<String, usize>,
     /// The passes install runs on programs installed afterwards (default all except projection).
@@ -312,7 +312,7 @@ impl Server {
     }
 
     /// The shape of a published trace's rows.
-    pub fn trace_shape(&self, name: &str) -> Option<RowShape> {
+    pub fn trace_shape(&self, name: &str) -> Option<ColumnShapes> {
         self.shapes.get(name).cloned()
     }
 

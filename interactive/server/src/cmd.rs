@@ -34,7 +34,7 @@ use interactive::runtime::container::Updates;
 use interactive::runtime::feed::FeedDecoder;
 use interactive::ir::Diff;
 use interactive::scope_ir::Source;
-use interactive::server::{Command as ServerCommand, host_point, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, RowShape};
+use interactive::server::{Command as ServerCommand, host_point, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, ColumnShapes};
 
 use timely::progress::Antichain;
 
@@ -193,7 +193,7 @@ pub struct Catalog {
     settled: Arc<Condvar>,
 }
 
-type Inputs = HashMap<InputId, RowShape>;
+type Inputs = HashMap<InputId, ColumnShapes>;
 
 #[derive(Default)]
 struct Programs {
@@ -244,7 +244,7 @@ impl Catalog {
     }
 
     /// The declared shapes of `prog`'s `input`, by its label.
-    fn shape(&self, prog: &str, input: &InputId) -> Result<RowShape, String> {
+    fn shape(&self, prog: &str, input: &InputId) -> Result<ColumnShapes, String> {
         // Either a duplicate load or its predecessor may be refused.
         // Only the worker knows which inputs are installed.
         let programs = self.settled.wait_while(self.programs.lock().unwrap(), |p| p.pending.contains_key(prog)).unwrap();
@@ -452,7 +452,7 @@ struct PendingFrame {
     nbytes: usize,
     /// The input's declared shapes, or why the frame will be refused: its bytes are read
     /// past (not kept) and the error reported in its place.
-    shape: Result<RowShape, String>,
+    shape: Result<ColumnShapes, String>,
 }
 
 /// An `open` whose `shut` is still to come: the commands read since.

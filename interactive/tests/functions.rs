@@ -327,3 +327,19 @@ fn lowered_program_keeps_its_root_width() {
     assert!(report.stages.iter().all(|s| s.program.root_width() == 2));
     assert!(report.print().contains("G = [0, 0]"));
 }
+
+/// A function's rows need not be pairs, on the way in or out.
+#[test]
+fn rows_without_a_key_go_in_and_out() {
+    roundtrip(r#"
+        func next<T> {
+            input xs : int;
+            input rows : T;
+            output more = xs | map(x -> (x, 1) add);
+            output same = rows;
+        }
+        let r = call next { xs = input 0 : int, rows = input 1 : (int, int, int) };
+        output "out" = r::more | map(x -> (x, ()));
+        output "same" = r::same | map((a, b, c) -> (a, (b, c)));
+    "#);
+}

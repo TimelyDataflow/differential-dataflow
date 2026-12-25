@@ -156,7 +156,7 @@ impl Published {
         request: Updates,
         point: &HostTime,
         level: Level,
-        shape: &RowShape,
+        shape: &ColumnShapes,
     ) -> differential_dataflow::Collection<'s, HostTime, HostContainer> {
         use crate::backend::{Backend, corgi::{Arr, CorgiBackend}};
         use differential_dataflow::AsCollection;

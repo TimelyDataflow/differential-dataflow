@@ -54,7 +54,7 @@ impl Server {
         for imp in &prog.root.imports {
             if let (st::Source::Input(written), None) = (&imp.from, &imp.shape) {
                 return Err(format!(
-                    "program {:?} reads input {written} without declaring its shape; write `input {written} : (key, val)`",
+                    "program {:?} reads input {written} without declaring its shape; write `input {written} : shape`",
                     name
                 ));
             }

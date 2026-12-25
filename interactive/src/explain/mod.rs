@@ -735,6 +735,15 @@ fn query_shape(shapes: &crate::shapes::ScopeShapes) -> Option<crate::scope_ir::R
     Some(corgi::Shape::Prod(vec![key, corgi::Shape::Prod(vec![val, corgi::Shape::Int])]))
 }
 
+/// The first row that is not a `(key, val)` pair, if any is.
+fn row_without_key(shapes: &crate::shapes::ScopeShapes) -> Option<&corgi::Shape> {
+    use crate::shapes::{is_pair, ItemShapes};
+    let ops = shapes.items.iter().filter_map(|item| match item { ItemShapes::Op(shape) => shape.as_ref(), ItemShapes::Sub(_) => None });
+    shapes.imports.iter().chain(&shapes.vars).chain(&shapes.exports).flatten().chain(ops)
+        .map(|c| &c.row).find(|row| !is_pair(row))
+        .or_else(|| shapes.items.iter().find_map(|item| match item { ItemShapes::Sub(child) => row_without_key(child), ItemShapes::Op(_) => None }))
+}
+
 /// The transform. The query arrives as one extra input labelled `query`, its rows `(key, (val, q))`: a row of the first
 /// export, and a query id.
 pub fn explain(p: &Program) -> Program {
@@ -765,7 +774,8 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
     try_explain_with(p, options).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Report shape conflicts in the original program before rewriting it.
+/// Report shape conflicts in the original program, and rows that are not `(key, val)`, before
+/// rewriting it.
 /// The explanation loop inserts one coordinate between the root coordinates and all user loops.
 /// As in [`explain_with`], unsupported operators can still panic.
 pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String> {
@@ -774,6 +784,9 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     let (shapes, problems) = crate::shapes::infer(p, &|_| None);
     // Otherwise a bad time can appear as a missing shape on the generated query input.
     if !problems.conflicts.is_empty() { return Err(format!("explain: {}", problems.conflicts.join("; "))); }
+    if let Some(row) = row_without_key(&shapes) {
+        return Err(format!("explain: covers programs whose rows are all (key, val), and this one has rows of {row}"));
+    }
     let n_sources = p.root.imports.len();
     let query = crate::scope_ir::InputId::Name("query".into());
     assert!(p.root.imports.iter().all(|imp| imp.from != Source::Input(query.clone())), "explain labels its query input `query`, which the program uses");

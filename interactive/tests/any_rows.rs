@@ -90,8 +90,61 @@ fn an_index_needs_pairs_and_says_so() {
             Server::new().install(worker, "p", &program).unwrap_err()
         }))).expect("a refusal, not a panic")
     };
-    for op in ["arrange", "distinct", "count", "min", "collect", "join(x)", "lift", "scale", "map(x -> x)"] {
+    // Each error names the operator as the program does, not the `arrange` that lowering adds.
+    for (op, name) in [("arrange", "arrange"), ("distinct", "distinct"), ("count", "count"), ("min", "min"), ("collect", "collect"),
+        ("reduce((k, vs) -> vs)", "reduce"), ("join(x)", "join"), ("lift", "lift"), ("scale", "scale"), ("map(x -> x)", "output `out`")] {
         let error = refused(&format!("let x = input 0 : int; output \"out\" = x | {op};"));
-        assert!(error.contains("needs rows of (key, val), and these are Int"), "{op}: {error}");
+        let expected = format!("{name} needs rows of (key, val), and these are Int");
+        assert!(error.contains(&expected), "{op}: {error}");
     }
+    let error = refused("let x = input 0 : (int, int); let y = input 1 : int; output \"out\" = x | lift | half_join(y, 1, (k, ((a, _), t)) -> (k, (a, t)));");
+    assert!(error.contains("half_join needs rows"), "{error}");
+}
+
+/// A function's output is not published, so it can have any shape.
+#[test]
+fn functions_take_and_give_any_row() {
+    let text = r#"
+        func unique<T> {
+            input rows : T;
+            output once = rows | map(x -> (x, ())) | distinct | map((x, ()) -> x);
+        }
+        let words = input 0 : List(int);
+        let near = words | flatmap(w -> w);
+        chain: {
+            var seen : int;
+            let more = seen | map(x -> (x, 1) sub) | filter(x -> (x, 0) gt);
+            let all = call unique { rows = near + more };
+            set seen = all::once;
+        }
+        let pairs = call unique { rows = chain::seen | map(x -> (0, x)) };
+        output "out" = pairs::once;
+    "#;
+    let zero = |x: i64| ("0".to_string(), x.to_string(), 1);
+    for config in [Config::none(), Config::default(), Config::all()] {
+        assert_eq!(run(text, config, 1), [0, 1, 2, 3, 4, 5].map(zero), "{config:?}");
+    }
+}
+
+/// `count` groups by the first of two fields, however they are written.
+#[test]
+fn two_fields_are_a_key_and_a_value() {
+    for shape in ["(int, int)", "Cell"] {
+        let text = format!("struct Cell = {{ row: int, col: int }};\nlet cells = input 0 : {shape}; output \"out\" = cells | count;");
+        let report = plan::report(&text, &|_| None, &Config::none()).unwrap();
+        assert!(report.stages.last().unwrap().problems.is_empty(), "{shape}");
+        let whole = format!("struct Cell = {{ row: int, col: int }};\nlet cells = input 0 : {shape}; output \"out\" = cells | map(c -> (c, ())) | count;");
+        let whole = plan::report(&whole, &|_| None, &Config::none()).unwrap();
+        assert_ne!(report.exports["out"], whole.exports["out"], "{shape}");
+    }
+}
+
+#[test]
+fn explain_refuses_rows_without_a_key() {
+    let explain = |text: &str| interactive::explain::try_explain_with(&lower::lower_tree(parse::pipe::parse(text)), Default::default());
+    for text in [PROGRAM, "output \"out\" = input 0 : int | map(x -> (x, ()));", "output \"out\" = input 0 : (int, ()) | map((x, ()) -> x);"] {
+        let error = explain(text).err().expect("a refusal");
+        assert!(error.contains("explain: covers programs whose rows are all (key, val), and this one has rows of"), "{error}");
+    }
+    assert!(explain(PAIRS).is_ok());
 }
