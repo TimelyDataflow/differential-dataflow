@@ -242,6 +242,8 @@ fn match_shape<'a>(
 }
 
 impl Pending {
+    pub(super) fn has_calls(&self) -> bool { !self.calls.is_empty() }
+
     pub(super) fn check_calls(&self, funcs: &Functions, shapes: &ScopeShapes, caller: &[String]) -> Result<(), String> {
         for (path, name, func) in &self.calls {
             funcs[func].check_inputs(&format!("call `{name}` to `{func}`"), shapes.at(path), caller)?;
@@ -250,8 +252,8 @@ impl Pending {
     }
 }
 
-// The IR uses positional references. Give private scopes unambiguous names
-// for the printed plan once reducer lowering has finished using their paths.
+// The IR uses positional references, so scope names matter only in print.
+// Give private scopes unambiguous names for the printed plan.
 pub(super) fn avoid_shadowing(scope: &mut st::Scope, visible: &mut HashSet<String>) {
     let mut used: HashSet<_> = scope
         .names

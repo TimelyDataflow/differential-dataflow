@@ -50,8 +50,6 @@ impl Case {
     const fn new(name: &'static str, input: &'static str, providers: &'static [&'static str]) -> Self {
         Self { name, input, providers, instance: name, explain: false, problem: None, functions: "none" }
     }
-    // Parsed output expands distinct before shapes are known; lowering the original
-    // can instead use the unit-valued fast path. Their collection graphs differ.
     const fn instance(mut self, instance: &'static str) -> Self { self.instance = instance; self }
     const fn explain(mut self) -> Self { self.explain = true; self }
     const fn problem(mut self, problem: &'static str) -> Self { self.problem = Some(problem); self }

@@ -353,8 +353,11 @@ pub fn lower_tree_at_width<'a>(
 ) -> Result<st::Program, String> {
     let funcs = functions::definitions(&mut stmts, width)?;
     let (mut program, pending) = lower_body(stmts, &funcs, width);
-    let (shapes, _) = crate::shapes::infer(&program, &|_| None);
-    pending.check_calls(&funcs, &shapes, &[])?;
+    // Only a call's signature needs shapes.
+    if pending.has_calls() {
+        let (shapes, _) = crate::shapes::infer(&program, &|_| None);
+        pending.check_calls(&funcs, &shapes, &[])?;
+    }
     program.bind(bindings)?;
     arrange_inputs(&mut program.root, None);
     if !funcs.is_empty() {

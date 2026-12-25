@@ -306,7 +306,8 @@ Each sugar is its expansion, whatever the shape of the value, and reads its inpu
 So a change to one value of a key hands the reduce all of that key's values.
 For keys with many values, move the values out of the way first.
 Write `map((k, _) -> (k, ())) | count` to count without reading the values.
-Write `map((k, v) -> ((k, v), ())) | distinct` to reduce each record on its own, at the cost of an output that is no longer indexed by `k`.
+Write `map((k, v) -> ((k, v), ())) | distinct | map((kv, ()) -> kv)` to reduce each record on its own.
+Its output has the same rows, but is no longer indexed by `k`.
 
 [`sum`](examples/recipes/sum.ddp) uses each value as a factor and counts the resulting diffs by key.
 A key whose diffs sum to zero has no row, so a total of zero is absent.
