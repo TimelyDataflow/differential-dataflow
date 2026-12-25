@@ -178,11 +178,20 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             let shape = match item {
                 st::Item::Op(node) => ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass)),
                 st::Item::Sub(child) => {
+                    let name = format!("{at}/{}", child.name);
+                    // A nested import takes its value's shape. If it also declares one, they must match.
                     let child_imports = child.imports.iter().map(|imp| match &imp.from {
-                        st::Source::Parent(r) => shapes.of(r),
+                        st::Source::Parent(r) => {
+                            let shape = shapes.of(r);
+                            if let (Some(c), Some(row)) = (&shape, &imp.shape) {
+                                if c.row != *row {
+                                    pass.conflicts.push(format!("{name}: import `{}` is declared {row} but is {}", imp.name, c.row));
+                                }
+                            }
+                            shape
+                        }
                         other => { pass.conflicts.push(format!("{here}: a nested scope imports {other:?}")); None }
                     }).collect();
-                    let name = format!("{at}/{}", child.name);
                     let c = infer_scope(child, child_imports, level, &name, &mut pass);
                     ItemShapes::Sub(c)
                 }
