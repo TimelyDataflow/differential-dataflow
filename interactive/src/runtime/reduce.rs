@@ -385,9 +385,9 @@ impl CorgiReduceTactic {
     /// a time at or beyond the bound. It is then evaluated once, at `t`. An identifier that holds
     /// several real keys is not treated as one-time.
     ///
-    /// Reads times as gathered lanes, and builds no time.
+    /// Reads time lanes directly or by gathering. Streams visible output runs when possible.
     #[allow(clippy::too_many_arguments)]
-    fn one_time(&self, h: &mut Heap, retire: &Retire, idents: &[i64], window: &Range<usize>, in_found: &Matches, out_found: &Matches, owed: &[(i64, &Time)], colliding: &[bool]) -> OneTime {
+    fn one_time(&self, h: &mut Heap, retire: &Retire, idents: &[i64], window: &Range<usize>, in_found: &Matches, out_found: &Matches, owed: &[(i64, &Time)], colliding: &[bool], shipped: &mut Shipped) -> OneTime {
         let w = retire.width;
         // Per key: no seed yet, one seed, or more.
         #[derive(Clone, Copy, PartialEq)]
@@ -430,7 +430,13 @@ impl CorgiReduceTactic {
             seeds[k] == Seeds::One && !colliding.get(k).copied().unwrap_or(false) && !retire.beyond(|j| times[k * w + j])
         }).collect();
         let input = Held::new(h, retire, in_found, 0, retire.prior, window, &mut is, &times);
-        let output = Held::new(h, retire, out_found, retire.ins.len(), usize::MAX, window, &mut is, &times);
+        // Within an output chunk, rows already agree on the key and run by value.
+        // If all matched output is visible we can stream the retractions directly.
+        let output = if shipped.retract_runs(retire, out_found, window, &is, &times) {
+            Held { starts: vec![0; window.len() + 1], at: Vec::new(), later: Vec::new(), joins: Vec::new() }
+        } else {
+            Held::new(h, retire, out_found, retire.ins.len(), usize::MAX, window, &mut is, &times)
+        };
         OneTime { is, times, input, output }
     }
 
@@ -980,6 +986,51 @@ fn net(h: &mut Heap, retire: &Retire, held: &Held, select: &[usize], keys: &[usi
 }
 
 impl Shipped {
+    /// Retract visible one-time outputs by chunk. A key's update time is fixed,
+    /// so within a run only the sum of the old diffs matters. The usual seal
+    /// combines survivors across chunks and with the newly requested output.
+    fn retract_runs(&mut self, retire: &Retire, found: &Matches, window: &Range<usize>, eligible: &[bool], times: &[i64]) -> bool {
+        if retire.width != 1 || found.is_empty() { return false; }
+        // Check the entire window before emitting. Other paths retain all
+        // rows, including later times that may have to be scheduled.
+        for (c, matches) in retire.outs.iter().zip(found) {
+            if c.ids_are_hashes() || c.vals().root().shape() != Shape::Int { return false; }
+            let lanes = c.times().lanes();
+            if lanes.len() > 1 { return false; }
+            if let Some(&lane) = lanes.first() {
+                let visible = corgi::with_ints!(lane, |t| part(matches, window).iter().all(|(id, rows)| {
+                    let k = id - window.start;
+                    !eligible[k] || rows.clone().all(|r| t(r) <= times[k])
+                }));
+                if !visible { return false; }
+            }
+        }
+        for (c, matches) in found.iter().enumerate() {
+            let vals = retire.outs[c].vals().root().int_reader();
+            let diffs = retire.outs[c].diff_reader();
+            corgi::with_ints!(vals, |v| {
+                for &(id, ref rows) in part(matches, window) {
+                    let k = id - window.start;
+                    if !eligible[k] { continue; }
+                    let mut i = rows.start;
+                    while i < rows.end {
+                        let first = i;
+                        let mut sum = super::diffs::pick(diffs, i).wrapping_neg();
+                        i += 1;
+                        while i < rows.end && v(i) == v(first) {
+                            sum = sum.wrapping_sub(super::diffs::pick(diffs, i));
+                            i += 1;
+                        }
+                        if sum != 0 {
+                            self.push((retire.ins.len() + c, first), (c, first), &times[k..=k], sum);
+                        }
+                    }
+                }
+            });
+        }
+        true
+    }
+
     /// Ship a change: a row holding its key, its value in the pool, its time as coordinates, and its diff.
     fn push(&mut self, key: At, val: At, time: &[i64], diff: Diff) {
         self.keys.push(key);
@@ -1108,8 +1159,8 @@ impl ReduceTactic<Time, CBatch, CBatch> for CorgiReduceTactic {
 
 impl CorgiReduceTactic {
     /// Reduce the sorted identifiers in `keys` for this retirement.
-    /// Append deferred work to `pend`. Return `None` if there were no updates
-    /// before consolidation, otherwise return the consolidated chunk.
+    /// Append deferred work to `pend`. Return `None` if no contributions remain
+    /// to gather, otherwise return the consolidated chunk.
     #[allow(clippy::too_many_arguments)]
     fn retire_range(
         &self, source_batches: &[CBatch], output_batches: &[CBatch],
@@ -1167,7 +1218,7 @@ impl CorgiReduceTactic {
             let window = start..end;
             let colliding = collisions(&retire, &in_found, &out_found, &window);
             // The one-time keys are evaluated out of the chunks.
-            let one_time = self.one_time(&mut h, &retire, &keys[window.clone()], &window, &in_found, &out_found, owed, &colliding);
+            let one_time = self.one_time(&mut h, &retire, &keys[window.clone()], &window, &in_found, &out_found, owed, &colliding, &mut shipped);
             self.complete(&mut h, &retire, &keys[window.clone()], &one_time, &mut pool, &mut shipped, pend);
             // The rest have their rows collected, and are replayed.
             if one_time.is.contains(&false) {
@@ -1214,6 +1265,53 @@ mod tests {
     type VBatch<W> = Rc<ChunkBatch<VecChunk<u64, ((u64, u64), W), Time, Diff>>>;
     /// Output updates, netted: each key, value and time, as integers, with its diff.
     type Netted = BTreeMap<(Vec<u64>, Vec<u64>, Time), Diff>;
+
+    #[test]
+    fn retract_visible_output_runs() {
+        use crate::server::host_time;
+        let tactic = CorgiReduceTactic::new(
+            Reducer::Expr(Sugar::Count.lambda()), Sugar::Count.limit(),
+            (Shape::Int, Shape::Int), Shape::Int, host_time(0), 1,
+        );
+        let batch = |rows: &[(i64, i64, u64, i64)]| {
+            let times: Vec<_> = rows.iter().map(|r| host_time(r.2)).collect();
+            Rc::new(crate::runtime::chunk::batch(
+                f::ints(rows.iter().map(|r| r.0)), f::ints(rows.iter().map(|r| r.1)),
+                crate::runtime::times::Times::new(&times, 1), rows.iter().map(|r| r.3).collect(),
+            ))
+        };
+        let due = host_time(5);
+        let mut pending = Vec::new();
+        let read = |batches: &[CBatch], pend: &mut Vec<_>| tactic.retire_range(
+            &[], batches, &[], &[7, 8], &[(7, &due), (8, &due)],
+            &Antichain::from_elem(due.clone()), &Antichain::from_elem(host_time(6)), pend,
+        );
+        // A run cancels within one chunk. A second cancels across the two.
+        // Equal values on adjacent keys stay separate, including at the query time.
+        let a = batch(&[(7, 1, 1, 1), (7, 1, 2, -1), (7, 2, 2, 1), (8, 2, 1, 1)]);
+        let b = batch(&[(7, 2, 3, -1), (7, 3, 3, 1), (7, 3, 4, -1), (7, 3, 5, 1)]);
+        let result = read(&[Rc::clone(&a), b], &mut pending).unwrap().pin(None).unwrap();
+        assert_eq!(&*result.keys().root().ints(), &[7, 8]);
+        assert_eq!(&*result.vals().root().ints(), &[3, 2]);
+        assert_eq!(&*result.diffs(), &[-1, -1]);
+        assert_eq!(result.times().to_vec(), vec![due.clone(), due.clone()]);
+        assert!(pending.is_empty());
+
+        // A later row in the last chunk requires the ordinary pending path.
+        // It must not double-retract rows of the first chunk.
+        let future = batch(&[(7, 2, 7, -1)]);
+        let fallback = read(&[a, future], &mut pending).unwrap().pin(None).unwrap();
+        assert_eq!(&*fallback.keys().root().ints(), &[7, 8]);
+        assert_eq!(&*fallback.vals().root().ints(), &[2, 2]);
+        assert_eq!(&*fallback.diffs(), &[-1, -1]);
+        assert_eq!(pending, [(host_time(7), 7)]);
+
+        // When all the old runs cancel there is nothing to gather.
+        pending.clear();
+        let gone = batch(&[(7, 1, 1, 1), (7, 1, 2, -1)]);
+        assert!(read(&[gone], &mut pending).is_none());
+        assert!(pending.is_empty());
+    }
 
     #[test]
     fn retire_with_only_output_history() {
