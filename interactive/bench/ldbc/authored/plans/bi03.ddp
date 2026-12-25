@@ -27,8 +27,8 @@ let local    = request | map(((rid, _, country), ()) -> (country, rid))
 let inclass  = request | map(((rid, cls, _), ()) -> (cls, rid))
                        | join(class_id, (_, (rid, c)) -> (c, rid))
                        | join(in_class, (_, (rid, t)) -> (t, rid))
-                       | join(tagged, (_, (rid, m)) -> ((rid, m), ())) | distinct;
-let counts   = inclass | map(((rid, m), ()) -> (m, rid))
+                       | join(tagged, (_, (rid, m)) -> (rid, m)) | distinct;
+let counts   = inclass | map((rid, m) -> (m, rid))
                        | join(root_of, (_, (rid, root)) -> (root, rid))
                        | join(message, (_, (rid, (_, _, _, _, _, _, _, _, f, _, _, _, _))) -> ((rid, f), ()))
                        | join(local, (key, ((), ())) -> key) | count;

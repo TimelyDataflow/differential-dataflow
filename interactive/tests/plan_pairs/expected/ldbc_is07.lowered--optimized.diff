@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -12,18 +12,14 @@
+@@ -12,15 +12,12 @@
  let reply_join2 = reply_idx2 | join(by_parent, (_, ((rid, op), id)) -> (id, (rid, op)));
  let reply_idx3 = reply_join2 | arrange;
  let reply_join3 = reply_idx3 | join(message, (id, ((rid, op), (kind, created, who, _, text, _, _, _, _, _, _, _, _))) -> (kind, ((who, op), (rid, id, text, created))));
@@ -11,19 +11,15 @@
  let known_idx = known_map | arrange;
  let known_join = known_idx | join(friend, (who, ((op, row), (f, _))) -> ((f, op) eq, ((who, op), row)));
 -let known_filter = known_join | filter((same, _) -> same);
--let known_map2 = known_filter | map((_, (pair, row)) -> ((pair, row), ()));
+-let known_map2 = known_filter | map((_, (pair, row)) -> (pair, row));
 -let known_map3 = known_map2 | map(x -> (x, ()));
 -let known_idx2 = known_map3 | arrange;
-+let known_rows = known_join | filter((same, _) -> same) | map((_, (pair, row)) -> ((pair, row), ()));
++let known_rows = known_join | filter((same, _) -> same) | map((_, a) -> (a, ()));
 +let known_idx2 = known_rows | arrange;
  let known_reduce = known_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--let known_map4 = known_reduce | map((x, ()) -> x);
--let known = known_map4 | map(((pair, row), ()) -> (pair, row));
-+let known = known_reduce | map(((pair, row), ()) -> (pair, row));
+ let known = known_reduce | map((x, ()) -> x);
  let marked_map = known | map(((who, _), row) -> (who, (row, 1)));
- let marked_neg = known | negate;
- let marked_rows = reply + marked_neg;
-@@ -33,8 +29,7 @@
+@@ -32,8 +29,7 @@
  let ranked_join = marked_idx | join(person, (who, (((rid, id, text, created), k), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((created neg, who), (id, text, first, last, k))));
  let ranked_idx = ranked_join | arrange;
  let ranked_reduce = ranked_idx | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist);

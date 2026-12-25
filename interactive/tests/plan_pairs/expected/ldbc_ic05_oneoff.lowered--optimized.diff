@@ -8,20 +8,18 @@
  let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
  let forum = input "forum" : (int, (List(int), int, int)); -- Reuse the bound trace's index.
  let member = input "member_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
-@@ -17,41 +16,31 @@
+@@ -17,40 +16,31 @@
  let hop1_idx3 = hop1 | arrange;
  let hop2 = hop1_idx3 | join(friend, (_, (req, (g, _))) -> (g, req));
  let circle_rows = hop1 + hop2;
 -let circle_filter = circle_rows | filter((node, (_, who, _)) -> (node, who) ne);
--let circle_map = circle_filter | map((node, (rid, _, date)) -> ((node, rid, date), ()));
+-let circle_map = circle_filter | map((node, (rid, _, date)) -> (node, (rid, date)));
 -let circle_map2 = circle_map | map(x -> (x, ()));
 -let circle_idx = circle_map2 | arrange;
-+let circle_rows2 = circle_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((node, (rid, _, date)) -> ((node, rid, date), ()));
++let circle_rows2 = circle_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((a, (b, _, c)) -> ((a, (b, c)), ()));
 +let circle_idx = circle_rows2 | arrange;
  let circle_reduce = circle_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--let circle_map3 = circle_reduce | map((x, ()) -> x);
--let circle = circle_map3 | map(((node, rid, date), ()) -> (node, (rid, date)));
-+let circle = circle_reduce | map(((node, rid, date), ()) -> (node, (rid, date)));
+ let circle = circle_reduce | map((x, ()) -> x);
  let circle_idx2 = circle | arrange;
  let after_join = circle_idx2 | join(member, (node, ((rid, date), (f, since))) -> ((node, f), (rid, date, since)));
 -let after_filter = after_join | filter((_, (_, date, since)) -> (since, date) gt);

@@ -43,10 +43,9 @@ let hits    = request | map(((rid, who, _), ()) -> (who, rid))
                       | join(intag | map(((rid, m, name), ()) -> ((rid, m), name)), ((rid, _), ((f, id), name)) -> ((rid, f), (id, name)));
 
 -- Per friend: distinct replies counted, distinct tag names listed.
-let counts  = hits | map(((rid, f), (id, _)) -> ((rid, f, id), ())) | distinct
-                   | map(((rid, f, _), ()) -> (rid, f)) | count;
-let tagset  = hits | map(((rid, f), (_, name)) -> ((rid, f, name), ())) | distinct
-                   | map(((rid, f, name), ()) -> ((rid, f), name)) | collect;
+let counts  = hits | map(((rid, f), (id, _)) -> (rid, f, id)) | distinct
+                   | map((rid, f, _) -> (rid, f)) | count;
+let tagset  = hits | map(((rid, f), (_, name)) -> ((rid, f), name)) | distinct | collect;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked  = counts | join(tagset, ((rid, f), (n, list)) -> (f, (rid, n, list)))

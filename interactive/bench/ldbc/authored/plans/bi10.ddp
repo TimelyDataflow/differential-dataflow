@@ -42,8 +42,7 @@ let people = search::search | map(((rid, _, node, d), ()) -> (rid, (node, d)))
 let inclass = request | map(((rid, _, _, cls, _, _), ()) -> (cls, rid))
                       | join(class_id, (_, (rid, c)) -> (c, rid))
                       | join(in_class, (_, (rid, t)) -> (t, rid))
-                      | join(tagged, (_, (rid, m)) -> ((rid, m), ())) | distinct
-                      | map(((rid, m), ()) -> (m, rid))
+                      | join(tagged, (_, (rid, m)) -> (m, rid)) | distinct
                       | join(message, (m, (rid, (_, _, who, _, _, _, _, _, _, _, _, _, _))) -> ((rid, who), m))
                       | join(people, ((rid, who), (m, ())) -> (m, (rid, who)));
 let counts  = inclass | join(tags_of, (_, ((rid, who), t)) -> (t, (rid, who)))

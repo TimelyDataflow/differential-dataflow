@@ -1,23 +1,19 @@
 --- lowered
 +++ optimized
-@@ -15,13 +15,10 @@
+@@ -15,10 +15,8 @@
  let hop1_idx3 = hop1 | arrange;
  let hop2 = hop1_idx3 | join(friend, (_, (req, (g, _))) -> (g, req));
  let friends_rows = hop1 + hop2;
 -let friends_filter = friends_rows | filter((node, (_, who, _)) -> (node, who) ne);
--let friends_map = friends_filter | map((node, (rid, _, max)) -> ((node, rid, max), ()));
+-let friends_map = friends_filter | map((node, (rid, _, max)) -> (node, (rid, max)));
 -let friends_map2 = friends_map | map(x -> (x, ()));
 -let friends_idx = friends_map2 | arrange;
-+let friends_rows2 = friends_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((node, (rid, _, max)) -> ((node, rid, max), ()));
++let friends_rows2 = friends_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((a, (b, _, c)) -> ((a, (b, c)), ()));
 +let friends_idx = friends_rows2 | arrange;
  let friends_reduce = friends_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--let friends_map3 = friends_reduce | map((x, ()) -> x);
--let friends = friends_map3 | map(((node, rid, max), ()) -> (node, (rid, max)));
-+let friends = friends_reduce | map(((node, rid, max), ()) -> (node, (rid, max)));
+ let friends = friends_reduce | map((x, ()) -> x);
  let friends_idx2 = friends | arrange;
- let ahead = friends_idx2 | join(newest, (f, ((rid, max), neg)) -> (f, (rid, max, neg neg)));
- let fast_filter = ahead | filter((_, (_, max, last)) -> (last, max) lt);
-@@ -30,9 +27,8 @@
+@@ -29,9 +27,8 @@
  let slow_filter = ahead | filter((_, (_, max, last)) -> (last, max) ge);
  let slow_idx = slow_filter | arrange;
  let slow_join = slow_idx | join(by_author, (f, ((rid, max, _), (neg, id))) -> ((rid, f), ((neg, id), max)));
