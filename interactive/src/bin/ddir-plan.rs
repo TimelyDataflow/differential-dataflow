@@ -57,7 +57,7 @@ fn run() -> Result<(), String> {
     if !bindings.is_empty() { return Err("--bind binds an input of the file after it".into()); }
     if emit_ddp && options.lambda_source { return Err("--emit-ddp always checks source against the compiled graph".into()); }
     if check_roundtrip && !emit_ddp { return Err("--check-roundtrip requires --emit-ddp".into()); }
-    let mut catalog = BTreeMap::<String, (interactive::server::RowShape, usize)>::new();
+    let mut catalog = BTreeMap::<String, (interactive::scope_ir::RowShape, usize)>::new();
     let mut incomplete = false;
     let mut out = io::stdout().lock();
     for (i, (program, file, width, bindings)) in files.iter().enumerate() {

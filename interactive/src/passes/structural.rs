@@ -149,7 +149,7 @@ impl KeySets {
         let mut remap: Vec<_> = (0..scope.items.len()).collect();
         for i in 0..scope.items.len() {
             let Some(j) = self.source(&scope.items, &scope.items[i]) else { continue };
-            if shapes.of(&Ref::Local(j)).is_some_and(|s| s.val == corgi::Shape::Unit) {
+            if shapes.of(&Ref::Local(j)).is_some_and(|s| s.pair().is_ok_and(|(_, val)| val == corgi::Shape::Unit)) {
                 observe(path, scope, &ordinals, "removed key set of a distinct", i, j);
                 remap[i] = j;
                 dead[i] = true;

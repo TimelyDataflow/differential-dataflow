@@ -70,7 +70,7 @@ fn demand_mask_enters_an_arbitrary_reduce_and_keeps_its_diffs() {
     assert!(problems.conflicts.is_empty());
     for (i, item) in projected.root.items.iter().enumerate() {
         if matches!(item, Item::Op(Node::Reduce { .. })) {
-            assert_eq!(shapes.of(&Ref::Local(i)).unwrap().val, Shape::Prod(vec![Shape::Unit, Shape::Int]));
+            assert_eq!(shapes.of(&Ref::Local(i)).unwrap().pair().unwrap().1, Shape::Prod(vec![Shape::Unit, Shape::Int]));
         }
     }
     original.root.exports[0].name = "before".into();

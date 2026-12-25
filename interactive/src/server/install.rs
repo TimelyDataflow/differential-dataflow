@@ -106,7 +106,7 @@ impl Server {
         let prog = &optimized;
         // What is rendered is what is validated: from here on nothing about the program can fail.
         let valid = crate::validate::validate(prog, &published).map_err(invalid)?;
-        let output_shapes: Vec<_> = valid.outputs().map(|(export, shape)| (output_name(name, export), shape)).collect();
+        let output_shapes: Vec<_> = valid.outputs().map(|(export, shape)| (output_name(name, export), crate::shapes::columns(&shape))).collect();
         for key in diagnostics {
             if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
         }
@@ -151,6 +151,7 @@ impl Server {
                         st::Source::Input(label) => {
                             let (handle, stream) = scope.new_unordered_input::<timely::container::CapacityContainerBuilder<InputContainer>>();
                             let shape = imp.shape.clone().expect("an input declares its shape (checked above)");
+                            let shape = crate::shapes::columns(&shape);
                             let input = ServerInput::new(handle, shape, root_width);
                             inputs.push((label.clone(), input));
                             CorgiImport::Columns(stream.as_collection())

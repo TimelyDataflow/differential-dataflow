@@ -290,8 +290,6 @@ impl Printer<'_> {
         })
     }
 
-    fn row(&mut self, row: &(Shape, Shape)) -> Result<String, String> { self.shape(&Shape::Prod(vec![row.0.clone(), row.1.clone()])) }
-
     fn lambda(&mut self, lambda: &Lambda, input: Option<Shape>) -> Result<String, String> {
         let input = input.ok_or("lambda input shape is unknown")?;
         let graph = lambda.graph()?;
@@ -339,16 +337,16 @@ impl Printer<'_> {
                     } else {
                         return Err(format!("source {:?} has no input label", imp.name));
                     };
-                    let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| (s.key.clone(), s.val.clone()))).ok_or("source shape unknown")?;
+                    let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| s.row.clone())).ok_or("source shape unknown")?;
                     let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
-                    writeln!(out, "{indent}let {name} = {source} : {};{index}", self.row(&shape)?).unwrap();
+                    writeln!(out, "{indent}let {name} = {source} : {};{index}", self.shape(&shape)?).unwrap();
                     defined.insert(name.clone());
                 }
                 Source::Parent(_) => {},
             }
         }
         for var in &scope.vars {
-            let shape = var.shape.as_ref().map(|s| self.row(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
+            let shape = var.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
             writeln!(out, "{indent}var {}{shape};", var.name).unwrap();
             defined.insert(var.name.clone());
         }
@@ -392,7 +390,7 @@ impl Printer<'_> {
                     "build an export arrangement"
                 };
                 writeln!(out, "{indent}-- Renderer: {storage}.").unwrap();
-                let shape = export.shape.as_ref().map(|s| self.row(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
+                let shape = export.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
                 writeln!(out, "{indent}output {}{shape} = {value};", quoted(&export.name)?).unwrap();
             } else if !local.contains("::") && !defined.contains(&local) {
                 writeln!(out, "{indent}let {local} = {value};").unwrap();
@@ -405,10 +403,10 @@ impl Printer<'_> {
     fn node(&mut self, node: &Node, name: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
         let expr = match node {
             Node::Linear { input, ops } => {
-                let mut row = shapes.of(input).map(|s| (s.key, s.val));
+                let mut row = shapes.of(input).map(|s| s.row);
                 let mut expr = names.of(input);
                 for op in ops {
-                    let shape = row.as_ref().map(|(k, v)| Shape::Prod(vec![k.clone(), v.clone()]));
+                    let shape = row.clone();
                     let (word, lambda) = match op {
                         LinearOp::Project(l) => ("map", Some(l)), LinearOp::Filter(l) => ("filter", Some(l)),
                         LinearOp::FlatMap(l) => ("flatmap", Some(l)),
@@ -417,7 +415,7 @@ impl Printer<'_> {
                     };
                     expr += &format!(" | {word}");
                     if let Some(l) = lambda { expr += &format!("({})", self.lambda(l, shape)?); }
-                    row = row.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, level).ok()?.pop());
+                    row = row.and_then(|row| shapes::linear_shapes(std::slice::from_ref(op), row, level).ok()?.pop());
                 }
                 expr
             }
@@ -425,18 +423,18 @@ impl Printer<'_> {
             Node::Arrange(r) => format!("{} | arrange", names.of(r)),
             Node::Join { left, right, projection } if projection.returns_input() => format!("{} | join({})", names.of(left), names.of(right)),
             Node::Join { left, right, projection } => {
-                let input = shapes.of(left).zip(shapes.of(right)).map(|(l, r)| Shape::Prod(vec![l.key, Shape::Prod(vec![l.val, r.val])]));
+                let input = shapes.of(left).zip(shapes.of(right)).and_then(|(l, r)| l.join_row(&r).ok());
                 format!("{} | join({}, {})", names.of(left), names.of(right), self.lambda(projection, input)?)
             }
             Node::HalfJoin { stream, arrangement, strict, projection } if projection.returns_input() => format!("{} | half_join({}, {})", names.of(stream), names.of(arrangement), u8::from(*strict)),
             Node::HalfJoin { stream, arrangement, strict, projection } => {
-                let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(a.val).ok());
+                let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(&a).ok());
                 format!("{} | half_join({}, {}, {})", names.of(stream), names.of(arrangement), u8::from(*strict), self.lambda(projection, input)?)
             }
             Node::Reduce { input, reducer, limit } => {
                 let word = match reducer {
                     Reducer::Expr(l) => {
-                        let input = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
+                        let input = shapes.of(input).and_then(|s| s.reduce_row().ok());
                         format!("reduce({}{})", limit_text(*limit), self.lambda(l, input)?)
                     }
                 };
@@ -526,7 +524,7 @@ mod tests {
             output "min" = x | min;
         "#;
         let report = super::super::report_bound(text, &[("x", "p::x")],
-            &|_| Some((corgi::Shape::Int, corgi::Shape::Int)), &crate::passes::Config::all()).unwrap();
+            &|_| Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int])), &crate::passes::Config::all()).unwrap();
         let stage = report.stages.last().unwrap().print();
         assert!(stage.contains("as index: reuse arrangement"), "{stage}");
         let ddp = report.emit_ddp().unwrap().text;

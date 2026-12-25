@@ -114,7 +114,7 @@ fn identical_imports_merge_but_different_contracts_remain() {
     let mut duplicate = p.root.imports[0].clone();
     duplicate.name = "alias".into();
     p.root.imports.push(duplicate.clone());
-    duplicate.shape = Some((Shape::Int, Shape::Unit));
+    duplicate.shape = Some(Shape::Prod(vec![Shape::Int, Shape::Unit]));
     p.root.imports.push(duplicate);
     p.root.exports[0].value = Ref::Import(1);
     p.root.names.push(("alias".into(), Ref::Import(1)));

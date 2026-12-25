@@ -87,7 +87,7 @@ fn each_property_is_checked_and_named() {
         ("two outputs are named", |p| p.root.exports[1].name = p.root.exports[0].name.clone()),
         ("declared at two shapes", |p| {
             let mut import = p.root.imports[0].clone();
-            import.shape = Some((corgi::Shape::Int, corgi::Shape::Unit));
+            import.shape = Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Unit]));
             p.root.imports.push(import);
         }),
         // Indexes.

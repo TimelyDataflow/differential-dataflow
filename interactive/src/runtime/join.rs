@@ -84,7 +84,7 @@ use differential_dataflow::trace::chunk::{Chunk, ChunkBatch};
 use corgi::{Root, publish, Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
 use crate::ir::{Diff, Time};
-use crate::lambda::Kernel;
+use crate::lambda::{split_row, Kernel};
 use crate::runtime::chunk::{colliding_keys, CorgiChunk, Pinned};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::diffs::pick;
@@ -588,7 +588,7 @@ impl Unit {
         let shape = h.logical_shape(&argument);
         assert!(shape == reads.shape, "join projection: input read as {shape} reached an operator narrowed to {}", reads.shape);
         let output = h.eval(graph, argument).unwrap();
-        let (k, v) = h.unpair(output);
+        let (k, v) = split_row(&mut h, output);
         let (keys, vals) = (publish(&mut h, k).unwrap(), publish(&mut h, v).unwrap());
         // Each pair's time: the join of its rows' times as read.
         let times = if let Some(times) = written { times::owned(&mut h, times, width) } else {

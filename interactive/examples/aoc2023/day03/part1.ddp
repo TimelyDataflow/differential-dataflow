@@ -1,8 +1,7 @@
 -- AoC 2023 day 3 part 1: sum of numbers adjacent (8-way) to a symbol.
 -- input 0: (row, col, charcode); '.' = 46, digits 48..57.
--- NB: `distinct` erases values, so loop state is packed into keys.
 
-let cells    = input 0 : ((int, int, int), ()) | filter(((_, _, c), _) -> (c, 46) ne) | map(((r, col, c), _) -> ((r, col), c));
+let cells    = input 0 : (int, int, int) | filter((_, _, c) -> (c, 46) ne) | map((r, col, c) -> ((r, col), c));
 let numerals = cells | filter((_, c) -> ((c, 48) ge, (c, 57) le) all) | map((cell, c) -> (cell, (c, 48) sub));
 let symbols  = cells | filter((_, c) -> (((c, 48) ge, (c, 57) le) all, 0) eq);
 
@@ -10,32 +9,34 @@ let symbols  = cells | filter((_, c) -> (((c, 48) ge, (c, 57) le) all, 0) eq);
 let has_left = numerals | map(((r, col), d) -> ((r, (col, 1) add), d)) | join(numerals, (cell, (_, d)) -> (cell, d));
 let starts = numerals - has_left;
 
--- grow runs rightward: key (row, start, end_exclusive, value)
+-- grow runs rightward: (row, start, end_exclusive, value)
 runs: {
-    let grow = run | map(((r, s, e, v), _) -> ((r, e), (s, v)))
-                   | join(numerals, ((r, e), ((s, v), d)) -> ((r, s, (e, 1) add, ((v, 10) mul, d) add), ()));
-    set run = (starts | map(((r, col), d) -> ((r, col, (col, 1) add, d), ()))) + grow | distinct;
+    let grow = run | map((r, s, e, v) -> ((r, e), (s, v)))
+                   | join(numerals, ((r, e), ((s, v), d)) -> (r, s, (e, 1) add, ((v, 10) mul, d) add));
+    set run = (starts | map(((r, col), d) -> (r, col, (col, 1) add, d))) + grow | map(x -> (x, ())) | distinct | map((x, ()) -> x);
 }
-let extendable = runs::run | map(((r, s, e, v), _) -> ((r, e), (s, v)))
-                           | join(numerals, ((r, e), ((s, v), _)) -> ((r, s, e, v), ()));
+let extendable = runs::run | map((r, s, e, v) -> ((r, e), (s, v)))
+                           | join(numerals, ((r, e), ((s, v), _)) -> (r, s, e, v));
 let maximal = runs::run - extendable;
--- key (row, start, end, value)
+-- (row, start, end, value)
 
--- label each digit cell with its run start: key (row, col, start)
+-- label each digit cell with its run start: (row, col, start)
 labels: {
-    let ext = label | map(((r, col, s), _) -> ((r, (col, 1) add), s)) | join(numerals, ((r, col), (s, _)) -> ((r, col, s), ()));
-    set label = (starts | map(((r, col), _) -> ((r, col, col), ()))) + ext | distinct;
+    let ext = label | map((r, col, s) -> ((r, (col, 1) add), s)) | join(numerals, ((r, col), (s, _)) -> (r, col, s));
+    set label = (starts | map(((r, col), _) -> (r, col, col))) + ext | map(x -> (x, ())) | distinct | map((x, ()) -> x);
 }
 
 -- digit cells adjacent to a symbol
 let symnbrs = symbols
-    | flatmap(((r, col), _) -> ((r, col), [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)]) cap_list map (((r, col), (dr, dc)) -> (((r, dr) add, (col, dc) add), ()))) | distinct;
+    | flatmap((cell, _) -> (cell, [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)]) cap_list)
+    | map(((r, col), (dr, dc)) -> ((r, dr) add, (col, dc) add))
+    | map(cell -> (cell, ())) | distinct;
 
 let active_runs = labels::label
-    | map(((r, col, s), _) -> ((r, col), s)) | join(symnbrs, ((r, _), (s, _)) -> ((r, s), ())) | distinct;
+    | map((r, col, s) -> ((r, col), s)) | join(symnbrs, ((r, _), (s, _)) -> ((r, s), ())) | distinct;
 -- key (row, start) of runs adjacent to a symbol
 
-let part_numbers = maximal | map(((r, s, _, v), _) -> ((r, s), v)) | join(active_runs, (run, (v, _)) -> (run, v));
+let part_numbers = maximal | map((r, s, _, v) -> ((r, s), v)) | join(active_runs, (run, (v, _)) -> (run, v));
 -- ((row, start), value)
 
 output "result" = part_numbers

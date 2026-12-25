@@ -190,7 +190,7 @@ mod tests {
         let as_of = crate::server::host_time(AS_OF);
         let inserted = drop_dead_as_of(&mut prog, &as_of);
         let (_, problems) = crate::shapes::infer(&prog, &|s| match s {
-            Source::Trace(_) => Some((corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int]), corgi::Shape::Unit)),
+            Source::Trace(_) => Some(corgi::Shape::Prod(vec![corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int]), corgi::Shape::Unit])),
             _ => None,
         });
         assert!(problems.conflicts.is_empty() && problems.unknown.is_empty(), "the rewritten program infers: {problems:?}");

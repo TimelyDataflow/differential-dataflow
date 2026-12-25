@@ -176,7 +176,7 @@ fn check_report(case: &Case, report: &Report) {
                     (Source::Trace(a), Source::Trace(b)) => a == b,
                     _ => false,
                 })
-                .and_then(|(_, shape)| shape.as_ref().map(|s| (s.key.clone(), s.val.clone())));
+                .and_then(|(_, shape)| shape.as_ref().map(|s| s.row.clone()));
             let masks = interactive::passes::projection::pushdown(&mut again, &source).unwrap();
             assert_eq!(masks, 0, "{}: {}: repeated projection count changed", case.name, stage.name);
             assert_eq!(format!("{again:?}"), format!("{:?}", stage.program), "{}: second projection changed the plan", case.name);

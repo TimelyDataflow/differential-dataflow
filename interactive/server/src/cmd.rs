@@ -213,7 +213,7 @@ impl Catalog {
                 let mut inputs = Inputs::new();
                 for import in &program.root.imports {
                     if let (Source::Input(label), Some(shape)) = (&import.from, &import.shape) {
-                        inputs.insert(label.clone(), shape.clone());
+                        inputs.insert(label.clone(), interactive::shapes::columns(shape));
                     }
                 }
                 (name, Some(inputs))

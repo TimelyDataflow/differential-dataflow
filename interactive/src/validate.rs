@@ -65,7 +65,7 @@ impl<'a> Valid<'a> {
     pub fn outputs(&self) -> impl Iterator<Item = (&'a str, RowShape)> + '_ {
         self.program.root.exports.iter().zip(&self.shapes.exports).map(|(export, shape)| {
             let shape = shape.as_ref().expect("a valid program's collections have shapes");
-            (export.name.as_str(), (shape.key.clone(), shape.val.clone()))
+            (export.name.as_str(), shape.row.clone())
         })
     }
 }
@@ -88,7 +88,7 @@ pub(crate) fn check(program: &Program, source: &dyn Fn(&Source) -> Option<RowSha
         let (Source::Trace(trace), Some(declared), Some(shape)) = (&import.from, &import.shape, source(&import.from)) else { continue };
         if shape != *declared {
             problems.push(format!("input {:?}, bound to {trace:?}, is declared {} but it is published as {}",
-                import.name, row(declared), row(&shape)));
+                import.name, declared, shape));
         }
     }
     // Only a trace's shape comes from outside; an input's must be declared.
@@ -199,8 +199,8 @@ fn links(scope: &Scope, at: &str, problems: &mut Vec<String>) {
 /// Every collection must have a shape, and no source or variable a shape with parameters.
 fn known(scope: &Scope, shapes: &ScopeShapes, at: &str, problems: &mut Vec<String>) {
     for row in shapes.imports.iter().chain(&shapes.vars).flatten() {
-        if !row.key.is_concrete() || !row.val.is_concrete() {
-            problems.push(format!("{at}: needs concrete shapes, and one is ({}, {})", row.key, row.val));
+        if !row.row.is_concrete() {
+            problems.push(format!("{at}: needs concrete shapes, and one is {}", row.row));
         }
     }
     for (i, (item, shape)) in scope.items.iter().zip(&shapes.items).enumerate() {
@@ -232,22 +232,25 @@ fn compile(node: &Node, shapes: &ScopeShapes, level: Level) -> Result<Code, Stri
     Ok(match node {
         Node::Linear { input, ops } => {
             let input = row(input);
-            Code::Linear(linear_kernels(ops, input.key, input.val, level)?)
+            Code::Linear(linear_kernels(ops, input.row, level)?)
         }
         Node::Join { left, right, projection } => {
             let (left, right) = (row(left), row(right));
-            Code::Join(join_kernel(projection, [left.key, left.val, right.val])?)
+            let ((key, left), (_, right)) = (left.pair()?, right.pair()?);
+            Code::Join(join_kernel(projection, [key, left, right])?)
         }
         Node::HalfJoin { stream, arrangement, projection, .. } => {
             let (stream, arranged) = (row(stream), row(arrangement));
             // The stream's value is `(val, time)`, as `lift` makes it; the projection reads the val.
-            let Shape::Prod(mut fields) = stream.val else { return Err(format!("a stream value of shape {}, not (val, time)", stream.val)) };
-            Code::Join(half_join_kernel(projection, [stream.key, fields.swap_remove(0), arranged.val], level.width())?)
+            let ((key, val), (_, arranged)) = (stream.pair()?, arranged.pair()?);
+            let Shape::Prod(mut fields) = val else { return Err(format!("a stream value of shape {val}, not (val, time)")) };
+            Code::Join(half_join_kernel(projection, [key, fields.swap_remove(0), arranged], level.width())?)
         }
         Node::Reduce { input, reducer: Reducer::Expr(lambda), limit } => {
             if *limit == Some(0) { return Err("a reduce's limit must be at least one".into()); }
             let input = row(input);
-            Code::Reduce(reduce_kernel(lambda, [&input.key, &input.val, &input.diff], *limit)?)
+            let (key, val) = input.pair()?;
+            Code::Reduce(reduce_kernel(lambda, [&key, &val, &input.diff], *limit)?)
         }
         Node::Arrange(_) | Node::Concat(_) | Node::Inspect { .. } => Code::None,
     })
@@ -260,8 +263,6 @@ fn place(scope: &Scope, at: &str, item: usize) -> String {
         None => format!("{at}/n{item}"),
     }
 }
-
-fn row((key, val): &RowShape) -> String { format!("({key}, {val})") }
 
 #[cfg(test)]
 mod tests {

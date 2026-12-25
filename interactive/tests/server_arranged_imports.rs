@@ -148,7 +148,7 @@ fn two_readers_reuse_the_producers_index() {
             let mut server = Server::new();
             install(&mut server, worker, "prod", PRODUCER);
             let report = |src: &str, passes| plan::report_bound(src, &[("edges", "prod::edges")],
-                &|t| server.trace_shape(t), &passes).unwrap();
+                &|t| server.source_shape(t), &passes).unwrap();
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
             assert!(!ddp.contains("| arrange;"), "{ddp}");
@@ -246,7 +246,7 @@ fn regions_pass_indexes_in_both_directions() {
             let mut server = Server::new();
             install(&mut server, worker, "prod", PRODUCER);
             let report = |src: &str, passes| interactive::plan::report_bound(src, &[("edges", "prod::edges")],
-                &|t| server.trace_shape(t), &passes).unwrap();
+                &|t| server.source_shape(t), &passes).unwrap();
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
             assert!(ddp.contains("let bundle = region {"), "{ddp}");

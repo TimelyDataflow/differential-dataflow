@@ -16,11 +16,11 @@ pub(super) fn canonical_linear(scope: &mut Scope, shapes: &ScopeShapes, level: L
             (Item::Sub(child), ItemShapes::Sub(shapes)) => changed += canonical_linear(child, shapes, level.enter(child.kind)),
             (Item::Op(Node::Linear { input, ops }), _) => {
                 let steps = shapes.of(input).and_then(|s| {
-                    crate::shapes::linear_shapes(ops, s.key, s.val, level).ok()
+                    crate::shapes::linear_shapes(ops, s.row, level).ok()
                 });
                 let mut pending = Vec::new();
                 for (i, op) in std::mem::take(ops).into_iter().enumerate() {
-                    let input = steps.as_ref().map(|s| Shape::Prod(vec![s[i].0.clone(), s[i].1.clone()]));
+                    let input = steps.as_ref().map(|s| s[i].clone());
                     if matches!(op, LinearOp::Negate) && matches!(pending.last(), Some((LinearOp::Negate, _))) {
                         pending.pop();
                         changed += 1;

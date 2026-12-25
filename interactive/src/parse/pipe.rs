@@ -6,7 +6,7 @@
 //!
 //! # Collection language
 //!
-//! Sources: `input N : (key_shape, val_shape)` or `input "name" : (key_shape, val_shape)` (an
+//! Sources: `input N : shape` or `input "name" : shape` (an
 //! input, labelled by a number or by a name that is an identifier), `name` (a `let` or `set` in
 //! this or any enclosing scope), or a scope path such as `a::b::f` or `::a::b::f`.
 //! A label is the input's identity: a client feeds an input by its label, and a load may bind it
@@ -33,7 +33,7 @@
 //! take down the shared server; there is no per-program failure isolation.
 //! Operators chain with `|`; a slot is written `(pat -> body)`:
 //!
-//! - `| map((k, v) -> (k', v'))` — reshape each row to the `(key, val)` the lambda gives.
+//! - `| map((k, v) -> (k', v'))` — replace each row by the one the lambda gives, of any shape.
 //! - `| join(other)` — equijoin on the key, yielding `(k, (v, v1))`.
 //! - `| join(other, f)` — project the joined row, as in `| join(other) | map(f)`.
 //! - `| min` / `| distinct` / `| count` / `| collect` — reduce; `distinct` keeps each `(key, val)`
@@ -46,14 +46,14 @@
 //!   key's first `n` values (`n` at least one), whatever their diffs; `min` is
 //!   `reduce(limit 1, (_, vals) -> (vals head.0, 1) enlist)`.
 //! - `| filter((k, v) -> mask)` — keep rows where the lambda gives a nonzero `Int`.
-//! - `| flatmap((k, v) -> list)` — any number of complete `(key, val)` rows.
+//! - `| flatmap((k, v) -> list)` — any number of rows, of any shape.
 //!   For positions, write `((0, l len) range, l) zip`; keys are chosen by the lambda.
 //! - `| negate` · `| arrange` · `| inspect(label)`.
 //! - `| scale` — take `(key, (value, factor))` to `(key, value)`, multiplying the diff by a factor. One operand must be an integer, the other an integer or nested product of integers. Reduce product diffs before publication.
 //! - `| lift` — pair each value with its whole time, `(key, (val, time))`, the time a tuple
 //!   of the root coordinates and every enclosing loop coordinate.
 //! - `| join_function((k, v) -> list)` — replace each row by the lambda's list of
-//!   `((key, val), time, diff)`, at the row's time joined with `time`, diffs multiplied.
+//!   `(row, time, diff)`, at the row's time joined with `time`, diffs multiplied.
 //! - `| half_join(other, strict)` — each update of a lifted stream,
 //!   `(k, (v, time))`, meets `other`'s rows at its key whose times precede the update's own in the
 //!   total order on times (strictly when `strict` is 1, or also equal when 0), giving
@@ -119,16 +119,16 @@
 //! may name other types declared anywhere in the program, including inside a scope. Types are
 //! global to the program and may appear in any order, but cannot be recursive.
 //!
-//! A collection's shape, as `input`, `var` and `output` declare it, is the pair
-//! `(key_shape, val_shape)`: its root has exactly two fields, the key and the value, as a slot's
-//! input `(key, val)` does. `((int, int), ())` is a two-field key with a unit value, and
-//! `(int, int)` keys by the first int with the second as the value. The older `(key ; val)` is
-//! still accepted, and deprecated.
+//! A collection's shape, as `input`, `var` and `output` declare it, is the shape of its rows.
+//! What reads or builds an index needs a pair, `(key_shape, val_shape)`: `((int, int), ())` is a
+//! two-field key with a unit value, and `(int, int)` keys by the first int with the second as the
+//! value. Rows of any other shape are held as a key column and a unit value column.
+//! The older `(key ; val)` is still accepted, and deprecated.
 //!
 //! # Lambdas
 //!
 //! A slot runs `let pat = input in body` in corgi's ML syntax, with `input` the tuple of the
-//! slot's rows: `(key, val)` for a linear op, `(key, (left val, right val))` for a join, and
+//! slot's rows: the row for a linear op, `(key, (left val, right val))` for a join, and
 //! `(key, vals)` for `reduce`. For example, `map(((src, dst), ()) -> (src, dst))` keys each row
 //! of pairs by its first field. Operators are postfix (`(a, b) add`, `xs len`,
 //! `(mask, a, b) select`); `x.N` is a tuple's field, `(e)` a one-field tuple and `()` unit;
@@ -820,28 +820,29 @@ impl Parser {
 
     fn source_shape(&mut self, source: Expr) -> Expr {
         match self.declared_shape() {
-            Some((key, val)) => Expr::TypedSource(Box::new(source), key, val),
+            Some(shape) => Expr::TypedSource(Box::new(source), shape),
             None => source,
         }
     }
 
-    /// An optional `: (key, val)` shape declaration: the root pair is the key and the value.
+    /// An optional `: shape` declaration of a collection's rows, often `(key, val)`.
     /// The older `(key ; val)` is accepted too, and deprecated.
     fn declared_shape(&mut self) -> Option<crate::scope_ir::RowShape> {
         if *self.peek() != Token::Colon { return None; }
         self.next();
-        self.expect(&Token::LParen);
-        let key = self.parse_shape();
-        match self.next() {
-            Token::Comma | Token::Semi => {}
-            other => panic!("a collection shape is (key, value), got {:?} after its key", other),
+        let start = self.pos;
+        if *self.peek() == Token::LParen && self.tokens.get(start + 1) != Some(&Token::RParen) {
+            self.next();
+            let key = self.parse_shape();
+            if *self.peek() == Token::Semi {
+                self.next();
+                let val = self.parse_shape();
+                self.expect(&Token::RParen);
+                return Some(corgi::Shape::Prod(vec![key, val]));
+            }
+            self.pos = start;
         }
-        let val = self.parse_shape();
-        if *self.peek() != Token::RParen {
-            panic!("a collection shape is (key, value), with exactly two fields; got {:?} after its value", self.peek());
-        }
-        self.next();
-        Some((key, val))
+        Some(self.parse_shape())
     }
 
     fn join_projection(&mut self) -> Lambda {

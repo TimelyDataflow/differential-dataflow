@@ -29,8 +29,8 @@ pub enum Reducer {
 pub enum Expr {
     /// An input, by its label: `input N` or `input "name"`. The label is the input's identity.
     Input(crate::scope_ir::InputId),
-    /// Shape ascription on an input: `input N : (key_shape, val_shape)`.
-    TypedSource(Box<Expr>, corgi::Shape, corgi::Shape),
+    /// Shape ascription on an input: `input N : shape`.
+    TypedSource(Box<Expr>, corgi::Shape),
     Name(String),
     /// A scope path. The bool marks a leading `::`.
     Path(Vec<String>, bool),

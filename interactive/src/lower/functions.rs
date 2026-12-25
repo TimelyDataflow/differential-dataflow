@@ -61,9 +61,9 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         };
         let (params, inputs, mut body) = pending.remove(&name).unwrap();
         let mut args = Vec::new();
-        for (label, (key, val)) in inputs {
+        for (label, shape) in inputs {
             let input = Expr::Input(st::InputId::Name(label.clone()));
-            args.push(Stmt::Let(label, Expr::TypedSource(Box::new(input), key, val)));
+            args.push(Stmt::Let(label, Expr::TypedSource(Box::new(input), shape)));
         }
         args.append(&mut body);
         let (mut program, work) = lower_body(args, &funcs, width);
@@ -106,7 +106,7 @@ fn name_shapes(text: &str, params: &[String]) -> String {
 
 fn prepare_body(scope: &mut st::Scope, name: &str) -> Result<(), String> {
     for var in &scope.vars {
-        if var.shape.as_ref().is_some_and(|(k, v)| !k.is_concrete() || !v.is_concrete()) {
+        if var.shape.as_ref().is_some_and(|row| !row.is_concrete()) {
             return Err(format!("function `{name}`: omit the generic type annotation on variable `{}`", var.name));
         }
     }
@@ -192,10 +192,8 @@ impl Template {
         for (port, shape) in self.root.imports.iter().zip(&shapes.imports) {
             let here = format!("{at}, input `{}`", port.name);
             let actual = shape.as_ref().ok_or_else(|| format!("{here}: cannot infer the argument shape"))?;
-            let (k, v) = port.shape.as_ref().unwrap();
-            for (expected, got) in [(k, &actual.key), (v, &actual.val)] {
-                match_shape(expected, got, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
-            }
+            let expected = port.shape.as_ref().unwrap();
+            match_shape(expected, &actual.row, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
         }
         if let Some(i) = bindings.iter().position(Option::is_none) {
             return Err(format!("{at}: parameter `{}` does not occur in any input", self.params[i]));

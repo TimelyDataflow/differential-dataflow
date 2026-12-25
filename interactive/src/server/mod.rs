@@ -123,7 +123,8 @@ impl Published {
     }
 }
 
-/// The shape of a collection's rows: its key's and its value's.
+/// The shapes of the two columns rows are fed and published as: a key's and a value's. An input
+/// whose rows are not pairs is fed the row as the key, and a unit value.
 pub type RowShape = (corgi::Shape, corgi::Shape);
 
 /// A container of corgi columns at the program time, as a published trace's readers see them.
@@ -315,9 +316,9 @@ impl Server {
         self.shapes.get(name).cloned()
     }
 
-    /// The shape of a published trace or a source install can create on demand.
-    pub fn source_shape(&self, name: &str) -> Option<RowShape> {
-        self.trace_shape(name).or_else(|| crate::diag::shape(name))
+    /// The row, a pair, of a published trace or a source install can create on demand.
+    pub fn source_shape(&self, name: &str) -> Option<st::RowShape> {
+        self.trace_shape(name).or_else(|| crate::diag::shape(name)).map(|(key, val)| corgi::Shape::Prod(vec![key, val]))
     }
 
     /// The time width of the same sources as [`Server::source_shape`].

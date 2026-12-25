@@ -730,9 +730,9 @@ impl RowModel for Val {
 
 /// The shape of a query row against `p`'s first export, `(key, (val, q))`,
 /// when the export's shape follows from `p`'s declared sources.
-fn query_shape(shapes: &crate::shapes::ScopeShapes) -> Option<(corgi::Shape, corgi::Shape)> {
-    let export = shapes.exports.first()?.clone()?;
-    Some((export.key, corgi::Shape::Prod(vec![export.val, corgi::Shape::Int])))
+fn query_shape(shapes: &crate::shapes::ScopeShapes) -> Option<crate::scope_ir::RowShape> {
+    let (key, val) = shapes.exports.first()?.as_ref()?.pair().ok()?;
+    Some(corgi::Shape::Prod(vec![key, corgi::Shape::Prod(vec![val, corgi::Shape::Int])]))
 }
 
 /// The transform. The query arrives as one extra input labelled `query`, its rows `(key, (val, q))`: a row of the first
@@ -842,9 +842,9 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     for a in witness.keys().filter(|a| matches!(a.site, Site::Var(_))) {
         let dv = ex.variable(&format!("demand_var_{:?}_{:?}", a.path, a.site));
         if let (Ref::Var(i), Site::Var(v)) = (&dv, &a.site) {
-            if let Some(user) = shapes.at(&a.path).vars[*v].clone() {
-                let fields = std::iter::once(user.val).chain(std::iter::repeat_n(corgi::Shape::Int, loop_depth(&p.root, &a.path) + 1)).collect();
-                ex.s.vars[*i].shape = Some((user.key, corgi::Shape::Prod(fields)));
+            if let Some((key, val)) = shapes.at(&a.path).vars[*v].as_ref().and_then(|user| user.pair().ok()) {
+                let fields = std::iter::once(val).chain(std::iter::repeat_n(corgi::Shape::Int, loop_depth(&p.root, &a.path) + 1)).collect();
+                ex.s.vars[*i].shape = Some(corgi::Shape::Prod(vec![key, corgi::Shape::Prod(fields)]));
             }
         }
         demand.insert(a.clone(), dv);

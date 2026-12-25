@@ -421,7 +421,7 @@ fn later_literals_follow_their_join_and_leave_before_the_next_arrangement() {
     let Item::Op(Node::Join { left: Ref::Local(arrange), .. }) = &items[joins[2]] else { panic!() };
     let before = shapes.of(&Ref::Local(filters[0])).unwrap();
     let after = shapes.of(&Ref::Local(*arrange)).unwrap();
-    let (corgi::Shape::Prod(before), corgi::Shape::Prod(after)) = (&before.val, &after.val) else { panic!() };
+    let (corgi::Shape::Prod(before), corgi::Shape::Prod(after)) = (before.pair().unwrap().1, after.pair().unwrap().1) else { panic!() };
     assert_eq!(before.len(), after.len() + 1, "discard the tested kind before arranging");
 }
 
