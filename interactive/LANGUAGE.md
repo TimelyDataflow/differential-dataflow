@@ -330,7 +330,8 @@ Write `map((k, _) -> (k, ())) | count` to count without reading the values.
 `distinct` gives each present row once, whatever the shape of the rows.
 It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x)`, so it groups by the whole row.
 A change to one row reads no others, and the output is rows rather than an index.
-When the rows are `(k, ())`, the `structural` pass groups them by `k` instead, and a reader by `k` shares that index.
+The optimizer lets readers share the index it groups by, where they make the row the key again: `distinct | map(x -> (x, ())) | join(..)` builds no other index of those rows.
+When the rows are `(k, ())`, it groups them by `k` instead, and a reader by `k` shares that index.
 For other rows, write `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` to have the same rows indexed by `k`.
 
 [`sum`](examples/recipes/sum.ddp) uses each value as a factor and counts the resulting diffs by key.

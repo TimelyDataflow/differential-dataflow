@@ -139,14 +139,139 @@ fn two_fields_are_a_key_and_a_value() {
     }
 }
 
+/// Each row that a program computes needs the same inputs, however the rows between are written.
 #[test]
-fn explain_refuses_rows_without_a_key() {
-    let explain = |text: &str| interactive::explain::try_explain_with(&lower::lower_tree(parse::pipe::parse(text)), Default::default());
-    for text in [PROGRAM, "output \"out\" = input 0 : int | map(x -> (x, ()));", "output \"out\" = input 0 : (int, ()) | map((x, ()) -> x);"] {
-        let error = explain(text).err().expect("a refusal");
-        assert!(error.contains("explain: covers programs whose rows are all (key, val), and this one has rows of"), "{error}");
+fn explain_takes_any_row() {
+    let demand = |text: &'static str, row: String| timely::execute_directly(move |worker| {
+        let program = interactive::explain::explain(&lower::lower_tree(parse::pipe::parse(text)));
+        let mut server = Server::new();
+        server.install(worker, "p", &program).unwrap();
+        server.feed("p", &0.into(), "list(1,0,3)\nlist(3,5)\nlist()", 0).unwrap();
+        server.feed("p", &"query".into(), &row, 0).unwrap();
+        for input in [0.into(), "query".into()] { server.seal("p", &input, &Antichain::new()).unwrap(); }
+        server.snapshot_as_of(worker, &format!("p::{}", program.root.exports[0].name), &host_time(0)).unwrap().rows()
+    });
+    for (key, val, _) in run(PAIRS, Config::none(), 1) {
+        let row = format!("{key} val=tuple({val},1)");
+        let padded = demand(PAIRS, row.clone());
+        assert!(!padded.is_empty(), "{row}");
+        assert_eq!(demand(PROGRAM, row.clone()), padded, "{row}");
     }
-    assert!(explain(PAIRS).is_ok());
+}
+
+/// Explain covers the rows a program makes along the way, whatever their shape.
+#[test]
+fn explain_covers_rows_without_a_key_inside_a_program() {
+    let text = "let nodes = input 0 : (int, int) | map((a, _) -> a); output \"out\" = (nodes + nodes) | distinct | filter(x -> (x, 0) gt) | map(x -> (x, x));";
+    interactive::explain::try_explain_with(&lower::lower_tree(parse::pipe::parse(text)), Default::default()).unwrap();
+}
+
+/// A `distinct` of bare rows is an index, and each reader that pairs the rows again uses that index:
+/// one reader or several, also in a region.
+#[test]
+fn a_distinct_is_the_index_its_readers_use() {
+    let indexes = |body: &str| {
+        let text = format!("let edges = input 0 : (int, int); let nodes = edges | map((a, _) -> a) | distinct; {body}");
+        let count = |config: Config| {
+            let text = plan::report(&text, &|_| None, &config).unwrap().emit_ddp().unwrap().text;
+            (text.matches("| arrange;").count(), text.matches("| map(").count())
+        };
+        (count(Config { compose_maps: false, ..Config::default() }).0, count(Config::default()))
+    };
+    // The index of `edges`, and one before each `distinct`. The maps left make `nodes` and flip `edges`.
+    let one = "output \"a\" = nodes | map(k -> (k, ())) | join(edges);";
+    assert_eq!(indexes(one), (3, (2, 1)));
+    let two = format!("{one} output \"b\" = nodes | map(k -> (k, ())) | join(edges | map((a, b) -> (b, a)));");
+    assert_eq!(indexes(&two), (4, (3, 2)));
+    let sum = "let both = nodes + (edges | map((_, b) -> b)) | distinct; output \"a\" = both | map(k -> (k, ())) | join(edges);";
+    assert_eq!(indexes(sum), (4, (3, 4)));
+    // The loop's variable is not an index, so its reader builds one.
+    let reach = "r: { set seen = nodes + (seen | map(k -> (k, ())) | join(edges, (_, ((), b)) -> b)) | distinct; }
+        output \"a\" = r::seen | map(k -> (k, ()));";
+    assert_eq!(indexes(reach), (4, (4, 6)));
+    // A key that is itself a pair, with a reader that wants it so, and one that wants its fields.
+    let pairs = "let d = edges | distinct; let w = d | map((a, b) -> ((a, b), ()));
+        output \"a\" = w | join(edges | map(e -> (e, 1))); output \"b\" = d | map((a, b) -> (b, a)) | join(edges);";
+    assert_eq!(indexes(pairs), (5, (4, 3)));
+    let region = "let r = region { let a = nodes | map(k -> (k, ())) | join(edges); }; output \"a\" = r::a;";
+    assert_eq!(indexes(region), (3, (2, 1)));
+    let nested = "let r = region { let s = region { let a = ::nodes | map(k -> (k, ())) | join(::edges); }; let a = s::a; }; output \"a\" = r::a; output \"b\" = nodes | map(k -> (k, k));";
+    assert_eq!(indexes(nested).1.0, 2);
+}
+
+/// Rows that are pairs and rows that are not, wrapped and read as they are, give the same answers
+/// whichever passes run.
+#[test]
+fn whole_rows_as_keys_keep_every_answer() {
+    let program = |row: &str, pattern: &str| format!(r#"
+        let xs = input 0 : List(int) | flatmap(w -> w);
+        let rows = xs | map(x -> {row});
+        let once = rows | distinct;
+        let wrapped = once | map(r -> (r, ()));
+        let mixed = (once + (rows | negate) + rows) | filter(({pattern}) -> (a, 0) gt);
+        loop1: {{
+            let near = seen | map(({pattern}) -> (a, 1) sub) | filter(x -> (x, 0) gt) | map(x -> {row});
+            set seen = once + near | distinct;
+        }}
+        let r = region {{ let joined = wrapped | join(mixed | map(r -> (r, 1)), (r, ((), n)) -> (r, n)); let same = once; }};
+        output "out" = (r::joined | map((({pattern}), n) -> (0, (a, n))))
+            + (loop1::seen | map(r -> (r, ())) | map((({pattern}), ()) -> (1, (a, 0))))
+            + (r::same | map(r -> (r, ())) | count | map((({pattern}), n) -> (2, (a, n))))
+            + (rows | join_function(({pattern}) -> ({row_a}, (0), a) enlist) | map(r -> (r, ())) | count | map((({pattern}), n) -> (3, (a, n))));
+    "#, row_a = row.replace('x', "a"));
+    let mut answers = Vec::new();
+    for (row, pattern) in [("(x, (x, 2) mul)", "a, _"), ("(x, x, 1)", "a, _, _"), ("((x, 7), ())", "(a, _), ()")] {
+        let text: &'static str = Box::leak(program(row, pattern).into_boxed_str());
+        for bits in 0..8 {
+            let config = Config { compose_maps: bits & 1 != 0, structural: bits & 2 != 0, projection: bits & 4 != 0, ..Config::default() };
+            answers.push((format!("{row}: {config:?}"), run(text, config, 1 + bits % 2)));
+        }
+        answers.push((format!("{row}: none"), run(text, Config::none(), 1)));
+    }
+    assert!(answers[0].1.len() > 8, "{:?}", answers[0].1);
+    for (name, answer) in &answers { assert_eq!(*answer, answers[0].1, "{name}"); }
+}
+
+/// An output without a key is refused whichever passes run.
+#[test]
+fn an_output_needs_a_key_under_every_config() {
+    for config in [Config::none(), Config::default(), Config::all()] {
+        let error = timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            server.set_passes(config);
+            server.install(worker, "p", &lower::lower_tree(parse::pipe::parse("output \"out\" = input 0 : (int, int) | map((x, _) -> x) | distinct;"))).unwrap_err()
+        });
+        assert!(error.contains("output `out` needs rows of (key, val)"), "{config:?}: {error}");
+    }
+}
+
+/// The passes finish when fusion is off, and a map that wraps rows meets a filter it cannot join.
+#[test]
+fn wrapping_after_a_filter_reaches_a_fixed_point() {
+    let config = Config { structural: false, ..Config::all() };
+    for body in ["edges | distinct", "edges | filter((a, b) -> (a, b) lt) | distinct", "edges | arrange | negate | filter((a, b) -> (a, b) lt) | distinct",
+        "edges | lift | distinct | map((a, _) -> (a, a))", "edges | map((a, b) -> (b, a)) | filter((a, b) -> (a, b) lt) | negate | distinct | join(edges)"] {
+        plan::report(&format!("let edges = input 0 : (int, int); output \"out\" = {body};"), &|_| None, &config).unwrap();
+    }
+}
+
+/// `inspect` prints rows as the program has them, so they are not paired for it.
+#[test]
+fn inspect_prints_the_rows_it_is_given() {
+    for body in ["xs | inspect(tap) | map(x -> (x, ()))", "xs | map(x -> (x, x)) | inspect(tap)", "(xs + xs) | distinct | inspect(tap) | map(x -> (x, ()))"] {
+        let text = format!("let xs = input 0 : (int, int) | map((a, _) -> a); output \"out\" = {body}; output \"xs\" = xs | map(x -> (x, ()));");
+        let shape = |config| {
+            let text = plan::report(&text, &|_| None, &config).unwrap().emit_ddp().unwrap().text;
+            let program = lower::lower_tree(parse::pipe::parse(&text));
+            let (shapes, problems) = interactive::shapes::infer(&program, &|_| None);
+            assert!(problems.conflicts.is_empty() && problems.unknown.is_empty(), "{text}");
+            program.root.items.iter().find_map(|item| match item {
+                interactive::scope_ir::Item::Op(interactive::scope_ir::Node::Inspect { input, .. }) => Some(shapes.of(input).unwrap().row),
+                _ => None,
+            }).unwrap()
+        };
+        assert_eq!(shape(Config::none()), shape(Config::all()), "{body}");
+    }
 }
 
 /// `distinct` gives each row once, whatever its shape.

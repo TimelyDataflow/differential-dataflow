@@ -374,6 +374,9 @@ Each sum of collections such as `a + b + c` renders as one Timely `Concatenate` 
 The `structural` pass also flattens nested sums within a scope when the inner sum has a single use.
 Shared sums stay separate.
 
+The `compose-maps` pass also removes a map that undoes the one it reads, whatever else reads that one, in this scope or a child.
+So `nodes | distinct | map(k -> (k, ())) | join(edges)` joins with the index the `distinct` already has, also when there are other readers.
+
 The stack aims to stay generic over two things: the expression language and the backend.
 - **The expression language** is corgi today. Slots are corgi lambdas, typed and compiled to corgi
   graphs in `lambda.rs`.
