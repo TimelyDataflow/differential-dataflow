@@ -12,6 +12,8 @@ publish = false
 workspace = true
 
 [dependencies]
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"], optional = true }
+tempfile = { version = "3", optional = true }
 # The columnar kernels for the interpreted backend, pinned by git rev.
 corgi = { git = "https://github.com/frankmcsherry/WIP", rev = "ade1df0e4c46c9b06b3aa2cb4bb9a07ededfec7e", features = ["serde"] }
 differential-dataflow = { workspace = true }
@@ -25,3 +27,5 @@ diagnostics = { path = "../diagnostics" }
 
 [features]
 default = ["timely/getopts"]
+# Research only. See PAGER.md.
+experimental-pager = ["dep:lz4_flex", "dep:tempfile"]
