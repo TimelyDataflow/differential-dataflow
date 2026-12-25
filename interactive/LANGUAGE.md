@@ -334,7 +334,7 @@ To count the rows of each key, keep only the key: `map((k, _) -> k) | count`.
 It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x)`, so it groups by the whole row.
 A change to one row reads no others, and the output is rows rather than an index.
 The optimizer lets readers share the index it groups by, where they make the row the key again: `distinct | map(x -> (x, ())) | join(..)` builds no other index of those rows.
-When the rows are `(k, ())`, it groups them by `k` instead, and a reader by `k` shares that index.
+The optimizer holds `k`, `(k)` and `(k, ())` alike, so when the rows are `(k, ())` a reader by `k` shares that index too.
 For other rows, write `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` to have the same rows indexed by `k`.
 
 To sum the integer values of each key, write `scale | count`: `scale` leaves the key as the row, with its diff multiplied by the value, and `count` adds up the diffs, as [`sum`](examples/recipes/sum.ddp) does.

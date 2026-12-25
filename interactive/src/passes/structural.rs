@@ -1,6 +1,6 @@
 //! Structural rewrites and item compaction within each scope.
 
-use crate::ir::{Lambda, LinearOp, Reducer};
+use crate::ir::{Lambda, Reducer};
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
 use crate::shapes::{ItemShapes, ScopeShapes};
 
@@ -154,70 +154,6 @@ impl KeySets {
                 remap[i] = j;
                 dead[i] = true;
             }
-        }
-        if !dead.contains(&true) { return; }
-        scope.for_each_ref(|r| if let Ref::Local(i) = r { *i = remap[*i]; });
-        compact(scope, &dead);
-    }
-}
-
-/// Group a `distinct` of `(k, ())` rows by `k`. Each `k` has one such row, so the groups are the same,
-/// and the result stays an index that readers by `k` can use. Rows with a real value keep the
-/// grouping by whole row, as one key can have many of them.
-pub(super) struct UnitDistincts { keyed: Lambda, distinct: Lambda, row: Lambda }
-
-impl UnitDistincts {
-    /// The pattern to rewrite, if any scope has a candidate. Only then are shapes needed.
-    pub(super) fn find(scope: &Scope) -> Option<Self> {
-        let this = UnitDistincts {
-            keyed: crate::reducers::whole_row_key(),
-            distinct: crate::parse::Reducer::Distinct.lambda(),
-            row: crate::reducers::whole_row(),
-        };
-        this.any(scope).then_some(this)
-    }
-
-    /// The items of the `distinct` that ends at `i`: its first map, its arrange and its reduce.
-    fn parts(&self, items: &[Item], i: usize) -> Option<[usize; 3]> {
-        let maps = |ops: &[LinearOp], lambda: &Lambda| matches!(ops, [LinearOp::Project(p)] if p == lambda);
-        let Item::Op(Node::Linear { input: Ref::Local(reduce), ops }) = &items[i] else { return None };
-        if !maps(ops, &self.row) { return None; }
-        let Item::Op(Node::Reduce { input: Ref::Local(arrange), reducer: Reducer::Expr(distinct), limit: None }) = &items[*reduce] else { return None };
-        let Item::Op(Node::Arrange(Ref::Local(first))) = &items[*arrange] else { return None };
-        let Item::Op(Node::Linear { ops, .. }) = &items[*first] else { return None };
-        (*distinct == self.distinct && maps(ops, &self.keyed)).then_some([*first, *arrange, *reduce])
-    }
-
-    fn any(&self, scope: &Scope) -> bool {
-        scope.items.iter().enumerate().any(|(i, item)| match item {
-            Item::Sub(child) => self.any(child),
-            Item::Op(_) => self.parts(&scope.items, i).is_some(),
-        })
-    }
-
-    pub(super) fn regroup(&self, scope: &mut Scope, shapes: &ScopeShapes, path: &str, observe: &mut super::Observe<'_>) {
-        for (item, shapes) in scope.items.iter_mut().zip(&shapes.items) {
-            if let (Item::Sub(child), ItemShapes::Sub(shapes)) = (item, shapes) {
-                self.regroup(child, shapes, &format!("{path}/{}", child.name), observe);
-            }
-        }
-        let ordinals = super::item_ordinals(scope);
-        let mut dead = vec![false; scope.items.len()];
-        let counts = use_counts(scope, &dead);
-        let mut remap: Vec<_> = (0..scope.items.len()).collect();
-        for i in 0..scope.items.len() {
-            let Some(parts @ [first, arrange, reduce]) = self.parts(&scope.items, i) else { continue };
-            // Another reader of these items wants them as they are.
-            if parts.iter().any(|&j| counts[j] != 1) { continue; }
-            if !shapes.of(&Ref::Local(i)).is_some_and(|s| s.pair().is_ok_and(|(_, val)| val == corgi::Shape::Unit)) { continue; }
-            observe(path, scope, &ordinals, "grouped a distinct of unit values by key", i, reduce);
-            let Item::Op(Node::Linear { input, .. }) = &scope.items[first] else { unreachable!() };
-            scope.items[arrange] = Item::Op(Node::Arrange(input.clone()));
-            remap[i] = reduce;
-            dead[first] = true;
-            dead[i] = true;
-            // A name for a step within the `distinct` names rows that are gone.
-            scope.names.retain(|(_, r)| !matches!(r, Ref::Local(k) if parts.contains(k)));
         }
         if !dead.contains(&true) { return; }
         scope.for_each_ref(|r| if let Ref::Local(i) = r { *i = remap[*i]; });

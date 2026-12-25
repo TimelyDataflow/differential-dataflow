@@ -1,6 +1,15 @@
 --- lowered
 +++ optimized
-@@ -15,10 +15,8 @@
+@@ -7,7 +7,7 @@
+ let by_author = input "by_author" : (int, (int, int)); -- Reuse the bound trace's index.
+ let latest = input "latest" : (int, (int, int)); -- Reuse the bound trace's index.
+ let newest = input "newest" : (int, int); -- Reuse the bound trace's index.
+-let hop1_map = request | map(((rid, who, max), ()) -> (who, (rid, who, max)));
++let hop1_map = request | map((a, _) -> (a.1, a));
+ let hop1_idx = hop1_map | arrange;
+ let hop1_join = hop1_idx | join(person, (who, (req, _)) -> (who, req));
+ let hop1_idx2 = hop1_join | arrange;
+@@ -15,29 +15,26 @@
  let hop1_idx3 = hop1 | arrange;
  let hop2 = hop1_idx3 | join(friend, (_, (req, (g, _))) -> (g, req));
  let friends_rows = hop1 + hop2;
@@ -8,20 +17,36 @@
 -let friends_map = friends_filter | map((node, (rid, _, max)) -> (node, (rid, max)));
 -let friends_map2 = friends_map | map(x -> (x, ()));
 -let friends_idx = friends_map2 | arrange;
-+let friends_rows2 = friends_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((a, (b, _, c)) -> ((a, (b, c)), ()));
++let friends_rows2 = friends_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((node, (rid, _, max)) -> ((node, rid, max), ()));
 +let friends_idx = friends_rows2 | arrange;
  let friends_reduce = friends_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
- let friends = friends_reduce | map((x, ()) -> x);
+-let friends = friends_reduce | map((x, ()) -> x);
++let friends = friends_reduce | map(((a, b, c), _) -> (a, (b, c)));
  let friends_idx2 = friends | arrange;
-@@ -29,9 +27,8 @@
+ let ahead = friends_idx2 | join(newest, (f, ((rid, max), neg)) -> (f, (rid, max, neg neg)));
+ let fast_filter = ahead | filter((_, (_, max, last)) -> (last, max) lt);
+ let fast_idx = fast_filter | arrange;
+-let fast = fast_idx | join(latest, (f, ((rid, _, _), (neg, id))) -> (rid, ((neg, id), f)));
++let fast = fast_idx | join(latest, (f, ((rid, _, _), (neg, id))) -> (rid, (neg, id, f)));
  let slow_filter = ahead | filter((_, (_, max, last)) -> (last, max) ge);
  let slow_idx = slow_filter | arrange;
- let slow_join = slow_idx | join(by_author, (f, ((rid, max, _), (neg, id))) -> ((rid, f), ((neg, id), max)));
+-let slow_join = slow_idx | join(by_author, (f, ((rid, max, _), (neg, id))) -> ((rid, f), ((neg, id), max)));
 -let slow_filter2 = slow_join | filter((_, ((neg, _), max)) -> (neg neg, max) lt);
 -let slow_map = slow_filter2 | map((key, (order, _)) -> (key, order));
 -let slow_idx2 = slow_map | arrange;
-+let slow_rows = slow_join | filter((_, ((neg, _), max)) -> (neg neg, max) lt) | map((key, (order, _)) -> (key, order));
+-let slow_reduce = slow_idx2 | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+-let slow = slow_reduce | map(((rid, f), (_, order)) -> (rid, (order, f)));
++let slow_join = slow_idx | join(by_author, (f, ((rid, max, _), (neg, id))) -> ((rid, f), (neg, id, max)));
++let slow_rows = slow_join | filter((_, (neg, _, max)) -> (neg neg, max) lt) | map((key, (b, c, _)) -> (key, (b, c)));
 +let slow_idx2 = slow_rows | arrange;
- let slow_reduce = slow_idx2 | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
- let slow = slow_reduce | map(((rid, f), (_, order)) -> (rid, (order, f)));
++let slow_reduce = slow_idx2 | reduce((_, vals) -> let v0 = (vals map ((_, a) -> (a, 0) gt), (0, vals len) range) zip filter in let v1 = (((0, (v0 len, 20) min) range, v0) gather, vals) gather in let v2 = (v1, v1 map ((_, a) -> (a, 20) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 20) min in let v1 = (((20, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v2, v2 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, (b, c)), d) -> ((a, b, c), d)));
++let slow = slow_reduce | map(((rid, f), (_, c, d)) -> (rid, (c, d, f)));
  let top_rows = fast + slow;
+ let top_idx = top_rows | arrange;
+-let top = top_idx | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+-let answer_map = top | map((rid, (rank, ((neg, id), f))) -> (id, (rid, rank, neg neg, f)));
++let top = top_idx | reduce((_, vals) -> let v0 = vals map (((a, b, c), d) -> (((a, b), c), d)) in let v1 = (v0 map ((_, a) -> (a, 0) gt), (0, v0 len) range) zip filter in let v2 = (((0, (v1 len, 20) min) range, v1) gather, v0) gather in let v3 = (v2, v2 map ((_, a) -> (a, 20) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 20) min in let v1 = (((20, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v3, v3 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, ((b, c), d)), e) -> ((a, b, c, d), e)));
++let answer_map = top | map((rid, (rank, neg, id, f)) -> (id, (rid, rank, neg neg, f)));
+ let answer_idx = answer_map | arrange;
+ let answer_join = answer_idx | join(message, (id, ((rid, rank, created, f), (_, _, _, _, content, image, _, _, _, _, _, _, _))) -> (f, (rid, rank, id, ((content len, 0) gt, content, image) select, created)));
+ let answer_idx2 = answer_join | arrange;

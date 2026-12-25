@@ -301,9 +301,9 @@ The implementation has four parts.
    operator steps, reducers, and registered functions. `lambda.rs` is where the expression
    language plugs in: it parses, types, compiles and composes the lambdas in a program's slots.
 2. **Rewrites** turn a program into another program. `passes/` holds the passes install runs,
-   through one entry point, `passes::run`: dead-code removal, structural optimization, map
+   through one entry point, `passes::run`: row normalization, dead-code removal, structural optimization, map
    composition, arrangement sharing, invariant motion, projection (fields nothing reads
-   become `()`), and the as-of drop. None is needed to run a program, and each can be switched off: `DDIR_PASSES` on the server and
+   become `()`, which `normalize-rows` then drops), and the as-of drop. None is needed to run a program, and each can be switched off: `DDIR_PASSES` on the server and
    `ddir-plan --passes` take a list such as `none` or `all,-projection`. The default
    excludes projection; `all` enables every pass. `explain/` produces a
    program that explains its own outputs.
@@ -360,6 +360,15 @@ Calling `Program::bind` after lowering an unbound program also works.
 It leaves any existing `Arrange` nodes in place, and they reuse the trace at installation.
 
 ### Optional rewrites
+
+The `normalize-rows` pass runs first.
+It holds each key and each value as one flat tuple, without `()` fields or one-field tuples, and rewrites the lambdas to match.
+So `k`, `(k)` and `(k, ())` are held alike and can share an index, and `(x, (), (), y)` is held as `(x, y)`.
+The key and the value stay apart: `(a, b)` is indexed by `a`, and `((a, b), ())` by both.
+Lists and enums are held as written.
+Inputs, traces, outputs and inspected rows keep the shapes they were written with.
+Maps that only reshaped rows become the identity, and `compose-maps` removes them.
+Rewritten lambdas keep the names their patterns gave to fields; names given by `let` inside a rewritten lambda are lost.
 
 The `dead-code` pass runs before `structural` in each optimizer round, after the
 initial invariant-hoisting phase, so dead readers cannot inflate fusion's use

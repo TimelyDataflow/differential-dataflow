@@ -8,7 +8,7 @@ let producing_map = producing_filter | map((id, _) -> (id, ()));
 let producing_rows = node | filter((_, (op, _)) -> (op, 2) eq) | map((id, _) -> (id, ()));
 let producing = producing_map + producing_rows;
 let producing_idx = producing | arrange;
-let arr_map = producing_filter | map((a, (_, b)) -> ((0, b) gather, a));
+let arr_map = producing_filter | map((id, (_, cs)) -> ((0, cs) gather, id));
 let arr_map_idx = arr_map | arrange;
 let eqsat = loop {
     -- Loop depth 1. The new coordinate starts at zero.

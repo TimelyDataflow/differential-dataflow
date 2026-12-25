@@ -3,14 +3,14 @@
 let request = input 0 : ((int, int), ());
 let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
 let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-let ranked_map = request | map(((rid, who), ()) -> (who, rid));
+let ranked_map = request | map(((rid, who), _) -> (who, rid));
 let ranked_idx = ranked_map | arrange;
 let ranked_join = ranked_idx | join(friend, (_, (rid, (f, since))) -> (f, (rid, since)));
 let ranked_idx2 = ranked_join | arrange;
-let ranked_join2 = ranked_idx2 | join(person, (f, ((rid, since), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((since neg, f), (first, last))));
+let ranked_join2 = ranked_idx2 | join(person, (f, ((rid, since), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, (since neg, f, first, last)));
 let ranked_idx3 = ranked_join2 | arrange;
-let ranked_reduce = ranked_idx3 | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist);
-let answer = ranked_reduce | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list) | map((rid, (rank, ((neg, f), (first, last)))) -> ((rid, rank), (f, first, last, neg neg)));
+let ranked_reduce = ranked_idx3 | reduce((_, vals) -> (vals map (((a, b, c, d), e) -> (((a, b), (c, d)), (0, e) range) cap_list map ((a, _) -> a)) flatten, 1) enlist);
+let answer = ranked_reduce | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list map ((a, (b, ((c, d), (e, f)))) -> (a, (b, c, d, e, f)))) | map((rid, (rank, neg, f, first, last)) -> ((rid, rank), (f, first, last, neg neg)));
 let answer_idx = answer | arrange;
 -- Renderer: publish the existing arrangement.
 output "answer" = answer_idx;

@@ -29,15 +29,60 @@ pub(crate) fn print(lambda: &Lambda, input: Option<&Shape>, check: bool) -> Prin
 }
 
 pub(crate) fn print_named(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(String, Vec<(String, Shape)>)]) -> Printed {
-    print_with(lambda, input, check, types, false)
+    print_with(lambda, input, check, types, false, &Names::new())
+}
+
+/// Names for the parts of a lambda's input, by path.
+pub(crate) type Names = BTreeMap<Vec<usize>, String>;
+
+/// As `print`, with these names where the lambda reads just those parts.
+pub(crate) fn print_reusing(lambda: &Lambda, input: &Shape, names: &Names) -> Printed {
+    print_with(lambda, Some(input), false, &[], false, names)
+}
+
+/// The names that the pattern of a slot, `let pattern = input in body`, gives parts of its input.
+pub(crate) fn pattern_names(src: &str) -> Names {
+    let mut names = Names::new();
+    let Some(rest) = src.strip_prefix("let ") else { return names };
+    let Some((pattern, _)) = rest.split_once(" = input in ") else { return names };
+    let (mut path, mut word, mut typed) = (vec![0], String::new(), None);
+    let mut depth = 0;
+    let mut finish = |at: &[usize], ended: &mut String| {
+        let name = std::mem::take(ended);
+        // The printer names what it computes `v0`, `v1` and so on.
+        let taken = name == "input" || name.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !name.is_empty() && !name.starts_with('_') && !taken { names.insert(at[1..].to_vec(), name); }
+    };
+    for c in pattern.chars() {
+        // A type after a name runs to the comma or parenthesis that ends the field.
+        if let Some(at) = typed {
+            match c {
+                '(' => { depth += 1; continue }
+                ')' if depth > at => { depth -= 1; continue }
+                ',' | ')' if depth == at => typed = None,
+                _ => continue,
+            }
+        }
+        match c {
+            '(' => { depth += 1; path.push(0); }
+            ')' => { finish(&path, &mut word); depth -= 1; path.pop(); if path.is_empty() { return Names::new(); } }
+            ',' => { finish(&path, &mut word); *path.last_mut().unwrap() += 1; }
+            ':' => typed = Some(depth),
+            c if c.is_ascii_alphanumeric() || c == '_' => word.push(c),
+            c if c.is_whitespace() => {}
+            _ => return Names::new(),
+        }
+    }
+    if depth == 0 { finish(&path, &mut word); }
+    names
 }
 
 /// Compositions bind the immediate input fields.
 pub(crate) fn print_composed(lambda: &Lambda, input: &Shape) -> Printed {
-    print_with(lambda, Some(input), false, &[], true)
+    print_with(lambda, Some(input), false, &[], true, &Names::new())
 }
 
-fn print_with(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(String, Vec<(String, Shape)>)], shallow: bool) -> Printed {
+fn print_with(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(String, Vec<(String, Shape)>)], shallow: bool, reuse: &Names) -> Printed {
     let result = (|| {
         let original = lambda.graph()?;
         let Some(input) = input else {
@@ -51,7 +96,7 @@ fn print_with(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(Str
         // so nothing survives only as an anchor the surface syntax cannot write.
         let compiled = corgi::compile(original.as_ref().clone(), input)?.graph().clone();
         let graph = prepare(&compiled, input)?;
-        let mut printer = Printer { types: types.to_vec(), shallow, ..Printer::default() };
+        let mut printer = Printer { types: types.to_vec(), shallow, reuse: reuse.clone(), ..Printer::default() };
         match printer.lambda(&graph, input) {
             Ok((pattern, body)) => {
                 let declarations = printer.declarations.join(" ");
@@ -77,6 +122,8 @@ struct Printer {
     declarations: Vec<String>,
     types: Vec<(String, Vec<(String, Shape)>)>,
     shallow: bool,
+    /// Names for the outermost input, taken when its pattern is written.
+    reuse: Names,
 }
 
 impl Printer {
@@ -150,7 +197,7 @@ impl Printer {
             return Err(format!("gather_range at node {index} reads a pair it does not own"));
         }
         let mut names = BTreeMap::new();
-        let pattern = pattern(input, &mut Vec::new(), &read, &mut names);
+        let pattern = pattern(input, &mut Vec::new(), &read, &std::mem::take(&mut self.reuse), &mut names);
         let mut expressions: Vec<String> = Vec::new();
         let mut depths = Vec::new();
         let mut remaining = uses.clone();
@@ -406,18 +453,21 @@ fn scalar(s: Scalar) -> Result<String, String> {
     }
 }
 
-fn pattern(shape: &Shape, path: &mut Vec<usize>, read: &BTreeSet<Vec<usize>>, names: &mut BTreeMap<Vec<usize>, String>) -> String {
+fn pattern(shape: &Shape, path: &mut Vec<usize>, read: &BTreeSet<Vec<usize>>, reuse: &Names, names: &mut Names) -> String {
     if read.contains(path) {
         if *shape == Shape::Unit { names.insert(path.clone(), "()".into()); return "()".into(); }
-        let n = names.len();
-        let name = if n < 26 { char::from(b'a' + n as u8).to_string() } else { format!("a{n}") };
+        let free = |name: &String| !names.values().any(|n| n == name);
+        // A generated name also keeps clear of the ones still to be reused.
+        let name = reuse.get(path).filter(|n| free(n)).cloned().unwrap_or_else(|| (names.len()..)
+            .map(|n| if n < 26 { char::from(b'a' + n as u8).to_string() } else { format!("a{n}") })
+            .find(|n| free(n) && !reuse.values().any(|r| r == n)).unwrap());
         names.insert(path.clone(), name.clone());
         return name;
     }
     if !read.iter().any(|p| p.starts_with(path)) { return "_".into(); }
     if let Shape::Prod(fields) = shape {
         return tuple(fields.iter().enumerate().map(|(i, s)| {
-            path.push(i); let p = pattern(s, path, read, names); path.pop(); p
+            path.push(i); let p = pattern(s, path, read, reuse, names); path.pop(); p
         }).collect());
     }
     "_".into()

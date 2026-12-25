@@ -8,21 +8,24 @@
  let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
  let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
  let by_name = input "place_by_name" : (List(int), int); -- Reuse the bound trace's index.
-@@ -12,21 +11,18 @@
+@@ -11,22 +10,19 @@
+ let asked_idx = asked_map | arrange;
  let asked_join = asked_idx | join(by_name, (_, (req, x)) -> (x, req));
  let asked_idx2 = asked_join | arrange;
- let asked_join2 = asked_idx2 | join(place, (x, ((rid, who, y, start, end), (_, kind, _))) -> ((kind, [67,111,117,110,116,114,121]) eq, (y, (rid, who, x, start, end))));
+-let asked_join2 = asked_idx2 | join(place, (x, ((rid, who, y, start, end), (_, kind, _))) -> ((kind, [67,111,117,110,116,114,121]) eq, (y, (rid, who, x, start, end))));
 -let asked_filter = asked_join2 | filter((country, _) -> country);
 -let asked_map2 = asked_filter | map((_, row) -> row);
 -let asked_idx3 = asked_map2 | arrange;
-+let asked_rows = asked_join2 | filter((country, _) -> country) | map((_, row) -> row);
++let asked_join2 = asked_idx2 | join(place, (x, ((rid, who, y, start, end), (_, kind, _))) -> ((kind, "Country") eq, (y, rid, who, x, start, end)));
++let asked_rows = asked_join2 | filter((country, _) -> country) | map((_, (a, b, c, d, e, f)) -> (a, (b, c, d, e, f)));
 +let asked_idx3 = asked_rows | arrange;
  let asked_join3 = asked_idx3 | join(by_name, (_, (req, y)) -> (y, req));
  let asked_idx4 = asked_join3 | arrange;
- let asked_join4 = asked_idx4 | join(place, (y, ((rid, who, x, start, end), (_, kind, _))) -> ((kind, [67,111,117,110,116,114,121]) eq, (rid, (who, x, y, start, end))));
+-let asked_join4 = asked_idx4 | join(place, (y, ((rid, who, x, start, end), (_, kind, _))) -> ((kind, [67,111,117,110,116,114,121]) eq, (rid, (who, x, y, start, end))));
 -let asked_filter2 = asked_join4 | filter((country, _) -> country);
 -let asked = asked_filter2 | map((_, row) -> row);
-+let asked = asked_join4 | filter((country, _) -> country) | map((_, row) -> row);
++let asked_join4 = asked_idx4 | join(place, (y, ((rid, who, x, start, end), (_, kind, _))) -> ((kind, "Country") eq, (rid, who, x, y, start, end)));
++let asked = asked_join4 | filter((country, _) -> country) | map((_, (a, b, c, d, e, f)) -> (a, (b, c, d, e, f)));
  let window_map = asked | map((rid, (_, x, _, start, end)) -> (x, (rid, start, end, 1, 0)));
  let window_map2 = asked | map((rid, (_, _, y, start, end)) -> (y, (rid, start, end, 0, 1)));
  let window = window_map + window_map2;
@@ -34,7 +37,7 @@
  let hop1_map = asked | map((rid, (who, x, y, _, _)) -> (who, (rid, who, x, y)));
  let hop1_idx = hop1_map | arrange;
  let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, req));
-@@ -38,24 +34,16 @@
+@@ -38,32 +34,24 @@
  let circle_join = circle_idx | join(person, (node, ((rid, _, x, y), (_, _, _, _, _, _, _, city, _, _, _))) -> (city, (rid, node, x, y)));
  let circle_idx2 = circle_join | arrange;
  let circle_join2 = circle_idx2 | join(place, (_, ((rid, node, x, y), (_, _, home))) -> ((rid, node), (x, y, home)));
@@ -55,15 +58,26 @@
 -let in_x_map2 = in_x_map | map(x -> (x, ()));
 -let in_x_idx = in_x_map2 | arrange;
 +let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
-+let in_x_rows = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((a, _) -> (a, ()));
++let in_x_rows = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((key, _) -> (key, ()));
 +let in_x_idx = in_x_rows | arrange;
  let in_x = in_x_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
 -let in_y_filter = seen | filter((_, (_, iy)) -> (iy, 1) eq);
 -let in_y_map = in_y_filter | map((key, _) -> key);
 -let in_y_map2 = in_y_map | map(x -> (x, ()));
 -let in_y_idx = in_y_map2 | arrange;
-+let in_y_rows = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((a, _) -> (a, ()));
++let in_y_rows = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((key, _) -> (key, ()));
 +let in_y_idx = in_y_rows | arrange;
  let in_y = in_y_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
  let counts = in_x | join(in_y);
  let ranked_map = counts | map(((rid, node), (nx, ny)) -> (node, (rid, nx, ny)));
+ let ranked_idx = ranked_map | arrange;
+-let ranked_join = ranked_idx | join(person, (node, ((rid, nx, ny), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, (((nx, ny) add neg, node), (first, last, nx, ny))));
++let ranked_join = ranked_idx | join(person, (node, ((rid, nx, ny), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((nx, ny) add neg, node, first, last, nx, ny)));
+ let ranked_idx2 = ranked_join | arrange;
+-let ranked = ranked_idx2 | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+-let answer = ranked | map((rid, (rank, ((_, node), (first, last, nx, ny)))) -> ((rid, rank), (node, first, last, nx, ny, (nx, ny) add)));
++let ranked = ranked_idx2 | reduce((_, vals) -> let v0 = vals map (((a, b, c, d, e, f), g) -> (((a, b), (c, d, e, f)), g)) in let v1 = (v0 map ((_, a) -> (a, 0) gt), (0, v0 len) range) zip filter in let v2 = (((0, (v1 len, 20) min) range, v1) gather, v0) gather in let v3 = (v2, v2 map ((_, a) -> (a, 20) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 20) min in let v1 = (((20, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v3, v3 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, ((b, c), (d, e, f, g))), h) -> ((a, b, c, d, e, f, g), h)));
++let answer = ranked | map((rid, (rank, _, node, first, last, nx, ny)) -> ((rid, rank), (node, first, last, nx, ny, (nx, ny) add)));
+ let answer_idx = answer | arrange;
+ -- Renderer: publish the existing arrangement.
+ output "answer" = answer_idx;

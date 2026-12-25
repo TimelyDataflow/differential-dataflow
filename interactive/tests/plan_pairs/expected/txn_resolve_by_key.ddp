@@ -2,9 +2,9 @@
 -- Imported histories advance to G = [0].
 let store = input "store" : (int, (int, int)); -- Reuse the bound trace's index.
 let intents = input 0 : ((int, int, int), int);
-let wid = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((a, _, b), c) -> (a, (b, c)));
+let wid = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> (wid, (k, v)));
 let wid_idx = wid | arrange;
-let read_entries = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((a, _, b), c) -> (b, (1, a, c)));
+let read_entries = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> (k, (1, rid, e)));
 let read_entries_idx = read_entries | arrange;
 let store_entries = read_entries_idx | join(store, (k, (_, (sw, v))) -> (k, (0, sw, v)));
 let res = loop {

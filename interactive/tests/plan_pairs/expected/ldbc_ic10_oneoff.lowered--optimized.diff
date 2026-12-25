@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -1,12 +1,8 @@
+@@ -1,51 +1,41 @@
  -- Time lanes: epoch.
  -- Imported histories advance to G = [0].
  let request = input 0 : ((int, int, int), ());
@@ -13,14 +13,19 @@
  let people = input "people" : (int, (List(int), List(int), List(int), List(int), int, int)); -- Reuse the bound trace's index.
  let posts = input "posts" : (int, int); -- Reuse the bound trace's index.
  let likes = input "likes" : ((int, int), ()); -- Reuse the bound trace's index.
-@@ -16,16 +12,13 @@
+-let hop1_map = request | map(((rid, who, month), ()) -> (who, (rid, who, month)));
++let hop1_map = request | map((a, _) -> (a.1, a));
+ let hop1_idx = hop1_map | arrange;
+-let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
++let hop1 = hop1_idx | join(friend, (_, ((a, b, c), (f, _))) -> (f, (a, b, c, 1)));
  let hop1_idx2 = hop1 | arrange;
- let hop2 = hop1_idx2 | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
+-let hop2 = hop1_idx2 | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
++let hop2 = hop1_idx2 | join(friend, (_, ((a, b, c, _), (g, _))) -> (g, (a, b, c, 2)));
  let twohop_rows = hop1 + hop2;
 -let twohop_filter = twohop_rows | filter((node, ((_, who, _), _)) -> (node, who) ne);
 -let twohop_map = twohop_filter | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d));
 -let twohop_idx = twohop_map | arrange;
-+let twohop_rows2 = twohop_rows | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d));
++let twohop_rows2 = twohop_rows | filter((node, (_, who, _, _)) -> (node, who) ne) | map((node, (rid, who, month, d)) -> ((rid, who, month, node), d));
 +let twohop_idx = twohop_rows2 | arrange;
  let twohop_reduce = twohop_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 -let twohop = twohop_reduce | filter((_, d) -> (d, 2) eq);
@@ -35,7 +40,9 @@
  let wrote_map = cands | map(((rid, who, node), _) -> (node, (rid, who)));
  let wrote_idx = wrote_map | arrange;
  let wrote = wrote_idx | join(posts, (node, ((rid, who), m)) -> ((rid, who, node, m), ()));
-@@ -34,18 +27,15 @@
+-let liked_map = wrote | map(((rid, who, node, m), ()) -> (m, (rid, who, node)));
++let liked_map = wrote | map(((rid, who, node, m), _) -> (m, (rid, who, node)));
+ let liked_idx = liked_map | arrange;
  let liked_join = liked_idx | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m)));
  let liked_idx2 = liked_join | arrange;
  let liked_join2 = liked_idx2 | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ()));
@@ -43,18 +50,33 @@
 -let liked_idx3 = liked_map2 | arrange;
 -let liked_reduce = liked_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 -let liked = liked_reduce | map((x, ()) -> x);
+-let points_map = liked | map(((rid, who, node, _), ()) -> ((rid, who, node), 1));
 +let liked_idx3 = liked_join2 | arrange;
 +let liked = liked_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
- let points_map = liked | map(((rid, who, node, _), ()) -> ((rid, who, node), 1));
++let points_map = liked | map(((rid, who, node, _), _) -> (((rid, who, node), ()), 1));
  let points_neg = liked | negate;
  let points_rows = wrote + points_neg;
- let points_map2 = points_rows | map(((rid, who, node, _), ()) -> ((rid, who, node), -1));
+-let points_map2 = points_rows | map(((rid, who, node, _), ()) -> ((rid, who, node), -1));
++let points_map2 = points_rows | map(((rid, who, node, _), _) -> (((rid, who, node), ()), -1));
  let points = points_map + points_map2;
--let summed_rows = points | scale;
+ let summed_rows = points | scale;
 -let summed_map = summed_rows | map(x -> (x, ()));
 -let summed_idx = summed_map | arrange;
-+let summed_rows = points | scale | map(x -> (x, ()));
 +let summed_idx = summed_rows | arrange;
  let summed = summed_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
  let keys = cands | map((key, _) -> (key, ()));
  let keys_idx = keys | arrange;
+@@ -56,10 +46,10 @@
+ let score = summed + score_map;
+ let score_idx = score | arrange;
+ let cands_idx2 = cands | arrange;
+-let ranked_join = score_idx | join(cands_idx2, ((rid, _, node), (s, (first, last, gender, town))) -> (rid, ((s neg, node), (first, last, s, gender, town))));
++let ranked_join = score_idx | join(cands_idx2, ((rid, _, node), (s, (first, last, gender, town))) -> (rid, (s neg, node, first, last, s, gender, town)));
+ let ranked_idx = ranked_join | arrange;
+-let ranked = ranked_idx | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 10) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 10) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 10) min in let before = (end, count) sub in let keep = (((10, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+-let answer = ranked | map((rid, (rank, ((_, node), (first, last, s, gender, town)))) -> ((rid, rank), (node, first, last, s, gender, town)));
++let ranked = ranked_idx | reduce((_, vals) -> let v0 = vals map (((a, b, c, d, e, f, g), h) -> (((a, b), (c, d, e, f, g)), h)) in let v1 = (v0 map ((_, a) -> (a, 0) gt), (0, v0 len) range) zip filter in let v2 = (((0, (v1 len, 10) min) range, v1) gather, v0) gather in let v3 = (v2, v2 map ((_, a) -> (a, 10) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 10) min in let v1 = (((10, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v3, v3 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, ((b, c), (d, e, f, g, h))), i) -> ((a, b, c, d, e, f, g, h), i)));
++let answer = ranked | map((rid, (rank, _, node, first, last, s, gender, town)) -> ((rid, rank), (node, first, last, s, gender, town)));
+ let answer_idx = answer | arrange;
+ -- Renderer: publish the existing arrangement.
+ output "answer" = answer_idx;

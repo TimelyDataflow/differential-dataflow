@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -2,7 +2,6 @@
+@@ -2,14 +2,13 @@
  -- Imported histories advance to G = [0].
  let request = input 0 : ((int, int, int), ());
  let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
@@ -8,7 +8,15 @@
  let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
  let forum = input "forum" : (int, (List(int), int, int)); -- Reuse the bound trace's index.
  let member = input "member_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
-@@ -17,40 +16,31 @@
+ let posted = input "posted" : ((int, int), int); -- Reuse the bound trace's index.
+ let first = input "first" : (int, int); -- Reuse the bound trace's index.
+ let lowest = input "lowest" : (int, int); -- Reuse the bound trace's index.
+-let hop1_map = request | map(((rid, who, date), ()) -> (who, (rid, who, date)));
++let hop1_map = request | map((a, _) -> (a.1, a));
+ let hop1_idx = hop1_map | arrange;
+ let hop1_join = hop1_idx | join(person, (who, (req, _)) -> (who, req));
+ let hop1_idx2 = hop1_join | arrange;
+@@ -17,50 +16,41 @@
  let hop1_idx3 = hop1 | arrange;
  let hop2 = hop1_idx3 | join(friend, (_, (req, (g, _))) -> (g, req));
  let circle_rows = hop1 + hop2;
@@ -16,10 +24,11 @@
 -let circle_map = circle_filter | map((node, (rid, _, date)) -> (node, (rid, date)));
 -let circle_map2 = circle_map | map(x -> (x, ()));
 -let circle_idx = circle_map2 | arrange;
-+let circle_rows2 = circle_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((a, (b, _, c)) -> ((a, (b, c)), ()));
++let circle_rows2 = circle_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((node, (rid, _, date)) -> ((node, rid, date), ()));
 +let circle_idx = circle_rows2 | arrange;
  let circle_reduce = circle_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
- let circle = circle_reduce | map((x, ()) -> x);
+-let circle = circle_reduce | map((x, ()) -> x);
++let circle = circle_reduce | map(((a, b, c), _) -> (a, (b, c)));
  let circle_idx2 = circle | arrange;
  let after_join = circle_idx2 | join(member, (node, ((rid, date), (f, since))) -> ((node, f), (rid, date, since)));
 -let after_filter = after_join | filter((_, (_, date, since)) -> (since, date) gt);
@@ -62,3 +71,16 @@
  let quiet_neg = quiet_join | negate;
  let quiet_rows = idle + quiet_neg;
  let quiet = quiet_rows | map((key, ()) -> (key, 0));
+ let ranked_rows = busy + quiet;
+ let ranked_map = ranked_rows | map(((rid, f), n) -> (f, (rid, n)));
+ let ranked_idx = ranked_map | arrange;
+-let ranked_join = ranked_idx | join(forum, (f, ((rid, n), (title, _, _))) -> (rid, ((n neg, f), title)));
++let ranked_join = ranked_idx | join(forum, (f, ((rid, n), (title, _, _))) -> (rid, (n neg, f, title)));
+ let ranked_idx2 = ranked_join | arrange;
+-let ranked = ranked_idx2 | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+-let answer = ranked | map((rid, (rank, ((neg, _), title))) -> ((rid, rank), (title, neg neg)));
++let ranked = ranked_idx2 | reduce((_, vals) -> let v0 = vals map (((a, b, c), d) -> (((a, b), c), d)) in let v1 = (v0 map ((_, a) -> (a, 0) gt), (0, v0 len) range) zip filter in let v2 = (((0, (v1 len, 20) min) range, v1) gather, v0) gather in let v3 = (v2, v2 map ((_, a) -> (a, 20) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 20) min in let v1 = (((20, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v3, v3 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, ((b, c), d)), e) -> ((a, b, c, d), e)));
++let answer = ranked | map((rid, (rank, neg, _, title)) -> ((rid, rank), (title, neg neg)));
+ let answer_idx = answer | arrange;
+ -- Renderer: publish the existing arrangement.
+ output "answer" = answer_idx;

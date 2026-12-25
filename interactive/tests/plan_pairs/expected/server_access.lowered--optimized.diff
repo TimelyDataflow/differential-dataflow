@@ -25,10 +25,11 @@
      let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 -    let barred_map3 = barred_reduce | map((x, ()) -> x);
 -    set barred = barred_map3;
-+    let barred_map2 = barred_reduce | map((x, ()) -> x);
++    let barred_map2 = barred_reduce | map((x, _) -> x);
 +    set barred = barred_map2;
  };
- let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
+-let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
++let barred = barring::barred | map(a -> (a, ()));
 +let barred_idx = barred | arrange;
  let sharing = loop {
      -- Loop depth 1. The new coordinate starts at zero.

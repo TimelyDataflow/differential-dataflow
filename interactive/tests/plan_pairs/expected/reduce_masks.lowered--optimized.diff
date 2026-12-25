@@ -17,7 +17,8 @@
 -let minimum_reduce = values_idx2 | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 +let minimum_reduce = values_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
  let minimum_map = minimum_reduce | map((k, (_, v)) -> (k, ((), v)));
- let unique_map = values | map(x -> (x, ()));
+-let unique_map = values | map(x -> (x, ()));
++let unique_map = values | map((a, (b, c)) -> ((a, b, c), ()));
  let unique_idx = unique_map | arrange;
  let unique_reduce = unique_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 -let unique_map2 = unique_reduce | map((x, ()) -> x);
@@ -29,8 +30,8 @@
 -let counted_map5 = counted_reduce | map((k, _) -> (k, ()));
 -let values_idx3 = values | arrange;
 -let collected_reduce = values_idx3 | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist);
-+let unique_map2 = unique_reduce | map(((a, (_, b)), _) -> (a, ((), b)));
-+let counted_map = values | map((a, _) -> (a, ()));
++let unique_map2 = unique_reduce | map(((a, _, c), _) -> (a, ((), c)));
++let counted_map = values | map((k, _) -> (k, ()));
 +let counted_idx = counted_map | arrange;
 +let counted_reduce = counted_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
 +let counted_map2 = counted_reduce | map((k, _) -> (k, ()));

@@ -5,17 +5,17 @@ let person = input "person" : (int, (List(int), List(int), List(int), int, int, 
 let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 let wrote = input "message_by_creator" : (int, int); -- Reuse the bound trace's index.
 let replies = input "message_by_parent" : (int, int); -- Reuse the bound trace's index.
-let top_map = request | map(((rid, who), ()) -> (who, rid));
+let top_map = request | map(((rid, who), _) -> (who, rid));
 let top_idx = top_map | arrange;
 let top_join = top_idx | join(wrote, (_, (rid, op)) -> (op, rid));
 let top_idx2 = top_join | arrange;
 let top_join2 = top_idx2 | join(replies, (_, (rid, id)) -> (id, rid));
 let top_idx3 = top_join2 | arrange;
-let top_join3 = top_idx3 | join(message, (id, (rid, (kind, created, who, _, _, _, _, _, _, _, _, _, _))) -> (rid, (kind, (created neg, id), who)));
-let top_rows = top_join3 | filter((_, (kind, _, _)) -> (kind, 1) eq) | map((rid, (_, order, who)) -> (rid, (order, who)));
+let top_join3 = top_idx3 | join(message, (id, (rid, (kind, created, who, _, _, _, _, _, _, _, _, _, _))) -> (rid, (kind, created neg, id, who)));
+let top_rows = top_join3 | filter((_, (kind, _, _, _)) -> (kind, 1) eq) | map((rid, (_, b, c, who)) -> (rid, (b, c, who)));
 let top_idx4 = top_rows | arrange;
-let top = top_idx4 | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
-let answer_map = top | map((rid, (rank, ((neg, id), who))) -> (id, (rid, rank, neg neg, who)));
+let top = top_idx4 | reduce((_, vals) -> let v0 = vals map (((a, b, c), d) -> (((a, b), c), d)) in let v1 = (v0 map ((_, a) -> (a, 0) gt), (0, v0 len) range) zip filter in let v2 = (((0, (v1 len, 20) min) range, v1) gather, v0) gather in let v3 = (v2, v2 map ((_, a) -> (a, 20) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 20) min in let v1 = (((20, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v3, v3 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, ((b, c), d)), e) -> ((a, b, c, d), e)));
+let answer_map = top | map((rid, (rank, neg, id, who)) -> (id, (rid, rank, neg neg, who)));
 let answer_idx = answer_map | arrange;
 let answer_join = answer_idx | join(message, (id, ((rid, rank, created, who), (_, _, _, _, content, _, _, _, _, _, _, _, _))) -> (who, (rid, rank, id, content, created)));
 let answer_idx2 = answer_join | arrange;

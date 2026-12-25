@@ -1,0 +1,11 @@
+--- lowered
++++ optimized
+@@ -2,7 +2,7 @@
+ -- Imported histories advance to G = [0].
+ let request = input 0 : ((int, int), ());
+ let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+-let answer_map = request | map(((rid, who), ()) -> (who, rid));
++let answer_map = request | map(((rid, who), _) -> (who, rid));
+ let answer_idx = answer_map | arrange;
+ let answer = answer_idx | join(person, (_, (rid, (first, last, gender, birthday, created, ip, browser, city, _, _, _))) -> ((rid, 0), (first, last, birthday, ip, browser, city, gender, created)));
+ let answer_idx2 = answer | arrange;

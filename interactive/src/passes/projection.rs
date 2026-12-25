@@ -1012,10 +1012,10 @@ mod tests {
         crate::passes::optimize(&mut program);
         // Both concat arms read the source after identity removal and share one
         // mask. It keeps the statement it serves; reduce keeps its grouping key.
+        // The mask leaves the row that the output wants, so the output's own map goes.
         assert_eq!(program.root.labels.len(), program.root.items.len());
         assert_eq!(program.root.labels, [
-            "merged", "merged", "counted", "counted",
-            "output merged", "output counts",
+            "merged", "merged", "counted", "counted", "output counts",
         ]);
     }
 

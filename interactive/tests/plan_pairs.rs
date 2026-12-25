@@ -376,9 +376,9 @@ fn all_pass_subsets() {
     if let Some(dir) = &output { fs::create_dir_all(dir).unwrap(); }
     let (mut same, mut known, mut rejected, mut failed) = (0, 0, 0, 0);
     let mut export_shapes = BTreeMap::new();
-    for mask in 0..32 {
-        // Preserve the five-pass campaign's masks; arrangement sharing is off.
-        let passes = ["structural", "compose-maps", "dead-code", "projection", "as-of-drop"];
+    for mask in 0..64 {
+        // The first 32 masks are those of the five-pass campaign; arrangement sharing is off.
+        let passes = ["structural", "compose-maps", "dead-code", "projection", "as-of-drop", "normalize-rows"];
         let names = std::iter::once("none").chain(passes.into_iter().enumerate()
             .filter(|(i, _)| mask & (1 << i) != 0).map(|(_, n)| n)).collect::<Vec<_>>().join(",");
         let config = Config::parse(&names).unwrap();
