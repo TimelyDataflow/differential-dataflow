@@ -12,7 +12,7 @@ impl Printer<'_> {
                     writeln!(out, "func {name}{args} {{").unwrap();
                     self.params = Some(params.clone());
                     for (label, shape) in inputs {
-                        writeln!(out, "    input {label} : {};", self.row(shape)?).unwrap();
+                        writeln!(out, "    input {label} : {};", self.shape(shape)?).unwrap();
                     }
                     self.statements(body, depth + 1, out)?;
                     self.params = None;
@@ -46,8 +46,8 @@ impl Printer<'_> {
         Ok(())
     }
 
-    fn declaration(&mut self, shape: Option<&(Shape, Shape)>) -> Result<String, String> {
-        shape.map(|s| self.row(s).map(|s| format!(" : {s}"))).transpose().map(Option::unwrap_or_default)
+    fn declaration(&mut self, shape: Option<&Shape>) -> Result<String, String> {
+        shape.map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose().map(Option::unwrap_or_default)
     }
 
     fn parsed_lambda(&mut self, lambda: &Lambda) -> Result<String, String> {
@@ -72,7 +72,7 @@ impl Printer<'_> {
         Ok(match expr {
             Expr::Input(crate::scope_ir::InputId::Number(n)) => format!("input {n}"),
             Expr::Input(crate::scope_ir::InputId::Name(name)) => format!("input {}", quoted(name)?),
-            Expr::TypedSource(source, key, val) => format!("{} : {}", self.expression(source)?, self.row(&(key.clone(), val.clone()))?),
+            Expr::TypedSource(source, shape) => format!("{} : {}", self.expression(source)?, self.shape(shape)?),
             Expr::Name(name) => name.clone(),
             Expr::Path(parts, absolute) => format!("{}{}", if *absolute { "::" } else { "" }, parts.join("::")),
             Expr::ResolvedPath { .. } => return Err("parsed view unexpectedly contains a lowered path".into()),

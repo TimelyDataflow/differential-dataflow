@@ -29,7 +29,12 @@ This program is the [`sum`](examples/recipes/sum.ddp) recipe.
 
 ## Collections
 
-A collection is a multiset of rows, each a `(key, value)` pair, that changes over time.
+A collection is a multiset of rows that changes over time.
+A row can have any shape.
+`map`, `flatmap`, `filter`, `join_function` and `+` take rows of any shape.
+The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and every reduction.
+So do `lift` and `scale`, which act on the value, and each `output`, which is published as an index.
+Write `map(x -> (x, ()))` to use a whole row as the key.
 Each update carries a row, a time and a diff. Inputs and published outputs use signed integer diffs.
 Inside a program, a diff can also be a nonempty tuple of diffs. Addition and negation act field by field.
 A row is present when any field of its accumulated diff is nonzero.
@@ -37,9 +42,16 @@ A row is present when any field of its accumulated diff is nonzero.
 Operators that group rows, such as `join`, `reduce` and `min`, group them by key.
 When the whole row should be the key, use the unit value: `((a, b), ())` is a row keyed by the pair `(a, b)`.
 
+Any row of exactly two fields is a key and a value, whatever its fields are called.
+With `struct Cell = { row: int, col: int }`, `cells | count` counts the cells in each `row`.
+Write `cells | map(c -> (c, ())) | count` to count each cell.
+With one field, or three or more, `cells | count` is an error, as those rows have no key.
+
 ### Shapes
 
-Every collection has a shape, written `(key_shape, val_shape)`.
+Every collection has a shape, such as `int` or `(key_shape, val_shape)`.
+An input whose rows are not pairs is fed each row as the key, with no value.
+An output's rows must be pairs, so an input that a load binds to an output must declare a pair, such as `(int, ())`.
 
 | Shape | Meaning |
 |---|---|
@@ -99,7 +111,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
 | `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
 | `name: { ... }` | another spelling of a loop |
-| `var x;` or `var x : (k, v);` | declare a feedback variable, optionally specifying its key and value shapes. The binding determines the diff |
+| `var x;` or `var x : shape;` | declare a feedback variable, optionally specifying the shape of its rows. The binding determines the diff |
 | `set x = expr;` | bind a feedback variable |
 | `enum ...;`, `type ...;` | declare types |
 
@@ -115,8 +127,8 @@ Each output name must be unique, even when mixing the two forms.
 
 | Source | Meaning |
 |---|---|
-| `input N : (k, v)` | the input labelled `N`, with its shape |
-| `input "name" : (k, v)` | the input labelled `name`, an identifier, with its shape |
+| `input N : shape` | the input labelled `N`, with its shape |
+| `input "name" : shape` | the input labelled `name`, an identifier, with its shape |
 | `name`, `scope::name` | a binding in this scope, an enclosing one, or a child scope's result |
 
 An input's label is its identity, and the order inputs are written in never matters.
@@ -163,6 +175,15 @@ Argument expressions use the caller’s bindings.
 DDIR matches the arguments against the declared shapes and infers the output shapes.
 Here `matches::pairs` has shape `(int, (int, List(int)))` and `matches::counts` has shape `(int, int)`.
 Only the named outputs are visible to the caller.
+A function's outputs are not published, so their rows can have any shape:
+
+```ddp
+func unique<T> {
+    input rows : T;
+    output once = rows | map(x -> (x, ())) | distinct | map((x, ()) -> x);
+}
+```
+
 A function can call other functions and cannot capture collections from its caller.
 
 Each call expands to a region at the caller's time.
@@ -189,7 +210,7 @@ A sugar's expansion is shown next to it, and writing the expansion gives the sam
 ### Linear operators
 
 The reference form is `join_function((k, v) -> list)`.
-Each row becomes the lambda's `List` of `((key, value), time, diff)`, at the row's time joined with `time`, with the two diffs multiplied.
+Each row becomes the lambda's `List` of `(row, time, diff)`, at the row's time joined with `time`, with the two diffs multiplied.
 The `time` is a tuple with one integer per [time coordinate](#time-and-scopes).
 A zero leaves that coordinate unchanged.
 The expansions below assume a single coordinate.
@@ -348,7 +369,7 @@ Root feedback also arranges its updates to cancel opposite weights before advanc
 
 ## Lambdas
 
-A lambda runs `let pattern = input in body`, where `input` is the tuple of the operator's rows: `(key, value)` for a row-by-row operator, `(key, (left value, right value))` for a join, and `(key, vals)` for `reduce`.
+A lambda runs `let pattern = input in body`, where `input` is what the operator reads: the row for a row-by-row operator, `(key, (left value, right value))` for a join, and `(key, vals)` for `reduce`.
 The language is corgi's.
 
 Patterns are names, `_`, and tuples of patterns, each optionally with a shape: `((src, dst), ())`, `(k, v : int)`.

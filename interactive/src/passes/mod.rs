@@ -288,7 +288,7 @@ mod schedule_tests {
     #[test]
     fn options_and_observations_follow_the_same_schedule() {
         let text = include_str!("../../tests/plan_pairs/cases/as_of_shared.ddp");
-        let source = |_: &Source| Some((Shape::Int, Shape::Int));
+        let source = |_: &Source| Some(Shape::Prod(vec![Shape::Int, Shape::Int]));
         let time = crate::server::host_time(7);
         for projection in [false, true] {
             for as_of_drop in [false, true] {

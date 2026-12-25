@@ -109,7 +109,7 @@ use timely::progress::Antichain;
 use corgi::{publish, Demand, Graph, NumOp, Field, Handle, Heap};
 
 use crate::ir::{Diff, Time};
-use crate::lambda::Kernel;
+use crate::lambda::{split_row, Kernel};
 use crate::runtime::chunk::{CorgiChunk, Pinned};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::diffs::pick;
@@ -601,7 +601,7 @@ impl Unit {
         let shape = h.logical_shape(&argument);
         assert!(shape == reads.shape, "half_join: pairs read as {shape} reached a projection narrowed to {}", reads.shape);
         let output = h.eval(graph, argument).unwrap();
-        let (k, v) = h.unpair(output);
+        let (k, v) = split_row(&mut h, output);
         let (keys, vals) = (publish(&mut h, k).unwrap(), publish(&mut h, v).unwrap());
         // Each output row is at its released row's own time.
         let times = times::gathered(&mut h, runs.iter().map(|run| run.times()), &rs, &us, &[], width);
@@ -927,7 +927,7 @@ mod tests {
                 let lambda = Lambda::new(format!("let (k, ((v0, v1), t)) = input in let (a, b, c, d) = v0 in let (e, f, g, h) = v1 in {body}"), &corgi::Scope::default());
                 let narrowed = CorgiHalfJoinTactic::new(half_join_kernel(&lambda, shapes.clone(), 2).unwrap(), 2, true, &Time::minimum());
                 let columns = [shapes[0].clone(), shapes[1].clone(), shapes[2].clone(), time_shape(2)];
-                let graph = compile_projection(&lambda.on_half_join_columns(), &columns).unwrap().graph().clone();
+                let graph = compile_projection(&lambda.on_half_join_columns(), &Shape::Prod(columns.to_vec())).unwrap().graph().clone();
                 let original = CorgiHalfJoinTactic { projection: Rc::new((graph, Reads::new(Demand::All, &Shape::Prod(columns.into())), 2)), strict: true, since: Vec::new() };
                 let rows = |mut tactic: CorgiHalfJoinTactic| {
                     consolidated(tactic.prep(vec![run.clone()], batches.clone(), lower.clone()).flat_map(|c| c.into_updates()).collect())

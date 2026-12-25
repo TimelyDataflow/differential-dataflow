@@ -46,15 +46,15 @@ fn collection_calls_require_a_contextual_keyword() {
 #[test]
 fn outputs_infer_independently_and_reuse_indexes() {
     let p = plan::report(PAIRS, &|_| None, &Config::none()).unwrap();
-    assert_eq!(p.exports["pairs"], (Int, Prod(vec![Int, List(Box::new(Int))])));
-    assert_eq!(p.exports["counts"], (Int, Int));
+    assert_eq!(p.exports["pairs"], Prod(vec![Int, Prod(vec![Int, List(Box::new(Int))])]));
+    assert_eq!(p.exports["counts"], Prod(vec![Int, Int]));
     roundtrip(PAIRS);
 
     let trace = PAIRS.replace("input 0", "input \"p\"").replace("input 1", "input \"a\"");
     let p = plan::report_bound(
         &trace,
         &[("p", "people::by_id"), ("a", "address::by_id")],
-        &|t| Some((Int, if t == "people::by_id" { Int } else { List(Box::new(Int)) })),
+        &|t| Some(Prod(vec![Int, if t == "people::by_id" { Int } else { List(Box::new(Int)) }])),
         &Config::none(),
     )
     .unwrap();
@@ -111,7 +111,7 @@ fn composition_rebinds_parameters_and_keeps_the_callers_time() {
         output "out" = answers::tagged;
     "#;
     let p = plan::report(src, &|_| None, &Config::none()).unwrap();
-    assert_eq!(p.exports["out"], (List(Box::new(Int)), Prod(vec![Int, Prod(vec![Int, Int])])));
+    assert_eq!(p.exports["out"], Prod(vec![List(Box::new(Int)), Prod(vec![Int, Prod(vec![Int, Int])])]));
     roundtrip(src);
 }
 
@@ -307,8 +307,8 @@ fn quoted_exports_do_not_bind_or_shadow_locals() {
     "#;
     roundtrip(src);
     let p = plan::report(src, &|_| None, &Config::none()).unwrap();
-    assert_eq!(p.exports["top"], (Int, Int));
-    assert_eq!(p.exports["original"], (Int, Float));
+    assert_eq!(p.exports["top"], Prod(vec![Int, Int]));
+    assert_eq!(p.exports["original"], Prod(vec![Int, Float]));
     reject(r#"output "top" = input 0 : (int, ()); output y = top;"#, "unresolved name");
 }
 
@@ -323,7 +323,23 @@ fn lowered_program_keeps_its_root_width() {
     "#;
     let program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
     let report = plan::report_program(program, &|_| None, &Config::all()).unwrap();
-    assert_eq!(report.exports["out"], (Int, Prod(vec![Int, Prod(vec![Int, Int])])));
+    assert_eq!(report.exports["out"], Prod(vec![Int, Prod(vec![Int, Prod(vec![Int, Int])])]));
     assert!(report.stages.iter().all(|s| s.program.root_width() == 2));
     assert!(report.print().contains("G = [0, 0]"));
+}
+
+/// A function's rows need not be pairs, on the way in or out.
+#[test]
+fn rows_without_a_key_go_in_and_out() {
+    roundtrip(r#"
+        func next<T> {
+            input xs : int;
+            input rows : T;
+            output more = xs | map(x -> (x, 1) add);
+            output same = rows;
+        }
+        let r = call next { xs = input 0 : int, rows = input 1 : (int, int, int) };
+        output "out" = r::more | map(x -> (x, ()));
+        output "same" = r::same | map((a, b, c) -> (a, (b, c)));
+    "#);
 }

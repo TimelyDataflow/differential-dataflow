@@ -385,25 +385,25 @@ fn fold_negative_zero(b: &mut Builder<NumOp>, x: usize, zero: usize) -> usize {
     b.add(Op::Select, vec![choices])
 }
 
-/// The shape a slot gives over rows of `shapes`: corgi's typer, on its graph's input `Prod(shapes)`.
-pub(crate) fn slot_shape(lambda: &Lambda, shapes: &[Shape]) -> Res<Shape> {
-    corgi::shape_of(lambda.graph()?, &Shape::Prod(shapes.to_vec()))
+/// The shape a slot gives over `row`, the whole of its input: corgi's typer, on its graph.
+pub(crate) fn slot_shape(lambda: &Lambda, row: &Shape) -> Res<Shape> {
+    corgi::shape_of(lambda.graph()?, row)
 }
 
-/// A slot's graph over rows of `shapes`, compiled at them, and the shape it gives. Typechecked once
+/// A slot's graph over `row`, compiled at it, and the shape it gives. Typechecked once
 /// here, so an `Ok` kernel runs on every batch of these shapes.
-fn slot_graph(lambda: &Lambda, shapes: &[Shape]) -> Res<(corgi::Compiled, Shape)> {
-    let output = slot_shape(lambda, shapes)?;
+fn slot_graph(lambda: &Lambda, row: &Shape) -> Res<(corgi::Compiled, Shape)> {
+    let output = slot_shape(lambda, row)?;
     // Typed compilation removes proven patterns before normalizing the executable graph.
-    let compiled = corgi::compile(lambda.graph()?.as_ref().clone(), &Shape::Prod(shapes.to_vec()))?;
+    let compiled = corgi::compile(lambda.graph()?.as_ref().clone(), row)?;
     Ok((compiled, output))
 }
 
 /// Compile a `FlatMap`'s lambda → a corgi `List` column, one list per input row. A lambda that is
 /// not list-shaped is the type error: the backend explodes the column structurally.
-pub(crate) fn compile_flatmap(list: &Lambda, kshape: &Shape, vshape: &Shape) -> Res<Graph<NumOp>> {
-    match slot_graph(list, &[kshape.clone(), vshape.clone()])? {
-        (k, Shape::List(e)) => { crate::shapes::row_shape(*e)?; Ok(k.graph().clone()) },
+pub(crate) fn compile_flatmap(list: &Lambda, row: &Shape) -> Res<Graph<NumOp>> {
+    match slot_graph(list, row)? {
+        (k, Shape::List(_)) => Ok(k.graph().clone()),
         (_, other) => Err(format!("flatmap over a non-list: {other}")),
     }
 }
@@ -413,26 +413,26 @@ pub(crate) fn compile_flatmap(list: &Lambda, kshape: &Shape, vshape: &Shape) -> 
 /// that input, so the backend narrows it without compiling it again.
 pub(crate) fn compile_reduce(lambda: &Lambda, kshape: &Shape, vshape: &Shape, diff: &Shape) -> Res<corgi::Compiled> {
     let list = Shape::List(Box::new(Shape::Prod(vec![vshape.clone(), diff.clone()])));
-    match slot_graph(lambda, &[kshape.clone(), list])? {
+    match slot_graph(lambda, &Shape::Prod(vec![kshape.clone(), list]))? {
         (g, Shape::List(e)) if matches!(&*e, Shape::Prod(fs) if fs.len() == 2 && fs[1] == Shape::Int) => Ok(g),
         (_, other) => Err(format!("reduce output is not a list of (val, diff): {other}")),
     }
 }
 
-/// Compile a `JoinFunction`'s lambda → a `List` column of `((key, val), time, diff)`, one list per
+/// Compile a `JoinFunction`'s lambda → a `List` column of `(row, time, diff)`, one list per
 /// input row, with `time` a tuple of `width` `Int`s. Any other
 /// shape is the type error: the backend explodes the column structurally and joins the time lanes
 /// into the rows' times.
-pub(crate) fn compile_join_function(lambda: &Lambda, kshape: &Shape, vshape: &Shape, width: usize) -> Res<Graph<NumOp>> {
-    let (g, out) = slot_graph(lambda, &[kshape.clone(), vshape.clone()])?;
+pub(crate) fn compile_join_function(lambda: &Lambda, row: &Shape, width: usize) -> Res<Graph<NumOp>> {
+    let (g, out) = slot_graph(lambda, row)?;
     crate::shapes::join_function_output(&out, width)?;
     Ok(g.graph().clone())
 }
 
 /// Compile a `Filter` predicate → a mask column (nonzero keeps the row). A predicate must be an
 /// `Int`; any other shape is a type error.
-pub(crate) fn compile_predicate(cond: &Lambda, kshape: &Shape, vshape: &Shape) -> Res<Graph<NumOp>> {
-    match slot_graph(cond, &[kshape.clone(), vshape.clone()])? {
+pub(crate) fn compile_predicate(cond: &Lambda, row: &Shape) -> Res<Graph<NumOp>> {
+    match slot_graph(cond, row)? {
         (k, Shape::Int) => Ok(k.graph().clone()),
         (_, other) => Err(format!("a filter predicate must be an Int, got {other}")),
     }
@@ -457,11 +457,13 @@ impl Kernel {
         Ok(Kernel { graph: narrowed.graph, input, reads: narrowed.input })
     }
 
-    /// The graph of a linear op, for a batch of these shapes.
-    pub(crate) fn at(&self, kshape: &Shape, vshape: &Shape) -> &Graph<NumOp> {
-        assert!(matches!(&self.input, Shape::Prod(row) if row.iter().eq([kshape, vshape])),
-            "a batch of shape ({kshape}, {vshape}) reached an operator compiled at {}", self.input);
-        &self.graph
+    /// Evaluate a linear op's lambda on a batch held as the two [`columns`](crate::shapes::columns)
+    /// of its rows.
+    pub(crate) fn eval(&self, h: &mut Heap<'_>, keys: Handle, vals: Handle) -> Handle {
+        let input = if crate::shapes::is_pair(&self.input) { h.prod([keys, vals]) } else { h.release(vals); keys };
+        let shape = h.logical_shape(&input);
+        assert!(shape == self.input, "a batch of shape {shape} reached an operator compiled at {}", self.input);
+        h.eval(&self.graph, input).unwrap()
     }
 }
 
@@ -476,13 +478,13 @@ pub(crate) struct ReduceKernel {
     pub(crate) project_values: bool,
 }
 
-/// Compile a chain of linear ops over rows of `(key, val)`, one per op. `None` for the ops
+/// Compile a chain of linear ops over rows of shape `row`, one per op. `None` for the ops
 /// without a lambda.
-pub(crate) fn linear_kernels(ops: &[crate::ir::LinearOp], key: Shape, val: Shape, level: crate::level::Level) -> Res<Vec<Option<Kernel>>> {
-    let steps = crate::shapes::linear_shapes(ops, key, val, level)?;
-    ops.iter().zip(steps).map(|(op, (key, val))| {
-        let graph = compile_linear(op, &key, &val, level.width())?;
-        Ok(graph.map(|graph| Kernel { graph, input: Shape::Prod(vec![key, val]), reads: Demand::All }))
+pub(crate) fn linear_kernels(ops: &[crate::ir::LinearOp], row: Shape, level: crate::level::Level) -> Res<Vec<Option<Kernel>>> {
+    let steps = crate::shapes::linear_shapes(ops, row, level)?;
+    ops.iter().zip(steps).map(|(op, input)| {
+        let graph = compile_linear(op, &input, level.width())?;
+        Ok(graph.map(|graph| Kernel { graph, input, reads: Demand::All }))
     }).collect()
 }
 
@@ -499,7 +501,7 @@ pub(crate) fn half_join_kernel(projection: &Lambda, [key, val0, val1]: [Shape; 3
 
 /// Compile a projection over a tuple of columns.
 pub(crate) fn projection_kernel(projection: &Lambda, columns: &[Shape]) -> Res<Kernel> {
-    Kernel::narrowed(compile_projection(projection, columns)?)
+    Kernel::narrowed(compile_projection(projection, &Shape::Prod(columns.to_vec()))?)
 }
 
 /// Compile a reducer over the shapes of the key, the value and the diff. `limit` is the number of
@@ -514,26 +516,30 @@ pub(crate) fn reduce_kernel(lambda: &Lambda, [key, val, diff]: [&Shape; 3], limi
 
 /// Compile `op`'s lambda at the row it reads, with times of `width` coordinates. `None` for the
 /// ops without one.
-fn compile_linear(op: &crate::ir::LinearOp, kshape: &Shape, vshape: &Shape, width: usize) -> Res<Option<Graph<NumOp>>> {
+fn compile_linear(op: &crate::ir::LinearOp, row: &Shape, width: usize) -> Res<Option<Graph<NumOp>>> {
     use crate::ir::LinearOp;
     let (what, graph) = match op {
-        LinearOp::Project(p) => ("map", compile_projection(p, &[kshape.clone(), vshape.clone()]).map(|c| c.graph().clone())),
-        LinearOp::Filter(cond) => ("filter", compile_predicate(cond, kshape, vshape)),
-        LinearOp::FlatMap(list) => ("flatmap", compile_flatmap(list, kshape, vshape)),
-        LinearOp::JoinFunction(lambda) => ("join_function", compile_join_function(lambda, kshape, vshape, width)),
+        LinearOp::Project(p) => ("map", compile_projection(p, row).map(|c| c.graph().clone())),
+        LinearOp::Filter(cond) => ("filter", compile_predicate(cond, row)),
+        LinearOp::FlatMap(list) => ("flatmap", compile_flatmap(list, row)),
+        LinearOp::JoinFunction(lambda) => ("join_function", compile_join_function(lambda, row, width)),
         LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => return Ok(None),
     };
-    graph.map(Some).map_err(|e| format!("{what}: type error at shapes ({kshape}, {vshape}): {e}"))
+    graph.map(Some).map_err(|e| format!("{what}: type error at shape {row}: {e}"))
 }
 
-/// Compile a projection over `rows`, the shapes of `(key, val)` or `(key, val0, val1)`: input
-/// `Prod(rows)`, output `Prod([newkey, newval])`. The result is compiled at that input, so the
+/// Compile a projection over `row`, a linear op's row or the tuple of a join's columns. It may
+/// give a row of any shape. The result is compiled at that input, so the
 /// join backends narrow it without compiling it again.
-pub(crate) fn compile_projection(lambda: &Lambda, rows: &[Shape]) -> Res<corgi::Compiled> {
-    match slot_graph(lambda, rows)? {
-        (g, Shape::Prod(fs)) if fs.len() == 2 => Ok(g),
-        (_, other) => Err(format!("a projection gives (key, val), not {other}")),
-    }
+pub(crate) fn compile_projection(lambda: &Lambda, row: &Shape) -> Res<corgi::Compiled> {
+    Ok(slot_graph(lambda, row)?.0)
+}
+
+/// Hold rows as the two [`columns`](crate::shapes::columns) their shape says.
+pub(crate) fn split_row(h: &mut Heap<'_>, row: Handle) -> (Handle, Handle) {
+    if crate::shapes::is_pair(&h.logical_shape(&row)) { return h.unpair(row); }
+    let vals = h.unit(h.rows(&row));
+    (row, vals)
 }
 
 /// The scope every DDIR program's lambdas start from: the Float functions, `bit_length`, and the
@@ -763,13 +769,13 @@ mod tests {
         ]);
         assert_eq!(floats(body, &finite), expected);
         // The kernels are typed: their operands must be Floats, and `fpowi`'s exponent an Int.
-        let int_pair = [Shape::Int, Shape::Int];
+        let int_pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
         for bad in ["a call fsqrt", "a call fint", "(a, a) call fpow"] {
             let lambda = Lambda::new(format!("let (a, b) = input in {bad}"), &base_scope());
             assert!(slot_shape(&lambda, &int_pair).is_err(), "{bad}");
         }
         let lambda = Lambda::new("let (a, b) = input in (a, b) call fpowi".into(), &base_scope());
-        assert!(slot_shape(&lambda, &[Shape::Float, Shape::Float]).is_err());
+        assert!(slot_shape(&lambda, &Shape::Prod(vec![Shape::Float, Shape::Float])).is_err());
     }
 
     /// Spot checks of the chosen semantics, as constants.

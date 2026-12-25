@@ -14,7 +14,7 @@ fn program(text: &str) -> Program {
 
 /// Rows of shape `((int), (int))`, each `(key, val, time, diff)`, as a timed batch: columns and times.
 fn batch(rows: &[(i64, i64, u64, i64)]) -> (Updates, Vec<u64>) {
-    let shape = program("output \"x\" = input 0 : ((int), (int));").root.imports[0].shape.clone().unwrap();
+    let shape = program("output \"x\" = input 0 : ((int), (int));").root.imports[0].shape.as_ref().map(interactive::shapes::columns).unwrap();
     let mut decoder = FeedDecoder::new(&shape.0, &shape.1);
     for (key, val, _, diff) in rows {
         decoder.push(&key.to_string(), Some(&val.to_string()), *diff).unwrap();

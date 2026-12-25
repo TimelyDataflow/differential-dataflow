@@ -165,8 +165,10 @@ impl Builder {
         }
     }
 
-    fn shape_site(&mut self, shape: &CollShape) -> Site {
-        Site { diff: shape.diff.clone(), ..self.site(shape.key.clone(), shape.val.clone()) }
+    /// The fields of a pair. The pass leaves a program with rows of other shapes alone.
+    fn shape_site(&mut self, shape: &CollShape) -> Result<Site, String> {
+        let (key, val) = shape.pair()?;
+        Ok(Site { diff: shape.diff.clone(), ..self.site(key, val) })
     }
 
     fn edge(&mut self, from: usize, to: usize) {
@@ -422,14 +424,14 @@ fn build_scope(
         .iter()
         .enumerate()
         .map(|(i, shape)| {
-            known(shape, &format!("import {i}")).map(|shape| builder.shape_site(&shape))
+            known(shape, &format!("import {i}")).and_then(|shape| builder.shape_site(&shape))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let vars = shapes
         .vars
         .iter()
         .enumerate()
-        .map(|(i, shape)| known(shape, &format!("var {i}")).map(|shape| builder.shape_site(&shape)))
+        .map(|(i, shape)| known(shape, &format!("var {i}")).and_then(|shape| builder.shape_site(&shape)))
         .collect::<Result<Vec<_>, _>>()?;
     let mut plan = PlannedScope {
         imports,
@@ -461,22 +463,21 @@ fn build_scope(
         match (item, &shapes.items[i]) {
             (Item::Op(node), ItemShapes::Op(shape)) => {
                 let shape = known(shape, &format!("item {i}"))?;
-                let output = builder.shape_site(&shape);
+                let output = builder.shape_site(&shape)?;
                 let mut stages = Vec::new();
                 match node {
                     Node::Linear { input, ops } => {
                         let mut before = plan.at(input)?.clone();
                         let steps = shapes::linear_shapes(
                             ops,
-                            before.shape.0.clone(),
-                            before.shape.1.clone(),
+                            Shape::Prod(vec![before.shape.0.clone(), before.shape.1.clone()]),
                             level,
                         )?;
                         if ops.is_empty() {
                             builder.identity(&output, &before);
                         }
                         for (j, op) in ops.iter().enumerate() {
-                            let (key, val) = steps[j + 1].clone();
+                            let (key, val) = shapes::pair(&steps[j + 1])?;
                             let after = if j + 1 == ops.len() {
                                 output.clone()
                             } else {
@@ -583,7 +584,7 @@ fn build_scope(
     }
     for (i, export) in scope.exports.iter().enumerate() {
         let shape = known(&shapes.exports[i], &format!("export {i}"))?;
-        let site = builder.shape_site(&shape);
+        let site = builder.shape_site(&shape)?;
         let source = plan.at(&export.value)?.clone();
         builder.identity(&site, &source);
         if export.shape.is_some() {
@@ -792,17 +793,18 @@ fn fuse_reduce_maps(scope: &mut st::Scope, shapes: &ScopeShapes, level: Level) -
         let j = *j;
         if counts[j] != 1 || !matches!(&scope.items[j], Item::Op(Node::Reduce { .. })) { continue; }
         let Some(shape) = &input_shapes[i] else { continue };
-        let Ok(steps) = shapes::linear_shapes(ops, shape.key.clone(), shape.val.clone(), level) else { continue };
+        let Ok(steps) = shapes::linear_shapes(ops, shape.row.clone(), level) else { continue };
         let mut projections = Vec::new();
-        for (op, (key, val)) in ops.iter().zip(&steps) {
-            let LinearOp::Project(lambda) = op else { break };
-            let Some(projection) = Projection::of(lambda, &Shape::Prod(vec![key.clone(), val.clone()])).and_then(|p| p.value(key, val)) else { break };
+        for (op, row) in ops.iter().zip(&steps) {
+            let (LinearOp::Project(lambda), Ok((key, val))) = (op, shapes::pair(row)) else { break };
+            let Some(projection) = Projection::of(lambda, row).and_then(|p| p.value(&key, &val)) else { break };
             projections.push(projection);
         }
         if projections.is_empty() { continue; }
         let Item::Op(Node::Reduce { input, reducer, .. }) = &mut scope.items[j] else { unreachable!() };
         let Some(shape) = shapes.of(input) else { continue };
-        for projection in &projections { *reducer = reducer.project(projection, &shape.key, &shape.val, &shape.diff); }
+        let Ok((key, val)) = shape.pair() else { continue };
+        for projection in &projections { *reducer = reducer.project(projection, &key, &val, &shape.diff); }
         changed += projections.len();
         let Item::Op(Node::Linear { ops, .. }) = &mut scope.items[i] else { unreachable!() };
         ops.drain(..projections.len());
@@ -926,7 +928,7 @@ mod tests {
         assert!(problems.conflicts.is_empty() && problems.unknown.is_empty());
         let ItemShapes::Sub(child) = &shapes.items[0] else { panic!("expected child") };
         let shape = child.vars[0].as_ref().unwrap();
-        assert_eq!((&shape.key, &shape.val), (&Shape::Int, &Shape::Int));
+        assert_eq!(shape.row, Shape::Prod(vec![Shape::Int, Shape::Int]));
     }
 
     #[test]

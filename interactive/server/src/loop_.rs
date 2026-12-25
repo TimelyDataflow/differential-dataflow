@@ -843,7 +843,7 @@ mod tests {
     #[test]
     fn timed_batch_distributes_rows_and_replicates_its_bounds() {
         let program = interactive::parse::pipe::parse(r#"output "x" = input 0 : (int, ());"#);
-        let shape = interactive::lower::lower_tree(program).root.imports[0].shape.clone().unwrap();
+        let shape = interactive::lower::lower_tree(program).root.imports[0].shape.as_ref().map(interactive::shapes::columns).unwrap();
         let mut decoder = FeedDecoder::new(&shape.0, &shape.1);
         for key in ["0", "1", "2", "3"] { decoder.push(key, None, 1).unwrap(); }
         let times = vec![vec![8, 0, 4, 8], vec![0, 7, 7, 1]];

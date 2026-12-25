@@ -87,7 +87,7 @@ fn each_property_is_checked_and_named() {
         ("two outputs are named", |p| p.root.exports[1].name = p.root.exports[0].name.clone()),
         ("declared at two shapes", |p| {
             let mut import = p.root.imports[0].clone();
-            import.shape = Some((corgi::Shape::Int, corgi::Shape::Unit));
+            import.shape = Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Unit]));
             p.root.imports.push(import);
         }),
         // Limits. This reduce is read by nothing, so a pass may remove it before the final check.
@@ -114,7 +114,7 @@ fn each_property_is_checked_and_named() {
         ("has no shape", |p| p.root.items.push(Item::Op(Node::Concat(Vec::new())))),
         ("import `edges` is declared", |p| {
             let import = child(p).imports.iter_mut().find(|i| i.name == "edges").unwrap();
-            import.shape = Some((corgi::Shape::Int, corgi::Shape::Unit));
+            import.shape = Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Unit]));
         }),
         // A lambda that cannot be typed at the shape it reads.
         ("conflicting shapes", |p| {

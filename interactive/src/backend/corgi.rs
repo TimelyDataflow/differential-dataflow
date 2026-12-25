@@ -36,8 +36,7 @@ use crate::runtime::half_join::{CorgiHalfJoinTactic, HalfJoinBatcher};
 use crate::runtime::join::CorgiJoinTactic;
 use differential_dogs3::operators::half_join::half_join_with_tactic;
 use crate::runtime::reduce::CorgiReduceTactic;
-use crate::lambda::{Kernel, ReduceKernel};
-use corgi::Shape;
+use crate::lambda::{split_row, Kernel, ReduceKernel};
 use crate::ir::{LinearOp, Time};
 
 /// The corgi container on dataflow edges, and the columnar trace — the shorthands the `Backend`
@@ -76,19 +75,16 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, kernels: &[Option<Kernel
     let mut retimed = false;
     for (op, kernel) in ops.iter().zip(kernels) {
         if h.rows(&times) == 0 { return CC::default(); }
-        let (kshape, vshape) = (h.logical_shape(&keys), h.logical_shape(&vals));
-        let graph = |k: &Shape, v: &Shape| kernel.as_ref().expect("an op with a lambda").at(k, v);
+        let kernel = || kernel.as_ref().expect("an op with a lambda");
         match op {
             LinearOp::Project(_) => {
-                let input = h.prod([keys, vals]);
-                let out = h.eval(graph(&kshape, &vshape), input).unwrap();
-                (keys, vals) = h.unpair(out);
+                let out = kernel().eval(&mut h, keys, vals);
+                (keys, vals) = split_row(&mut h, out);
             }
             LinearOp::Filter(_) => {
                 let k = h.share(&keys);
                 let v = h.share(&vals);
-                let input = h.prod([k, v]);
-                let mask = h.eval(graph(&kshape, &vshape), input).unwrap();
+                let mask = kernel().eval(&mut h, k, v);
                 let keep: Vec<_> = h.mask(&mask).iter().enumerate().filter_map(|(i,&m)| (m != 0).then_some(i)).collect();
                 h.release(mask);
                 if keep.len() == h.rows(&times) { continue; }
@@ -121,8 +117,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, kernels: &[Option<Kernel
                 vals = h.prod([vals, time]);
             }
             LinearOp::JoinFunction(_) | LinearOp::FlatMap(_) => {
-                let input = h.prod([keys, vals]);
-                let list = h.eval(graph(&kshape, &vshape), input).unwrap();
+                let list = kernel().eval(&mut h, keys, vals);
                 let (bounds, elems) = h.split_list(list);
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
                 if let Some(reps) = bounds.parents() {
@@ -147,7 +142,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, kernels: &[Option<Kernel
                     retimed = true;
                     row
                 } else { elems };
-                (keys, vals) = h.unpair(row);
+                (keys, vals) = split_row(&mut h, row);
             }
         }
     }

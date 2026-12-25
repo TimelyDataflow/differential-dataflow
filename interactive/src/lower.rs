@@ -201,7 +201,7 @@ fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
             }
             *expr = Expr::ResolvedPath { anchor: key.anchor, target: key.target, field: key.field };
         }
-        Expr::TypedSource(e, _, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
+        Expr::TypedSource(e, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
         | Expr::Negate(e) | Expr::Scale(e) | Expr::FlatMap(e, _)
         | Expr::Lift(e) | Expr::JoinFunction(e, _) | Expr::Inspect(e, _) | Expr::Arrange(e) =>
             resolve_expr(e, here, item, scopes, plan),
@@ -264,7 +264,7 @@ fn expr_free_names(expr: &Expr, out: &mut BTreeSet<RefName>) {
         Expr::Name(n) => { out.insert(RefName::Plain(n.clone())); },
         Expr::ResolvedPath { .. } => {},
         Expr::Path(..) => unreachable!("paths must be resolved before lowering"),
-        Expr::TypedSource(e, _, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
+        Expr::TypedSource(e, _) | Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
             | Expr::Negate(e) | Expr::Scale(e)
             | Expr::FlatMap(e, _) | Expr::Lift(e) | Expr::JoinFunction(e, _)
             | Expr::Inspect(e, _) | Expr::Arrange(e) => expr_free_names(e, out),
@@ -446,11 +446,11 @@ impl ScopeLower {
     fn lower_expr(&mut self, e: &Expr) -> st::Ref {
         match e {
             Expr::Input(input) => self.input_ref(input),
-            Expr::TypedSource(source, key, val) => {
+            Expr::TypedSource(source, shape) => {
                 let r = self.lower_expr(source);
                 let st::Ref::Import(i) = r else { panic!("a shape ascription requires an external source") };
                 assert!(self.is_root, "external shape ascriptions belong at the root");
-                let shape = (key.clone(), val.clone());
+                let shape = shape.clone();
                 if let Some(previous) = &self.imports[i].shape {
                     assert_eq!(previous, &shape, "conflicting source shape ascriptions");
                 }

@@ -96,7 +96,7 @@ fn dead_code_switch_controls_pruning_before_fusion() {
     assert!(Config::parse("dead-bindings").is_err());
     let run = |config| {
         let mut p = original.clone();
-        let timings = passes::run(&mut p, &|_| Some((corgi::Shape::Int, corgi::Shape::Int)),
+        let timings = passes::run(&mut p, &|_| Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int])),
             &config, &interactive::server::host_time(1), &mut |_, _, _| {});
         (p, timings)
     };

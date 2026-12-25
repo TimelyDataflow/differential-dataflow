@@ -53,25 +53,23 @@ fn lambda(a: &Lambda, b: &Lambda, input: Option<&corgi::Shape>) -> bool {
 
 /// Input types for each scalar slot, including each step of a linear chain.
 fn input_shapes(node: &Node, shapes: &ScopeShapes) -> Option<Vec<corgi::Shape>> {
-    use corgi::Shape;
     Some(match node {
         Node::Linear { input, ops } => {
             let shape = shapes.of(input)?;
-            let mut steps = crate::shapes::linear_shapes(ops, shape.key, shape.val, crate::level::Level::root(shape.time)).ok()?;
+            let mut steps = crate::shapes::linear_shapes(ops, shape.row, crate::level::Level::root(shape.time)).ok()?;
             steps.pop();
-            steps.into_iter().map(|(k, v)| Shape::Prod(vec![k, v])).collect()
+            steps
         }
         Node::Join { left, right, .. } => {
             let (l, r) = (shapes.of(left)?, shapes.of(right)?);
-            vec![Shape::Prod(vec![l.key, Shape::Prod(vec![l.val, r.val])])]
+            vec![l.join_row(&r).ok()?]
         }
         Node::HalfJoin { stream, arrangement, .. } => {
             let (s, a) = (shapes.of(stream)?, shapes.of(arrangement)?);
-            vec![s.half_join_row(a.val).ok()?]
+            vec![s.half_join_row(&a).ok()?]
         }
         Node::Reduce { input, .. } => {
-            let shape = shapes.of(input)?;
-            vec![Shape::Prod(vec![shape.key, Shape::List(Box::new(Shape::Prod(vec![shape.val, shape.diff])))])]
+            vec![shapes.of(input)?.reduce_row().ok()?]
         }
         _ => Vec::new(),
     })

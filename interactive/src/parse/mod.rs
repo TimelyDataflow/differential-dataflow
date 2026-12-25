@@ -29,8 +29,8 @@ pub enum Reducer {
 pub enum Expr {
     /// An input, by its label: `input N` or `input "name"`. The label is the input's identity.
     Input(crate::scope_ir::InputId),
-    /// Shape ascription on an input: `input N : (key_shape, val_shape)`.
-    TypedSource(Box<Expr>, corgi::Shape, corgi::Shape),
+    /// Shape ascription on an input: `input N : shape`.
+    TypedSource(Box<Expr>, corgi::Shape),
     Name(String),
     /// A scope path. The bool marks a leading `::`.
     Path(Vec<String>, bool),
@@ -45,11 +45,11 @@ pub enum Expr {
     Negate(Box<Expr>),
     /// Consume the integer factor in the value. See `LinearOp::Scale`.
     Scale(Box<Expr>),
-    /// Replace each row with the lambda's list of complete `(key, val)` rows.
+    /// Replace each row with the lambda's list of complete rows.
     FlatMap(Box<Expr>, Lambda),
     /// Pair each row's value with its whole time. See `LinearOp::Lift`.
     Lift(Box<Expr>),
-    /// Replace each row by a list of `((key, val), time, diff)`. See `LinearOp::JoinFunction`.
+    /// Replace each row by a list of `(row, time, diff)`. See `LinearOp::JoinFunction`.
     JoinFunction(Box<Expr>, Lambda),
     Inspect(Box<Expr>, String),
     Concat(Vec<Expr>),
@@ -63,7 +63,7 @@ pub enum Stmt {
     /// A region whose visible bindings are the function's named outputs.
     Call { name: String, func: String, args: Vec<(String, Expr)> },
     Let(String, Expr),
-    /// Optional feedback declaration: `var name;` or `var name : (k, v);`.
+    /// Optional feedback declaration: `var name;` or `var name : shape;`.
     Var(String, Option<crate::scope_ir::RowShape>),
     /// Feedback binding: `set name = expr;`.
     Set(String, Expr),

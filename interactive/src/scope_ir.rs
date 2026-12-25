@@ -111,8 +111,8 @@ pub enum Source {
     Trace(String),
 }
 
-/// The shape of a collection's rows: its key's and its value's.
-pub type RowShape = (corgi::Shape, corgi::Shape);
+/// The shape of a collection's rows. An operator that reads an index needs a `(key, val)` pair.
+pub type RowShape = corgi::Shape;
 
 // Install commands cross workers in bincode's positional format. Keep
 // absent shapes and empty labels on the wire so later fields stay aligned.

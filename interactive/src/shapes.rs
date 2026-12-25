@@ -1,7 +1,7 @@
 //! Static shapes for a program's collections.
 //!
 //! Every collection has one shape for all of its updates: a shape for its data, its time, and
-//! its diff. The data shape is a `(key, val)` pair of corgi shapes, while the IR keeps that split.
+//! its diff. The data shape is any corgi shape. Arranging it takes a `(key, val)` pair.
 //! The time is a product of integers, the root coordinates and one per enclosing loop.
 //! Diffs are integers or nonempty products of integer diffs. Sources, published
 //! outputs and reduce results carry integers.
@@ -10,7 +10,7 @@
 //! from each operator's rule. Slots are typed by corgi's typer (`crate::lambda::slot_shape`), so a
 //! shape here is the shape the corgi backend would compile against. Feedback variables take
 //! the shape of what is bound to them, found by iterating to a fixed point. Variable and
-//! export declarations constrain the key and value. The binding supplies the diff.
+//! export declarations constrain the row. The binding supplies the diff.
 //!
 //! A collection whose shape cannot be determined is `None`, and the reason is recorded as
 //! *unknown*: some source upstream has no shape. Shapes that are known but disagree (a slot
@@ -33,32 +33,65 @@ pub(crate) fn diff_shape(shape: &Shape) -> bool {
     }
 }
 
-/// The shape of a collection's updates.
+/// The shape of a collection's updates. A row may have any shape. Only what reads an index
+/// needs it to be a `(key, val)` pair, and asks with [`CollShape::pair`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollShape {
-    pub key: Shape,
-    pub val: Shape,
+    pub row: Shape,
     /// The number of integer coordinates in a time: the root width, plus one per enclosing loop.
     pub time: usize,
     pub diff: Shape,
 }
 
 impl CollShape {
+    /// The key and value, of a row that has them.
+    pub fn pair(&self) -> Result<(Shape, Shape), String> { pair(&self.row) }
+
+    /// The row a join presents to its projection.
+    pub(crate) fn join_row(&self, right: &CollShape) -> Result<Shape, String> {
+        let ((key, left), (_, right)) = (self.pair()?, right.pair()?);
+        Ok(Shape::Prod(vec![key, Shape::Prod(vec![left, right])]))
+    }
+
+    /// The row a reduce presents to its lambda.
+    pub(crate) fn reduce_row(&self) -> Result<Shape, String> {
+        let (key, val) = self.pair()?;
+        Ok(Shape::Prod(vec![key, Shape::List(Box::new(Shape::Prod(vec![val, self.diff.clone()])))]))
+    }
+
     /// The row a half join presents to its projection, including the joined time as data.
-    pub(crate) fn half_join_row(self, arranged_val: Shape) -> Result<Shape, String> {
+    pub(crate) fn half_join_row(&self, arranged: &CollShape) -> Result<Shape, String> {
         let time = time_shape(self.time);
-        match self.val {
+        let ((key, val), (_, arranged)) = (self.pair()?, arranged.pair()?);
+        match val {
             Shape::Prod(mut fields) if fields.len() == 2 && fields[1] == time => {
-                let pair = Shape::Prod(vec![fields.swap_remove(0), arranged_val]);
-                Ok(Shape::Prod(vec![self.key, Shape::Prod(vec![pair, time])]))
+                let pair = Shape::Prod(vec![fields.swap_remove(0), arranged]);
+                Ok(Shape::Prod(vec![key, Shape::Prod(vec![pair, time])]))
             }
             other => Err(format!("a stream value of shape {other}, not (val, {time}) as `lift` makes it")),
         }
     }
 
-    fn new(key: Shape, val: Shape, level: Level) -> Self {
-        CollShape { key, val, time: level.width(), diff: Shape::Int }
+    fn new(row: Shape, level: Level) -> Self {
+        CollShape { row, time: level.width(), diff: Shape::Int }
     }
+}
+
+/// Whether a row has a key and a value: it is a tuple of two fields.
+pub fn is_pair(row: &Shape) -> bool { matches!(row, Shape::Prod(fields) if fields.len() == 2) }
+
+/// The key and value of a row that has them.
+pub fn pair(row: &Shape) -> Result<(Shape, Shape), String> {
+    match row {
+        Shape::Prod(fs) if fs.len() == 2 => Ok((fs[0].clone(), fs[1].clone())),
+        other => Err(format!("needs rows of (key, val), and these are {other}. `map` them to pairs first, as in `map(x -> (x, ()))`")),
+    }
+}
+
+/// The two columns a row is stored and fed as: a pair's key and value, or a row and unit.
+/// The choice follows from the shape, which is static. No lambda sees it.
+pub fn columns(row: &Shape) -> (Shape, Shape) {
+    pair(row).unwrap_or_else(|_| (row.clone(), Shape::Unit))
 }
 
 /// The shapes of one scope's collections, indexed as the scope indexes them.
@@ -106,10 +139,10 @@ pub struct Problems {
 
 /// Infer the shapes of `program`'s collections. `source` supplies the shape of a root source
 /// that carries no ascription. Each loop adds one coordinate to the program’s root time.
-pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<(Shape, Shape)>) -> (ScopeShapes, Problems) {
+pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<Shape>) -> (ScopeShapes, Problems) {
     let level = Level::root(program.root_width());
     let imports: Vec<Option<CollShape>> = program.root.imports.iter().map(|imp| {
-        imp.shape.clone().or_else(|| source(&imp.from)).map(|(k, v)| CollShape::new(k, v, level))
+        imp.shape.clone().or_else(|| source(&imp.from)).map(|row| CollShape::new(row, level))
     }).collect();
     let mut problems = Problems::default();
     for (imp, s) in program.root.imports.iter().zip(&imports) {
@@ -129,10 +162,10 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
         vars = infer_variables(s, &imports, vars, level, at);
         let mut seeded = false;
         for (var, shape) in s.vars.iter().zip(&mut vars) {
-            if let Some((key, val)) = &var.shape {
+            if let Some(row) = &var.shape {
                 seeded |= shape.is_none();
                 let diff = shape.take().map_or(Shape::Int, |bound| bound.diff);
-                *shape = Some(CollShape { key: key.clone(), val: val.clone(), time: level.width(), diff });
+                *shape = Some(CollShape { row: row.clone(), time: level.width(), diff });
             }
         }
         if seeded {
@@ -146,16 +179,25 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
         for (i, item) in s.items.iter().enumerate() {
             let here = format!("{at}/n{i}");
             let shape = match item {
-                st::Item::Op(node) => ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass)),
+                st::Item::Op(node) => {
+                    if let st::Node::Arrange(r) = node {
+                        // Lowering arranges what an operator reads as an index, so name that
+                        // operator: the author may not have written an `arrange`.
+                        if let Some(Err(e)) = shapes.of(r).map(|c| c.pair()) {
+                            pass.conflicts.push(format!("{here}: {} {e}", index_reader(s, i)));
+                        }
+                    }
+                    ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass))
+                }
                 st::Item::Sub(child) => {
                     let name = format!("{at}/{}", child.name);
                     // A nested import takes its value's shape. If it also declares one, they must match.
                     let child_imports = child.imports.iter().map(|imp| match &imp.from {
                         st::Source::Parent(r) => {
                             let shape = shapes.of(r);
-                            if let (Some(c), Some((k, v))) = (&shape, &imp.shape) {
-                                if c.key != *k || c.val != *v {
-                                    pass.conflicts.push(format!("{name}: import `{}` is declared ({k}, {v}) but is ({}, {})", imp.name, c.key, c.val));
+                            if let (Some(c), Some(row)) = (&shape, &imp.shape) {
+                                if c.row != *row {
+                                    pass.conflicts.push(format!("{name}: import `{}` is declared {row} but is {}", imp.name, c.row));
                                 }
                             }
                             shape
@@ -174,7 +216,7 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             match (&vars[b.var], value) {
                 (None, Some(v)) => { vars[b.var] = Some(v); changed = true; }
                 (Some(old), Some(v)) if old.diff != v.diff => pass.conflicts.push(format!("{at}: variable `{}` is bound with diff {} but used with diff {}", s.vars[b.var].name, v.diff, old.diff)),
-                (Some(old), Some(v)) if *old != v => pass.conflicts.push(format!("{at}: variable `{}` is bound at ({}, {}) but declared or used at ({}, {})", s.vars[b.var].name, v.key, v.val, old.key, old.val)),
+                (Some(old), Some(v)) if *old != v => pass.conflicts.push(format!("{at}: variable `{}` is bound at {} but declared or used at {}", s.vars[b.var].name, v.row, old.row)),
                 (None, None) => pass.unknown.push(format!("{at}: variable `{}` has no shape", s.vars[b.var].name)),
                 _ => {}
             }
@@ -188,20 +230,35 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             if at == "root" && diff != Shape::Int {
                 pass.conflicts.push(format!("{at}: output `{}` has diff {diff}. Reduce product diffs to integers before publication", e.name));
             }
-            let (k, v) = match (value, &e.shape) {
-                (Some(c), Some((k, v))) if c.key != *k || c.val != *v => {
-                    pass.conflicts.push(format!("{at}: output `{}` is declared ({k}, {v}) but is ({}, {})", e.name, c.key, c.val));
-                    (c.key, c.val)
+            let row = match (value, &e.shape) {
+                (Some(c), Some(row)) if c.row != *row => {
+                    pass.conflicts.push(format!("{at}: output `{}` is declared {row} but is {}", e.name, c.row));
+                    c.row
                 }
-                (Some(c), _) => (c.key, c.val),
-                (None, Some((k, v))) => (k.clone(), v.clone()),
+                (Some(c), _) => c.row,
+                (None, Some(row)) => row.clone(),
                 (None, None) => return None,
             };
-            Some(CollShape { key: k, val: v, time: parent.width(), diff })
+            Some(CollShape { row, time: parent.width(), diff })
         }).collect();
         problems.unknown.extend(pass.unknown);
         problems.conflicts.extend(pass.conflicts);
         return shapes;
+    }
+}
+
+/// The word for the first operator in `s` that reads item `i` as an index, or `arrange` if none does.
+fn index_reader(s: &st::Scope, i: usize) -> &'static str {
+    use crate::parse::Reducer as Word;
+    let reads = |node: &st::Node| node.inputs().any(|(r, access)| access == st::Access::Index && *r == st::Ref::Local(i));
+    let reader = s.items.iter().find_map(|item| match item { st::Item::Op(node) if reads(node) => Some(node), _ => None });
+    match reader {
+        Some(st::Node::Join { .. }) => "join",
+        Some(st::Node::HalfJoin { .. }) => "half_join",
+        Some(st::Node::Reduce { reducer: Reducer::Expr(lambda), .. }) =>
+            [(Word::Min, "min"), (Word::Distinct, "distinct"), (Word::Count, "count"), (Word::Collect, "collect")]
+                .into_iter().find(|(word, _)| word.lambda() == *lambda).map_or("reduce", |(_, name)| name),
+        _ => "arrange",
     }
 }
 
@@ -291,58 +348,47 @@ pub(crate) fn time_shape(width: usize) -> Shape {
 }
 
 /// The shapes a linear chain at `level` sees: before each op, then after the last.
-pub(crate) fn linear_shapes(ops: &[LinearOp], key: Shape, val: Shape, level: Level) -> Result<Vec<(Shape, Shape)>, String> {
-    let (mut k, mut v) = (key, val);
+pub(crate) fn linear_shapes(ops: &[LinearOp], mut row: Shape, level: Level) -> Result<Vec<Shape>, String> {
     let mut steps = Vec::with_capacity(ops.len() + 1);
     for op in ops {
-        steps.push((k.clone(), v.clone()));
-        let env = [k.clone(), v.clone()];
+        steps.push(row.clone());
         match op {
-            LinearOp::Project(p) => (k, v) = pair_shape(p, &env).map_err(|e| format!("map: {e}"))?,
-            LinearOp::Filter(t) => match slot_shape(t, &env)? {
+            LinearOp::Project(p) => row = slot_shape(p, &row).map_err(|e| format!("map: {e}"))?,
+            LinearOp::Filter(t) => match slot_shape(t, &row)? {
                 Shape::Int => {}
                 s => return Err(format!("predicate of shape {s}, not an integer")),
             },
             LinearOp::Negate => {}
             LinearOp::Scale => {
-                v = match v {
+                let (k, v) = pair(&row).map_err(|e| format!("scale {e}"))?;
+                let v = match v {
                     Shape::Prod(mut fields) if fields.len() == 2 && diff_shape(&fields[1]) => fields.swap_remove(0),
                     other => return Err(format!("scale: expected (value, Int or product of Int), got {other}")),
                 };
+                row = Shape::Prod(vec![k, v]);
             }
-            LinearOp::FlatMap(t) => match slot_shape(t, &env)? {
-                Shape::List(e) => (k, v) = row_shape(*e)?,
+            LinearOp::FlatMap(t) => match slot_shape(t, &row)? {
+                Shape::List(e) => row = *e,
                 s => return Err(format!("flatmap of shape {s}, not a list")),
             },
-            LinearOp::Lift => v = Shape::Prod(vec![v, time_shape(level.width())]),
+            LinearOp::Lift => {
+                let (k, v) = pair(&row).map_err(|e| format!("lift {e}"))?;
+                row = Shape::Prod(vec![k, Shape::Prod(vec![v, time_shape(level.width())])]);
+            }
             LinearOp::JoinFunction(t) => {
-                let shape = slot_shape(t, &env).map_err(|e| format!("join_function: {e}"))?;
-                let (key, val) = join_function_output(&shape, level.width())?;
-                (k, v) = (key.clone(), val.clone());
+                let shape = slot_shape(t, &row).map_err(|e| format!("join_function: {e}"))?;
+                row = join_function_output(&shape, level.width())?.clone();
             }
         }
     }
-    steps.push((k, v));
+    steps.push(row);
     Ok(steps)
 }
 
-pub(crate) fn row_shape(shape: Shape) -> Result<(Shape, Shape), String> {
-    match shape {
-        Shape::Prod(mut fs) if fs.len() == 2 => { let v = fs.pop().unwrap(); Ok((fs.pop().unwrap(), v)) }
-        other => Err(format!("gives {other}, not (key, val)")),
-    }
-}
-
-/// The `(key, val)` shapes a projection gives over rows of `rows`.
-fn pair_shape(projection: &Lambda, rows: &[Shape]) -> Result<(Shape, Shape), String> {
-    row_shape(slot_shape(projection, rows)?)
-}
-
-/// The output value shape of `reduce(lambda)` over a key of shape `key` with values of shape `val`:
-/// the lambda reads the key and a `List` of `(val, diff)`, and must give a `List` of `(val, diff)`.
-fn reduce_shape(lambda: &Lambda, key: &Shape, val: &Shape, diff: &Shape) -> Result<Shape, String> {
-    let env = [key.clone(), Shape::List(Box::new(Shape::Prod(vec![val.clone(), diff.clone()])))];
-    match slot_shape(lambda, &env).map_err(|e| format!("reduce: {e}"))? {
+/// The output value shape of `reduce(lambda)` over `input`, a key and a `List` of `(val, diff)`.
+/// The lambda must give a `List` of `(val, diff)`.
+fn reduce_shape(lambda: &Lambda, input: &Shape) -> Result<Shape, String> {
+    match slot_shape(lambda, input).map_err(|e| format!("reduce: {e}"))? {
         Shape::List(e) => match *e {
             Shape::Prod(mut fs) if fs.len() == 2 && fs[1] == Shape::Int => Ok(fs.swap_remove(0)),
             other => Err(format!("reduce: output elements of shape {other}, not (val, diff)")),
@@ -353,19 +399,18 @@ fn reduce_shape(lambda: &Lambda, key: &Shape, val: &Shape, diff: &Shape) -> Resu
 
 /// A `join_function` writes the same time tuple that `lift` reads.
 /// Inference and compilation both check the list before the backend reads its fields.
-pub(crate) fn join_function_output(shape: &Shape, width: usize) -> Result<(&Shape, &Shape), String> {
-    let wrong = || format!("join_function: expected a list of ((key, val), {}, Int), got {shape}", time_shape(width));
+pub(crate) fn join_function_output(shape: &Shape, width: usize) -> Result<&Shape, String> {
+    let wrong = || format!("join_function: expected a list of (row, {}, Int), got {shape}", time_shape(width));
     let Shape::List(elem) = shape else { return Err(wrong()) };
     let Shape::Prod(fields) = &**elem else { return Err(wrong()) };
-    let [Shape::Prod(row), time, Shape::Int] = fields.as_slice() else { return Err(wrong()) };
-    let [key, val] = row.as_slice() else { return Err(wrong()) };
+    let [row, time, Shape::Int] = fields.as_slice() else { return Err(wrong()) };
     if *time != time_shape(width) {
         if width == 1 && *time == Shape::Int {
             return Err("join_function: expected a one-coordinate time tuple (Int), got Int. Write `(t)` for a scalar coordinate `t`".into());
         }
         return Err(wrong());
     }
-    Ok((key, val))
+    Ok(row)
 }
 
 fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, problems: &mut Problems) -> Option<CollShape> {
@@ -373,20 +418,20 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
     match node {
         st::Node::Linear { input, ops } => {
             let c = shapes.of(input)?;
-            match linear_shapes(ops, c.key, c.val, level) {
+            match linear_shapes(ops, c.row, level) {
                 Ok(mut steps) => {
                     let mut diff = c.diff;
-                    for (op, (_, val)) in ops.iter().zip(&steps) {
+                    for (op, row) in ops.iter().zip(&steps) {
                         if let LinearOp::Scale = op {
-                            let Shape::Prod(pair) = val else { unreachable!() };
+                            let Ok((_, Shape::Prod(pair))) = pair(row) else { unreachable!() };
                             if pair[1] != Shape::Int {
                                 if diff != Shape::Int { return fail("scale requires one scalar operand".into()); }
                                 diff = pair[1].clone();
                             }
                         }
                     }
-                    let (key, val) = steps.pop().unwrap();
-                    Some(CollShape { key, val, time: level.width(), diff })
+                    let row = steps.pop().unwrap();
+                    Some(CollShape { row, time: level.width(), diff })
                 }
                 Err(e) => fail(e),
             }
@@ -398,42 +443,49 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
                 if first.diff != other.diff {
                     return fail(format!("concat requires matching diffs, got {} and {}", first.diff, other.diff));
                 }
-                return fail(format!("concat of ({}, {}) and ({}, {})", first.key, first.val, other.key, other.val));
+                return fail(format!("concat of {} and {}", first.row, other.row));
             }
             Some(first)
         }
-        st::Node::Arrange(r) | st::Node::Inspect { input: r, .. } => shapes.of(r),
+        st::Node::Inspect { input: r, .. } => shapes.of(r),
+        // `infer_scope` reports an arrangement of other rows.
+        st::Node::Arrange(r) => shapes.of(r).filter(|c| is_pair(&c.row)),
         st::Node::Join { left, right, projection } => {
             let (l, r) = (shapes.of(left)?, shapes.of(right)?);
             if l.diff != Shape::Int || r.diff != Shape::Int { return fail("join requires integer diffs".into()); }
-            if l.key != r.key { return fail(format!("join keys {} and {}", l.key, r.key)); }
-            match pair_shape(projection, &[l.key, Shape::Prod(vec![l.val, r.val])]) {
-                Ok((k, v)) => Some(CollShape::new(k, v, level)),
+            let input = match l.join_row(&r) { Ok(row) => row, Err(e) => return fail(format!("join {e}")) };
+            let (left, right) = (l.pair().unwrap().0, r.pair().unwrap().0);
+            if left != right { return fail(format!("join keys {left} and {right}")); }
+            match slot_shape(projection, &input) {
+                Ok(row) => Some(CollShape::new(row, level)),
                 Err(e) => fail(format!("join: {e}. The projection takes (key, (left, right)) as its input.")),
             }
         }
         st::Node::HalfJoin { stream, arrangement, projection, .. } => {
             let (s, a) = (shapes.of(stream)?, shapes.of(arrangement)?);
             if s.diff != Shape::Int || a.diff != Shape::Int { return fail("half_join requires integer diffs".into()); }
-            if s.key != a.key { return fail(format!("half_join keys {} and {}", s.key, a.key)); }
-            let input = match s.half_join_row(a.val) {
+            if let (Ok((s, _)), Ok((a, _))) = (s.pair(), a.pair()) {
+                if s != a { return fail(format!("half_join keys {s} and {a}")); }
+            }
+            let input = match s.half_join_row(&a) {
                 Ok(shape) => shape,
                 Err(e) => return fail(format!("half_join: {e}")),
             };
-            match projection.graph().and_then(|g| corgi::shape_of(g, &input)).and_then(row_shape) {
-                Ok((k, v)) => Some(CollShape::new(k, v, level)),
+            match slot_shape(projection, &input) {
+                Ok(row) => Some(CollShape::new(row, level)),
                 Err(e) => fail(format!("half_join: {e}. The projection takes (key, ((left, right), time)) as its input.")),
             }
         }
         st::Node::Reduce { input, reducer, .. } => {
             let c = shapes.of(input)?;
             let Reducer::Expr(lambda) = reducer;
-            let v = match reduce_shape(lambda, &c.key, &c.val, &c.diff) {
+            let input = match c.reduce_row() { Ok(row) => row, Err(e) => return fail(format!("reduce {e}")) };
+            let v = match reduce_shape(lambda, &input) {
                 Ok(v) => v,
                 Err(e) if c.diff != Shape::Int => return fail(format!("{e} (scale supplied diff {})", c.diff)),
                 Err(e) => return fail(e),
             };
-            Some(CollShape::new(c.key, v, level))
+            Some(CollShape::new(Shape::Prod(vec![c.pair().unwrap().0, v]), level))
         }
     }
 }
@@ -469,7 +521,7 @@ mod tests {
             let text = format!("let x = input 0 : (int, int); s: {{ {} }} output \"out\" = s::v127;", bindings.join(" "));
             let (shapes, problems) = shapes_of(&text);
             assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
-            assert_eq!(shapes.exports[0], Some(CollShape::new(Shape::Int, Shape::Int, Level::root(1))));
+            assert_eq!(shapes.exports[0], Some(CollShape::new(Shape::Prod(vec![Shape::Int, Shape::Int]), Level::root(1))));
         }
     }
 
@@ -486,7 +538,7 @@ mod tests {
         assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
         let ItemShapes::Sub(reach) = &shapes.items.iter().find(|i| matches!(i, ItemShapes::Sub(_))).unwrap() else { unreachable!() };
         let var = reach.vars[0].clone().unwrap();
-        assert_eq!((var.key, var.val, var.time), (Shape::Prod(vec![Shape::Int]), Shape::Unit, 2));
+        assert_eq!((var.row, var.time), (Shape::Prod(vec![Shape::Prod(vec![Shape::Int]), Shape::Unit]), 2));
     }
 
     #[test]
@@ -524,7 +576,7 @@ mod tests {
         "#));
         let (shapes, problems) = infer(&p, &|_| None);
         assert!(problems.conflicts.is_empty() && problems.unknown.is_empty(), "{problems:?}");
-        assert_eq!(shapes.exports[0].as_ref().unwrap().val, Shape::Prod(vec![Shape::Int; 2]));
+        assert_eq!(shapes.exports[0].as_ref().unwrap().pair().unwrap().1, Shape::Prod(vec![Shape::Int; 2]));
     }
 
     #[test]
@@ -532,6 +584,6 @@ mod tests {
         let (shapes, problems) = shapes_of(r#"output "out" : ((int), ()) = input 0;"#);
         assert!(problems.conflicts.is_empty(), "{problems:?}");
         let out = shapes.exports[0].clone().unwrap();
-        assert_eq!((out.key, out.val), (Shape::Prod(vec![Shape::Int]), Shape::Unit));
+        assert_eq!(out.row, Shape::Prod(vec![Shape::Prod(vec![Shape::Int]), Shape::Unit]));
     }
 }

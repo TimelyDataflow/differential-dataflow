@@ -140,7 +140,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
                 let shape = catalog.entry(name.clone()).or_insert_with(|| source(name));
                 if let Some(shape) = shape {
                     if import.shape.as_ref().is_some_and(|declared| declared != shape) {
-                        return Err(format!("input {} bound to {} declares {} but its provider has {}", quote(&import.name), quote(name), row(import.shape.as_ref().unwrap()), row(shape)));
+                        return Err(format!("input {} bound to {} declares {} but its provider has {}", quote(&import.name), quote(name), import.shape.as_ref().unwrap(), shape));
                     }
                 } else {
                     unresolved.push(name.clone());
@@ -176,7 +176,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
     }
     let exports = if valid {
         stages.last().unwrap().program.root.exports.iter().zip(exports).filter_map(|(export, shape)| {
-            shape.map(|shape| (export.name.clone(), (shape.key, shape.val)))
+            shape.map(|shape| (export.name.clone(), shape.row))
         }).collect()
     } else { BTreeMap::new() };
     let mut as_of: Vec<_> = as_of.iter().copied().map(u64::from).collect();
@@ -370,9 +370,8 @@ impl Slots {
 }
 
 fn quote(text: &str) -> String { format!("\"{}\"", text.chars().flat_map(char::escape_default).collect::<String>()) }
-fn row((key, val): &RowShape) -> String { format!("({key}, {val})") }
 fn shape(shape: Option<CollShape>) -> String {
-    shape.map(|s| format!("({}, {}); time = {} integer lanes; diff = int", s.key, s.val, s.time)).unwrap_or_else(|| "unknown".into())
+    shape.map(|s| format!("{}; time = {} integer lanes; diff = int", s.row, s.time)).unwrap_or_else(|| "unknown".into())
 }
 
 struct Names {
@@ -455,10 +454,10 @@ fn node(node: &Node, names: &Names) -> String {
 fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, at: &str, slots: &mut Slots) -> String {
     match node {
         Node::Linear { input, ops } => {
-            let mut input = shapes.of(input).map(|s| (s.key, s.val));
+            let mut input = shapes.of(input).map(|s| s.row);
             let mut printed = Vec::new();
             for (i, op) in ops.iter().enumerate() {
-                let shape = input.as_ref().map(|(k, v)| Shape::Prod(vec![k.clone(), v.clone()]));
+                let shape = input.clone();
                 let name = match op {
                     LinearOp::Project(_) => "map", LinearOp::Filter(_) => "filter",
                     LinearOp::FlatMap(_) => "flatmap", LinearOp::JoinFunction(_) => "join_function",
@@ -469,21 +468,21 @@ fn printed_node(node: &Node, names: &Names, shapes: &ScopeShapes, level: crate::
                         format!("{name}({})", slots.lambda(l, shape, &format!("{at}/{name}[{i}]"))),
                     _ => name.into(),
                 });
-                input = input.and_then(|(k, v)| shapes::linear_shapes(std::slice::from_ref(op), k, v, level).ok()?.pop());
+                input = input.and_then(|row| shapes::linear_shapes(std::slice::from_ref(op), row, level).ok()?.pop());
             }
             let Node::Linear { input, .. } = node else { unreachable!() };
             format!("{} | linear [ {} ]", names.of(input), printed.join(" | "))
         }
         Node::Join { left, right, projection } if !projection.returns_input() => {
-            let input = shapes.of(left).zip(shapes.of(right)).map(|(l, r)| Shape::Prod(vec![l.key, Shape::Prod(vec![l.val, r.val])]));
+            let input = shapes.of(left).zip(shapes.of(right)).and_then(|(l, r)| l.join_row(&r).ok());
             format!("{} | join({}, {})", names.of(left), names.of(right), slots.lambda(projection, input, &format!("{at}/join")))
         }
         Node::HalfJoin { stream, arrangement, strict, projection } if !projection.returns_input() => {
-            let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(a.val).ok());
+            let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(&a).ok());
             format!("{} | half_join({}, strict={strict}, {})", names.of(stream), names.of(arrangement), slots.lambda(projection, input, &format!("{at}/half_join")))
         }
         Node::Reduce { input, reducer: Reducer::Expr(l), limit } => {
-            let input_shape = shapes.of(input).map(|s| Shape::Prod(vec![s.key, Shape::List(Box::new(Shape::Prod(vec![s.val, s.diff])))]));
+            let input_shape = shapes.of(input).and_then(|s| s.reduce_row().ok());
             format!("{} | reduce({}{})", names.of(input), ddp::limit_text(*limit), slots.lambda(l, input_shape, &format!("{at}/reduce")))
         }
         _ => self::node(node, names)
@@ -649,6 +648,6 @@ mod tests {
         assert!(plan.stages[3].changes.iter().any(|s| s.contains("inserted 1 filters")));
         assert!(plan.print_with(PrintOptions { lambda_source: true, ..PrintOptions::default() }).text.contains("(t0, 0) ne"));
         assert_eq!(plan.print(), report_bound(text, &[("rows", "rows")], &|name| provider.exports.get(name).cloned(), &Config::all()).unwrap().print());
-        assert!(report_bound(text, &[("rows", "rows")], &|_| Some((Shape::Unit, Shape::Unit)), &Config::all()).is_err());
+        assert!(report_bound(text, &[("rows", "rows")], &|_| Some(Shape::Prod(vec![Shape::Unit, Shape::Unit])), &Config::all()).is_err());
     }
 }

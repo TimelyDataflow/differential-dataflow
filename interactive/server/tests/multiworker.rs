@@ -554,14 +554,14 @@ fn framed(writer: &mut TcpStream, reader: &mut BufReader<TcpStream>, reqid: &str
 }
 
 /// The shapes an input declares as `declaration`, say `((int), ())`.
-fn declared(declaration: &str) -> interactive::server::RowShape {
+fn declared(declaration: &str) -> interactive::server::ColumnShapes {
     let program = interactive::lower::lower_tree(interactive::parse::pipe::parse(&format!("output \"x\" = input 0 : {declaration};")));
-    program.root.imports[0].shape.clone().expect("a declared input")
+    interactive::shapes::columns(program.root.imports[0].shape.as_ref().expect("a declared input"))
 }
 
 /// A feed as a binary frame: the columns of `rows`, read at `shape` (text rows, as `feed … begin`
 /// reads them), in the frame format a peek answers with.
-fn feed_frame(shape: &interactive::server::RowShape, rows: &[(&str, Option<&str>, i64)]) -> Vec<u8> {
+fn feed_frame(shape: &interactive::server::ColumnShapes, rows: &[(&str, Option<&str>, i64)]) -> Vec<u8> {
     let mut decoder = interactive::runtime::feed::FeedDecoder::new(&shape.0, &shape.1);
     for (key, val, diff) in rows {
         decoder.push(key, *val, *diff).unwrap();
@@ -754,7 +754,7 @@ fn loads_bind_inputs_to_published_outputs() {
 
 /// A timed batch as a binary frame: the columns of `rows`, each `(key, val, diff, time)`, read at `shape`,
 /// with one time lane, as a binary tail's frames have.
-fn timed_frame(shape: &interactive::server::RowShape, rows: &[(&str, Option<&str>, i64, u64)]) -> Vec<u8> {
+fn timed_frame(shape: &interactive::server::ColumnShapes, rows: &[(&str, Option<&str>, i64, u64)]) -> Vec<u8> {
     let mut decoder = interactive::runtime::feed::FeedDecoder::new(&shape.0, &shape.1);
     for (key, val, diff, _) in rows {
         decoder.push(key, *val, *diff).unwrap();
