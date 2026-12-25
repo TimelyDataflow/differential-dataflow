@@ -248,6 +248,11 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
             timings.pass_mut(Pass::Structural).observed(observe, |observe| distincts.regroup(&mut program.root, &shapes, "root", observe));
         }
     }
+    // Before fusion, so that each operator can pair the rows it makes.
+    if config.compose_maps {
+        let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+        timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::undo_shared(&mut program.root, &shapes));
+    }
     // Move pure statements before fusion can absorb them into a time-sensitive chain.
     // Finish dependent moves too: a hoisted arrange can expose a join, then a map.
     if config.hoist_invariant {
@@ -278,7 +283,12 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
             changed |= arrangements::run(&mut program.root, config.collapse_parent_arranges, config.hoist_invariant, timings, observe);
         }
         if config.compose_maps {
-            let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+            let (mut shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+            // Composed maps can show more rows that are only wrapped.
+            if timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::undo_shared(&mut program.root, &shapes)) {
+                changed = true;
+                shapes = timings.pass_mut(Pass::ShapeInference).infer(program, source).0;
+            }
             changed |= timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::canonical_linear(&mut program.root, &shapes, crate::level::Level::root(root)));
         }
         // Import slots name edges, not distinct computations. Keep them interned even

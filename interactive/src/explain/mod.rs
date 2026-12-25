@@ -735,13 +735,48 @@ fn query_shape(shapes: &crate::shapes::ScopeShapes) -> Option<crate::scope_ir::R
     Some(corgi::Shape::Prod(vec![key, corgi::Shape::Prod(vec![val, corgi::Shape::Int])]))
 }
 
-/// The first row that is not a `(key, val)` pair, if any is.
-fn row_without_key(shapes: &crate::shapes::ScopeShapes) -> Option<&corgi::Shape> {
-    use crate::shapes::{is_pair, ItemShapes};
-    let ops = shapes.items.iter().filter_map(|item| match item { ItemShapes::Op(shape) => shape.as_ref(), ItemShapes::Sub(_) => None });
-    shapes.imports.iter().chain(&shapes.vars).chain(&shapes.exports).flatten().chain(ops)
-        .map(|c| &c.row).find(|row| !is_pair(row))
-        .or_else(|| shapes.items.iter().find_map(|item| match item { ItemShapes::Sub(child) => row_without_key(child), ItemShapes::Op(_) => None }))
+/// Write each row `x` that is not a `(key, val)` pair as `(x, ())`, the columns it is stored as, so
+/// that the rest of the transform reads only pairs.
+fn pad_rows(scope: &mut Scope, shapes: &crate::shapes::ScopeShapes) {
+    let bare = |shape: Option<crate::shapes::CollShape>| shape.is_some_and(|s| !crate::shapes::is_pair(&s.row));
+    let declared = scope.imports.iter_mut().map(|i| &mut i.shape).chain(scope.vars.iter_mut().map(|v| &mut v.shape)).chain(scope.exports.iter_mut().map(|e| &mut e.shape));
+    for row in declared.flatten() {
+        if !crate::shapes::is_pair(row) { *row = corgi::Shape::Prod(vec![row.clone(), corgi::Shape::Unit]); }
+    }
+    for (i, item) in scope.items.iter_mut().enumerate() {
+        let node = match (item, &shapes.items[i]) {
+            (Item::Sub(child), crate::shapes::ItemShapes::Sub(inner)) => { pad_rows(child, inner); continue }
+            (Item::Op(node), _) => node,
+            (Item::Sub(_), _) => unreachable!("a scope's shapes are a scope's"),
+        };
+        let gives = bare(shapes.of(&Ref::Local(i)));
+        let wrap = |lambda: &mut Lambda, reads: bool, padded: &str| {
+            if !reads && !gives { return; }
+            let pattern = if reads { "(x, ())" } else { "x" };
+            *lambda = Lambda::compose(pattern, &[(lambda, "x".into())], |rows| if gives { padded.replace("rows", &rows[0]) } else { rows[0].clone() });
+        };
+        match node {
+            Node::Linear { input, ops } => {
+                let reads = bare(shapes.of(input));
+                for op in ops {
+                    match op {
+                        LinearOp::Project(l) => wrap(l, reads, "(rows, ())"),
+                        LinearOp::Filter(l) => wrap(l, reads, "rows"),
+                        LinearOp::FlatMap(l) => wrap(l, reads, "rows map (x -> (x, ()))"),
+                        LinearOp::JoinFunction(l) => wrap(l, reads, "rows map ((x, t, d) -> ((x, ()), t, d))"),
+                        // `scale` has no lambda to give `(x, ())` in, so write it as the `join_function` it is.
+                        LinearOp::Scale if gives => {
+                            let zeros = vec!["0"; shapes.of(&Ref::Local(i)).expect("inferred").time].join(", ");
+                            *op = LinearOp::JoinFunction(Lambda::new(format!("let (x, r) = input in ((x, ()), ({zeros}), r) enlist"), &corgi::Scope::default()));
+                        }
+                        LinearOp::Negate | LinearOp::Scale | LinearOp::Lift => {}
+                    }
+                }
+            }
+            Node::Join { projection, .. } | Node::HalfJoin { projection, .. } => wrap(projection, false, "(rows, ())"),
+            Node::Concat(_) | Node::Arrange(_) | Node::Reduce { .. } | Node::Inspect { .. } => {}
+        }
+    }
 }
 
 /// The transform. The query arrives as one extra input labelled `query`, its rows `(key, (val, q))`: a row of the first
@@ -774,8 +809,7 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
     try_explain_with(p, options).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Report shape conflicts in the original program, and rows that are not `(key, val)`, before
-/// rewriting it.
+/// Report shape conflicts in the original program before rewriting it.
 /// The explanation loop inserts one coordinate between the root coordinates and all user loops.
 /// As in [`explain_with`], unsupported operators can still panic.
 pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String> {
@@ -784,9 +818,10 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     let (shapes, problems) = crate::shapes::infer(p, &|_| None);
     // Otherwise a bad time can appear as a missing shape on the generated query input.
     if !problems.conflicts.is_empty() { return Err(format!("explain: {}", problems.conflicts.join("; "))); }
-    if let Some(row) = row_without_key(&shapes) {
-        return Err(format!("explain: covers programs whose rows are all (key, val), and this one has rows of {row}"));
-    }
+    let mut p = p.clone();
+    pad_rows(&mut p.root, &shapes);
+    let p = &p;
+    let (shapes, _) = crate::shapes::infer(p, &|_| None);
     let n_sources = p.root.imports.len();
     let query = crate::scope_ir::InputId::Name("query".into());
     assert!(p.root.imports.iter().all(|imp| imp.from != Source::Input(query.clone())), "explain labels its query input `query`, which the program uses");
