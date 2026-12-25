@@ -1,0 +1,9 @@
+-- The extra arrange hides an opportunity to share both the map and its index.
+-- Both uses of the result still count.
+let rows = input 0 : (int, ());
+let once = rows | arrange;
+let again = once | arrange;
+let left = once | map((x, _) -> ((x, 1) add, ())) | arrange;
+let right = again | map((x, _) -> ((x, 1) add, ())) | arrange;
+let unused = rows | negate;
+output "sum" = left + right;
