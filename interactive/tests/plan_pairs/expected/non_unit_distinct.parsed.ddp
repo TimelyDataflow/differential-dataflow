@@ -1,1 +1,1 @@
-output "out" = input 0 : (int, int) | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+output "out" = input 0 : (int, int) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));

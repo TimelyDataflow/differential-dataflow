@@ -43,7 +43,7 @@
 -let circle_idx3 = circle_map | arrange;
 +let circle_rows2 = circle_join2 | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all) | map((key, _) -> (key, ()));
 +let circle_idx3 = circle_rows2 | arrange;
- let circle = circle_idx3 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let circle = circle_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let visits_idx = visits | arrange;
  let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 -let in_x_filter = seen | filter((_, (ix, _)) -> (ix, 1) eq);

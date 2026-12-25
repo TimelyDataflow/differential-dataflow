@@ -17,7 +17,7 @@
 -let circle_idx = circle_map | arrange;
 +let circle_rows2 = circle_rows | filter((node, (_, who, _)) -> (node, who) ne) | map((node, (rid, _, date)) -> ((node, rid, date), ()));
 +let circle_idx = circle_rows2 | arrange;
- let circle_reduce = circle_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let circle_reduce = circle_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let circle = circle_reduce | map(((node, rid, date), ()) -> (node, (rid, date)));
  let circle_idx2 = circle | arrange;
  let after_join = circle_idx2 | join(member, (node, ((rid, date), (f, since))) -> ((node, f), (rid, date, since)));

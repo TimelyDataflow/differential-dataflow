@@ -28,7 +28,7 @@ let res = loop {
         (judged map ((b, _) -> b), judged map ((_, o) -> o)) zip filter);
     let rollback_map = bad | map((_, rid) -> (rid, ()));
     let rollback_idx2 = rollback_map | arrange;
-    let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+    let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
     set rollback = rollback_reduce;
 };
 let rb = res::rollback;

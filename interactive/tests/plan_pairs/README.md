@@ -59,10 +59,7 @@ source binding and operation (`reads_map`, `reads_idx`, then numeric suffixes).
 It follows its latest-defined input and earlier derivatives of that input.
 Unused aliases left by hoisting are removed; child export names stay reachable.
 
-Every emitted reduction uses `reduce(...)`, including the parsed view. Parsed
-`distinct` explicitly keys by the whole record because that view has no shape
-inference. Its extra maps can differ from the optimized unit-valued form.
-Both forms spell the resulting unit values as `()` in the reducer.
+Every emitted reduction uses `reduce(...)`, including the parsed view.
 
 Composed reducers use a graph-derived spelling only when it reparses to the exact
 optimized graph. In particular, a map over an enlisted value remains a map when

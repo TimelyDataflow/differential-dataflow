@@ -259,6 +259,10 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
         if config.structural {
             let before = timings.pass(Pass::Structural).changes;
             timings.pass_mut(Pass::Structural).observed(observe, |observe| structural::optimize_scope(&mut program.root, "root", observe));
+            if let Some(key_sets) = structural::KeySets::find(&program.root) {
+                let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+                timings.pass_mut(Pass::Structural).observed(observe, |observe| key_sets.collapse(&mut program.root, &shapes, "root", observe));
+            }
             // Redirects can leave redundant names for the next dead-code pass.
             changed |= timings.pass(Pass::Structural).changes != before;
         }

@@ -329,8 +329,8 @@ The host publishes the join result by building a separate index.
 1. Parsing expands join fragments into ordinary expressions.
 2. `lower_tree_at_width` resolves dependencies into an ordered scope tree and applies the load's bindings.
    The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
-   `reducers::finish_lowering` expands shape-dependent operations and supplies the indexes each reader requires.
-   For example, a unit-valued `distinct` ends in an indexed reduce, while a whole-record `distinct` ends in a map back to the original key.
+   Its last step supplies the indexes each reader requires and does not already have.
+   No step depends on the shapes of the data: `distinct` and `count` are each one reduce, by the key as written.
 3. The server checks the submitted tree, runs `passes::run`, and checks the result.
    The optional passes may share or remove arrangements.
    With all of them off, the lowered tree already supplies every required index.

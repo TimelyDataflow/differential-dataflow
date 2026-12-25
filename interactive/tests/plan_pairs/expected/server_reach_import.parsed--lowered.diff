@@ -6,7 +6,7 @@
  let roots = input "roots" : (int, ());
  let reach = loop {
 -    let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
--    set reach = roots + proposals | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+-    set reach = roots + proposals | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var reach;
 +    let reach_idx = reach | arrange;
@@ -14,7 +14,7 @@
 +    let proposals = reach_idx | join(edges_idx, (_, (_, dst)) -> (dst, ()));
 +    let reach_rows = ::roots + proposals;
 +    let reach_idx2 = reach_rows | arrange;
-+    let reach_reduce = reach_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
++    let reach_reduce = reach_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 +    set reach = reach_reduce;
  };
 -output "result" = reach::reach | inspect(reach);

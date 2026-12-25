@@ -966,13 +966,12 @@ mod tests {
     #[test]
     fn reduction_expressions_conservatively_keep_input_values() {
         let source = "let x = input 0 : (int, (int, int)) | map((k, v) -> (k, v));\n";
-        let count = format!("{source}output \"out\" = x | count;\n");
-        let distinct = format!("{source}output \"out\" = x | distinct;\n");
-        let mut count = lower::lower_tree(parse::pipe::parse(&count));
-        let mut distinct = lower::lower_tree(parse::pipe::parse(&distinct));
-        // Count projects its values away as it is lowered, so the map's value goes unread.
-        assert_eq!(pushdown(&mut count, &|_| None).unwrap(), 2);
-        assert_eq!(pushdown(&mut distinct, &|_| None).unwrap(), 0);
+        // A reduce is handed its values, so they count as read. Dropping them first leaves them unread.
+        for (reduce, masks) in [("count", 0), ("distinct", 0), ("map((k, _) -> (k, ())) | count", 2)] {
+            let text = format!("{source}output \"out\" = x | {reduce};\n");
+            let mut program = lower::lower_tree(parse::pipe::parse(&text));
+            assert_eq!(pushdown(&mut program, &|_| None).unwrap(), masks, "{reduce}");
+        }
     }
 
     #[test]
@@ -1085,10 +1084,11 @@ mod tests {
                     let b = input 1 : ((int, int, int), ())
                     | map(((k, y, z), ()) -> (k, (y, z)));
                     output \"out\" = a | lift
-                    | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t))) | count;";
+                    | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t)))
+                    | map((k, _) -> (k, ())) | count;";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
-        // Count needs neither the payload nor the joined data time in the output.
+        // The count's input needs neither the payload nor the joined data time in the output.
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 5);
         assert_eq!(pushdown(&mut program, &|_| None).unwrap(), 0);
         let (_, check) = shapes::infer(&program, &|_| None);
@@ -1099,7 +1099,8 @@ mod tests {
     fn half_join_with_unit_payload_reaches_a_fixed_point() {
         let text = r#"let rows = input 0 : (int, ());
             output "out" = rows | lift
-                | half_join(rows, 0, (k, (_, t)) -> (k, ((), t))) | count;"#;
+                | half_join(rows, 0, (k, (_, t)) -> (k, ((), t)))
+                | map((k, _) -> (k, ())) | count;"#;
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
         // The unread time can be masked on the first pass. The unit payload must
@@ -1118,7 +1119,8 @@ mod tests {
                     let b = input 1 : ((int, int, int), ())
                     | map(((k, y, z), ()) -> (k, (y, z)));
                     output \"out\" = a | lift
-                    | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t))) | count;";
+                    | half_join(b, 0, (k, ((x, yz), t)) -> (k, (x, t)))
+                    | map((k, _) -> (k, ())) | count;";
         let mut original = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut original);
         let mut projected = original.clone();

@@ -6,17 +6,14 @@ use crate::shapes::{self, ScopeShapes};
 use corgi::Shape;
 
 pub(super) type Functions = HashMap<String, Template>;
-type Reducers = HashMap<Vec<String>, Vec<(usize, crate::reducers::ByShape)>>;
 
 pub(super) struct Template {
     pub(super) root: st::Scope,
     params: Vec<String>,
-    reducers: Reducers,
 }
 
 #[derive(Default)]
 pub(super) struct Pending {
-    pub(super) by_shape: Reducers,
     pub(super) path: Vec<usize>,
     calls: Vec<(Vec<usize>, String, String)>,
 }
@@ -85,7 +82,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
             let issue = issue.strip_prefix("root: ").unwrap_or(issue);
             return Err(format!("function `{name}`: {}", name_shapes(issue, &params)));
         }
-        let template = Template { root: program.root, params, reducers: work.by_shape };
+        let template = Template { root: program.root, params };
         template.check_inputs(&format!("function `{name}`"), &inferred, &template.params)?;
         funcs.insert(name, template);
     }
@@ -182,9 +179,6 @@ impl Template {
                 child.exports.push(export);
             }
         }
-        for (suffix, sites) in &self.reducers {
-            work.by_shape.insert([path, suffix].concat(), sites.clone());
-        }
         let mut indices = work.path.clone();
         indices.push(parent.items.len());
         work.calls.push((indices, path.join("::"), func.clone()));
@@ -248,6 +242,8 @@ fn match_shape<'a>(
 }
 
 impl Pending {
+    pub(super) fn has_calls(&self) -> bool { !self.calls.is_empty() }
+
     pub(super) fn check_calls(&self, funcs: &Functions, shapes: &ScopeShapes, caller: &[String]) -> Result<(), String> {
         for (path, name, func) in &self.calls {
             funcs[func].check_inputs(&format!("call `{name}` to `{func}`"), shapes.at(path), caller)?;
@@ -256,8 +252,8 @@ impl Pending {
     }
 }
 
-// The IR uses positional references. Give private scopes unambiguous names
-// for the printed plan once reducer lowering has finished using their paths.
+// The IR uses positional references, so scope names matter only in print.
+// Give private scopes unambiguous names for the printed plan.
 pub(super) fn avoid_shadowing(scope: &mut st::Scope, visible: &mut HashSet<String>) {
     let mut used: HashSet<_> = scope
         .names

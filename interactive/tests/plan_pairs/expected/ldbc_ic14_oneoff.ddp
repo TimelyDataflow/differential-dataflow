@@ -34,7 +34,7 @@ let back = loop {
     let up = back_idx | join(::pred_idx3, ((rid, _), ((), u)) -> ((rid, u), ()));
     let back_rows = ::targets + up;
     let back_idx2 = back_rows | arrange;
-    let back_reduce = back_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+    let back_reduce = back_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
     set back = back_reduce;
 };
 let next_idx = back::back | arrange;

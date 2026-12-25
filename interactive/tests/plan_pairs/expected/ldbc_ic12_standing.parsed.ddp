@@ -9,7 +9,7 @@ let mtag = input "mtag_by_tag" : (int, int);
 let selves = tagclass | map((id, _) -> ((id, id), ()));
 let below = loop {
     let step = below | map(((low, high), ()) -> (high, low)) | join(tagclass, (_, (low, (_, parent))) -> (low, parent)) | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
-    set below = selves + step | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+    set below = selves + step | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 };
 let below_hl = below::below | map(((low, high), ()) -> (high, low));
 let reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));

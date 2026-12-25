@@ -1,4 +1,4 @@
--- The two consumers jointly need both value fields. Count alone needs neither.
+-- The two consumers jointly need both value fields. Count is handed the values, so it keeps them too.
 let rows = input 0 : (int, (int, int)) | map((k, v) -> (k, v));
 output "first" = rows | map((k, (a, _)) -> (k, a));
 output "second" = rows | map((k, (_, b)) -> (k, b));
