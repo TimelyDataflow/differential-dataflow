@@ -1,19 +1,17 @@
 --- optimized
 +++ projected
-@@ -41,13 +41,13 @@
-     let item_map7 = item_join3 | map(a -> (a, ()));
-     let item_idx8 = item_map7 | arrange;
+@@ -44,12 +44,12 @@
+     let item_map8 = item_join3 | map((k, (_, b)) -> ((k, b), ()));
+     let item_idx8 = item_map8 | arrange;
      let item_reduce5 = item_idx8 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--    let item_map8 = item_reduce5 | map((a, _) -> a);
-+    let item_map8 = item_reduce5 | map(((a, _), _) -> (a, ()));
-     let item_rows2 = ::input0_map_idx_reduce_map_map + item_map2;
-     let item_map9 = item_rows2 | map(a -> (a.1, a));
-     let item_idx9 = item_map8 | arrange;
-     let item_idx10 = item_map9 | arrange;
+-    let item_map9 = item_reduce5 | map((a, _) -> a);
++    let item_map9 = item_reduce5 | map(arg -> let _call0 = let input = arg in let (a, _) = input in a in (_call0.0, ()));
+     let item_rows3 = ::input0_map_idx_reduce_map_map + item_map2;
+     let item_map10 = item_rows3 | map((k, v) -> let _call0 = let input = (k, v) in let (k, v) = input in let _call0 = let input = (k, v.0) in let x = input in let _call0 = let input = x in let (src, dst) = input in dst in (_call0, ()) in _call0 in (_call0.0, (k, v.0)));
+     let item_idx9 = item_map9 | arrange;
+     let item_idx10 = item_map10 | arrange;
 -    let item_join4 = item_idx9 | join(item_idx10, (_, (a, (b, c))) -> (b, (c, a)));
--    let item_map10 = item_join4 | map((k, (b, _)) -> ((k, b), ()));
-+    let item_join4 = item_idx9 | join(item_idx10, (_, (_, a)) -> a);
-+    let item_map10 = item_join4 | map(a -> (a, ()));
-     let item_idx11 = item_map10 | arrange;
++    let item_join4 = item_idx9 | join(item_idx10, arg -> let _call0 = let input = arg in let (_, (a, (b, c))) = input in (b, (c, a)) in (_call0.0, (_call0.1.0, ())));
+     let item_map11 = item_join4 | map((k, (b, _)) -> ((k, b), ()));
+     let item_idx11 = item_map11 | arrange;
      let item_join5 = item_idx11 | join(::input0_map_idx_reduce, (k, (v, r)) -> (k, ()));
-     let item_map11 = item_join5 | map((k, _) -> k);

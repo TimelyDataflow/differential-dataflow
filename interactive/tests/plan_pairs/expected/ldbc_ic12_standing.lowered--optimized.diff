@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -1,32 +1,22 @@
+@@ -1,13 +1,7 @@
  -- Time lanes: epoch.
  -- Imported histories advance to G = [0].
 -let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
@@ -14,14 +14,13 @@
  let selves = tagclass | map((id, _) -> ((id, id), ()));
  let below = loop {
      -- Loop depth 1. The new coordinate starts at zero.
-     var below;
--    let step_map = below | map(((low, high), ()) -> (high, low));
-+    let step_map = below | map(((low, high), _) -> (high, low));
+@@ -15,18 +9,14 @@
+     let step_map = below | map(((low, high), ()) -> (high, low));
      let step_idx = step_map | arrange;
      let step_join = step_idx | join(::tagclass, (_, (low, (_, parent))) -> (low, parent));
 -    let step_filter = step_join | filter((_, parent) -> (parent, 0) ge);
 -    let step = step_filter | map((low, higher) -> ((low, higher), ()));
-+    let step = step_join | filter((_, parent) -> (parent, 0) ge) | map(a -> (a, ()));
++    let step = step_join | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
      let below_rows = ::selves + step;
 -    let below_map = below_rows | map(x -> (x, ()));
 -    let below_idx = below_map | arrange;
@@ -31,10 +30,9 @@
 -    set below = below_map2;
 +    set below = below_reduce;
  };
--let below_hl = below::below | map(((low, high), ()) -> (high, low));
+ let below_hl = below::below | map(((low, high), ()) -> (high, low));
 -let reply_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);
 -let reply = reply_filter | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
-+let below_hl = below::below | map(((low, high), _) -> (high, low));
 +let reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
  let below_hl_idx = below_hl | arrange;
  let reply_idx = reply | arrange;

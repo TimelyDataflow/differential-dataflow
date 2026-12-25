@@ -1,14 +1,5 @@
 --- lowered
 +++ optimized
-@@ -6,7 +6,7 @@
- let work = input "work_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
- let org = input "org" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
- let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
--let hop1_map = request | map(((rid, who, country, year), ()) -> (who, (rid, who, country, year)));
-+let hop1_map = request | map((a, _) -> (a.1, a));
- let hop1_idx = hop1_map | arrange;
- let hop1_join = hop1_idx | join(person, (who, (req, _)) -> (who, req));
- let hop1_idx2 = hop1_join | arrange;
 @@ -14,31 +14,26 @@
  let hop1_idx3 = hop1 | arrange;
  let hop2 = hop1_idx3 | join(friend, (_, (req, (g, _))) -> (g, req));
@@ -22,7 +13,7 @@
  let circle_reduce = circle_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 -let circle = circle_reduce | map((x, ()) -> x);
 -let jobs_map = circle | map((node, rid, country, year) -> (node, (rid, country, year)));
-+let jobs_map = circle_reduce | map(((node, rid, country, year), _) -> (node, (rid, country, year)));
++let jobs_map = circle_reduce | map(((a, b, c, d), _) -> (a, (b, c, d)));
  let jobs_idx = jobs_map | arrange;
  let jobs_join = jobs_idx | join(work, (node, ((rid, country, year), (at, since))) -> (at, (rid, node, country, year, since)));
  let jobs_filter = jobs_join | filter((_, (_, _, _, year, since)) -> (since, year) lt);

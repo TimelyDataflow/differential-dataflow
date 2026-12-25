@@ -39,7 +39,7 @@ idempotence, and repeated planning. Projection must report zero further changes 
 stages, and the full IR must remain identical.
 Every view is compared, including during regeneration.
 
-The optimizer holds rows in one normal form, composes adjacent maps, cancels adjacent negations, drops identity
+The optimizer holds the keys and values of arrangements in one form, composes adjacent maps, cancels adjacent negations, drops identity
 maps. Before structural fusion in each round, `dead-code` removes unread
 computations, child exports, imports, and aliases so dead readers do not count
 as uses. Root inputs, inspections, and feedback in retained scopes stay.

@@ -1,0 +1,19 @@
+--- optimized
++++ projected
+@@ -12,12 +12,12 @@
+ let hop1_map = request | map(((rid, who, name), ()) -> (who, (rid, who, name)));
+ let hop1_idx = hop1_map | arrange;
+ let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
+-let hop2_map = hop1 | map((a, ((b, c, d), e)) -> (a, (b, c, d, e)));
++let hop2_map = hop1 | map((a, (b, _)) -> (a, b));
+ let hop2_idx = hop2_map | arrange;
+-let hop2 = hop2_idx | join(friend, (_, ((a, b, c, _), (g, _))) -> (g, ((a, b, c), 2)));
+-let hop3_map = hop2 | map((a, ((b, c, d), e)) -> (a, (b, c, d, e)));
++let hop2 = hop2_idx | join(friend, (_, (d, (g, _))) -> (g, (d, 2)));
++let hop3_map = hop2 | map((a, (b, _)) -> (a, b));
+ let hop3_idx = hop3_map | arrange;
+-let hop3 = hop3_idx | join(friend, (_, ((a, b, c, _), (h, _))) -> (h, ((a, b, c), 3)));
++let hop3 = hop3_idx | join(friend, (_, (d, (h, _))) -> (h, (d, 3)));
+ let circle_rows = hop1 + hop2 + hop3;
+ let circle_rows2 = circle_rows | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, _, name), d)) -> ((rid, node, name), d));
+ let circle_idx = circle_rows2 | arrange;

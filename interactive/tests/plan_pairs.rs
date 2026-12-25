@@ -378,7 +378,7 @@ fn all_pass_subsets() {
     let mut export_shapes = BTreeMap::new();
     for mask in 0..64 {
         // The first 32 masks are those of the five-pass campaign; arrangement sharing is off.
-        let passes = ["structural", "compose-maps", "dead-code", "projection", "as-of-drop", "normalize-rows"];
+        let passes = ["structural", "compose-maps", "dead-code", "projection", "as-of-drop", "normalize-arrangements"];
         let names = std::iter::once("none").chain(passes.into_iter().enumerate()
             .filter(|(i, _)| mask & (1 << i) != 0).map(|(_, n)| n)).collect::<Vec<_>>().join(",");
         let config = Config::parse(&names).unwrap();

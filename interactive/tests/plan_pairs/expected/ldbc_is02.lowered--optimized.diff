@@ -1,13 +1,6 @@
 --- lowered
 +++ optimized
-@@ -5,16 +5,16 @@
- let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
- let by_creator = input "message_by_creator" : (int, int); -- Reuse the bound trace's index.
- let root_of = input "message_root" : (int, int); -- Reuse the bound trace's index.
--let mine_map = request | map(((rid, who), ()) -> (who, rid));
-+let mine_map = request | map(((rid, who), _) -> (who, rid));
- let mine_idx = mine_map | arrange;
- let mine_join = mine_idx | join(by_creator, (_, (rid, id)) -> (id, rid));
+@@ -11,10 +11,10 @@
  let mine_idx2 = mine_join | arrange;
  let mine_join2 = mine_idx2 | join(message, (id, (rid, (_, created, _, _, _, _, _, _, _, _, _, _, _))) -> (id, (rid, created)));
  let mine_idx3 = mine_join2 | arrange;

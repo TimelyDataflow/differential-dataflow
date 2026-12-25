@@ -1,20 +1,19 @@
 --- optimized
 +++ projected
 @@ -19,12 +19,13 @@
- let known_rows = known_join | filter((same, _) -> same) | map((_, g) -> (g, ()));
+ let known_rows = known_join | filter((same, _) -> same) | map((_, ((a, b), (c, d, e, f))) -> ((a, b, c, d, e, f), ()));
  let known_idx2 = known_rows | arrange;
  let known_reduce = known_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 -let known = known_reduce | map(((a, b, c, d, e, f), _) -> ((a, b), (c, d, e, f)));
--let marked_map = known | map(((who, _), (b, c, d, e)) -> (who, (b, c, d, e, 1)));
-+let known = known_reduce | map(((a, _, b, c, d, e), _) -> (a, (b, c, d, e)));
-+let marked_map = known | map((who, (b, c, d, e)) -> (who, (b, c, d, e, 1)));
++let known = known_reduce | map(arg -> let _call0 = let input = arg in let ((a, b, c, d, e, f), _) = input in ((a, b), (c, d, e, f)) in ((_call0.0.0, ()), (_call0.1.0, _call0.1.1, _call0.1.2, _call0.1.3)));
+ let marked_map = known | map(((who, _), (b, c, d, e)) -> (who, (b, c, d, e, 1)));
  let marked_neg = known | negate;
 -let marked_rows = reply + marked_neg;
 -let marked_map2 = marked_rows | map(((who, _), (b, c, d, e)) -> (who, (b, c, d, e, 0)));
 -let marked = marked_map + marked_map2;
-+let marked_map2 = reply | map(((a, _), b) -> (a, b));
++let marked_map2 = reply | map(((a, _), b) -> ((a, ()), b));
 +let marked_rows = marked_map2 + marked_neg;
-+let marked_map3 = marked_rows | map((who, (b, c, d, e)) -> (who, (b, c, d, e, 0)));
++let marked_map3 = marked_rows | map(((who, _), (b, c, d, e)) -> (who, (b, c, d, e, 0)));
 +let marked = marked_map + marked_map3;
  let marked_idx = marked | arrange;
  let ranked_join = marked_idx | join(person, (who, ((rid, id, text, created, k), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, (created neg, who, id, text, first, last, k)));

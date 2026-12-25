@@ -535,7 +535,7 @@ mod tests {
         assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
         let ItemShapes::Sub(reach) = &shapes.items.iter().find(|i| matches!(i, ItemShapes::Sub(_))).unwrap() else { unreachable!() };
         let var = reach.vars[0].clone().unwrap();
-        assert_eq!((var.row, var.time), (Shape::Prod(vec![Shape::Int, Shape::Unit]), 2));
+        assert_eq!((var.row, var.time), (Shape::Prod(vec![Shape::Prod(vec![Shape::Int]), Shape::Unit]), 2));
     }
 
     #[test]

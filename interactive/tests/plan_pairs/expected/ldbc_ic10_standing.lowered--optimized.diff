@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -2,16 +2,13 @@
+@@ -2,15 +2,12 @@
  -- Imported histories advance to G = [0].
  let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
  let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
@@ -13,9 +13,7 @@
  let people = people_idx | join(place, (_, ((id, first, last, gender, bmonth, bday), (town, _, _))) -> (id, (first, last, gender, town, bmonth, bday)));
 -let posts_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq);
 -let posts = posts_filter | map((id, (_, _, who, _, _, _, _, _, _, _, _, _, _)) -> (who, id));
--let likes = interest | map((p, t) -> ((p, t), ()));
 +let posts = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((id, (_, _, who, _, _, _, _, _, _, _, _, _, _)) -> (who, id));
-+let likes = interest | map(a -> (a, ()));
+ let likes = interest | map((p, t) -> ((p, t), ()));
  let people_idx2 = people | arrange;
  let posts_idx = posts | arrange;
- let likes_idx = likes | arrange;

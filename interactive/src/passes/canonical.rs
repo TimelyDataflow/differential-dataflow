@@ -210,11 +210,6 @@ fn identity(lambda: &Lambda, input: &Shape) -> bool {
     result
 }
 
-/// Whether `lambda` computes nothing, and only gives fields of its input.
-pub(super) fn moves_fields(lambda: &Lambda, input: &Shape) -> bool {
-    lambda.graph().ok().and_then(|graph| canonical(graph, input).ok()).is_some_and(|graph| wiring(&graph).is_some())
-}
-
 fn wiring(graph: &Graph<NumOp>) -> Option<Projection> {
     let mut values: Vec<Projection> = Vec::new();
     for node in graph.nodes() {

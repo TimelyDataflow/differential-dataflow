@@ -5,8 +5,7 @@
  let rows = input 0 : ((int, int), ());
 -let left = rows | map((row, ()) -> (row, ()));
 -let merged = rows + left;
--let out_map = merged | map(((a, _), ()) -> (a, ()));
 +let merged = rows + rows;
-+let out_map = merged | map(((a, _), _) -> (a, ()));
+ let out_map = merged | map(((a, _), ()) -> (a, ()));
  -- Renderer: build an export arrangement.
  output "out" = out_map;

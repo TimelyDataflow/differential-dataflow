@@ -1,8 +1,8 @@
 --- optimized
 +++ projected
 @@ -29,8 +29,8 @@
- let slow_join = slow_idx | join(by_author, (f, ((rid, max, _), (neg, id))) -> ((rid, f), (neg, id, max)));
- let slow_rows = slow_join | filter((_, (neg, _, max)) -> (neg neg, max) lt) | map((key, (b, c, _)) -> (key, (b, c)));
+ let slow_join = slow_idx | join(by_author, (f, ((rid, max, _), (neg, id))) -> ((rid, f), ((neg, id), max)));
+ let slow_rows = slow_join | filter((_, ((neg, _), max)) -> (neg neg, max) lt) | map((key, (order, _)) -> (key, order));
  let slow_idx2 = slow_rows | arrange;
 -let slow_reduce = slow_idx2 | reduce((_, vals) -> let v0 = (vals map ((_, a) -> (a, 0) gt), (0, vals len) range) zip filter in let v1 = (((0, (v0 len, 20) min) range, v0) gather, vals) gather in let v2 = (v1, v1 map ((_, a) -> (a, 20) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 20) min in let v1 = (((20, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v2, v2 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, (b, c)), d) -> ((a, b, c), d)));
 -let slow = slow_reduce | map(((rid, f), (_, c, d)) -> (rid, (c, d, f)));

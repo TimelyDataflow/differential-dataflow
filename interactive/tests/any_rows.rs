@@ -209,11 +209,11 @@ fn a_distinct_is_the_index_its_readers_use() {
     let two = format!("{one} output \"b\" = nodes | map(k -> (k, ())) | join(edges | map((a, b) -> (b, a)));");
     assert_eq!(indexes(&two), (4, (3, 2)));
     let sum = "let both = nodes + (edges | map((_, b) -> b)) | distinct; output \"a\" = both | map(k -> (k, ())) | join(edges);";
-    assert_eq!(indexes(sum), (4, (3, 2)));
+    assert_eq!(indexes(sum), (4, (3, 4)));
     // The loop's variable is not an index, so its reader builds one.
     let reach = "r: { set seen = nodes + (seen | map(k -> (k, ())) | join(edges, (_, ((), b)) -> b)) | distinct; }
         output \"a\" = r::seen | map(k -> (k, ()));";
-    assert_eq!(indexes(reach), (4, (4, 1)));
+    assert_eq!(indexes(reach), (4, (4, 6)));
     // A key that is itself a pair, with a reader that wants it so, and one that wants its fields.
     let pairs = "let d = edges | distinct; let w = d | map((a, b) -> ((a, b), ()));
         output \"a\" = w | join(edges | map(e -> (e, 1))); output \"b\" = d | map((a, b) -> (b, a)) | join(edges);";
@@ -224,45 +224,57 @@ fn a_distinct_is_the_index_its_readers_use() {
     assert_eq!(indexes(nested).1.0, 2);
 }
 
-/// The plan that `normalize-rows` and `compose-maps` give, without the comments and the last line.
-fn normalized(text: &str) -> Vec<String> {
-    let config = Config { normalize_rows: true, compose_maps: true, structural: true, dead_code: true, ..Config::none() };
-    let text = plan::report(text, &|_| None, &config).unwrap().emit_ddp().unwrap().text;
-    text.lines().filter(|line| !line.starts_with("--") && !line.starts_with("Lambdas")).map(str::to_owned).collect()
-}
-
-/// Rows that differ only in `()`, one-field tuples and nesting are held alike, so they share an index.
-/// The key and the value stay apart: rows indexed by `a` do not share with rows indexed by `(a, b)`.
+/// Arrangements whose keys and values differ only in `()`, one-field tuples and nesting are one.
+/// The key and the value stay apart: rows arranged by `a` do not share with rows arranged by `(a, b)`.
 #[test]
-fn rows_that_differ_only_in_shape_share_an_index() {
-    let indexes = |by: &str, left: &str, right: &str| normalized(&format!(
-        "let x = input 0 : (int, int);
-         output \"l\" = x | map({left}) | {by} | map(_ -> (0, 0));
-         output \"r\" = x | map({right}) | {by} | map(_ -> (0, 0));"
-    )).iter().filter(|line| line.contains("| arrange;")).count();
+fn arrangements_that_differ_only_in_shape_are_one() {
+    let indexes = |by: &str, left: &str, right: &str| {
+        let text = format!("let x = input 0 : (int, int);
+            output \"l\" = x | map({left}) | {by} | map(_ -> (0, 0));
+            output \"r\" = x | map({right}) | {by} | map(_ -> (0, 0));");
+        plan::report(&text, &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text.matches("| arrange;").count()
+    };
     for one in ["(a, _) -> a", "(a, _) -> (a)", "(a, _) -> (a, ())", "(a, _) -> ((a), ((), ()))"] {
-        assert_eq!(indexes("count", one, "(a, _) -> a"), 1, "{one}");
+        assert_eq!(indexes("count", one, "(a, _) -> ((), a)"), 1, "{one}");
     }
-    // `count` groups whole rows, and `min` groups by the key.
-    assert_eq!(indexes("count", "(a, b) -> (a, b)", "(a, b) -> ((a, b), ())"), 1);
     assert_eq!(indexes("min", "(a, b) -> ((a, b), a)", "(a, b) -> (((a), (b, ())), (a))"), 1);
     assert_eq!(indexes("min", "(a, b) -> (a, b)", "(a, b) -> ((a, b), ())"), 2);
     assert_eq!(indexes("min", "(a, b) -> (a, b)", "(a, b) -> (b, a)"), 2);
 }
 
-/// Columns that nothing reads leave no `()` behind, a lambda keeps the names it was written with,
-/// and an index of rows as written is what an output publishes.
+/// Columns that nothing reads leave no `()` in an arrangement, lambdas keep the names they were
+/// written with, and an arrangement that an output publishes keeps its shape.
 #[test]
-fn normalized_plans_read_as_written() {
-    let plan = normalized(
-        "let x = input 0 : (int, (int, int, int));
-         output \"out\" = x | map((id, (rank, _, _)) -> ((id), ((), (rank), ()))) | min | map(((id), (_, (rank), _)) -> (rank, id));");
-    assert!(plan.contains(&"let out_map = x | map((id, (rank, _, _)) -> (id, rank));".to_owned()), "{plan:#?}");
-    assert!(plan.iter().any(|line| line.ends_with("| map((id, rank) -> (rank, id));")), "{plan:#?}");
-    let published = "let x = input 0 : (int, int); output \"out\" = x | map((a, b) -> ((a, 0), (b))) | min;";
-    let report = plan::report(published, &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text;
-    assert!(report.contains("publish the existing arrangement"), "{report}");
-    assert_eq!(report.matches("| map(").count(), 1, "{report}");
+fn arrangements_are_flat_unless_published() {
+    let plan = |text: &str| plan::report(text, &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text;
+    let inside = plan("let x = input 0 : (int, (int, int, int));
+        output \"out\" = x | map((id, (rank, _, _)) -> ((id), ((), (rank), ()))) | min | map(((id), (_, (rank), _)) -> (rank, id));");
+    assert!(inside.contains("| map((id, (rank, _, _)) -> (id, rank));"), "{inside}");
+    assert!(inside.contains("| map((id, rank) -> (rank, id));"), "{inside}");
+    let published = plan("let x = input 0 : (int, int); output \"out\" = x | map((a, b) -> ((a, 0), (b))) | min;");
+    assert!(published.contains("publish the existing arrangement"), "{published}");
+    assert_eq!(published.matches("| map(").count(), 1, "{published}");
+}
+
+/// A join with a bound trace uses the trace's own arrangement, whatever shape its key has, and the
+/// other side is arranged by a key of that shape. So does a loop, and a trace read by a half join.
+#[test]
+fn a_bound_trace_is_read_as_it_was_published() {
+    use corgi::Shape::{Int, Prod, Unit};
+    for (key, declared, shape) in [("k", "int", Int), ("(k)", "(int)", Prod(vec![Int])), ("(k, ())", "(int, ())", Prod(vec![Int, Unit]))] {
+        for (body, arranged) in [
+            (format!("t | join(q | map((k, v) -> ({key}, v)), (_, (a, b)) -> (a, b))"), 1),
+            (format!("t | join(q | map((k, v) -> ({key}, v)) | min, (_, (a, b)) -> (a, b))"), 1),
+            ("t | min".to_owned(), 0),
+            (format!("q | map((k, v) -> ({key}, v)) | lift | half_join(t, 1, (_, ((a, b), _)) -> (a, b))"), 0),
+        ] {
+            let text = format!("let q = input 1 : (int, int); let t = input \"t\" : ({declared}, int); output \"out\" = {body};");
+            let source = |name: &str| (name == "p::t").then(|| Prod(vec![shape.clone(), Int]));
+            let plan = plan::report_bound(&text, &[("t", "p::t")], &source, &Config::default()).unwrap().emit_ddp().unwrap().text;
+            assert_eq!(plan.matches("| arrange;").count(), arranged, "{plan}");
+            assert!(plan.contains("Reuse the bound trace's index."), "{plan}");
+        }
+    }
 }
 
 /// Rows that are pairs and rows that are not, wrapped and read as they are, give the same answers

@@ -48,14 +48,14 @@ impl Measurement {
 
 /// The order used by the timing table; these names do not change pass configuration.
 #[derive(Clone, Copy, Debug)]
-pub enum Pass { NormalizeRows, DeadCode, Structural, ComposeMaps, HoistInvariant, CollapseParentArranges, MergeImports, ShapeInference }
+pub enum Pass { NormalizeArrangements, DeadCode, Structural, ComposeMaps, HoistInvariant, CollapseParentArranges, MergeImports, ShapeInference }
 
 impl Pass {
-    pub const ALL: [Self; 8] = [Self::NormalizeRows, Self::DeadCode, Self::Structural, Self::ComposeMaps, Self::HoistInvariant, Self::CollapseParentArranges, Self::MergeImports, Self::ShapeInference];
+    pub const ALL: [Self; 8] = [Self::NormalizeArrangements, Self::DeadCode, Self::Structural, Self::ComposeMaps, Self::HoistInvariant, Self::CollapseParentArranges, Self::MergeImports, Self::ShapeInference];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::NormalizeRows => "normalize-rows",
+            Self::NormalizeArrangements => "normalize-arrangements",
             Self::Structural => "structural",
             Self::ComposeMaps => "compose-maps",
             Self::DeadCode => "dead-code",

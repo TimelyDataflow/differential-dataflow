@@ -1,22 +1,13 @@
 --- lowered
 +++ optimized
-@@ -5,35 +5,31 @@
- let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
- let by_parent = input "message_by_parent" : (int, int); -- Reuse the bound trace's index.
- let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
--let reply_map = request | map(((rid, m), ()) -> (m, rid));
-+let reply_map = request | map(((rid, m), _) -> (m, rid));
- let reply_idx = reply_map | arrange;
- let reply_join = reply_idx | join(message, (m, (rid, (_, _, op, _, _, _, _, _, _, _, _, _, _))) -> (m, (rid, op)));
- let reply_idx2 = reply_join | arrange;
+@@ -12,28 +12,24 @@
  let reply_join2 = reply_idx2 | join(by_parent, (_, ((rid, op), id)) -> (id, (rid, op)));
  let reply_idx3 = reply_join2 | arrange;
--let reply_join3 = reply_idx3 | join(message, (id, ((rid, op), (kind, created, who, _, text, _, _, _, _, _, _, _, _))) -> (kind, ((who, op), (rid, id, text, created))));
+ let reply_join3 = reply_idx3 | join(message, (id, ((rid, op), (kind, created, who, _, text, _, _, _, _, _, _, _, _))) -> (kind, ((who, op), (rid, id, text, created))));
 -let reply_filter = reply_join3 | filter((kind, _) -> (kind, 1) eq);
 -let reply = reply_filter | map((_, row) -> row);
 -let known_map = reply | map(((who, op), row) -> (who, (op, row)));
-+let reply_join3 = reply_idx3 | join(message, (id, ((rid, op), (kind, created, who, _, text, _, _, _, _, _, _, _, _))) -> (kind, (who, op, rid, id, text, created)));
-+let reply = reply_join3 | filter((kind, _) -> (kind, 1) eq) | map((_, (a, b, c, d, e, f)) -> ((a, b), (c, d, e, f)));
++let reply = reply_join3 | filter((kind, _) -> (kind, 1) eq) | map((_, row) -> row);
 +let known_map = reply | map(((who, op), (c, d, e, f)) -> (who, (op, c, d, e, f)));
  let known_idx = known_map | arrange;
 -let known_join = known_idx | join(friend, (who, ((op, row), (f, _))) -> ((f, op) eq, ((who, op), row)));
@@ -24,8 +15,8 @@
 -let known_map2 = known_filter | map((_, (pair, row)) -> (pair, row));
 -let known_map3 = known_map2 | map(x -> (x, ()));
 -let known_idx2 = known_map3 | arrange;
-+let known_join = known_idx | join(friend, (who, ((op, c, d, e, g), (f, _))) -> ((f, op) eq, (who, op, c, d, e, g)));
-+let known_rows = known_join | filter((same, _) -> same) | map((_, g) -> (g, ()));
++let known_join = known_idx | join(friend, (who, ((op, c, d, e, g), (f, _))) -> ((f, op) eq, ((who, op), (c, d, e, g))));
++let known_rows = known_join | filter((same, _) -> same) | map((_, ((a, b), (c, d, e, f))) -> ((a, b, c, d, e, f), ()));
 +let known_idx2 = known_rows | arrange;
  let known_reduce = known_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 -let known = known_reduce | map((x, ()) -> x);
@@ -45,7 +36,7 @@
 -let ranked = ranked_reduce | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list);
 -let answer = ranked | map((rid, (rank, ((neg, who), (id, text, first, last, k)))) -> ((rid, rank), (id, text, neg neg, who, first, last, k)));
 +let ranked_reduce = ranked_idx | reduce((_, vals) -> (vals map (((a, b, c, d, e, f, g), h) -> (((a, b), (c, d, e, f, g)), (0, h) range) cap_list map ((a, _) -> a)) flatten, 1) enlist);
-+let answer = ranked_reduce | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list map ((a, (b, ((c, d), (e, f, g, h, i)))) -> (a, (b, c, d, e, f, g, h, i)))) | map((rid, (rank, neg, who, id, text, first, last, k)) -> ((rid, rank), (id, text, neg neg, who, first, last, k)));
++let answer = ranked_reduce | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list) | map((rid, (rank, ((neg, who), (id, text, first, last, k)))) -> ((rid, rank), (id, text, neg neg, who, first, last, k)));
  let answer_idx = answer | arrange;
  -- Renderer: publish the existing arrangement.
  output "answer" = answer_idx;

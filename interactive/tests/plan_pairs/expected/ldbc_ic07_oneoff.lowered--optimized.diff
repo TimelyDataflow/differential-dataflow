@@ -1,14 +1,5 @@
 --- lowered
 +++ optimized
-@@ -6,7 +6,7 @@
- let wrote = input "message_by_creator" : (int, int); -- Reuse the bound trace's index.
- let likes = input "likes_by_message" : (int, (int, int)); -- Reuse the bound trace's index.
- let pals = input "friend_pair" : ((int, int), ()); -- Reuse the bound trace's index.
--let latest_map = request | map(((rid, who), ()) -> (who, rid));
-+let latest_map = request | map(((rid, who), _) -> (who, rid));
- let latest_idx = latest_map | arrange;
- let latest_join = latest_idx | join(wrote, (who, (rid, m)) -> (m, (rid, who)));
- let latest_idx2 = latest_join | arrange;
 @@ -25,10 +25,10 @@
  let marked = marked_map + marked_map2;
  let ranked_map = marked | map(((rid, liker, when, m, body, age), fresh) -> (liker, (rid, when, m, body, age, fresh)));
