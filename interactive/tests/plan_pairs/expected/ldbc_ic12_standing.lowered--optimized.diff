@@ -14,7 +14,7 @@
  let selves = tagclass | map((id, _) -> ((id, id), ()));
  let below = loop {
      -- Loop depth 1. The new coordinate starts at zero.
-@@ -15,16 +9,14 @@
+@@ -15,18 +9,14 @@
      let step_map = below | map(((low, high), ()) -> (high, low));
      let step_idx = step_map | arrange;
      let step_join = step_idx | join(::tagclass, (_, (low, (_, parent))) -> (low, parent));
@@ -22,9 +22,13 @@
 -    let step = step_filter | map((low, higher) -> ((low, higher), ()));
 +    let step = step_join | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
      let below_rows = ::selves + step;
-     let below_idx = below_rows | arrange;
+-    let below_map = below_rows | map(x -> (x, ()));
+-    let below_idx = below_map | arrange;
++    let below_idx = below_rows | arrange;
      let below_reduce = below_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-     set below = below_reduce;
+-    let below_map2 = below_reduce | map((x, ()) -> x);
+-    set below = below_map2;
++    set below = below_reduce;
  };
  let below_hl = below::below | map(((low, high), ()) -> (high, low));
 -let reply_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);

@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -2,48 +2,40 @@
+@@ -2,50 +2,40 @@
  -- Imported histories advance to G = [0].
  let store = input "store" : (int, (int, int)); -- Reuse the bound trace's index.
  let intents = input 0 : ((int, int, int), int);
@@ -52,9 +52,13 @@
 +    let bad_absent_join = unseen_idx | join(::reads_idx, ((rid, _), ((), e)) -> ((rid, e), ()));
 +    let bad_absent = bad_absent_join | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
      let rollback_rows = bad_seen + bad_absent;
-     let rollback_idx2 = rollback_rows | arrange;
+-    let rollback_map = rollback_rows | map(x -> (x, ()));
+-    let rollback_idx2 = rollback_map | arrange;
++    let rollback_idx2 = rollback_rows | arrange;
      let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-     set rollback = rollback_reduce;
+-    let rollback_map2 = rollback_reduce | map((x, ()) -> x);
+-    set rollback = rollback_map2;
++    set rollback = rollback_reduce;
  };
  let rb = res::rollback;
 -let wid_idx = wid | arrange;

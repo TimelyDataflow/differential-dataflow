@@ -18,7 +18,7 @@ let res = loop {
             let (bid, bv) = best in
             (((bid, -1) eq, (x, -1) ne, (bv, x) ne) select, (i, 1))) in
         (judged map ((b, _) -> b), judged map ((_, o) -> o)) zip filter);
-    set rollback = bad | map((_, rid) -> (rid, ())) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+    set rollback = bad | map((_, rid) -> (rid, ())) | distinct;
 };
 let rb = res::rollback;
 let wbad = wid | join(rb, (wid, (kv, ())) -> (wid, kv));

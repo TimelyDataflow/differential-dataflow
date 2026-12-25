@@ -35,15 +35,17 @@
          let ws = (entries map ((t, _, _) -> (t, 0) eq), entries) zip filter in
          let rs = (entries map ((t, _, _) -> (t, 1) eq), entries) zip filter in
          let judged = (ws, rs) cap_list map ((ws, (_, i, x)) ->
-@@ -18,13 +30,25 @@
+@@ -18,13 +30,27 @@
              let (bid, bv) = best in
              (((bid, -1) eq, (x, -1) ne, (bv, x) ne) select, (i, 1))) in
          (judged map ((b, _) -> b), judged map ((_, o) -> o)) zip filter);
--    set rollback = bad | map((_, rid) -> (rid, ())) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-    set rollback = bad | map((_, rid) -> (rid, ())) | distinct;
 +    let rollback_map = bad | map((_, rid) -> (rid, ()));
-+    let rollback_idx2 = rollback_map | arrange;
++    let rollback_map2 = rollback_map | map(x -> (x, ()));
++    let rollback_idx2 = rollback_map2 | arrange;
 +    let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+    set rollback = rollback_reduce;
++    let rollback_map3 = rollback_reduce | map((x, ()) -> x);
++    set rollback = rollback_map3;
  };
  let rb = res::rollback;
 -let wbad = wid | join(rb, (wid, (kv, ())) -> (wid, kv));

@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -1,45 +1,37 @@
+@@ -1,47 +1,37 @@
  -- Time lanes: epoch.
  let intents = input 0 : ((int, int, int), int);
 -let reads_filter = intents | filter(((_, r, _), _) -> (r, 1) eq);
@@ -53,16 +53,20 @@
 +    let bad_absent_join = unseen_idx | join(::reads_idx, ((rid, _), ((), e)) -> ((rid, e), ()));
 +    let bad_absent = bad_absent_join | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
      let rollback_rows = bad_seen + bad_absent;
-     let rollback_idx2 = rollback_rows | arrange;
+-    let rollback_map = rollback_rows | map(x -> (x, ()));
+-    let rollback_idx2 = rollback_map | arrange;
++    let rollback_idx2 = rollback_rows | arrange;
      let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-     set rollback = rollback_reduce;
+-    let rollback_map2 = rollback_reduce | map((x, ()) -> x);
+-    set rollback = rollback_map2;
++    set rollback = rollback_reduce;
  };
  let rb = res::rollback;
 -let wid_idx = wid | arrange;
  let rb_idx = rb | arrange;
  let wbad = wid_idx | join(rb_idx, (wid, (kv, ())) -> (wid, kv));
  let committed_neg = wbad | negate;
-@@ -48,12 +40,11 @@
+@@ -50,12 +40,11 @@
  let current_idx = current_map | arrange;
  let current = current_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
  let state_map = current | map((k, (_, v)) -> (k, v));

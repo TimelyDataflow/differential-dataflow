@@ -31,8 +31,8 @@ This program is the [`sum`](examples/recipes/sum.ddp) recipe.
 
 A collection is a multiset of rows that changes over time.
 A row can have any shape.
-`map`, `flatmap`, `filter`, `join_function` and `+` take rows of any shape.
-The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and every reduction.
+`map`, `flatmap`, `filter`, `join_function`, `+` and `distinct` take rows of any shape.
+The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and every reduction but `distinct`.
 So do `lift` and `scale`, which act on the value, and each `output`, which is published as an index.
 Write `map(x -> (x, ()))` to use a whole row as the key.
 Each update carries a row, a time and a diff. Inputs and published outputs use signed integer diffs.
@@ -178,9 +178,9 @@ Only the named outputs are visible to the caller.
 A function's outputs are not published, so their rows can have any shape:
 
 ```ddp
-func unique<T> {
-    input rows : T;
-    output once = rows | map(x -> (x, ())) | distinct | map((x, ()) -> x);
+func endpoints<N> {
+    input edges : (N, N);
+    output nodes = (edges | map((a, _) -> a)) + (edges | map((_, b) -> b)) | distinct;
 }
 ```
 
@@ -320,15 +320,18 @@ Input diffs may be tuples. Output diffs must be integers.
 | `min` | the least value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
 | `count` | the sum of the diffs of all its values | `reduce((k, vals) -> let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter)` |
 | `sum` | the sum of the integer values, each weighted by its diff | `map((k, v) -> (k, ((), v))) \| scale \| count` |
-| `distinct` | each present value once | `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` |
 | `collect` | a `List` of the values, each repeated by its count | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten .1, 1) enlist)` |
 
-Each sugar is its expansion, whatever the shape of the value, and reads its input's index by key where there is one.
+Each sugar in the table is its expansion, whatever the shape of the value, and reads its input's index by key where there is one.
 So a change to one value of a key hands the reduce all of that key's values.
 For keys with many values, move the values out of the way first.
 Write `map((k, _) -> (k, ())) | count` to count without reading the values.
-Write `map((k, v) -> ((k, v), ())) | distinct | map((kv, ()) -> kv)` to reduce each record on its own.
-Its output has the same rows, but is no longer indexed by `k`.
+
+`distinct` gives each present row once, whatever the shape of the rows.
+It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x)`, so it groups by the whole row.
+A change to one row reads no others, and the output is rows rather than an index.
+When the rows are `(k, ())`, the `structural` pass groups them by `k` instead, and a reader by `k` shares that index.
+For other rows, write `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` to have the same rows indexed by `k`.
 
 [`sum`](examples/recipes/sum.ddp) uses each value as a factor and counts the resulting diffs by key.
 A key whose diffs sum to zero has no row, so a total of zero is absent.

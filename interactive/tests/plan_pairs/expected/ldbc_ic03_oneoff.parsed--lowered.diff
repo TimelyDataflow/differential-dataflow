@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,20 +1,64 @@
+@@ -1,20 +1,67 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  let request = input 0 : ((int, int, List(int), List(int), int, int), ());
@@ -15,7 +15,7 @@
 -let visits = window | join(sent_from, (_, ((rid, start, end, ix, iy), (author, created))) -> ((rid, author), (created, start, end, ix, iy))) | filter((_, (created, start, end, _, _)) -> ((created, start) ge, (created, end) lt) all) | map((key, (_, _, _, ix, iy)) -> (key, (ix, iy)));
 -let hop1 = asked | map((rid, (who, x, y, _, _)) -> (who, (rid, who, x, y))) | join(friend, (_, (req, (f, _))) -> (f, req));
 -let hop2 = hop1 | join(friend, (_, (req, (g, _))) -> (g, req));
--let circle = hop1 + hop2 | filter((node, (_, who, _, _)) -> (node, who) ne) | join(person, (node, ((rid, _, x, y), (_, _, _, _, _, _, _, city, _, _, _))) -> (city, (rid, node, x, y))) | join(place, (_, ((rid, node, x, y), (_, _, home))) -> ((rid, node), (x, y, home))) | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all) | map((key, _) -> (key, ())) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-let circle = hop1 + hop2 | filter((node, (_, who, _, _)) -> (node, who) ne) | join(person, (node, ((rid, _, x, y), (_, _, _, _, _, _, _, city, _, _, _))) -> (city, (rid, node, x, y))) | join(place, (_, ((rid, node, x, y), (_, _, home))) -> ((rid, node), (x, y, home))) | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all) | map((key, _) -> (key, ())) | distinct;
 -let seen = visits | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 -let in_x = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((key, _) -> (key, ())) | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
 -let in_y = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((key, _) -> (key, ())) | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
@@ -58,10 +58,13 @@
 +let circle_join2 = circle_idx2 | join(place, (_, ((rid, node, x, y), (_, _, home))) -> ((rid, node), (x, y, home)));
 +let circle_filter2 = circle_join2 | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all);
 +let circle_map = circle_filter2 | map((key, _) -> (key, ()));
-+let circle_idx3 = circle_map | arrange;
-+let circle = circle_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let circle_map2 = circle_map | map(x -> (x, ()));
++let circle_idx3 = circle_map2 | arrange;
++let circle_reduce = circle_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let circle = circle_reduce | map((x, ()) -> x);
 +let visits_idx = visits | arrange;
-+let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
++let circle_idx4 = circle | arrange;
++let seen = visits_idx | join(circle_idx4, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 +let in_x_filter = seen | filter((_, (ix, _)) -> (ix, 1) eq);
 +let in_x_map = in_x_filter | map((key, _) -> (key, ()));
 +let in_x_idx = in_x_map | arrange;

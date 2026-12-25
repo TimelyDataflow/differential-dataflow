@@ -51,7 +51,8 @@ type Observe<'a> = dyn FnMut(&str, &Scope, &[usize], &'static str, usize, usize)
 pub struct Config {
     /// Remove unread computations, child exports, imports, and aliases; keep root inputs.
     pub dead_code: bool,
-    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators.
+    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators,
+    /// group a `distinct` of unit values by key.
     pub structural: bool,
     /// Remove arranges of imports that already carry arrangements.
     pub collapse_parent_arranges: bool,
@@ -240,6 +241,13 @@ pub fn optimize(program: &mut Program) {
 
 fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowShape>, config: &Config, timings: &mut Timings, observe: &mut Observe<'_>) {
     let root = program.root_width();
+    // Before any other rewrite can absorb the maps around a `distinct`.
+    if config.structural {
+        if let Some(distincts) = structural::UnitDistincts::find(&program.root) {
+            let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+            timings.pass_mut(Pass::Structural).observed(observe, |observe| distincts.regroup(&mut program.root, &shapes, "root", observe));
+        }
+    }
     // Move pure statements before fusion can absorb them into a time-sensitive chain.
     // Finish dependent moves too: a hoisted arrange can expose a join, then a map.
     if config.hoist_invariant {

@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,24 +1,71 @@
+@@ -1,24 +1,73 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  let request = input 0 : ((int, int, int), ());
@@ -42,16 +42,18 @@
 +let targets = targets_idx | join(best_idx2, (key, ((), _)) -> (key, ()));
  let back = loop {
 -    let up = back | join(pred, ((rid, _), ((), u)) -> ((rid, u), ()));
--    set back = targets + up | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-    set back = targets + up | distinct;
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var back;
 +    let back_idx = back | arrange;
 +    let pred_idx = ::pred | arrange;
 +    let up = back_idx | join(pred_idx, ((rid, _), ((), u)) -> ((rid, u), ()));
 +    let back_rows = ::targets + up;
-+    let back_idx2 = back_rows | arrange;
++    let back_map = back_rows | map(x -> (x, ()));
++    let back_idx2 = back_map | arrange;
 +    let back_reduce = back_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+    set back = back_reduce;
++    let back_map2 = back_reduce | map((x, ()) -> x);
++    set back = back_map2;
  };
 -let next = pred | join(back::back, ((rid, v), (u, ())) -> ((rid, u), v)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 -let first = request | map(((rid, from, _), ()) -> ((rid, from), ())) | join(back::back, ((rid, from), ((), ())) -> ((rid, from, from enlist), ()));

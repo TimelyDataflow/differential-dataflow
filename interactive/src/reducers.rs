@@ -10,6 +10,11 @@ pub(crate) fn key_set(val: &str) -> Lambda {
     Lambda::new(format!("let (k, vals : List(({val}, int))) = input in ((), 1) enlist"), &corgi::Scope::default())
 }
 
+/// `distinct` groups whole rows. These are the maps lowering puts around its reduce: a row becomes
+/// a key with a unit value, and the key becomes the row again.
+pub(crate) fn whole_row_key() -> Lambda { Lambda::new("let x = input in (x, ())".into(), &corgi::Scope::default()) }
+pub(crate) fn whole_row() -> Lambda { Lambda::new("let (x, ()) = input in x".into(), &corgi::Scope::default()) }
+
 impl crate::parse::Reducer {
     /// The definitions of the four sugars. Empty keys are suppressed by reduce itself.
     pub(crate) fn lambda(&self) -> Lambda {

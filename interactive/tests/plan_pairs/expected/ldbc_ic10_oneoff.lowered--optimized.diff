@@ -35,3 +35,16 @@
  let wrote_map = cands | map(((rid, who, node), _) -> (node, (rid, who)));
  let wrote_idx = wrote_map | arrange;
  let wrote = wrote_idx | join(posts, (node, ((rid, who), m)) -> ((rid, who, node, m), ()));
+@@ -34,10 +27,8 @@
+ let liked_join = liked_idx | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m)));
+ let liked_idx2 = liked_join | arrange;
+ let liked_join2 = liked_idx2 | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ()));
+-let liked_map2 = liked_join2 | map(x -> (x, ()));
+-let liked_idx3 = liked_map2 | arrange;
+-let liked_reduce = liked_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-let liked = liked_reduce | map((x, ()) -> x);
++let liked_idx3 = liked_join2 | arrange;
++let liked = liked_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+ let points_map = liked | map(((rid, who, node, _), ()) -> ((rid, who, node), 1));
+ let points_neg = liked | negate;
+ let points_rows = wrote + points_neg;

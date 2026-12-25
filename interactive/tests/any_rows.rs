@@ -21,7 +21,7 @@ const PROGRAM: &str = r#"
     chain: {
         var seen : int;
         let more = seen | map(x -> (x, 1) sub) | filter(x -> (x, 0) gt);
-        set seen = (kept | map((a, _, _) -> a)) + more | map(x -> (x, ())) | distinct | map((x, ()) -> x);
+        set seen = (kept | map((a, _, _) -> a)) + more | distinct;
     }
     output "out" = chain::seen | map(x -> (x, ())) | join(kept | map((a, b, _) -> (a, b)), (a, ((), b)) -> (a, b));
 "#;
@@ -91,7 +91,7 @@ fn an_index_needs_pairs_and_says_so() {
         }))).expect("a refusal, not a panic")
     };
     // Each error names the operator as the program does, not the `arrange` that lowering adds.
-    for (op, name) in [("arrange", "arrange"), ("distinct", "distinct"), ("count", "count"), ("min", "min"), ("collect", "collect"),
+    for (op, name) in [("arrange", "arrange"), ("count", "count"), ("min", "min"), ("collect", "collect"),
         ("reduce((k, vs) -> vs)", "reduce"), ("join(x)", "join"), ("lift", "lift"), ("scale", "scale"), ("map(x -> x)", "output `out`")] {
         let error = refused(&format!("let x = input 0 : int; output \"out\" = x | {op};"));
         let expected = format!("{name} needs rows of (key, val), and these are Int");
@@ -107,7 +107,7 @@ fn functions_take_and_give_any_row() {
     let text = r#"
         func unique<T> {
             input rows : T;
-            output once = rows | map(x -> (x, ())) | distinct | map((x, ()) -> x);
+            output once = rows | distinct;
         }
         let words = input 0 : List(int);
         let near = words | flatmap(w -> w);
@@ -147,4 +147,25 @@ fn explain_refuses_rows_without_a_key() {
         assert!(error.contains("explain: covers programs whose rows are all (key, val), and this one has rows of"), "{error}");
     }
     assert!(explain(PAIRS).is_ok());
+}
+
+/// `distinct` gives each row once, whatever its shape.
+#[test]
+fn distinct_gives_each_row_once() {
+    // Each `x` has the rows `x, x` and `x, 0`, which are one row when `x` is 0. The input holds 3 twice.
+    let expected = [(0, 1), (1, 2), (3, 2), (5, 2)].map(|(x, n)| (x.to_string(), n.to_string(), 1));
+    for (row, zero, pattern) in [
+        ("(x, x)", "(x, 0)", "(x, _)"),
+        ("(x, x, 1)", "(x, 0, 1)", "(x, _, _)"),
+        ("((x, x), ())", "((x, 0), ())", "((x, _), ())"),
+    ] {
+        let text: &'static str = Box::leak(format!(r#"
+            let xs = input 0 : List(int) | flatmap(w -> w);
+            let rows = (xs | map(x -> {row})) + (xs | map(x -> {zero}));
+            output "out" = rows | distinct | map({pattern} -> (x, ())) | count;
+        "#).into_boxed_str());
+        for config in [Config::none(), Config::default(), Config::all()] {
+            for workers in [1, 2] { assert_eq!(run(text, config, workers), expected, "{row}: {config:?}"); }
+        }
+    }
 }

@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,17 +1,33 @@
+@@ -1,17 +1,35 @@
 -let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -let friend = input "friend" : (int, (int, int));
@@ -22,7 +22,7 @@
  let selves = tagclass | map((id, _) -> ((id, id), ()));
  let below = loop {
 -    let step = below | map(((low, high), ()) -> (high, low)) | join(tagclass, (_, (low, (_, parent))) -> (low, parent)) | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
--    set below = selves + step | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-    set below = selves + step | distinct;
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var below;
 +    let step_map = below | map(((low, high), ()) -> (high, low));
@@ -31,9 +31,11 @@
 +    let step_filter = step_join | filter((_, parent) -> (parent, 0) ge);
 +    let step = step_filter | map((low, higher) -> ((low, higher), ()));
 +    let below_rows = ::selves + step;
-+    let below_idx = below_rows | arrange;
++    let below_map = below_rows | map(x -> (x, ()));
++    let below_idx = below_map | arrange;
 +    let below_reduce = below_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+    set below = below_reduce;
++    let below_map2 = below_reduce | map((x, ()) -> x);
++    set below = below_map2;
  };
  let below_hl = below::below | map(((low, high), ()) -> (high, low));
 -let reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));

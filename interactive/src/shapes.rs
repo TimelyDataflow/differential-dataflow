@@ -256,7 +256,7 @@ fn index_reader(s: &st::Scope, i: usize) -> &'static str {
         Some(st::Node::Join { .. }) => "join",
         Some(st::Node::HalfJoin { .. }) => "half_join",
         Some(st::Node::Reduce { reducer: Reducer::Expr(lambda), .. }) =>
-            [(Word::Min, "min"), (Word::Distinct, "distinct"), (Word::Count, "count"), (Word::Collect, "collect")]
+            [(Word::Min, "min"), (Word::Count, "count"), (Word::Collect, "collect")]
                 .into_iter().find(|(word, _)| word.lambda() == *lambda).map_or("reduce", |(_, name)| name),
         _ => "arrange",
     }

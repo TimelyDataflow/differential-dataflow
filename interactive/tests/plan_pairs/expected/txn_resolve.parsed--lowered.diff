@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,28 +1,61 @@
+@@ -1,28 +1,63 @@
 -let store = input "store" : (int, (int, int));
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
@@ -44,7 +44,7 @@
 -    let rkk = reads | map((rk, _) -> (rk, ()));
 -    let unseen = rkk + (seen | negate);
 -    let bad_absent = unseen | join(reads, ((rid, _), ((), e)) -> ((rid, e), ())) | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
--    set rollback = bad_seen + bad_absent | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-    set rollback = bad_seen + bad_absent | distinct;
 +    let rkk = ::reads | map((rk, _) -> (rk, ()));
 +    let unseen_neg = seen | negate;
 +    let unseen = rkk + unseen_neg;
@@ -54,9 +54,11 @@
 +    let bad_absent_filter = bad_absent_join | filter(((_, e), ()) -> (e, -1) ne);
 +    let bad_absent = bad_absent_filter | map(((rid, _), ()) -> (rid, ()));
 +    let rollback_rows = bad_seen + bad_absent;
-+    let rollback_idx2 = rollback_rows | arrange;
++    let rollback_map = rollback_rows | map(x -> (x, ()));
++    let rollback_idx2 = rollback_map | arrange;
 +    let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+    set rollback = rollback_reduce;
++    let rollback_map2 = rollback_reduce | map((x, ()) -> x);
++    set rollback = rollback_map2;
  };
  let rb = res::rollback;
 -let wbad = wid | join(rb, (wid, (kv, ())) -> (wid, kv));

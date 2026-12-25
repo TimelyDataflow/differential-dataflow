@@ -6,7 +6,7 @@ let mtag = input "mtag_by_tag" : (int, int);
 let posts = input "posts" : (int, (int, int));
 let tags = input "tags" : (int, (int, List(int)));
 let seen = request | map(((rid, who, start, days), ()) -> (who, (rid, start, (start, (days, 86400000) mul) add))) | join(friend, (_, (req, (f, _))) -> (f, req)) | join(posts, (_, ((rid, start, end), (m, created))) -> (m, (rid, created, start, end))) | join(tags, (_, ((rid, created, start, end), (t, name))) -> ((rid, t), (name, created, start, end)));
-let before = seen | filter((_, (_, created, start, _)) -> (created, start) lt) | map((key, _) -> (key, ())) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+let before = seen | filter((_, (_, created, start, _)) -> (created, start) lt) | map((key, _) -> (key, ())) | distinct;
 let during = seen | filter((_, (_, created, start, end)) -> ((created, start) ge, (created, end) lt) all);
 let fresh = during + (during | join(before, (key, (row, ())) -> (key, row)) | negate);
 let counts = fresh | map(((rid, _), (name, _, _, _)) -> ((rid, name), ())) | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);

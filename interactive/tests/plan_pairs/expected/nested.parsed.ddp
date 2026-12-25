@@ -4,7 +4,7 @@ let outer = loop {
     let starts = seeds + again;
     let inner = loop {
         let step = reached | join(edges, (_, ((), dst)) -> (dst, ()));
-        set reached = starts + step | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+        set reached = starts + step | distinct;
     };
     set again = inner::reached | filter((k, ()) -> 0);
 };

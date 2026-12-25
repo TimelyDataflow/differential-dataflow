@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,18 +1,55 @@
+@@ -1,18 +1,58 @@
 -let node = input 0 : (int, (int, List(int))) | map((id, v) -> (id, v));
 +-- Time lanes: epoch.
 +let input0 = input 0 : (int, (int, List(int)));
@@ -24,7 +24,7 @@
 -    let bsig = canon | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | map(((id, op), cs) -> ((op, cs), id));
 -    let reps = bsig | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 -    let cong = bsig | join(reps, (_, (id, rep)) -> (id, rep));
--    let arranged = producing | join(eq, (_, (_, cls)) -> (cls, ())) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-    let arranged = producing | join(eq, (_, (_, cls)) -> (cls, ())) | distinct;
 -    let arr_cls = arr | map((a, c) -> (c, a)) | join(eq, (_, (a, cls)) -> (a, cls));
 -    let rule = arr_cls | map((a, cls) -> (cls, a)) | join(arranged, (cls, (a, _)) -> (a, cls));
 -    let edges = cong + (cong | map((a, b) -> (b, a))) + rule + (rule | map((a, b) -> (b, a)));
@@ -45,15 +45,18 @@
 +    let producing_idx = ::producing | arrange;
 +    let eq_idx2 = eq | arrange;
 +    let arranged_join = producing_idx | join(eq_idx2, (_, (_, cls)) -> (cls, ()));
-+    let arranged_idx = arranged_join | arrange;
-+    let arranged = arranged_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++    let arranged_map = arranged_join | map(x -> (x, ()));
++    let arranged_idx = arranged_map | arrange;
++    let arranged_reduce = arranged_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++    let arranged = arranged_reduce | map((x, ()) -> x);
 +    let arr_cls_map = ::arr | map((a, c) -> (c, a));
 +    let arr_cls_idx = arr_cls_map | arrange;
 +    let eq_idx3 = eq | arrange;
 +    let arr_cls = arr_cls_idx | join(eq_idx3, (_, (a, cls)) -> (a, cls));
 +    let rule_map = arr_cls | map((a, cls) -> (cls, a));
 +    let rule_idx = rule_map | arrange;
-+    let rule = rule_idx | join(arranged, (cls, (a, _)) -> (a, cls));
++    let arranged_idx2 = arranged | arrange;
++    let rule = rule_idx | join(arranged_idx2, (cls, (a, _)) -> (a, cls));
 +    let edges_map = cong | map((a, b) -> (b, a));
 +    let edges_map2 = rule | map((a, b) -> (b, a));
 +    let edges = cong + edges_map + rule + edges_map2;

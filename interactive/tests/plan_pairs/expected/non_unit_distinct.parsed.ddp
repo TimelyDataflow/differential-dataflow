@@ -1,1 +1,1 @@
-output "out" = input 0 : (int, int) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+output "out" = input 0 : (int, int) | distinct;
