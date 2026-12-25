@@ -12,17 +12,18 @@
 //!    and the root, which is a region, imports only inputs and traces.
 //! 2. **Feedback.** Every variable is bound exactly once, and has a time coordinate to advance.
 //! 3. **Names.** No two outputs share a name. An input imported twice has one shape.
-//! 4. **Indexes.** Every join, reduce, and arranged side of a half join reads an index. None is
+//! 4. **Limits.** Every `reduce(limit n, ..)` has `n` at least one.
+//! 5. **Indexes.** Every join, reduce, and arranged side of a half join reads an index. None is
 //!    built on its behalf.
-//! 5. **Shapes.** Every collection has a known, concrete shape, and all uses of it agree: with
+//! 6. **Shapes.** Every collection has a known, concrete shape, and all uses of it agree: with
 //!    each other, with declarations, and with what the program's sources supply.
-//! 6. **Lambdas.** Every lambda compiles at the shapes it reads.
-//!    Every `reduce(limit n, ..)` has `n` at least one.
+//! 7. **Lambdas.** Every lambda compiles at the shapes it reads.
+//!    Finding shapes already types every lambda, so no program is known to fail only here.
 //!
 //! [`Valid`] keeps the compiled lambdas, and the renderer uses those: it compiles nothing.
 //!
 //! Later properties are meaningful only if earlier ones hold, so checking stops at the first of
-//! three groups (1 to 3, then 4 and 5, then 6) with a problem, and reports all of that group's.
+//! three groups (1 to 4, then 5 and 6, then 7) with a problem, and reports all of that group's.
 //!
 //! What depends on the server is checked by `Server::install`, also before it builds anything:
 //! that the program's name is free, that each trace it imports exists and can be read as of the
@@ -100,8 +101,8 @@ pub(crate) fn check(program: &Program, source: &dyn Fn(&Source) -> Option<RowSha
     if problems.is_empty() { Ok(shapes) } else { Err(problems) }
 }
 
-/// Check links, feedback and names, which need no shapes. No other walk of the program is safe
-/// until these hold: they index by its references.
+/// Check links, feedback, names and limits, which need no shapes. No other walk of the program
+/// is safe until these hold: they index by its references.
 pub(crate) fn structure(program: &Program) -> Result<(), Vec<String>> {
     let mut problems = Vec::new();
     let root = &program.root;
@@ -129,6 +130,7 @@ pub(crate) fn structure(program: &Program) -> Result<(), Vec<String>> {
     if problems.is_empty() { Ok(()) } else { Err(problems) }
 }
 
+/// Check the references, binds and limits of `scope` and the scopes within it.
 fn links(scope: &Scope, at: &str, problems: &mut Vec<String>) {
     // What is wrong with `r`, read when the first `ready` items have been rendered.
     let broken = |r: &Ref, ready: usize| -> Option<String> {
@@ -155,9 +157,14 @@ fn links(scope: &Scope, at: &str, problems: &mut Vec<String>) {
     };
     for (i, item) in scope.items.iter().enumerate() {
         match item {
-            Item::Op(node) => for r in node.refs() {
-                if let Some(e) = broken(r, i) { problems.push(format!("{} {e}", place(scope, at, i))); }
-            },
+            Item::Op(node) => {
+                for r in node.refs() {
+                    if let Some(e) = broken(r, i) { problems.push(format!("{} {e}", place(scope, at, i))); }
+                }
+                if let Node::Reduce { limit: Some(0), .. } = node {
+                    problems.push(format!("{}: a reduce's limit must be at least one", place(scope, at, i)));
+                }
+            }
             Item::Sub(child) => {
                 for import in &child.imports {
                     match &import.from {
@@ -245,7 +252,6 @@ fn compile(node: &Node, shapes: &ScopeShapes, level: Level) -> Result<Code, Stri
             Code::Join(half_join_kernel(projection, [stream.key, fields.swap_remove(0), arranged.val], level.width())?)
         }
         Node::Reduce { input, reducer: Reducer::Expr(lambda), limit } => {
-            if *limit == Some(0) { return Err("a reduce's limit must be at least one".into()); }
             let input = row(input);
             Code::Reduce(reduce_kernel(lambda, [&input.key, &input.val, &input.diff], *limit)?)
         }

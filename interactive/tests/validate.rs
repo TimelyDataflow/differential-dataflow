@@ -34,7 +34,7 @@ fn op(s: &mut Scope, want: impl Fn(&Node) -> bool) -> &mut Node {
 
 fn is_reduce(n: &Node) -> bool { matches!(n, Node::Reduce { .. }) }
 
-/// Install with every pass off, so that nothing repairs or removes what is broken.
+/// Install under `config`. The inner result is install's; the outer is an error if it panicked.
 fn install(p: &Program, config: Config) -> Result<Result<(), String>, String> {
     let p = p.clone();
     catch_unwind(AssertUnwindSafe(|| timely::execute_directly(move |worker| {
@@ -90,6 +90,17 @@ fn each_property_is_checked_and_named() {
             import.shape = Some((corgi::Shape::Int, corgi::Shape::Unit));
             p.root.imports.push(import);
         }),
+        // Limits. This reduce is read by nothing, so a pass may remove it before the final check.
+        ("limit must be at least one", |p| {
+            let mut unread = op(&mut p.root, is_reduce).clone();
+            let Node::Reduce { limit, .. } = &mut unread else { unreachable!() };
+            *limit = Some(0);
+            p.root.items.push(Item::Op(unread));
+        }),
+        ("limit must be at least one", |p| {
+            let Node::Reduce { limit, .. } = op(&mut p.root, is_reduce) else { unreachable!() };
+            *limit = Some(0);
+        }),
         // Indexes.
         ("requires an arrangement", |p| {
             let Node::Reduce { input, .. } = op(child(p), is_reduce) else { unreachable!() };
@@ -101,11 +112,11 @@ fn each_property_is_checked_and_named() {
             ops.push(LinearOp::Scale);
         }),
         ("has no shape", |p| p.root.items.push(Item::Op(Node::Concat(Vec::new())))),
-        // Lambdas.
-        ("limit must be at least one", |p| {
-            let Node::Reduce { limit, .. } = op(&mut p.root, is_reduce) else { unreachable!() };
-            *limit = Some(0);
+        ("import `edges` is declared", |p| {
+            let import = child(p).imports.iter_mut().find(|i| i.name == "edges").unwrap();
+            import.shape = Some((corgi::Shape::Int, corgi::Shape::Unit));
         }),
+        // A lambda that cannot be typed at the shape it reads.
         ("conflicting shapes", |p| {
             let Node::Linear { ops, .. } = op(&mut p.root, |n| matches!(n, Node::Linear { .. })) else { unreachable!() };
             let mut other = lowered(r#"output "out" = input 0 : (int, int) | map((k, v) -> (k, v.3));"#);
