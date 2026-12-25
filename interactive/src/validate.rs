@@ -58,8 +58,6 @@ pub(crate) enum Code {
 }
 
 impl<'a> Valid<'a> {
-    pub fn program(&self) -> &'a Program { self.program }
-    pub fn shapes(&self) -> &ScopeShapes { &self.shapes }
     /// The program, and the compiled lambdas of the root's items, for the renderer to consume.
     pub(crate) fn into_code(self) -> (&'a Program, Vec<Code>) { (self.program, self.code) }
     /// Each output's name and row shape.

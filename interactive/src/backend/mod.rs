@@ -278,7 +278,9 @@ pub(crate) fn render_tree<'s, B: Backend>(
                         let c = resolve(&items, &imports, &var_cols, input).collection();
                         Rendered::Collection(B::inspect(c, label.clone()))
                     },
-                    _ => unreachable!("validation compiles each operator's lambdas"),
+                    // Named, so that a new kind of node is a compile error here.
+                    (st::Node::Linear { .. } | st::Node::Join { .. } | st::Node::HalfJoin { .. } | st::Node::Reduce { .. }, _) =>
+                        unreachable!("validation compiles each operator's lambdas"),
                 };
                 items.push(RItem::Op(rendered.with_rows(rows.contains(&st::Ref::Local(index)))));
             },
