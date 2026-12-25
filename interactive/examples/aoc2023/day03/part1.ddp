@@ -13,7 +13,7 @@ let starts = numerals - has_left;
 runs: {
     let grow = run | map((r, s, e, v) -> ((r, e), (s, v)))
                    | join(numerals, ((r, e), ((s, v), d)) -> (r, s, (e, 1) add, ((v, 10) mul, d) add));
-    set run = (starts | map(((r, col), d) -> (r, col, (col, 1) add, d))) + grow | map(x -> (x, ())) | distinct | map((x, ()) -> x);
+    set run = (starts | map(((r, col), d) -> (r, col, (col, 1) add, d))) + grow | distinct;
 }
 let extendable = runs::run | map((r, s, e, v) -> ((r, e), (s, v)))
                            | join(numerals, ((r, e), ((s, v), _)) -> (r, s, e, v));
@@ -23,7 +23,7 @@ let maximal = runs::run - extendable;
 -- label each digit cell with its run start: (row, col, start)
 labels: {
     let ext = label | map((r, col, s) -> ((r, (col, 1) add), s)) | join(numerals, ((r, col), (s, _)) -> (r, col, s));
-    set label = (starts | map(((r, col), _) -> (r, col, col))) + ext | map(x -> (x, ())) | distinct | map((x, ()) -> x);
+    set label = (starts | map(((r, col), _) -> (r, col, col))) + ext | distinct;
 }
 
 -- digit cells adjacent to a symbol

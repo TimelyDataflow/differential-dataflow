@@ -87,7 +87,7 @@ fn collapse_follows_arrangements_but_not_collection_boundaries() {
     for (source, removed) in [
         ("let x = input \"trace\" : (int, ());", 2),
         ("let x = input 0 : (int, ());", 1),
-        ("let rows = input 0 : (int, ()); let x = rows | distinct;", 2),
+        ("let rows = input 0 : (int, ()); let x = rows | min;", 2),
     ] {
         rewrite(&format!(r#"
             {source}

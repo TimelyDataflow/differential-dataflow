@@ -9,7 +9,7 @@
  let weighted = input "weighted" : (int, (int, int)); -- Reuse the bound trace's index.
  let starts = request | map(((rid, from, _), ()) -> ((rid, from), 0));
  let dist = loop {
-@@ -24,32 +22,28 @@
+@@ -24,34 +22,28 @@
  let pred_idx2 = pred_join | arrange;
  let best_idx = best | arrange;
  let pred_join2 = pred_idx2 | join(best_idx, ((rid, v), ((u, via), least)) -> ((rid, v), (u, via, least)));
@@ -30,9 +30,13 @@
 -    let up = back_idx | join(pred_idx, ((rid, _), ((), u)) -> ((rid, u), ()));
 +    let up = back_idx | join(::pred_idx3, ((rid, _), ((), u)) -> ((rid, u), ()));
      let back_rows = ::targets + up;
-     let back_idx2 = back_rows | arrange;
+-    let back_map = back_rows | map(x -> (x, ()));
+-    let back_idx2 = back_map | arrange;
++    let back_idx2 = back_rows | arrange;
      let back_reduce = back_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-     set back = back_reduce;
+-    let back_map2 = back_reduce | map((x, ()) -> x);
+-    set back = back_map2;
++    set back = back_reduce;
  };
 -let pred_idx3 = pred | arrange;
  let next_idx = back::back | arrange;
@@ -47,7 +51,7 @@
  let walk = loop {
      -- Loop depth 1. The new coordinate starts at zero.
      var walk;
-@@ -64,8 +58,7 @@
+@@ -66,8 +58,7 @@
  let targets_idx2 = targets | arrange;
  let answer_join = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path));
  let answer_idx2 = answer_join | arrange;

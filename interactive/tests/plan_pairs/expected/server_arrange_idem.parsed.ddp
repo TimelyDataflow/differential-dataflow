@@ -8,7 +8,7 @@ let eqsat = loop {
     let bsig = canon | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | map(((id, op), cs) -> ((op, cs), id));
     let reps = bsig | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
     let cong = bsig | join(reps, (_, (id, rep)) -> (id, rep));
-    let arranged = producing | join(eq, (_, (_, cls)) -> (cls, ())) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+    let arranged = producing | join(eq, (_, (_, cls)) -> (cls, ())) | distinct;
     let arr_cls = arr | map((a, c) -> (c, a)) | join(eq, (_, (a, cls)) -> (a, cls));
     let rule = arr_cls | map((a, cls) -> (cls, a)) | join(arranged, (cls, (a, _)) -> (a, cls));
     let edges = cong + (cong | map((a, b) -> (b, a))) + rule + (rule | map((a, b) -> (b, a)));

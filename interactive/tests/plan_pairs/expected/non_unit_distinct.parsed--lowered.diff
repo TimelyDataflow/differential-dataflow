@@ -1,10 +1,12 @@
 --- parsed
 +++ lowered
-@@ -1 +1,6 @@
--output "out" = input 0 : (int, int) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+@@ -1 +1,8 @@
+-output "out" = input 0 : (int, int) | distinct;
 +-- Time lanes: epoch.
 +let input0 = input 0 : (int, int);
-+let input0_idx = input0 | arrange;
-+let out_reduce = input0_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+-- Renderer: publish the existing arrangement.
-+output "out" = out_reduce;
++let out_map = input0 | map(x -> (x, ()));
++let out_idx = out_map | arrange;
++let out_reduce = out_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let out_map2 = out_reduce | map((x, ()) -> x);
++-- Renderer: build an export arrangement.
++output "out" = out_map2;

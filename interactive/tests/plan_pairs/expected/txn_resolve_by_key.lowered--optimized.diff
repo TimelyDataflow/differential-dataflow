@@ -25,8 +25,17 @@
      let writes_neg = wr_bad | negate;
      let writes = ::wid + writes_neg;
      let write_entries = writes | map((wid, (k, v)) -> (k, (0, wid, v)));
-@@ -36,7 +32,6 @@
-     set rollback = rollback_reduce;
+@@ -31,14 +27,11 @@
+             (((bid, -1) eq, (x, -1) ne, (bv, x) ne) select, (i, 1))) in
+         (judged map ((b, _) -> b), judged map ((_, o) -> o)) zip filter);
+     let rollback_map = bad | map((_, rid) -> (rid, ()));
+-    let rollback_map2 = rollback_map | map(x -> (x, ()));
+-    let rollback_idx2 = rollback_map2 | arrange;
++    let rollback_idx2 = rollback_map | arrange;
+     let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-    let rollback_map3 = rollback_reduce | map((x, ()) -> x);
+-    set rollback = rollback_map3;
++    set rollback = rollback_reduce;
  };
  let rb = res::rollback;
 -let wid_idx = wid | arrange;

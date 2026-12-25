@@ -34,21 +34,26 @@
  let hop1_map = asked | map((rid, (who, x, y, _, _)) -> (who, (rid, who, x, y)));
  let hop1_idx = hop1_map | arrange;
  let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, req));
-@@ -38,19 +34,16 @@
+@@ -38,22 +34,16 @@
  let circle_join = circle_idx | join(person, (node, ((rid, _, x, y), (_, _, _, _, _, _, _, city, _, _, _))) -> (city, (rid, node, x, y)));
  let circle_idx2 = circle_join | arrange;
  let circle_join2 = circle_idx2 | join(place, (_, ((rid, node, x, y), (_, _, home))) -> ((rid, node), (x, y, home)));
 -let circle_filter2 = circle_join2 | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all);
 -let circle_map = circle_filter2 | map((key, _) -> (key, ()));
--let circle_idx3 = circle_map | arrange;
+-let circle_map2 = circle_map | map(x -> (x, ()));
+-let circle_idx3 = circle_map2 | arrange;
+-let circle_reduce = circle_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-let circle = circle_reduce | map((x, ()) -> x);
 +let circle_rows2 = circle_join2 | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all) | map((key, _) -> (key, ()));
 +let circle_idx3 = circle_rows2 | arrange;
- let circle = circle_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let circle = circle_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let visits_idx = visits | arrange;
- let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
+-let circle_idx4 = circle | arrange;
+-let seen = visits_idx | join(circle_idx4, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 -let in_x_filter = seen | filter((_, (ix, _)) -> (ix, 1) eq);
 -let in_x_map = in_x_filter | map((key, _) -> (key, ()));
 -let in_x_idx = in_x_map | arrange;
++let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 +let in_x_rows = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((key, _) -> (key, ()));
 +let in_x_idx = in_x_rows | arrange;
  let in_x = in_x_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);

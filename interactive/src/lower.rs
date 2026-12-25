@@ -483,6 +483,13 @@ impl ScopeLower {
                 let arrangement = self.lower_expr(r);
                 self.push(st::Node::HalfJoin { stream, arrangement, strict: *strict, projection: p.clone() })
             },
+            // The rows of the input, each once, whatever their shape.
+            Expr::Reduce(e, Reducer::Distinct) => {
+                let row = self.lower_expr(e);
+                let keyed = self.push(st::Node::Linear { input: row, ops: vec![LinearOp::Project(crate::reducers::whole_row_key())] });
+                let once = self.push(st::Node::Reduce { input: keyed, reducer: crate::ir::Reducer::Expr(Reducer::Distinct.lambda()), limit: None });
+                self.push(st::Node::Linear { input: once, ops: vec![LinearOp::Project(crate::reducers::whole_row())] })
+            },
             Expr::Reduce(e, red)=> {
                 let r = self.lower_expr(e);
                 self.push(st::Node::Reduce { input: r, reducer: crate::ir::Reducer::Expr(red.lambda()), limit: red.limit() })
@@ -745,7 +752,8 @@ mod tree_tests {
             output "distinct" = rows | distinct;
         "#);
         let program = lower_tree(parse(&text));
-        assert_eq!(program.root.items.iter().filter(|item| matches!(item, st::Item::Op(st::Node::Arrange(_)))).count(), 1, "{producer}");
+        // One for the input, and one for `distinct`, which groups whole rows.
+        assert_eq!(program.root.items.iter().filter(|item| matches!(item, st::Item::Op(st::Node::Arrange(_)))).count(), 2, "{producer}");
         let passes = crate::passes::Config::none();
         let report = crate::plan::report(&text, &|_| None, &passes).unwrap();
         let printed = report.emit_ddp().unwrap().text;
@@ -755,26 +763,54 @@ mod tree_tests {
     }
 
     #[test]
-    fn distinct_and_count_are_one_reduce_whatever_the_value() {
+    fn count_is_one_reduce_whatever_the_value() {
         for value in ["()", "int", "(int, int)"] {
-            for sugar in ["distinct", "count"] {
-                let text = format!(r#"output "out" = input 0 : (int, {value}) | {sugar} | min;"#);
-                let program = lower_tree(parse(&text));
-                // The input is arranged as written, and `min` reads the sugar's own index.
-                assert!(matches!(program.root.items.as_slice(), [
-                    st::Item::Op(st::Node::Arrange(Ref::Import(0))),
-                    st::Item::Op(st::Node::Reduce { input: Ref::Local(0), .. }),
-                    st::Item::Op(st::Node::Reduce { input: Ref::Local(1), .. }),
-                ]), "{text}");
-            }
+            let text = format!(r#"output "out" = input 0 : (int, {value}) | count | min;"#);
+            let program = lower_tree(parse(&text));
+            // The input is arranged as written, and `min` reads the index of `count`.
+            assert!(matches!(program.root.items.as_slice(), [
+                st::Item::Op(st::Node::Arrange(Ref::Import(0))),
+                st::Item::Op(st::Node::Reduce { input: Ref::Local(0), .. }),
+                st::Item::Op(st::Node::Reduce { input: Ref::Local(1), .. }),
+            ]), "{text}");
         }
     }
 
     #[test]
-    fn distinct_and_count_read_an_existing_index() {
+    fn distinct_groups_whole_rows_whatever_their_shape() {
+        use st::{Item::Op, Node::*};
+        for row in ["int", "(int, ())", "(int, int)", "(int, int, int)", "List(int)"] {
+            let text = format!(r#"output "out" = input 0 : {row} | distinct | map(x -> (x, ()));"#);
+            let program = lower_tree(parse(&text));
+            assert!(matches!(program.root.items.as_slice(), [
+                Op(Linear { input: Ref::Import(0), .. }), Op(Arrange(Ref::Local(0))),
+                Op(Reduce { input: Ref::Local(1), .. }), Op(Linear { input: Ref::Local(2), .. }),
+                Op(Linear { input: Ref::Local(3), .. }),
+            ]), "{text}");
+        }
+    }
+
+    /// Rows of `(k, ())` are grouped by `k` when passes run, so a reader by `k` shares the index.
+    #[test]
+    fn a_distinct_of_unit_values_is_an_index() {
+        for (row, arranges) in [("(int, ())", 2), ("(int, int)", 3)] {
+            let text = format!(r#"
+                let rows = input 0 : {row} | distinct;
+                output "out" = rows | join(input 1 : (int, int), (k, (_, x)) -> (k, x));
+            "#);
+            let mut program = lower_tree(parse(&text));
+            crate::passes::optimize(&mut program);
+            program.root.check_indexes(None).unwrap();
+            let found = program.root.items.iter().filter(|i| matches!(i, st::Item::Op(st::Node::Arrange(_)))).count();
+            assert_eq!(found, arranges, "{row}");
+        }
+    }
+
+    #[test]
+    fn count_reads_an_existing_index() {
         let program = lower_tree(parse(r#"
             let rows = input 0 : (int, int) | arrange;
-            output "distinct" = rows | distinct;
+            output "min" = rows | min;
             output "count" = rows | count;
         "#));
         let arranges = program.root.items.iter().filter(|i| matches!(i, st::Item::Op(st::Node::Arrange(_)))).count();
@@ -838,10 +874,10 @@ mod tree_tests {
     }
 
     #[test]
-    fn child_reads_the_index_of_a_distinct() {
+    fn child_reads_the_index_of_a_reduce() {
         for value in ["()", "int"] {
             let text = format!(r#"
-                let rows = input 0 : (int, {value}) | distinct;
+                let rows = input 0 : (int, {value}) | collect;
                 child: {{ let low = rows | min; }}
                 output "low" = child::low;
             "#);
@@ -1178,7 +1214,7 @@ mod optimize_tests {
     fn collapses_arrange_of_reduce() {
         // An explicit Arrange directly after a Reduce can be collapsed.
         let src = "\
-            let a = input 0 : (int, ()) | distinct | arrange;\n\
+            let a = input 0 : (int, ()) | min | arrange;\n\
             let b = input 1 : (int, int);\n\
             output \"result\" = a | join(b, (_, (x, _)) -> (x, ()));";
         let mut p = lower_tree(parse(src));
@@ -1203,7 +1239,7 @@ mod optimize_tests {
         crate::passes::optimize(&mut p);
         let Item::Sub(child) = p.root.items.iter().find(|i| matches!(i, Item::Sub(_))).unwrap() else { unreachable!() };
         let linears: Vec<usize> = ops(child).iter().filter_map(|n| match n { Node::Linear { ops, .. } => Some(ops.len()), _ => None }).collect();
-        assert_eq!(linears, vec![2], "the map and filter fuse");
+        assert_eq!(linears, vec![3, 1], "the map and filter fuse, with the map that starts `distinct`");
     }
 
     /// An input's source is its label, whatever order inputs are written in, and its import is
