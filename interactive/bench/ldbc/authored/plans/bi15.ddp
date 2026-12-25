@@ -22,7 +22,7 @@ let dated   = reply | join(root, (_, (row, top)) -> (top, row))
 let scored  = dated + (dated | map(((from, to), v) -> ((to, from), v)));
 
 let window  = request | map(((rid, _, _, start, end), ()) -> (rid, (start, end)));
--- Sums: move each value into the multiplicity (join_function) and let `count` add them up.
+-- Sums: move each value into the multiplicity (scale) and let `count` add them up.
 let starts  = (request | map(((rid, from, _, _, _), ()) -> ((rid, 0, from, 0 to_float), ())))
             + (request | map(((rid, _, to, _, _), ()) -> ((rid, 1, to, 0 to_float), ())));
 
@@ -49,7 +49,7 @@ search: {
                         | join(window, (rid, (((a, b), when, score), (start, end))) -> ((rid, a, b), (when, score, start, end)))
                         | filter((_, (when, _, start, end)) -> ((when, start) ge, (when, end) le) all)
                         | map((key, (_, score, _, _)) -> (key, score));
-    let summed = inside | join_function((key, score) -> (key, (0, 0), score) enlist) | count;
+    let summed = inside | scale | count;
     let scores = summed + ((wanted - (wanted | join(summed, (key, ((), _)) -> (key, ())))) | map((key, ()) -> (key, 0)));
     let cost   = scores | map((key, s) -> (key, (2.0, (s, 2) add to_float) div));
     let grow   = steps | join(cost, ((rid, _, next), ((side, c), w)) -> ((rid, side, next, (c, w) add), ()));
