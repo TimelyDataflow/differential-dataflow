@@ -36,50 +36,24 @@ use crate::runtime::half_join::{CorgiHalfJoinTactic, HalfJoinBatcher};
 use crate::runtime::join::CorgiJoinTactic;
 use differential_dogs3::operators::half_join::half_join_with_tactic;
 use crate::runtime::reduce::CorgiReduceTactic;
-use crate::lambda::compile_linear;
-use corgi::{Graph, NumOp, Shape};
-use crate::ir::{Lambda, LinearOp, Reducer, Time};
-use crate::scope_ir as st;
+use crate::lambda::{Kernel, ReduceKernel};
+use corgi::Shape;
+use crate::ir::{LinearOp, Time};
 
 /// The corgi container on dataflow edges, and the columnar trace — the shorthands the `Backend`
 /// methods below are written in terms of.
 type CC = CorgiContainer;
 type CTrace = differential_dataflow::trace::chunk::ChunkSpine<CorgiChunk>;
 
-/// The compiled form of one `LinearOp`, at the shapes of the batches it reads, which install
-/// inferred. A chain compiles once, when the operator is built; every batch reuses the graph, and
-/// a batch of other shapes is the invariant violation, not a recompile.
-pub(crate) struct Plan {
-    shape: (Shape, Shape),
-    /// The op's graph; `None` for the ops that compile none.
-    graph: Option<Graph<NumOp>>,
-}
-
-impl Plan {
-    /// `op` compiled at the shapes `kshape` and `vshape` it reads. A type error is a panic with
-    /// corgi's message: validation compiled it first, so it is not reached. `level` is the
-    /// op's root width and loop depth, which fix the width of a time as data.
-    fn new(op: &LinearOp, kshape: Shape, vshape: Shape, level: Level) -> Plan {
-        let graph = compile_linear(op, &kshape, &vshape, level.width()).unwrap_or_else(|e| panic!("{e}"));
-        Plan { shape: (kshape, vshape), graph }
-    }
-
-    /// The graph, for a batch of these shapes.
-    fn graph(&self, kshape: &Shape, vshape: &Shape) -> &Graph<NumOp> {
-        let (k, v) = &self.shape;
-        assert!(k == kshape && v == vshape, "a batch of shape ({kshape}, {vshape}) reached an operator compiled at ({k}, {v})");
-        self.graph.as_ref().expect("an op that compiles a graph")
-    }
-}
-
 /// Apply a `LinearOp` chain to one corgi container (the corgi-native compute per batch).
 /// Project = corgi `Heap::eval`; Filter = corgi mask + `gather`; FlatMap = `Heap::eval` to a list
 /// column + a structural explode. Negate and Scale operate on the integer leaves of the diff.
-/// Each slot's graph was compiled when the operator was built (`plans`). Empty batches pass through.
+/// Each slot was compiled when the program was validated (`kernels`), at the shapes of the batches
+/// it reads; a batch of other shapes is an invariant violation, not a recompile. Empty batches pass through.
 /// The data<->time ops are columnar and total: Lift shares `times` with `vals`; JoinFunction
 /// explodes its list column as FlatMap does and joins each element's time into `times`.
 /// `level` locates the iteration coordinate and fixes the number of lanes as data.
-fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
+fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, kernels: &[Option<Kernel>]) -> CC {
     // A container with no rows may have no SHAPE either, and each op below checks its batch's
     // shapes: an empty batch passes through untouched (every `LinearOp` maps zero rows to zero
     // rows), and nothing downstream reads its shape — `CorgiChunker::push_into` drops empty
@@ -100,20 +74,21 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
     // Times likewise, at the scope's width.
     let mut times = c.times.import(&mut h, level.width());
     let mut retimed = false;
-    for (op, plan) in ops.iter().zip(plans) {
+    for (op, kernel) in ops.iter().zip(kernels) {
         if h.rows(&times) == 0 { return CC::default(); }
         let (kshape, vshape) = (h.logical_shape(&keys), h.logical_shape(&vals));
+        let graph = |k: &Shape, v: &Shape| kernel.as_ref().expect("an op with a lambda").at(k, v);
         match op {
             LinearOp::Project(_) => {
                 let input = h.prod([keys, vals]);
-                let out = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
+                let out = h.eval(graph(&kshape, &vshape), input).unwrap();
                 (keys, vals) = h.unpair(out);
             }
             LinearOp::Filter(_) => {
                 let k = h.share(&keys);
                 let v = h.share(&vals);
                 let input = h.prod([k, v]);
-                let mask = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
+                let mask = h.eval(graph(&kshape, &vshape), input).unwrap();
                 let keep: Vec<_> = h.mask(&mask).iter().enumerate().filter_map(|(i,&m)| (m != 0).then_some(i)).collect();
                 h.release(mask);
                 if keep.len() == h.rows(&times) { continue; }
@@ -147,7 +122,7 @@ fn apply_ops(mut c: CC, ops: &[LinearOp], level: Level, plans: &[Plan]) -> CC {
             }
             LinearOp::JoinFunction(_) | LinearOp::FlatMap(_) => {
                 let input = h.prod([keys, vals]);
-                let list = h.eval(plan.graph(&kshape, &vshape), input).unwrap();
+                let list = h.eval(graph(&kshape, &vshape), input).unwrap();
                 let (bounds, elems) = h.split_list(list);
                 // Enlist's uniform 1:1 case can retain the original metadata columns.
                 if let Some(reps) = bounds.parents() {
@@ -262,17 +237,14 @@ impl Backend for CorgiBackend {
     type Container = CC;
     type Arr<'scope> = Arr<'scope>;
 
-    fn linear<'s>(c: Collection<'s, Time, CC>, ops: Vec<LinearOp>, level: Level, (k, v): st::RowShape) -> Collection<'s, Time, CC> {
+    fn linear<'s>(c: Collection<'s, Time, CC>, ops: Vec<LinearOp>, kernels: Vec<Option<Kernel>>, level: Level) -> Collection<'s, Time, CC> {
         // Container-level: fold the LinearOp chain over each corgi batch (no inter-op transcode).
         // `level` is the loop depth, which fixes the number of time lanes.
-        // Every op compiles now, at the shape it will see.
-        let steps = crate::shapes::linear_shapes(&ops, k, v, level).expect("install inferred these shapes");
-        let plans: Vec<Plan> = ops.iter().zip(steps).map(|(op, (key, val))| Plan::new(op, key, val, level)).collect();
         c.inner
             .unary(Pipeline, "CorgiLinear", move |_, _| {
                 move |input, output| {
                     input.for_each(|cap, data| {
-                        let mut out = apply_ops(std::mem::take(data), &ops, level, &plans);
+                        let mut out = apply_ops(std::mem::take(data), &ops, level, &kernels);
                         output.session(&cap).give_container(&mut out);
                     });
                 }
@@ -310,10 +282,9 @@ impl Backend for CorgiBackend {
         chunk_containers(a.arranged.stream, "CorgiAsCollection", a.since)
     }
 
-    fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, level: Level, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
-        // The join tactic works a block of keys at a time under the driver's fuel. It compiles
-        // the projection once, now, at both inputs' shapes, and emits corgi columns directly as
-        // `CorgiContainer`s: column-native, no row round-trip.
+    fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: Kernel, level: Level) -> Collection<'s, Time, CC> {
+        // The join tactic works a block of keys at a time under the driver's fuel. It
+        // emits corgi columns directly as `CorgiContainer`s: column-native, no row round-trip.
         //
         // An import is read as of its time. Reading one input as of a time `s` or both gives the
         // same output when the other's times are at or beyond `s` (`(t0 ∨ s) ∨ t1 = t0 ∨ t1`
@@ -322,16 +293,15 @@ impl Backend for CorgiBackend {
         // Arrangements the program built have `since` at the minimum, where reading as of it
         // changes no time, so every join compiles to one operator.
         let since = differential_dataflow::lattice::Lattice::join(&l.since, &r.since);
-        let tactic = CorgiJoinTactic::new(&projection.on_join_columns(), [k, v0, v1], since, level.width());
+        let tactic = CorgiJoinTactic::new(projection, since, level.width());
         join_with_tactic::<_, _, _, CC>(l.arranged, r.arranged, "Join", tactic).as_collection()
     }
 
-    fn half_join<'s>(stream: Collection<'s, Time, CC>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, ((k, v0), (_, v1)): (st::RowShape, st::RowShape)) -> Collection<'s, Time, CC> {
+    fn half_join<'s>(stream: Collection<'s, Time, CC>, arrangement: Self::Arr<'s>, strict: bool, projection: Kernel, level: Level) -> Collection<'s, Time, CC> {
         // dogs3's driver owns progress and yielding; corgi supplies when an update is unblocked
         // (`HalfJoinBatcher`), and which released updates meet which arranged rows
         // (`CorgiHalfJoinTactic`).
         // `CorgiPact` places each update on the worker holding its key, as `arrange` placed the rows.
-        // The stream's value is `(val, time)`, as `lift` makes it; the projection reads the val.
         //
         // An imported arrangement is read as of `since`, as a join's or reduce's is: the import's
         // rows also reach the program as a stream read as of `since` (through `as_collection`),
@@ -340,16 +310,15 @@ impl Backend for CorgiBackend {
         // order the half join compares in is not preserved by advancing even against later stream
         // times. An arrangement the program built has `since` at the minimum, where that changes
         // no time, so every half join compiles to one operator.
-        let Shape::Prod(mut v0) = v0 else { panic!("half_join: a stream value of shape {v0}, not (val, time)") };
         let Arr { arranged, since } = arrangement;
-        let tactic = CorgiHalfJoinTactic::new(projection, level.width(), [k, v0.swap_remove(0), v1], strict, &since);
+        let tactic = CorgiHalfJoinTactic::new(projection, level.width(), strict, &since);
         let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
         half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection()
     }
-    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, level: Level, shape: crate::shapes::CollShape) -> Self::Arr<'s> {
+    fn reduce<'s>(a: Self::Arr<'s>, reducer: ReduceKernel, level: Level) -> Self::Arr<'s> {
         // An import is read as of its time; the output is the program's own, read as it is.
         let Arr { arranged, since } = a;
-        let tactic = CorgiReduceTactic::new(reducer.clone(), limit, (shape.key, shape.val), shape.diff, since, level.width());
+        let tactic = CorgiReduceTactic::new(reducer, since, level.width());
         Arr::built(reduce_with_tactic::<_, CTrace, _>(arranged, "CorgiReduce", tactic))
     }
 
@@ -393,17 +362,17 @@ pub(crate) enum CorgiImport<'s> {
     Export(Arr<'s>),
 }
 
-/// Render a valid program with the corgi substrate ([`crate::backend::render_tree`]) at the
-/// shapes validation found, and arrange each export. A published export arrives as its
+/// Render a valid program with the corgi substrate ([`crate::backend::render_tree`]), using the
+/// lambdas validation compiled, and arrange each export. A published export arrives as its
 /// producer's arrangement, which the program's `arrange`s, joins, and reduces read in place; an
 /// export that is already an arrangement is returned as it is. Shape ascriptions are the
 /// driver's to check, before it renders.
 pub(crate) fn render_program<'s>(
-    valid: &crate::validate::Valid<'_>,
+    valid: crate::validate::Valid<'_>,
     scope: Scope<'s, Time>,
     imports: Vec<CorgiImport<'s>>,
 ) -> Vec<Arranged<'s, ExportTrace>> {
-    let (program, shapes) = (valid.program(), valid.shapes());
+    let (program, code) = valid.into_code();
     let s = &program.root;
     assert_eq!(s.imports.len(), imports.len());
     let imports = imports.into_iter().map(|imp| match imp {
@@ -411,7 +380,7 @@ pub(crate) fn render_program<'s>(
         CorgiImport::Export(a) => crate::backend::Rendered::Arrangement(a),
     }).collect();
     let level = Level::root(program.root_width());
-    let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, level, imports, shapes);
+    let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, level, imports, code);
     // An export that is not already an arrangement is arranged here, after its statement has
     // rendered: label those operators with the export, for diagnostics.
     let logger = scope.worker().logger_for::<crate::backend::LabelEventBuilder>("ddir/labels");

@@ -176,6 +176,7 @@ impl Published {
         let keys = CorgiBackend::arrange(stream.as_collection(), level);
         let target = Arr { arranged: self.0.import_named(scope, "PeekImport"), since: point.clone() };
         let project = crate::ir::Lambda::new("let (k, (_, v)) = input in (k, v)".into(), &corgi::Scope::default());
-        CorgiBackend::join(keys, target, &project, level, ((shape.0.clone(), corgi::Shape::Unit), shape.clone()))
+        let project = crate::lambda::join_kernel(&project, [shape.0.clone(), corgi::Shape::Unit, shape.1.clone()]).expect("a rearrangement types at any shape");
+        CorgiBackend::join(keys, target, project, level)
     }
 }

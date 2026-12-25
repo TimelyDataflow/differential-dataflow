@@ -83,8 +83,8 @@ use differential_dataflow::trace::chunk::{Chunk, ChunkBatch};
 
 use corgi::{Root, publish, Demand, Graph, NumOp, Shape, Field, Handle, Heap};
 
-use crate::ir::{Diff, Lambda, Time};
-use crate::lambda::compile_projection;
+use crate::ir::{Diff, Time};
+use crate::lambda::Kernel;
 use crate::runtime::chunk::{colliding_keys, CorgiChunk, Pinned};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::diffs::pick;
@@ -150,16 +150,11 @@ pub(super) fn gathered<'h>(h: &mut Heap<'h>, demand: &Demand, columns: impl Iter
 }
 
 impl CorgiJoinTactic {
-    /// A join by a projection over inputs of the key's and both values' shapes, both read as of
-    /// `since`, with times of `width` lanes. A type error is a panic with corgi's message: install type-checked the program,
-    /// so it is not reached.
-    pub(crate) fn new(projection: &Lambda, [k, v0, v1]: [Shape; 3], since: Time, width: usize) -> Self {
-        let compiled = compile_projection(projection, &[k.clone(), v0.clone(), v1.clone()])
-            .unwrap_or_else(|e| panic!("join projection: type error at shapes ({k}, {v0}, {v1}): {e}"));
-        let input = Shape::Prod(vec![k, v0, v1]);
-        let narrowed = corgi::narrow(compiled, &Demand::All)
-            .unwrap_or_else(|e| panic!("join projection: narrowing a compiled graph at {input}: {e}"));
-        CorgiJoinTactic { projection: Rc::new((narrowed.graph, Reads::new(narrowed.input, &input))), since, width }
+    /// A join by a projection compiled over the key and both values, both inputs read as of
+    /// `since`, with times of `width` lanes.
+    pub(crate) fn new(projection: Kernel, since: Time, width: usize) -> Self {
+        let reads = Reads::new(projection.reads, &projection.input);
+        CorgiJoinTactic { projection: Rc::new((projection.graph, reads)), since, width }
     }
 }
 
@@ -621,6 +616,8 @@ impl Iterator for Unit {
 mod tests {
     use super::*;
     use timely::progress::Timestamp;
+    use crate::ir::Lambda;
+    use crate::lambda::projection_kernel;
     use crate::runtime::{chunk::{Key, forced}, fixtures as f};
 
     /// A key, a value, a time and a diff. Under hashed identifiers the key `k` is held as `(k, 7k)`.
@@ -668,7 +665,7 @@ mod tests {
         let driver = Rc::new(make(&[-9, 10, 11, 12, 20, 20, 20, 20, 20, 20, 20, 20, 21]).test_parts(5));
         let probe = Rc::new(make(&[-9, 0, 1, 2, 11, 12, 20, 25]).test_parts(2));
         let projection = Lambda::new("let (k, x, y) = input in (x, y)".into(), &corgi::Scope::default());
-        let tactic = CorgiJoinTactic::new(&projection, [Shape::Int, Shape::Int, Shape::Int], Time::minimum(), 1);
+        let tactic = CorgiJoinTactic::new(projection_kernel(&projection, &[Shape::Int, Shape::Int, Shape::Int]).unwrap(), Time::minimum(), 1);
         let mut unit = Unit {
             projection: tactic.projection, batches: [vec![driver], vec![probe]], floor: Vec::new(), width: 1,
             driver: 0, lower: Some(i64::MIN), block: None, next: 0, window: None,
@@ -694,7 +691,7 @@ mod tests {
         let left = Rc::new(ChunkBatch::new(vec![make(-1, 0), make(7, 1), make(7, 2), make(i64::MAX, 3)]));
         let right = Rc::new(ChunkBatch::new(vec![make(-1, 0), make(1, 0), make(7, 4), make(7, 5), make(i64::MAX, 6)]));
         let projection = Lambda::new("let (k, x, y) = input in (x, y)".into(), &corgi::Scope::default());
-        let mut tactic = CorgiJoinTactic::new(&projection, [Shape::Int, Shape::Int, Shape::Int], Time::minimum(), 1);
+        let mut tactic = CorgiJoinTactic::new(projection_kernel(&projection, &[Shape::Int, Shape::Int, Shape::Int]).unwrap(), Time::minimum(), 1);
         let mut iter = tactic.prep(vec![left], vec![right], Fresh::Input0, Time::minimum());
         let mut pairs: Vec<_> = iter.by_ref().flat_map(|c| c.into_updates()).map(|((x, y), _, d)| {
             assert_eq!(d, 1);
@@ -728,7 +725,7 @@ mod tests {
                         let (batches1, rows1) = input(&mut rng, 2, rows, keys, identifiers);
                         let key = if identifiers == "integer" { Shape::Int } else { Shape::Prod(vec![Shape::Int, Shape::Int]) };
                         let lambda = Lambda::new(format!("let (k, v0, v1) = input in {body}"), &corgi::Scope::default());
-                        let mut tactic = CorgiJoinTactic::new(&lambda, [key, Shape::Int, Shape::Int], since.clone(), 2);
+                        let mut tactic = CorgiJoinTactic::new(projection_kernel(&lambda, &[key, Shape::Int, Shape::Int]).unwrap(), since.clone(), 2);
                         let mut got: Vec<_> = tactic.prep(batches0, batches1, Fresh::Input0, Time::minimum()).flat_map(|c| c.into_updates()).collect();
                         let mut expect = Vec::new();
                         for a in &rows0 {

@@ -339,7 +339,7 @@ The host publishes the join result by building a separate index.
    The renderer may still build indexes for root publication and to net root feedback.
 
 Both checks in step 3 are in [`validate`](src/validate.rs), which lists what must hold for a program to render.
-The renderer takes only a program that has passed it.
+The renderer takes only a program that has passed it, and uses the lambdas it compiled.
 A program that fails is refused with its problems, before any operator is built.
 
 `Node::inputs` describes what each operand requires.

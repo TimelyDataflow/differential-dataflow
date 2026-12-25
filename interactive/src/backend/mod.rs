@@ -23,9 +23,10 @@ use differential_dataflow::dynamic::pointstamp::PointStampSummary;
 use differential_dataflow::dynamic::feedback_summary;
 use differential_dataflow::collection::containers::{Enter, Leave, ResultsIn};
 
-use crate::ir::{Time, Lambda, LinearOp, Reducer};
+use crate::ir::{Time, LinearOp};
+use crate::lambda::{Kernel, ReduceKernel};
 use crate::scope_ir as st;
-use crate::shapes::{ItemShapes, ScopeShapes};
+use crate::validate::Code;
 
 /// A rendering substrate: a differential container plus the leaf operators over
 /// it. Collections are the plain container-generic `Collection<'s, Time, C>`;
@@ -41,8 +42,8 @@ pub(crate) trait Backend {
     /// The arrangement produced by `arrange`/`reduce` and consumed by `join`.
     type Arr<'scope>: Clone;
 
-    /// `shape` is the input's row shape, as install inferred it.
-    fn linear<'s>(c: Collection<'s, Time, Self::Container>, ops: Vec<LinearOp>, level: Level, shape: st::RowShape) -> Collection<'s, Time, Self::Container>;
+    /// `kernels` are the compiled lambdas of `ops`, one per op, and `None` for an op without one.
+    fn linear<'s>(c: Collection<'s, Time, Self::Container>, ops: Vec<LinearOp>, kernels: Vec<Option<Kernel>>, level: Level) -> Collection<'s, Time, Self::Container>;
     /// `level` fixes the width of the arrangement's times.
     fn arrange<'s>(c: Collection<'s, Time, Self::Container>, level: Level) -> Self::Arr<'s>;
     /// Bring an arrangement into a child region. Regions share the timestamp, so this shares
@@ -50,13 +51,12 @@ pub(crate) trait Backend {
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r>;
     fn leave_region<'s, 'r>(a: Self::Arr<'s>, outer: Scope<'r, Time>) -> Self::Arr<'r>;
     fn as_collection<'s>(a: Self::Arr<'s>) -> Collection<'s, Time, Self::Container>;
-    /// `shapes` are the two inputs' row shapes.
-    fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: &Lambda, level: Level, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
+    fn join<'s>(l: Self::Arr<'s>, r: Self::Arr<'s>, projection: Kernel, level: Level) -> Collection<'s, Time, Self::Container>;
     /// See `scope_ir::Node::HalfJoin`. `level` counts the enclosing loops, which fixes the width of a time
-    /// as data; `shapes` are the stream's and the arrangement's row shapes.
-    fn half_join<'s>(stream: Collection<'s, Time, Self::Container>, arrangement: Self::Arr<'s>, strict: bool, projection: &Lambda, level: Level, shapes: (st::RowShape, st::RowShape)) -> Collection<'s, Time, Self::Container>;
-    /// See `scope_ir::Node::Reduce`; `shape` is the input's row shape.
-    fn reduce<'s>(a: Self::Arr<'s>, reducer: &Reducer, limit: Option<usize>, level: Level, shape: crate::shapes::CollShape) -> Self::Arr<'s>;
+    /// as data.
+    fn half_join<'s>(stream: Collection<'s, Time, Self::Container>, arrangement: Self::Arr<'s>, strict: bool, projection: Kernel, level: Level) -> Collection<'s, Time, Self::Container>;
+    /// See `scope_ir::Node::Reduce`.
+    fn reduce<'s>(a: Self::Arr<'s>, reducer: ReduceKernel, level: Level) -> Self::Arr<'s>;
     fn inspect<'s>(c: Collection<'s, Time, Self::Container>, label: String) -> Collection<'s, Time, Self::Container>;
 }
 
@@ -221,18 +221,14 @@ fn row_readers(s: &st::Scope) -> std::collections::HashSet<st::Ref> {
 
 /// Render feedback variables first, then items in order, then close the loops.
 /// Export each value as rendered so regions and root publication can share indexes.
-/// Install has inferred all shapes before the operators compile.
+/// `code` holds the compiled lambdas of the scope's items, in order.
 pub(crate) fn render_tree<'s, B: Backend>(
     s: &st::Scope,
     scope: Scope<'s, Time>,
     level: Level,
     imports: Vec<Rendered<'s, B>>,
-    shapes: &ScopeShapes,
+    code: Vec<Code>,
 ) -> Vec<Rendered<'s, B>> {
-    let shape_of = |r: &st::Ref| {
-        let c = shapes.of(r).expect("install refuses a program with a collection of unknown shape");
-        (c.key, c.val)
-    };
     let rows = row_readers(s);
     let imports: Vec<_> = imports.into_iter().enumerate().map(|(k, imp)| imp.with_rows(rows.contains(&st::Ref::Import(k)))).collect();
     let mut var_handles: Vec<Option<Variable<'s, Time, B::Container>>> = Vec::new();
@@ -247,53 +243,53 @@ pub(crate) fn render_tree<'s, B: Backend>(
     let labels = (s.labels.len() == s.items.len()).then_some(&s.labels);
     let label_logger = labels.and_then(|_| scope.worker().logger_for::<LabelEventBuilder>("ddir/labels"));
     let mut items: Vec<RItem<'s, B>> = Vec::new();
-    for (index, item) in s.items.iter().enumerate() {
+    for (index, (item, code)) in s.items.iter().zip(code).enumerate() {
         let first = scope.worker().peek_identifier();
-        match item {
-            st::Item::Op(node) => {
-                let rendered = match node {
-                    st::Node::Linear { input, ops } => {
+        match (item, code) {
+            (st::Item::Op(node), code) => {
+                let rendered = match (node, code) {
+                    (st::Node::Linear { input, ops }, Code::Linear(kernels)) => {
                         let c = resolve(&items, &imports, &var_cols, input).collection();
-                        Rendered::Collection(B::linear(c, ops.clone(), level, shape_of(input)))
+                        Rendered::Collection(B::linear(c, ops.clone(), kernels, level))
                     },
-                    st::Node::Concat(refs) => {
+                    (st::Node::Concat(refs), _) => {
                         let collection = |r| resolve(&items, &imports, &var_cols, r).collection();
                         Rendered::Collection(match refs.as_slice() {
                             [one] => collection(one),
                             _ => differential_dataflow::collection::concatenate(scope, refs.iter().map(collection)),
                         })
                     },
-                    st::Node::Arrange(r) => resolve(&items, &imports, &var_cols, r).ensure_index(level),
-                    st::Node::Join { left, right, projection } => {
+                    (st::Node::Arrange(r), _) => resolve(&items, &imports, &var_cols, r).ensure_index(level),
+                    (st::Node::Join { left, right, .. }, Code::Join(projection)) => {
                         let l = resolve(&items, &imports, &var_cols, left).index();
                         let r = resolve(&items, &imports, &var_cols, right).index();
-                        Rendered::Collection(B::join(l, r, projection, level, (shape_of(left), shape_of(right))))
+                        Rendered::Collection(B::join(l, r, projection, level))
                     },
-                    st::Node::HalfJoin { stream, arrangement, strict, projection } => {
+                    (st::Node::HalfJoin { stream, arrangement, strict, .. }, Code::Join(projection)) => {
                         let c = resolve(&items, &imports, &var_cols, stream).collection();
                         let a = resolve(&items, &imports, &var_cols, arrangement).index();
-                        Rendered::Collection(B::half_join(c, a, *strict, projection, level, (shape_of(stream), shape_of(arrangement))))
+                        Rendered::Collection(B::half_join(c, a, *strict, projection, level))
                     },
-                    st::Node::Reduce { input, reducer, limit } => {
+                    (st::Node::Reduce { input, .. }, Code::Reduce(reducer)) => {
                         let a = resolve(&items, &imports, &var_cols, input).index();
-                        Rendered::Arrangement(B::reduce(a, reducer, *limit, level, shapes.of(input).expect("installed input shape")))
+                        Rendered::Arrangement(B::reduce(a, reducer, level))
                     },
-                    st::Node::Inspect { input, label } => {
+                    (st::Node::Inspect { input, label }, _) => {
                         let c = resolve(&items, &imports, &var_cols, input).collection();
                         Rendered::Collection(B::inspect(c, label.clone()))
                     },
+                    _ => unreachable!("validation compiles each operator's lambdas"),
                 };
                 items.push(RItem::Op(rendered.with_rows(rows.contains(&st::Ref::Local(index)))));
             },
-            st::Item::Sub(child) => {
+            (st::Item::Sub(child), Code::Sub(code)) => {
                 let child_imports: Vec<Rendered<'s, B>> = child.imports.iter().map(|imp| match &imp.from {
                     st::Source::Parent(r) => resolve(&items, &imports, &var_cols, r),
                     other => panic!("non-root scope with external source {:?}", other),
                 }).collect();
                 let exported = scope.region_named(&child.name, |region| {
                     let entered = child_imports.iter().map(|imp| imp.enter(region)).collect();
-                    let ItemShapes::Sub(child_shapes) = &shapes.items[index] else { panic!("a child scope's shapes are a scope's") };
-                    let exports = render_tree::<B>(child, region, level.enter(child.kind), entered, child_shapes);
+                    let exports = render_tree::<B>(child, region, level.enter(child.kind), entered, code);
                     exports.into_iter().map(|value| match child.kind {
                         st::ScopeKind::Loop => Rendered::Collection(value.collection().leave(scope)),
                         st::ScopeKind::Region => value.leave(scope),
@@ -307,6 +303,7 @@ pub(crate) fn render_tree<'s, B: Backend>(
                 }).collect();
                 items.push(RItem::Sub(left));
             },
+            (st::Item::Sub(_), _) => unreachable!("a scope's code is a scope's"),
         }
         if let (Some(logger), Some(labels)) = (&label_logger, labels) {
             let end = scope.worker().peek_identifier();

@@ -119,8 +119,8 @@ use differential_dataflow::trace::{Builder, Description, Span};
 
 use corgi::{Root, Demand, Graph, NumOp, Shape, Handle, Heap};
 
-use crate::ir::{Diff, Reducer, Time};
-use crate::lambda::compile_reduce;
+use crate::ir::{Diff, Time};
+use crate::lambda::ReduceKernel;
 use crate::runtime::chunk::{colliding_keys, sort_consolidate, CorgiChunk, Pinned};
 use crate::runtime::search::matching_ranges;
 use crate::runtime::times;
@@ -361,21 +361,11 @@ fn collisions(retire: &Retire, in_found: &Matches, out_found: &Matches, window: 
 }
 
 impl CorgiReduceTactic {
-    /// A reduce of input of these key and value shapes, read as of `since`, with times of `width`
-    /// lanes. The reducer compiles here; a type error is a panic with corgi's message, which
-    /// install's type check keeps from being reached.
-    pub(crate) fn new(reducer: Reducer, limit: Option<usize>, (kshape, vshape): (Shape, Shape), diff_shape: Shape, since: Time, width: usize) -> Self {
-        let Reducer::Expr(lambda) = reducer;
-        let compiled = compile_reduce(&lambda, &kshape, &vshape, &diff_shape)
-            .unwrap_or_else(|e| panic!("reduce: type error at shapes ({kshape}, {vshape}): {e}"));
-        // The graph rebuilt to read only what it reads, and the demand saying what that is.
-        let input = Shape::Prod(vec![kshape, Shape::List(Box::new(Shape::Prod(vec![vshape, diff_shape.clone()])))]);
-        // A limit observes whole-value order and entry boundaries. Demand alone does not prove
-        // that merging those entries is valid; the sum analysis also checks disappearing groups.
-        let project_values = limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
-        let narrowed = corgi::narrow(compiled, &Demand::All)
-            .unwrap_or_else(|e| panic!("reduce: narrowing a compiled graph at {input}: {e}"));
-        CorgiReduceTactic { diff_shape, graph: narrowed.graph, reads: Reads::new(narrowed.input, &input), project_values, limit, since, pending: Pending::default(), width, budget: 1 << 20 }
+    /// A reduce by a compiled reducer, the input read as of `since`, with times of `width` lanes.
+    pub(crate) fn new(reducer: ReduceKernel, since: Time, width: usize) -> Self {
+        let ReduceKernel { kernel, limit, diff: diff_shape, project_values } = reducer;
+        let reads = Reads::new(kernel.reads, &kernel.input);
+        CorgiReduceTactic { diff_shape, graph: kernel.graph, reads, project_values, limit, since, pending: Pending::default(), width, budget: 1 << 20 }
     }
 
     /// The window's one-time keys, with their rows.
@@ -1205,6 +1195,8 @@ mod tests {
     use differential_dataflow::trace::chunk::vec::VecChunk;
     use differential_dataflow::trace::cursor::Cursor;
     use differential_dataflow::trace::Navigable;
+    use crate::ir::Lambda;
+    use crate::lambda::reduce_kernel;
     use crate::parse::Reducer as Sugar;
     use crate::runtime::{chunk::{Key, forced}, fixtures as f};
 
@@ -1215,12 +1207,16 @@ mod tests {
     /// Output updates, netted: each key, value and time, as integers, with its diff.
     type Netted = BTreeMap<(Vec<u64>, Vec<u64>, Time), Diff>;
 
+    /// A reducer compiled over a key and value of these shapes, with integer diffs.
+    fn kernel(lambda: &Lambda, limit: Option<usize>, [key, val]: [&Shape; 2]) -> ReduceKernel {
+        reduce_kernel(lambda, [key, val, &Shape::Int], limit).unwrap()
+    }
+
     #[test]
     fn retire_with_only_output_history() {
         use crate::server::host_time;
         let tactic = CorgiReduceTactic::new(
-            Reducer::Expr(Sugar::Count.lambda()), Sugar::Count.limit(),
-            (Shape::Int, Shape::Int), Shape::Int, host_time(5), 1,
+            kernel(&Sugar::Count.lambda(), Sugar::Count.limit(), [&Shape::Int, &Shape::Int]), host_time(5), 1,
         );
         // The last input for key 7 is gone. Only a previous output and a
         // pending evaluation remain. The input read floor must not move the output.
@@ -1319,11 +1315,11 @@ mod tests {
             ("(vals map (((v, _), _) -> v) fold_max, 1) enlist", None, false),
         ] {
             let lambda = crate::ir::Lambda::new(format!("let (_, vals) = input in {body}"), &corgi::Scope::default());
-            let tactic = CorgiReduceTactic::new(Reducer::Expr(lambda), limit, shape.clone(), Shape::Int, Time::minimum(), 1);
-            assert_eq!(tactic.project_values, expected, "{body}, limit={limit:?}");
+            let reducer = kernel(&lambda, limit, [&shape.0, &shape.1]);
+            assert_eq!(reducer.project_values, expected, "{body}, limit={limit:?}");
         }
-        let tactic = CorgiReduceTactic::new(Reducer::Expr(Sugar::Count.lambda()), None, shape, Shape::Int, Time::minimum(), 1);
-        assert!(tactic.project_values);
+        let reducer = kernel(&Sugar::Count.lambda(), None, [&shape.0, &shape.1]);
+        assert!(reducer.project_values);
     }
 
     /// corgi orders `(Int, List(Int))` rows as Rust orders `(i64, Vec<i64>)`: signed integers, and
@@ -1394,17 +1390,17 @@ mod tests {
 
     /// The reducers under test: as the reduce is given them, with their limit, and as a function
     /// of a key's values in order with their non-zero diffs, which is never empty.
-    fn reducers() -> Vec<(Reducer, Option<usize>, fn(&[((u64, u64), Diff)]) -> Vec<(Vec<u64>, Diff)>)> {
+    fn reducers() -> Vec<(Lambda, Option<usize>, fn(&[((u64, u64), Diff)]) -> Vec<(Vec<u64>, Diff)>)> {
         let lambda = crate::ir::Lambda::new("let (_, vals) = input in \
             ((((0, vals) fold ((acc, ((a, _), d)) -> (acc, (a, d) mul) add)), 1) enlist, ((vals len), -2) enlist) append".into(), &corgi::Scope::default());
         vec![
-            (Reducer::Expr(Sugar::Count.lambda()), Sugar::Count.limit(), |vals| {
+            (Sugar::Count.lambda(), Sugar::Count.limit(), |vals| {
                 let n: Diff = vals.iter().map(|(_, d)| d).sum();
                 if n == 0 { vec![] } else { vec![(vec![n as u64], 1)] }
             }),
-            (Reducer::Expr(Sugar::Distinct.lambda()), Sugar::Distinct.limit(), |vals| vals.iter().map(|((a, b), _)| (vec![*a, *b], 1)).collect()),
-            (Reducer::Expr(Sugar::Min.lambda()), Sugar::Min.limit(), |vals| vec![(vec![vals[0].0.0, vals[0].0.1], 1)]),
-            (Reducer::Expr(lambda), None, |vals| {
+            (Sugar::Distinct.lambda(), Sugar::Distinct.limit(), |vals| vals.iter().map(|((a, b), _)| (vec![*a, *b], 1)).collect()),
+            (Sugar::Min.lambda(), Sugar::Min.limit(), |vals| vec![(vec![vals[0].0.0, vals[0].0.1], 1)]),
+            (lambda, None, |vals| {
                 let sum: Diff = vals.iter().map(|((a, _), d)| *a as Diff * d).sum();
                 vec![(vec![sum as u64], 1), (vec![vals.len() as u64], -2)]
             }),
@@ -1459,7 +1455,7 @@ mod tests {
                         }
                         results
                     }
-                    let mut direct = CorgiReduceTactic::new(reducer.clone(), limit, (shape.clone(), shape.clone()), Shape::Int, since.clone(), 3);
+                    let mut direct = CorgiReduceTactic::new(kernel(&reducer, limit, [&shape, &shape]), since.clone(), 3);
                     let direct = drive(&mut direct, retires.iter().map(|(novel, upper)| (batch(novel, forged), upper.clone())).collect(), |batch: CBatch| {
                         assert!(differential_dataflow::trace::chunk::is_graded(&batch.chunks));
                         let mut rows = Netted::new();

@@ -106,17 +106,16 @@ use std::rc::Rc;
 use differential_dogs3::operators::half_join::HalfJoinTactic;
 use timely::progress::Antichain;
 
-use corgi::{publish, Demand, Graph, NumOp, Shape, Field, Handle, Heap};
+use corgi::{publish, Demand, Graph, NumOp, Field, Handle, Heap};
 
-use crate::ir::{Diff, Lambda, Time};
-use crate::lambda::compile_projection;
+use crate::ir::{Diff, Time};
+use crate::lambda::Kernel;
 use crate::runtime::chunk::{CorgiChunk, Pinned};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::diffs::pick;
 use crate::runtime::join::{gathered, Reads};
 use crate::runtime::search::{append_run, endpoints, matching_ranges};
 use crate::runtime::times::{self, Times};
-use crate::shapes::time_shape;
 
 use super::{NativeBatch, Run, CC};
 
@@ -141,18 +140,11 @@ pub(crate) struct CorgiHalfJoinTactic {
 }
 
 impl CorgiHalfJoinTactic {
-    /// A half join by a projection over a key, an update's value, and an arranged value of these
-    /// shapes, with times of `width` lanes, the arrangement read as of `since`. A type error is
-    /// a panic with corgi's message: install type-checked the program, so it is not reached.
-    pub(crate) fn new(projection: &Lambda, width: usize, [k, v0, v1]: [Shape; 3], strict: bool, since: &Time) -> Self {
-        let shapes = [k, v0, v1, time_shape(width)];
-        let compiled = compile_projection(&projection.on_half_join_columns(), &shapes)
-            .unwrap_or_else(|e| panic!("half_join: type error at {shapes:?}: {e}"));
-        let input = Shape::Prod(shapes.into());
-        let narrowed = corgi::narrow(compiled, &Demand::All)
-            .unwrap_or_else(|e| panic!("half_join: narrowing a compiled projection at {input}: {e}"));
-        let projection = Rc::new((narrowed.graph, Reads::new(narrowed.input, &input), width));
-        CorgiHalfJoinTactic { projection, strict, since: times::coordinates(since) }
+    /// A half join by a projection compiled over a key, an update's value, an arranged value, and
+    /// a time of `width` lanes, the arrangement read as of `since`.
+    pub(crate) fn new(projection: Kernel, width: usize, strict: bool, since: &Time) -> Self {
+        let reads = Reads::new(projection.reads, &projection.input);
+        CorgiHalfJoinTactic { projection: Rc::new((projection.graph, reads, width)), strict, since: times::coordinates(since) }
     }
 }
 
@@ -636,6 +628,10 @@ mod tests {
     use super::*;
     use super::super::test_util::*;
     use timely::progress::Timestamp;
+    use corgi::Shape;
+    use crate::ir::Lambda;
+    use crate::lambda::{compile_projection, half_join_kernel};
+    use crate::shapes::time_shape;
     use crate::runtime::{chunk::{batch, forced, Key}, fixtures as f};
 
     /// Keep the complete timed match row.
@@ -643,7 +639,7 @@ mod tests {
 
     /// A half join that keeps the whole row, at these shapes.
     fn tactic(strict: bool, shapes: [Shape; 3]) -> CorgiHalfJoinTactic {
-        CorgiHalfJoinTactic::new(&pairing(), 2, shapes, strict, &Time::minimum())
+        CorgiHalfJoinTactic::new(half_join_kernel(&pairing(), shapes, 2).unwrap(), 2, strict, &Time::minimum())
     }
 
     #[test]
@@ -670,7 +666,7 @@ mod tests {
         let rows = container(&[1], &[3], &[(1, 0)], &[t(1, 0)], &[1]);
         let run = Run::new(rows.keys, rows.vals, rows.times, rows.diffs);
         let projection = Lambda::new("let (k, _) = input in (k, ())".into(), &corgi::Scope::default());
-        let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], true, &Time::minimum());
+        let mut tactic = CorgiHalfJoinTactic::new(half_join_kernel(&projection, [Shape::Int, Shape::Int, Shape::Int], 2).unwrap(), 2, true, &Time::minimum());
         tactic.prep(vec![run], vec![batch], Antichain::from_elem(t(1, 0))).for_each(drop);
     }
 
@@ -689,7 +685,7 @@ mod tests {
             ]), Times::new(&[t(2, 0), t(2, 0), t(2, 0), if change_data { t(2, 0) } else { t(3, 0) }], 2), vec![1, -1, 1, -1].into());
             let pair = Shape::Prod(vec![Shape::Int, Shape::Int]);
             let lambda = Lambda::new("let (k, (((a, _), (b, _)), _)) = input in (k, (a, b))".into(), &corgi::Scope::default());
-            let mut tactic = CorgiHalfJoinTactic::new(&lambda, 2, [Shape::Int, pair.clone(), pair], false, &Time::minimum());
+            let mut tactic = CorgiHalfJoinTactic::new(half_join_kernel(&lambda, [Shape::Int, pair.clone(), pair], 2).unwrap(), 2, false, &Time::minimum());
             let lower: Antichain<Time> = [t(2, 0)].into_iter().collect();
             assert_eq!(tactic.prep(vec![run], vec![arranged], lower).count(), 0);
         }
@@ -889,7 +885,7 @@ mod tests {
         let run = Run::new(ints(&[1; 3]), f::product(vec![ints(&[7, 8, 9]), lifted(&[(2, 0); 3])]), Times::constant(&t(2, 0), 2, 3), vec![1; 3].into());
         let projection = Lambda::new("let (k, ((v0, v1), _)) = input in (k, (v0, v1))".into(), &corgi::Scope::default());
         let lower = Antichain::from_elem(t(2, 0));
-        let mut tactic = CorgiHalfJoinTactic::new(&projection, 2, [Shape::Int, Shape::Int, Shape::Int], false, &Time::minimum());
+        let mut tactic = CorgiHalfJoinTactic::new(half_join_kernel(&projection, [Shape::Int, Shape::Int, Shape::Int], 2).unwrap(), 2, false, &Time::minimum());
         assert_eq!(tactic.prep(vec![run.clone()], batches.clone(), lower.clone()).count(), 0, "all rows cancel");
         let batches: Vec<NativeBatch> = batches.into_iter().chain([stays]).collect();
         let got: Vec<_> = tactic.prep(vec![run], batches, lower).flat_map(|c| c.into_updates()).collect();
@@ -929,7 +925,7 @@ mod tests {
             let bodies = ["(k, (a, e))", "((), (d, h))", "(k, ())", "((), ())", "(k, (v0, v1))", "(t.1, (a, t.0))", "(t, ())", if hashed { "let (x, _) = k in (x, g)" } else { "(k, (b, f))" }];
             for body in bodies {
                 let lambda = Lambda::new(format!("let (k, ((v0, v1), t)) = input in let (a, b, c, d) = v0 in let (e, f, g, h) = v1 in {body}"), &corgi::Scope::default());
-                let narrowed = CorgiHalfJoinTactic::new(&lambda, 2, shapes.clone(), true, &Time::minimum());
+                let narrowed = CorgiHalfJoinTactic::new(half_join_kernel(&lambda, shapes.clone(), 2).unwrap(), 2, true, &Time::minimum());
                 let columns = [shapes[0].clone(), shapes[1].clone(), shapes[2].clone(), time_shape(2)];
                 let graph = compile_projection(&lambda.on_half_join_columns(), &columns).unwrap().graph().clone();
                 let original = CorgiHalfJoinTactic { projection: Rc::new((graph, Reads::new(Demand::All, &Shape::Prod(columns.into())), 2)), strict: true, since: Vec::new() };

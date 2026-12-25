@@ -16,9 +16,9 @@
 //!   `corgi::shape_of` (its evaluator on zero rows) for the shape a slot gives, so every shape rule
 //!   is the one the kernels enforce, and a program that types is a program that runs. `Err` is a
 //!   type error, reported with corgi's message.
-//! - **Compiling a slot** for the runtime to evaluate, one function per operator kind
-//!   (`compile_projection`, `compile_predicate`, `compile_flatmap`, `compile_reduce`,
-//!   `compile_join_function`).
+//! - **Compiling a slot** for the runtime to evaluate: a [`Kernel`], made by one function per
+//!   operator kind (`linear_kernels`, `join_kernel`, `half_join_kernel`, `reduce_kernel`).
+//!   `crate::validate` calls them, once per operator, and the renderer uses what they give.
 //! - **Composing lambdas** (`Lambda::compose`), which explain and the projection pass use to
 //!   write new slots from existing ones.
 //! - **Registered functions** ([`register`]): how an embedding program extends the language.
@@ -29,7 +29,7 @@
 //! columns) still appear outside this module, in the shapes pass and the runtime; this module is
 //! where the language is chosen, not yet where it is abstracted.
 
-use corgi::{ArithOp, Builder, CmpOp, Graph, NumOp, Op, Pred, Scalar, Shape, Handle, Heap};
+use corgi::{ArithOp, Builder, CmpOp, Demand, Graph, NumOp, Op, Pred, Scalar, Shape, Handle, Heap};
 
 pub(crate) mod print;
 pub(crate) mod normalize;
@@ -438,9 +438,83 @@ pub(crate) fn compile_predicate(cond: &Lambda, kshape: &Shape, vshape: &Shape) -
     }
 }
 
+/// A slot compiled at the shape of the rows one operator reads: what the runtime evaluates.
+/// A [`Lambda`] is what was written, and has no shapes. The same lambda in two operators may
+/// compile to two kernels.
+pub(crate) struct Kernel {
+    pub(crate) graph: Graph<NumOp>,
+    /// The shape of the operator's rows: the tuple of the columns it reads.
+    pub(crate) input: Shape,
+    /// The part of `input` the graph takes. The caller need not gather the rest.
+    pub(crate) reads: Demand,
+}
+
+impl Kernel {
+    /// Rebuild the graph to take only the part of its input it reads.
+    fn narrowed(compiled: corgi::Compiled) -> Res<Self> {
+        let input = compiled.input().clone();
+        let narrowed = corgi::narrow(compiled, &Demand::All)?;
+        Ok(Kernel { graph: narrowed.graph, input, reads: narrowed.input })
+    }
+
+    /// The graph of a linear op, for a batch of these shapes.
+    pub(crate) fn at(&self, kshape: &Shape, vshape: &Shape) -> &Graph<NumOp> {
+        assert!(matches!(&self.input, Shape::Prod(row) if row.iter().eq([kshape, vshape])),
+            "a batch of shape ({kshape}, {vshape}) reached an operator compiled at {}", self.input);
+        &self.graph
+    }
+}
+
+/// A reducer's kernel, over rows of a key and its list of `(value, diff)`.
+pub(crate) struct ReduceKernel {
+    pub(crate) kernel: Kernel,
+    /// How many of each key's first values the graph is handed, if not all.
+    pub(crate) limit: Option<usize>,
+    /// The shape of the input's diffs.
+    pub(crate) diff: Shape,
+    /// The reducer is invariant under consolidation of equal projected values.
+    pub(crate) project_values: bool,
+}
+
+/// Compile a chain of linear ops over rows of `(key, val)`, one per op. `None` for the ops
+/// without a lambda.
+pub(crate) fn linear_kernels(ops: &[crate::ir::LinearOp], key: Shape, val: Shape, level: crate::level::Level) -> Res<Vec<Option<Kernel>>> {
+    let steps = crate::shapes::linear_shapes(ops, key, val, level)?;
+    ops.iter().zip(steps).map(|(op, (key, val))| {
+        let graph = compile_linear(op, &key, &val, level.width())?;
+        Ok(graph.map(|graph| Kernel { graph, input: Shape::Prod(vec![key, val]), reads: Demand::All }))
+    }).collect()
+}
+
+/// Compile a join's projection over the shapes of the key and both values.
+pub(crate) fn join_kernel(projection: &Lambda, rows: [Shape; 3]) -> Res<Kernel> {
+    projection_kernel(&projection.on_join_columns(), &rows)
+}
+
+/// Compile a half join's projection over the shapes of the key and both values, with times of
+/// `width` coordinates.
+pub(crate) fn half_join_kernel(projection: &Lambda, [key, val0, val1]: [Shape; 3], width: usize) -> Res<Kernel> {
+    projection_kernel(&projection.on_half_join_columns(), &[key, val0, val1, crate::shapes::time_shape(width)])
+}
+
+/// Compile a projection over a tuple of columns.
+pub(crate) fn projection_kernel(projection: &Lambda, columns: &[Shape]) -> Res<Kernel> {
+    Kernel::narrowed(compile_projection(projection, columns)?)
+}
+
+/// Compile a reducer over the shapes of the key, the value and the diff. `limit` is the number of
+/// values it reads, if not all.
+pub(crate) fn reduce_kernel(lambda: &Lambda, [key, val, diff]: [&Shape; 3], limit: Option<usize>) -> Res<ReduceKernel> {
+    let compiled = compile_reduce(lambda, key, val, diff)?;
+    // A limit observes whole-value order and entry boundaries. Demand alone does not prove
+    // that merging those entries is valid; the sum analysis also checks disappearing groups.
+    let project_values = limit.is_none() && crate::passes::reduce_demand::projection(&compiled).is_some();
+    Ok(ReduceKernel { kernel: Kernel::narrowed(compiled)?, limit, diff: diff.clone(), project_values })
+}
+
 /// Compile `op`'s lambda at the row it reads, with times of `width` coordinates. `None` for the
 /// ops without one.
-pub(crate) fn compile_linear(op: &crate::ir::LinearOp, kshape: &Shape, vshape: &Shape, width: usize) -> Res<Option<Graph<NumOp>>> {
+fn compile_linear(op: &crate::ir::LinearOp, kshape: &Shape, vshape: &Shape, width: usize) -> Res<Option<Graph<NumOp>>> {
     use crate::ir::LinearOp;
     let (what, graph) = match op {
         LinearOp::Project(p) => ("map", compile_projection(p, &[kshape.clone(), vshape.clone()]).map(|c| c.graph().clone())),
