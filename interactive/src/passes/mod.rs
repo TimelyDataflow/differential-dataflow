@@ -4,6 +4,7 @@ mod structural;
 mod dead_code;
 mod arrangements;
 mod canonical;
+mod normalize;
 pub mod projection;
 pub(crate) mod reduce_demand;
 mod as_of;
@@ -51,8 +52,9 @@ type Observe<'a> = dyn FnMut(&str, &Scope, &[usize], &'static str, usize, usize)
 pub struct Config {
     /// Remove unread computations, child exports, imports, and aliases; keep root inputs.
     pub dead_code: bool,
-    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators,
-    /// group a `distinct` of unit values by key.
+    /// Hold each key and value that is arranged as one flat tuple without `()` fields, whatever shape it was written with.
+    pub normalize_arrangements: bool,
+    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators.
     pub structural: bool,
     /// Remove arranges of imports that already carry arrangements.
     pub collapse_parent_arranges: bool,
@@ -72,10 +74,10 @@ impl Default for Config {
 
 impl Config {
     /// The names `parse` takes, in reporting order.
-    pub const NAMES: [&'static str; 7] = ["dead-code", "structural", "collapse-parent-arranges", "hoist-invariant", "compose-maps", "projection", "as-of-drop"];
+    pub const NAMES: [&'static str; 8] = ["normalize-arrangements", "dead-code", "structural", "collapse-parent-arranges", "hoist-invariant", "compose-maps", "projection", "as-of-drop"];
 
-    pub fn all() -> Self { Self { structural: true, collapse_parent_arranges: true, hoist_invariant: true, compose_maps: true, dead_code: true, projection: true, as_of_drop: true } }
-    pub fn none() -> Self { Self { structural: false, collapse_parent_arranges: false, hoist_invariant: false, compose_maps: false, dead_code: false, projection: false, as_of_drop: false } }
+    pub fn all() -> Self { Self { normalize_arrangements: true, structural: true, collapse_parent_arranges: true, hoist_invariant: true, compose_maps: true, dead_code: true, projection: true, as_of_drop: true } }
+    pub fn none() -> Self { Self { normalize_arrangements: false, structural: false, collapse_parent_arranges: false, hoist_invariant: false, compose_maps: false, dead_code: false, projection: false, as_of_drop: false } }
 
     /// Start from the default passes and apply comma-separated words in order: `all`, `none`, a pass
     /// name to turn it on, or `-name` to turn it off. So `none`, `-projection` and
@@ -97,12 +99,13 @@ impl Config {
 
     /// The passes switched off, by name, in schedule order.
     pub fn off(&self) -> Vec<&'static str> {
-        let on = [self.dead_code, self.structural, self.collapse_parent_arranges, self.hoist_invariant, self.compose_maps, self.projection, self.as_of_drop];
+        let on = [self.normalize_arrangements, self.dead_code, self.structural, self.collapse_parent_arranges, self.hoist_invariant, self.compose_maps, self.projection, self.as_of_drop];
         Self::NAMES.into_iter().zip(on).filter(|(_, on)| !on).map(|(name, _)| name).collect()
     }
 
     fn flag(&mut self, name: &str) -> Option<&mut bool> {
         match name {
+            "normalize-arrangements" => Some(&mut self.normalize_arrangements),
             "structural" => Some(&mut self.structural),
             "collapse-parent-arranges" => Some(&mut self.collapse_parent_arranges),
             "hoist-invariant" | "hoist-arranges" => Some(&mut self.hoist_invariant),
@@ -169,12 +172,12 @@ pub fn run(
             from: ItemName::new(scope, ordinals, from), to: ItemName::new(scope, ordinals, to),
         });
     });
-    for pass in [Pass::DeadCode, Pass::ComposeMaps, Pass::MergeImports] {
+    for pass in [Pass::NormalizeArrangements, Pass::DeadCode, Pass::ComposeMaps, Pass::MergeImports] {
         let count = timings.pass(pass).changes;
         if count > 0 { changes.push(Change::Rewritten { pass, count }); }
     }
     timings.optimizer.record(start.elapsed(), changes.iter().map(Change::count).sum());
-    for (on, name) in [(config.dead_code, "dead-code"), (config.structural, "structural"), (config.collapse_parent_arranges, "collapse-parent-arranges"), (config.hoist_invariant, "hoist-invariant"), (config.compose_maps, "compose-maps")] {
+    for (on, name) in [(config.normalize_arrangements, "normalize-arrangements"), (config.dead_code, "dead-code"), (config.structural, "structural"), (config.collapse_parent_arranges, "collapse-parent-arranges"), (config.hoist_invariant, "hoist-invariant"), (config.compose_maps, "compose-maps")] {
         if !on { changes.push(Change::Off(name)); }
     }
     timings.observe("after optimizer", program, &changes, observe);
@@ -241,14 +244,21 @@ pub fn optimize(program: &mut Program) {
 
 fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowShape>, config: &Config, timings: &mut Timings, observe: &mut Observe<'_>) {
     let root = program.root_width();
-    // Before any other rewrite can absorb the maps around a `distinct`.
-    if config.structural {
-        if let Some(distincts) = structural::UnitDistincts::find(&program.root) {
-            let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
-            timings.pass_mut(Pass::Structural).observed(observe, |observe| distincts.regroup(&mut program.root, &shapes, "root", observe));
+    // First, so that the other passes see equal arrangements as equal. An identity map before an
+    // output would hide that the output publishes the arrangement before it, so those go before.
+    if config.normalize_arrangements && config.compose_maps {
+        let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+        timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::canonical_linear(&mut program.root, &shapes, crate::level::Level::root(root)));
+    }
+    if config.normalize_arrangements {
+        let (shapes, problems) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+        // `validate` reports a program without shapes, or without an index that it reads. Leave it as it is.
+        if problems.conflicts.is_empty() && problems.unknown.is_empty() && program.root.check_indexes(None).is_ok() {
+            timings.pass_mut(Pass::NormalizeArrangements).rewrites(|| normalize::run(program, &shapes));
+            debug_assert_eq!(crate::shapes::infer(program, source).0.exports, shapes.exports);
         }
     }
-    // Before fusion, so that each operator can pair the rows it makes.
+    // Before fusion, which would hide a map with several readers from the one that undoes it.
     if config.compose_maps {
         let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
         timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::undo_shared(&mut program.root, &shapes));

@@ -1,0 +1,13 @@
+--- optimized
++++ projected
+@@ -50,8 +50,8 @@
+ let ranked_idx = ranked_map | arrange;
+ let ranked_join = ranked_idx | join(person, (node, ((rid, nx, ny), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((nx, ny) add neg, node, first, last, nx, ny)));
+ let ranked_idx2 = ranked_join | arrange;
+-let ranked = ranked_idx2 | reduce((_, vals) -> let v0 = vals map (((a, b, c, d, e, f), g) -> (((a, b), (c, d, e, f)), g)) in let v1 = (v0 map ((_, a) -> (a, 0) gt), (0, v0 len) range) zip filter in let v2 = (((0, (v1 len, 20) min) range, v1) gather, v0) gather in let v3 = (v2, v2 map ((_, a) -> (a, 20) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 20) min in let v1 = (((20, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v3, v3 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, ((b, c), (d, e, f, g))), h) -> ((a, b, c, d, e, f, g), h)));
+-let answer = ranked | map((rid, (rank, _, node, first, last, nx, ny)) -> ((rid, rank), (node, first, last, nx, ny, (nx, ny) add)));
++let ranked = ranked_idx2 | reduce((_, a) -> let v0 = a map (((a, b, c, d, e, f), g) -> (((a, b), (c, d, e, f)), g)) in let v1 = (v0 map ((_, a) -> (a, 0) gt), (0, v0 len) range) zip filter in let v2 = (((0, (v1 len, 20) min) range, v1) gather, v0) gather in let v3 = (v2, v2 map ((_, a) -> (a, 20) min) scan_add) zip map (((a, b), c) -> let v0 = (b, 20) min in let v1 = (((20, (c, v0) sub) sub, 0) max, v0) min in ((v1, 0) gt, (a, v1))) filter in (v3, v3 map ((_, a) -> a) scan_add) zip map (((a, b), c) -> (a, ((c, b) sub, c) range) cap_list map ((a, b) -> ((b, a), 1))) flatten map (((a, ((_, b), (c, d, e, f))), g) -> ((a, b, c, d, e, f), g)));
++let answer = ranked | map((rid, (rank, node, first, last, nx, ny)) -> ((rid, rank), (node, first, last, nx, ny, (nx, ny) add)));
+ let answer_idx = answer | arrange;
+ -- Renderer: publish the existing arrangement.
+ output "answer" = answer_idx;

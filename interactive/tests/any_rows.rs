@@ -224,6 +224,59 @@ fn a_distinct_is_the_index_its_readers_use() {
     assert_eq!(indexes(nested).1.0, 2);
 }
 
+/// Arrangements whose keys and values differ only in `()`, one-field tuples and nesting are one.
+/// The key and the value stay apart: rows arranged by `a` do not share with rows arranged by `(a, b)`.
+#[test]
+fn arrangements_that_differ_only_in_shape_are_one() {
+    let indexes = |by: &str, left: &str, right: &str| {
+        let text = format!("let x = input 0 : (int, int);
+            output \"l\" = x | map({left}) | {by} | map(_ -> (0, 0));
+            output \"r\" = x | map({right}) | {by} | map(_ -> (0, 0));");
+        plan::report(&text, &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text.matches("| arrange;").count()
+    };
+    for one in ["(a, _) -> a", "(a, _) -> (a)", "(a, _) -> (a, ())", "(a, _) -> ((a), ((), ()))"] {
+        assert_eq!(indexes("count", one, "(a, _) -> ((), a)"), 1, "{one}");
+    }
+    assert_eq!(indexes("min", "(a, b) -> ((a, b), a)", "(a, b) -> (((a), (b, ())), (a))"), 1);
+    assert_eq!(indexes("min", "(a, b) -> (a, b)", "(a, b) -> ((a, b), ())"), 2);
+    assert_eq!(indexes("min", "(a, b) -> (a, b)", "(a, b) -> (b, a)"), 2);
+}
+
+/// Columns that nothing reads leave no `()` in an arrangement, lambdas keep the names they were
+/// written with, and an arrangement that an output publishes keeps its shape.
+#[test]
+fn arrangements_are_flat_unless_published() {
+    let plan = |text: &str| plan::report(text, &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text;
+    let inside = plan("let x = input 0 : (int, (int, int, int));
+        output \"out\" = x | map((id, (rank, _, _)) -> ((id), ((), (rank), ()))) | min | map(((id), (_, (rank), _)) -> (rank, id));");
+    assert!(inside.contains("| map((id, (rank, _, _)) -> (id, rank));"), "{inside}");
+    assert!(inside.contains("| map((id, rank) -> (rank, id));"), "{inside}");
+    let published = plan("let x = input 0 : (int, int); output \"out\" = x | map((a, b) -> ((a, 0), (b))) | min;");
+    assert!(published.contains("publish the existing arrangement"), "{published}");
+    assert_eq!(published.matches("| map(").count(), 1, "{published}");
+}
+
+/// A join with a bound trace uses the trace's own arrangement, whatever shape its key has, and the
+/// other side is arranged by a key of that shape. So does a loop, and a trace read by a half join.
+#[test]
+fn a_bound_trace_is_read_as_it_was_published() {
+    use corgi::Shape::{Int, Prod, Unit};
+    for (key, declared, shape) in [("k", "int", Int), ("(k)", "(int)", Prod(vec![Int])), ("(k, ())", "(int, ())", Prod(vec![Int, Unit]))] {
+        for (body, arranged) in [
+            (format!("t | join(q | map((k, v) -> ({key}, v)), (_, (a, b)) -> (a, b))"), 1),
+            (format!("t | join(q | map((k, v) -> ({key}, v)) | min, (_, (a, b)) -> (a, b))"), 1),
+            ("t | min".to_owned(), 0),
+            (format!("q | map((k, v) -> ({key}, v)) | lift | half_join(t, 1, (_, ((a, b), _)) -> (a, b))"), 0),
+        ] {
+            let text = format!("let q = input 1 : (int, int); let t = input \"t\" : ({declared}, int); output \"out\" = {body};");
+            let source = |name: &str| (name == "p::t").then(|| Prod(vec![shape.clone(), Int]));
+            let plan = plan::report_bound(&text, &[("t", "p::t")], &source, &Config::default()).unwrap().emit_ddp().unwrap().text;
+            assert_eq!(plan.matches("| arrange;").count(), arranged, "{plan}");
+            assert!(plan.contains("Reuse the bound trace's index."), "{plan}");
+        }
+    }
+}
+
 /// Rows that are pairs and rows that are not, wrapped and read as they are, give the same answers
 /// whichever passes run.
 #[test]

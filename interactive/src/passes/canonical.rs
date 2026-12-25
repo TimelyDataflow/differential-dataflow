@@ -3,7 +3,7 @@
 use corgi::{Graph, NodeRef, NumOp, Op, Shape};
 use crate::ir::{Lambda, LinearOp};
 use crate::level::Level;
-use crate::lambda::{normalize::canonical, Projection};
+use crate::lambda::{normalize::canonical, print::Names, Projection};
 use crate::scope_ir::{Import, Item, Node, Ref, Scope, Source};
 use crate::shapes::{ItemShapes, ScopeShapes};
 
@@ -146,7 +146,16 @@ fn undo(scope: &mut Scope, shapes: &ScopeShapes, entered: &[Option<(Ref, Lambda,
     changed
 }
 
+/// `lambda` simplified over `input`, and written out again with these names for the parts it reads.
+/// `None` if the printer cannot write it exactly.
+pub(super) fn respell(lambda: &Lambda, input: &Shape, names: &Names) -> Option<Lambda> { compose_named(&[lambda], input, names) }
+
 fn compose_run(maps: &[&Lambda], input: &Shape) -> Option<Lambda> {
+    // The first map's names are for the same rows, so they still fit.
+    compose_named(maps, input, &crate::lambda::print::pattern_names(&maps[0].src))
+}
+
+fn compose_named(maps: &[&Lambda], input: &Shape, names: &Names) -> Option<Lambda> {
     let mut builder = corgi::Builder::default();
     let mut output_id = builder.input();
     let mut output = input.clone();
@@ -163,7 +172,7 @@ fn compose_run(maps: &[&Lambda], input: &Shape) -> Option<Lambda> {
     composed.graph = Ok(std::sync::Arc::new(graph));
     // The graph is authoritative. Keep a readable spelling only if it reparses to the
     // same checked graph. Unsupported kernels leave the original pair alone.
-    let printed = crate::lambda::print::print(&composed, Some(input), false);
+    let printed = crate::lambda::print::print_reusing(&composed, input, names);
     if printed.fallback { return None; }
     let (pattern, body) = printed.text.split_once(" -> ")?;
     let src = format!("let {pattern} = input in {body}");

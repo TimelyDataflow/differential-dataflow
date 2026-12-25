@@ -13,7 +13,7 @@
 +let rk_idx = rk | arrange;
 +let rkk = reads | map((rk, _) -> (rk, ()));
 +let reads_idx = reads | arrange;
-+let wid = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((a, _, b), c) -> (a, (b, c)));
++let wid = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> (wid, (k, v)));
 +let wid_idx = wid | arrange;
  let res = loop {
      -- Loop depth 1. The new coordinate starts at zero.
