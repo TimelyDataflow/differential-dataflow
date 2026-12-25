@@ -681,6 +681,21 @@ fn tests_against_a_unit_distinct_join_it_without_a_key_set() {
 }
 
 #[test]
+fn tests_against_a_valued_distinct_keep_their_key_set() {
+    // `b` holds two rows at key 1, so joining it directly would count that key twice.
+    let src = r#"
+        let a = input 0 : (int,int);
+        let b = input 1 : (int,int) | distinct;
+        output "out" = a(k,v) * ?b(k,_) |- (k,v);
+    "#;
+    let report = plan::report(src, &|_| None, &Config::default()).unwrap();
+    let optimized = report.emit_ddp_at(plan::ddp::DdpStage::Optimized).unwrap().text;
+    assert_eq!(optimized.matches("-> ((), 1) enlist)").count(), 1, "{optimized}");
+    assert_eq!(rows(src, vec![(0, "1 val=8 diff=3\n2 val=9".into()), (1, "1 val=2 diff=2\n1 val=3".into())]),
+        vec![("1".into(), "8".into(), 3)]);
+}
+
+#[test]
 fn absence_matches_literals_and_bound_variables_in_values() {
     let cases = [
         ("b(k,7)", "1 val=7 diff=2\n2 val=8", "2"),

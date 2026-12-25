@@ -353,18 +353,53 @@ pub fn lower_tree_at_width<'a>(
 ) -> Result<st::Program, String> {
     let funcs = functions::definitions(&mut stmts, width)?;
     let (mut program, pending) = lower_body(stmts, &funcs, width);
-    let (shapes, _) = crate::shapes::infer(&program, &|_| None);
-    pending.check_calls(&funcs, &shapes, &[])?;
+    // Only a call's signature needs shapes.
+    if pending.has_calls() {
+        let (shapes, _) = crate::shapes::infer(&program, &|_| None);
+        pending.check_calls(&funcs, &shapes, &[])?;
+    }
     program.bind(bindings)?;
-    crate::reducers::finish_lowering(&mut program.root, &shapes, &pending.by_shape, &mut Vec::new(), None);
+    arrange_inputs(&mut program.root, None);
     if !funcs.is_empty() {
         functions::avoid_shadowing(&mut program.root, &mut HashSet::new());
     }
     Ok(program)
 }
 
+/// Arrange each input that its reader needs indexed and that is not already, just before the reader.
+fn arrange_inputs(scope: &mut st::Scope, parent: Option<(&[st::Item], &[bool])>) {
+    use st::{Item, Node, Ref};
+    let imports = scope.import_indexes(parent);
+    let mut remap = Vec::new();
+    let mut items = Vec::new();
+    let mut labels = Vec::new();
+    for (mut item, label) in std::mem::take(&mut scope.items).into_iter().zip(std::mem::take(&mut scope.labels)) {
+        item.for_each_ref(|r| if let Ref::Local(i) | Ref::ChildExport(i, _) = r { *i = remap[*i]; });
+        match &mut item {
+            Item::Sub(child) => arrange_inputs(child, Some((&items, &imports))),
+            Item::Op(node) => for (input, access) in node.inputs_mut() {
+                if access == st::Access::Index && !st::indexed(&items, &imports, input) {
+                    let r = Ref::Local(items.len());
+                    items.push(Item::Op(Node::Arrange(input.clone())));
+                    labels.push(label.clone());
+                    *input = r;
+                }
+            },
+        }
+        remap.push(items.len());
+        items.push(item);
+        labels.push(label);
+    }
+    scope.items = items;
+    scope.labels = labels;
+    let remap_ref = |r: &mut Ref| if let Ref::Local(i) | Ref::ChildExport(i, _) = r { *i = remap[*i]; };
+    for bind in &mut scope.binds { remap_ref(&mut bind.value); }
+    for export in &mut scope.exports { remap_ref(&mut export.value); }
+    for (_, value) in &mut scope.names { remap_ref(value); }
+}
+
 // A function body uses the same lowering as a program, up to the point where
-// the caller's input shapes and indexes determine the final arrangements.
+// the caller's indexes determine the final arrangements.
 fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions, width: usize) -> (st::Program, Pending) {
     let mut scopes = HashMap::new();
     // The program root has no source-level name; `::` is its only explicit anchor.
@@ -381,7 +416,6 @@ fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions, width: usize) -> (st::Pro
 /// Expr-lowering state for one scope. Resolves names to scope-local `Ref`s and
 /// accumulates this scope's nodes and (input/trace) imports.
 struct ScopeLower {
-    by_shape: Vec<(usize, crate::reducers::ByShape)>,
     is_root: bool,
     items: Vec<st::Item>,
     /// Each item's statement name (see `st::Scope::labels`).
@@ -436,7 +470,7 @@ impl ScopeLower {
             Expr::Lift(e)       => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Lift] }) },
             Expr::JoinFunction(e, t) => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::JoinFunction(t.clone())] }) },
             Expr::Arrange(e)    => { let r = self.lower_expr(e); self.push(st::Node::Arrange(r)) },
-            // After shape-dependent rewrites, finish_lowering arranges join and reduce
+            // Once inputs are bound, arrange_inputs arranges join and reduce
             // inputs, reusing local arrangements. Explicit arranges stay where written.
             Expr::Join(l, r, p) => {
                 let left = self.lower_expr(l);
@@ -451,13 +485,6 @@ impl ScopeLower {
             },
             Expr::Reduce(e, red)=> {
                 let r = self.lower_expr(e);
-                match red {
-                    // Once shapes are known, lower distinct by key or by whole record.
-                    Reducer::Distinct => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Distinct)); }
-                    // Once shapes are known, project count's values away if they are not unit.
-                    Reducer::Count => { self.by_shape.push((self.items.len(), crate::reducers::ByShape::Count)); }
-                    _ => (),
-                };
                 self.push(st::Node::Reduce { input: r, reducer: crate::ir::Reducer::Expr(red.lambda()), limit: red.limit() })
             },
             Expr::Inspect(e, l) => { let r = self.lower_expr(e); self.push(st::Node::Inspect { input: r, label: l.clone() }) },
@@ -479,7 +506,6 @@ fn lower_scope_tree(
     let is_root = address.is_empty();
     let scope_name = scope_label(address);
     let mut s = ScopeLower {
-        by_shape: Vec::new(),
         is_root,
         items: Vec::new(),
         labels: Vec::new(),
@@ -689,7 +715,6 @@ fn lower_scope_tree(
         }
     }
 
-    work.by_shape.insert(address.to_vec(), s.by_shape);
     st::Scope { kind, name: scope_name.to_string(), imports: s.imports, vars, items: s.items, labels: s.labels, names, binds, exports }
 }
 
@@ -730,15 +755,30 @@ mod tree_tests {
     }
 
     #[test]
-    fn distinct_reuses_its_index_only_for_unit_values() {
-        // Whole-record distinct maps back to the original key. Its consumer
-        // needs an index on that key.
-        for (value, expected) in [("()", 1), ("int", 2)] {
-            let text = format!(r#"output "out" = input 0 : (int, {value}) | distinct | min;"#);
-            let program = lower_tree(parse(&text));
-            let indexes = program.root.items.iter().filter(|i| matches!(i, st::Item::Op(st::Node::Arrange(_))));
-            assert_eq!(indexes.count(), expected, "{text}");
+    fn distinct_and_count_are_one_reduce_whatever_the_value() {
+        for value in ["()", "int", "(int, int)"] {
+            for sugar in ["distinct", "count"] {
+                let text = format!(r#"output "out" = input 0 : (int, {value}) | {sugar} | min;"#);
+                let program = lower_tree(parse(&text));
+                // The input is arranged as written, and `min` reads the sugar's own index.
+                assert!(matches!(program.root.items.as_slice(), [
+                    st::Item::Op(st::Node::Arrange(Ref::Import(0))),
+                    st::Item::Op(st::Node::Reduce { input: Ref::Local(0), .. }),
+                    st::Item::Op(st::Node::Reduce { input: Ref::Local(1), .. }),
+                ]), "{text}");
+            }
         }
+    }
+
+    #[test]
+    fn distinct_and_count_read_an_existing_index() {
+        let program = lower_tree(parse(r#"
+            let rows = input 0 : (int, int) | arrange;
+            output "distinct" = rows | distinct;
+            output "count" = rows | count;
+        "#));
+        let arranges = program.root.items.iter().filter(|i| matches!(i, st::Item::Op(st::Node::Arrange(_)))).count();
+        assert_eq!(arranges, 1);
     }
 
     #[test]
@@ -756,9 +796,9 @@ mod tree_tests {
     }
 
     #[test]
-    fn arranges_consumers_of_whole_record_distinct() {
+    fn arranges_consumers_of_unindexed_rows() {
         let program = lower_tree(parse(r#"
-            let rows = input 0 : (int, int) | distinct;
+            let rows = input 0 : (int, int) | distinct | map((k, v) -> (v, k));
             output "join" = rows | join(rows, (k, (a, _)) -> (k, a));
             output "half" = rows | lift | half_join(rows, 0, (k, ((a, _), t)) -> (k, (a, t)));
             output "reduce" = rows | min;
@@ -798,17 +838,15 @@ mod tree_tests {
     }
 
     #[test]
-    fn child_reads_the_final_result_of_distinct() {
-        // Unit distinct ends in a Reduce. Whole-record distinct ends in a map.
-        for (value, needs_index) in [("()", false), ("int", true)] {
+    fn child_reads_the_index_of_a_distinct() {
+        for value in ["()", "int"] {
             let text = format!(r#"
                 let rows = input 0 : (int, {value}) | distinct;
                 child: {{ let low = rows | min; }}
                 output "low" = child::low;
             "#);
             let program = lower_tree(parse(&text));
-            let first = &child(&program.root, "child").items[0];
-            assert_eq!(matches!(first, st::Item::Op(st::Node::Arrange(_))), needs_index);
+            assert!(matches!(child(&program.root, "child").items[0], st::Item::Op(st::Node::Reduce { .. })), "{value}");
             program.root.check_indexes(None).unwrap();
         }
     }
@@ -1165,7 +1203,7 @@ mod optimize_tests {
         crate::passes::optimize(&mut p);
         let Item::Sub(child) = p.root.items.iter().find(|i| matches!(i, Item::Sub(_))).unwrap() else { unreachable!() };
         let linears: Vec<usize> = ops(child).iter().filter_map(|n| match n { Node::Linear { ops, .. } => Some(ops.len()), _ => None }).collect();
-        assert_eq!(linears, vec![3, 1], "the key, filter and distinct record map fuse; the inverse stays after reduce");
+        assert_eq!(linears, vec![2], "the map and filter fuse");
     }
 
     /// An input's source is its label, whatever order inputs are written in, and its import is

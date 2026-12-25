@@ -2,7 +2,7 @@
 +++ optimized
 @@ -29,17 +29,15 @@
  let friends_idx2 = friends_join2 | arrange;
- let friends_reduce = friends_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let friends_reduce = friends_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let friends = friends_reduce | map(((a, b, t), ()) -> (a, (b, t)));
 -let posts_filter = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq);
 -let posts = posts_filter | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
@@ -21,7 +21,7 @@
 +    let below = below_idx | join(::replies_idx, (_, (root, child)) -> ((child, root), ()));
      let thread_rows = ::posts + below;
      let thread_idx = thread_rows | arrange;
-     let thread_reduce = thread_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+     let thread_reduce = thread_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 @@ -61,8 +59,7 @@
  let forum_idx = forum_map | arrange;
  let forum_by_moderator_map = forum | map(((id, title, created, moderator), ()) -> (moderator, id));

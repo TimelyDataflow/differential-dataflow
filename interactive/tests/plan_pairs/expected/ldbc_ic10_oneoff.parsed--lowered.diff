@@ -18,9 +18,9 @@
 -let twohop = hop1 + hop2 | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | filter((_, d) -> (d, 2) eq);
 -let cands = twohop | map(((rid, who, month, node), _) -> (node, (rid, who, month))) | join(people, (node, ((rid, who, month), (first, last, gender, town, bmonth, bday))) -> ((rid, who, node), (first, last, gender, town, month, bmonth, bday))) | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any) | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
 -let wrote = cands | map(((rid, who, node), _) -> (node, (rid, who))) | join(posts, (node, ((rid, who), m)) -> ((rid, who, node, m), ()));
--let liked = wrote | map(((rid, who, node, m), ()) -> (m, (rid, who, node))) | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m))) | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ())) | map((k, v) -> ((k, v), ())) | reduce((_, vals) -> vals map (((), _) -> ((), 1))) | map((kv, ()) -> kv);
+-let liked = wrote | map(((rid, who, node, m), ()) -> (m, (rid, who, node))) | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m))) | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ())) | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 -let points = (liked | map(((rid, who, node, _), ()) -> ((rid, who, node), 1))) + (wrote + (liked | negate) | map(((rid, who, node, _), ()) -> ((rid, who, node), -1)));
--let summed = points | join_function((key, p) -> ((key, ()), (0), p) enlist) | map((k, _) -> (k, ())) | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+-let summed = points | join_function((key, p) -> ((key, ()), (0), p) enlist) | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
 +let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
 +let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 +let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
@@ -55,7 +55,7 @@
 +let liked_idx2 = liked_join | arrange;
 +let liked_join2 = liked_idx2 | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ()));
 +let liked_idx3 = liked_join2 | arrange;
-+let liked = liked_idx3 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
++let liked = liked_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 +let points_map = liked | map(((rid, who, node, _), ()) -> ((rid, who, node), 1));
 +let points_neg = liked | negate;
 +let points_rows = wrote + points_neg;

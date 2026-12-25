@@ -1,8 +1,6 @@
 -- Time lanes: epoch.
 let input0 = input 0 : (int, int);
-let out_map = input0 | map((k, v) -> ((k, v), ()));
-let out_idx = out_map | arrange;
-let out_reduce = out_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
-let out_map2 = out_reduce | map((kv, ()) -> kv);
--- Renderer: build an export arrangement.
-output "out" = out_map2;
+let input0_idx = input0 | arrange;
+let out_reduce = input0_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+-- Renderer: publish the existing arrangement.
+output "out" = out_reduce;

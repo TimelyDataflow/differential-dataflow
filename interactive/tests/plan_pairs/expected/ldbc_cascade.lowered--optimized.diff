@@ -10,7 +10,7 @@
 -let org = org_in;
  let dead_p_map = del_person | map(((id, _), ()) -> (id, ()));
  let dead_p_idx = dead_p_map | arrange;
- let dead_p = dead_p_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let dead_p = dead_p_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 @@ -33,10 +29,9 @@
  let owned_idx = owned_map | arrange;
  let owned = owned_idx | join(dead_p, (moderator, ((id, title, created), ())) -> (id, (title, created, moderator)));
@@ -22,7 +22,7 @@
 +let dead_f_rows = owned | filter((_, (title, _, _)) -> ((((0, (title len, 6) min) range, title) gather, "Album ") eq, (((0, (title len, 5) min) range, title) gather, "Wall ") eq) any) | map((id, _) -> (id, ()));
 +let dead_f_rows2 = dead_f_map + dead_f_rows;
 +let dead_f_idx = dead_f_rows2 | arrange;
- let dead_f = dead_f_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let dead_f = dead_f_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let groups = owned | filter((_, (title, _, _)) -> (((0, (title len, 6) min) range, title) gather, "Group ") eq);
  let groups_idx = groups | arrange;
 @@ -47,19 +42,17 @@
@@ -49,7 +49,7 @@
 +    let kids = dead_m_idx | join(::children_idx, (_, ((), child)) -> (child, ()));
      let dead_m_rows = ::seeds + kids;
      let dead_m_idx2 = dead_m_rows | arrange;
-     let dead_m_reduce = dead_m_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+     let dead_m_reduce = dead_m_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 @@ -137,8 +130,7 @@
  let interest = interest_in + interest_neg;
  let mtag_map = mtag_in | map(((message, tag), ()) -> (message, (message, tag)));
@@ -58,7 +58,7 @@
 -let mtag_join = mtag_idx | join(dead_msg_idx2, (_, (r, ())) -> (r, ()));
 +let mtag_join = mtag_idx | join(dead_msg_idx, (_, (r, ())) -> (r, ()));
  let mtag_idx2 = mtag_join | arrange;
- let mtag_reduce = mtag_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let mtag_reduce = mtag_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let mtag_neg = mtag_reduce | negate;
 @@ -158,8 +150,7 @@
  let likes_join2 = likes_idx2 | join(dead_p, (_, (r, ())) -> (r, ()));
@@ -69,10 +69,10 @@
 +let likes_join3 = likes_idx3 | join(dead_msg_idx, (_, (r, ())) -> (r, ()));
  let likes_rows = likes_join + likes_join2 + likes_join3;
  let likes_idx4 = likes_rows | arrange;
- let likes_reduce = likes_idx4 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let likes_reduce = likes_idx4 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 @@ -206,17 +197,15 @@
  let friends_idx2 = friends_join2 | arrange;
- let friends_reduce = friends_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+ let friends_reduce = friends_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let friends = friends_reduce | map(((a, b, t), ()) -> (a, (b, t)));
 -let posts_filter = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq);
 -let posts = posts_filter | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
@@ -91,7 +91,7 @@
 +    let below = below_idx | join(::replies_idx, (_, (root, child)) -> ((child, root), ()));
      let thread_rows = ::posts + below;
      let thread_idx = thread_rows | arrange;
-     let thread_reduce = thread_idx | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+     let thread_reduce = thread_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 @@ -238,8 +227,7 @@
  let forum_idx3 = forum_map4 | arrange;
  let forum_by_moderator_map = forum | map(((id, title, created, moderator), ()) -> (moderator, id));

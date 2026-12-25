@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -4,34 +4,33 @@
+@@ -4,32 +4,31 @@
  let grants = input 0 : (int, (Member, Access));
  let groups = input 1 : (int, Member);
  let blocks = input 2 : (int, Member);
@@ -16,17 +16,11 @@
 -    let beyond = barred_idx | join(members_idx, (_grp, (doc, who)) -> (who, doc));
 -    let barred_map = ::blocks | map((doc, who) -> (who, doc));
 -    let barred_rows = barred_map + beyond;
--    let barred_map2 = barred_rows | map((k, v) -> ((k, v), ()));
--    let barred_idx2 = barred_map2 | arrange;
 +    let beyond = barred_idx | join(::members_idx, (_grp, (doc, who)) -> (who, doc));
 +    let barred_rows = ::blocks_map + beyond;
-+    let barred_map = barred_rows | map((k, v) -> ((k, v), ()));
-+    let barred_idx2 = barred_map | arrange;
-     let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
--    let barred_map3 = barred_reduce | map((kv, ()) -> kv);
--    set barred = barred_map3;
-+    let barred_map2 = barred_reduce | map((kv, ()) -> kv);
-+    set barred = barred_map2;
+     let barred_idx2 = barred_rows | arrange;
+     let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+     set barred = barred_reduce;
  };
  let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
 +let barred_idx = barred | arrange;

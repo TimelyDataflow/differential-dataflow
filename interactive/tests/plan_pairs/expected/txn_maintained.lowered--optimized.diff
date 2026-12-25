@@ -54,7 +54,7 @@
 +    let bad_absent = bad_absent_join | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
      let rollback_rows = bad_seen + bad_absent;
      let rollback_idx2 = rollback_rows | arrange;
-     let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map (((), _) -> ((), 1)));
+     let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
      set rollback = rollback_reduce;
  };
  let rb = res::rollback;

@@ -297,12 +297,17 @@ Input diffs may be tuples. Output diffs must be integers.
 | Sugar | Result per key | Expansion |
 |---|---|---|
 | `min` | the least value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
-| `count` | the sum of the diffs | `map((k, _) -> (k, ())) \| reduce((k, vals) -> (vals head .1, 1) enlist)` |
+| `count` | the sum of the diffs of all its values | `reduce((k, vals) -> let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter)` |
 | `sum` | the sum of the integer values, each weighted by its diff | `map((k, v) -> (k, ((), v))) \| scale \| count` |
 | `distinct` | each present value once | `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` |
 | `collect` | a `List` of the values, each repeated by its count | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten .1, 1) enlist)` |
 
-When the value is not `()`, `count` drops it first and `distinct` keys by the whole record, so neither reduce reads a key's values together.
+Each sugar is its expansion, whatever the shape of the value, and reads its input's index by key where there is one.
+So a change to one value of a key hands the reduce all of that key's values.
+For keys with many values, move the values out of the way first.
+Write `map((k, _) -> (k, ())) | count` to count without reading the values.
+Write `map((k, v) -> ((k, v), ())) | distinct | map((kv, ()) -> kv)` to reduce each record on its own.
+Its output has the same rows, but is no longer indexed by `k`.
 
 [`sum`](examples/recipes/sum.ddp) uses each value as a factor and counts the resulting diffs by key.
 A key whose diffs sum to zero has no row, so a total of zero is absent.
