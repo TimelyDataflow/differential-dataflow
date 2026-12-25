@@ -360,8 +360,8 @@ pub(crate) enum CorgiImport<'s> {
 /// Render a valid program with the corgi substrate ([`crate::backend::render_tree`]), using the
 /// lambdas validation compiled, and arrange each export. A published export arrives as its
 /// producer's arrangement, which the program's `arrange`s, joins, and reduces read in place; an
-/// export that is already an arrangement is returned as it is. Shape ascriptions are the
-/// driver's to check, before it renders.
+/// export that is already an arrangement is returned as it is. Validation has
+/// already checked the shapes the program declares.
 pub(crate) fn render_program<'s>(
     valid: crate::validate::Valid<'_>,
     scope: Scope<'s, Time>,
