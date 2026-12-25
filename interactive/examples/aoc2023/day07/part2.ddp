@@ -46,7 +46,7 @@ let less = every | join(every, (_, ((_, l1, l2, l3, l4, l5, l6, _), (rid, r1, r2
     ((l6, r6) lt, 1, 0) select) select) select) select) select) select) select) select) select) select) select,
     rid));
 
-let ranks = less | filter((m, _) -> (m, 1) eq) | map((_, id) -> (id, ())) | count;
+let ranks = less | filter((m, _) -> (m, 1) eq) | map((_, id) -> id) | count;
 let bids = hands | map((id, _, _, _, _, _, _, bid) -> (id, bid));
 let above = ranks | join(bids, (id, (n, bid)) -> (id, (n, bid) mul));
 

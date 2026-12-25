@@ -5,7 +5,7 @@
 let numbers = input 0 : ((int, int, int, int), ());
 let winners = numbers | filter(((_, side, _, _), _) -> (side, 0) eq) | map(((card, _, _, value), _) -> ((card, value), ()));
 let ours    = numbers | filter(((_, side, _, _), _) -> (side, 1) eq) | map(((card, _, _, value), _) -> ((card, value), ()));
-let matches = ours | join(winners, (k, (_, _)) -> (k, ())) | map(((card, _), _) -> (card, ())) | count;
+let matches = ours | join(winners, (k, (_, _)) -> (k, ())) | map(((card, _), _) -> card) | count;
 -- (card, m): number of matching (ours, winners) pairs
 
 let cards = numbers | map(((card, _, _, _), _) -> (card, ())) | distinct;
@@ -24,4 +24,4 @@ insts: {
     set inst = cards + spawned | arrange;
 }
 
-output "result" = insts::inst | map(_ -> ((), ())) | count | arrange | inspect(part2);
+output "result" = insts::inst | map(_ -> ()) | count | arrange | inspect(part2);

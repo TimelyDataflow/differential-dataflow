@@ -15,7 +15,7 @@ let wins = cands::c
     | map(((t, h), ()) -> (t, h))
     | join(races, (t, (h, d)) -> ((t, h, d), ()))
     | filter(((t, h, d), ()) -> ((h, (t, h) sub) mul, d) gt)
-    | map(((t, _, _), ()) -> (t, ())) | count;
+    | map(((t, _, _), ()) -> t) | count;
 -- (time, n_wins)
 
 output "result" = wins

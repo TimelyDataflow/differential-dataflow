@@ -22,7 +22,7 @@ let paths   = reach | join(reach, ((rid, _), (one, other)) -> ((rid, one, other)
 -- friendships), count shared friends, rank.
 let known   = reach | map(((rid, mid), who) -> ((rid, who, mid), ()));
 let fresh   = paths - (paths | join(known, (key, ((), ())) -> (key, ())));
-let pairs   = fresh | count;
+let pairs   = fresh | map((path, ()) -> path) | count;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked  = pairs | map(((rid, one, other), n) -> (rid, (n neg, one, other)))

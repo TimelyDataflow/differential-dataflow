@@ -30,7 +30,7 @@ let folded = edges
 let nested = edges | flatmap(row -> let (a, b) = row in let l = (b enlist, a enlist) append in (row.0, ((0, l len) range, l) zip) cap_list) | collect;
 
 -- Reducers.
-let counted = edges | count;
+let counted = edges | map((a, _) -> a) | count;
 let least   = edges | min;
 let uniq    = edges | map((a, _) -> (a, ())) | distinct;
 

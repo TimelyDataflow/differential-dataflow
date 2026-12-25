@@ -11,7 +11,7 @@ use interactive::{lower, parse};
 const SRC: &str = "
 let edges = input 0 : ((int) ; (int));
 let pairs = edges | join(edges, (k, (a, b)) -> (a, b));
-let counts = pairs | count;
+let counts = pairs | map((k, _) -> k) | count;
 reach: {
     let step = reach | join(edges, (k, ((), b)) -> (b, ()));
     set reach = (edges | map((a, _) -> (a, ()))) + step | distinct;

@@ -490,6 +490,12 @@ impl ScopeLower {
                 let once = self.push(st::Node::Reduce { input: keyed, reducer: crate::ir::Reducer::Expr(Reducer::Distinct.lambda()), limit: None });
                 self.push(st::Node::Linear { input: once, ops: vec![LinearOp::Project(crate::reducers::whole_row())] })
             },
+            // Each row of the input, with how many there are.
+            Expr::Reduce(e, Reducer::Count) => {
+                let row = self.lower_expr(e);
+                let keyed = self.push(st::Node::Linear { input: row, ops: vec![LinearOp::Project(crate::reducers::whole_row_key())] });
+                self.push(st::Node::Reduce { input: keyed, reducer: crate::ir::Reducer::Expr(Reducer::Count.lambda()), limit: None })
+            },
             Expr::Reduce(e, red)=> {
                 let r = self.lower_expr(e);
                 self.push(st::Node::Reduce { input: r, reducer: crate::ir::Reducer::Expr(red.lambda()), limit: red.limit() })
@@ -763,15 +769,15 @@ mod tree_tests {
     }
 
     #[test]
-    fn count_is_one_reduce_whatever_the_value() {
-        for value in ["()", "int", "(int, int)"] {
-            let text = format!(r#"output "out" = input 0 : (int, {value}) | count | min;"#);
+    fn count_groups_whole_rows_whatever_their_shape() {
+        use st::{Item::Op, Node::*};
+        for row in ["int", "(int, ())", "(int, int)", "(int, int, int)", "List(int)"] {
+            let text = format!(r#"output "out" = input 0 : {row} | count | min;"#);
             let program = lower_tree(parse(&text));
-            // The input is arranged as written, and `min` reads the index of `count`.
+            // `min` reads the index of `count`, whose key is the row.
             assert!(matches!(program.root.items.as_slice(), [
-                st::Item::Op(st::Node::Arrange(Ref::Import(0))),
-                st::Item::Op(st::Node::Reduce { input: Ref::Local(0), .. }),
-                st::Item::Op(st::Node::Reduce { input: Ref::Local(1), .. }),
+                Op(Linear { input: Ref::Import(0), .. }), Op(Arrange(Ref::Local(0))),
+                Op(Reduce { input: Ref::Local(1), .. }), Op(Reduce { input: Ref::Local(2), .. }),
             ]), "{text}");
         }
     }
@@ -807,11 +813,11 @@ mod tree_tests {
     }
 
     #[test]
-    fn count_reads_an_existing_index() {
+    fn reductions_read_an_existing_index() {
         let program = lower_tree(parse(r#"
             let rows = input 0 : (int, int) | arrange;
             output "min" = rows | min;
-            output "count" = rows | count;
+            output "collect" = rows | collect;
         "#));
         let arranges = program.root.items.iter().filter(|i| matches!(i, st::Item::Op(st::Node::Arrange(_)))).count();
         assert_eq!(arranges, 1);

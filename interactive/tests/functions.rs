@@ -213,7 +213,7 @@ fn sum_in_a_function_lowers_without_time() {
     let src = r#"
         func totals<K> {
             input rows : (K, int);
-            output total = rows | sum;
+            output total = rows | map((k, v) -> (k, ((), v))) | scale | map((k, ()) -> k) | count;
         }
         let t = call totals { rows = input 0 : ((int, int), int) };
         output result = t::total;
@@ -236,7 +236,7 @@ fn generic_reductions_follow_updates_and_retractions() {
         func summarize<K,V> {
             input x : (K,V);
             output rows = x | distinct;
-            output counts = x | count;
+            output counts = x | map((k, _) -> k) | count;
         }
         let a = call summarize { x = input 0 : (int,()) };
         let b = call summarize { x = input 1 : (int,int) };
@@ -273,13 +273,13 @@ fn generic_reductions_follow_updates_and_retractions() {
 #[test]
 fn outputs_are_local_in_functions_and_programs() {
     let reversed = PAIRS.replace(
-        "    output pairs = left | join(right);\n    output counts = pairs | count;",
-        "    output counts = pairs | count;\n    output pairs = left | join(right);",
+        "    output pairs = left | join(right);\n    output counts = pairs | map((k, _) -> k) | count;",
+        "    output counts = pairs | map((k, _) -> k) | count;\n    output pairs = left | join(right);",
     );
     assert_ne!(PAIRS, reversed);
     roundtrip(&reversed);
     let source = r#"
-        output counts : (int, int) = pairs | count;
+        output counts : (int, int) = pairs | map((k, _) -> k) | count;
         let r = region { let copy = ::pairs; };
         output pairs = left | join(right);
         output "copy" = r::copy;
@@ -302,7 +302,7 @@ fn outputs_are_local_in_functions_and_programs() {
 fn quoted_exports_do_not_bind_or_shadow_locals() {
     let src = r#"
         let top = input 0 : (int,float);
-        output "top" = top | count;
+        output "top" = top | map((k, _) -> k) | count;
         output "original" = top;
     "#;
     roundtrip(src);

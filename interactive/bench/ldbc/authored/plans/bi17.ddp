@@ -51,7 +51,7 @@ let spread_ok = spread - (spread | join(members, (key, (value, ())) -> (key, val
 
 -- Count distinct message2 per person1 and rank.
 let counts = spread_ok | map(((rid, _, p1), (m, _, _)) -> ((rid, p1, m), ())) | distinct
-                       | map(((rid, p1, _), ()) -> ((rid, p1), ())) | count;
+                       | map(((rid, p1, _), ()) -> (rid, p1)) | count;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked = counts | map(((rid, p1), n) -> (rid, (n neg, p1)))

@@ -10,8 +10,8 @@ pub(crate) fn key_set(val: &str) -> Lambda {
     Lambda::new(format!("let (k, vals : List(({val}, int))) = input in ((), 1) enlist"), &corgi::Scope::default())
 }
 
-/// `distinct` groups whole rows. These are the maps lowering puts around its reduce: a row becomes
-/// a key with a unit value, and the key becomes the row again.
+/// `distinct` and `count` group whole rows. Lowering makes a row the key, with a unit value, before
+/// the reduce. After the reduce of a `distinct`, it makes the key the row again.
 pub(crate) fn whole_row_key() -> Lambda { Lambda::new("let x = input in (x, ())".into(), &corgi::Scope::default()) }
 pub(crate) fn whole_row() -> Lambda { Lambda::new("let (x, ()) = input in x".into(), &corgi::Scope::default()) }
 

@@ -26,8 +26,8 @@ let circle = (hop1 + hop2) | filter((node, (_, who, _, _)) -> (node, who) ne)
                            | filter((_, (x, y, home)) -> ((home, x) ne, (home, y) ne) all)
                            | map((key, _) -> (key, ())) | distinct;
 let seen   = visits | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
-let in_x   = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((key, _) -> (key, ())) | count;
-let in_y   = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((key, _) -> (key, ())) | count;
+let in_x   = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((key, _) -> key) | count;
+let in_y   = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((key, _) -> key) | count;
 let counts = in_x | join(in_y);
 let ranked = counts | map(((rid, node), (nx, ny)) -> (node, (rid, nx, ny)))
                     | join(person, (node, ((rid, nx, ny), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, (((nx, ny) add neg, node), (first, last, nx, ny))))

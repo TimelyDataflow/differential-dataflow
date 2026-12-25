@@ -25,7 +25,7 @@ let posts   = windays | join(byday, (_, ((rid, start, end), (id, kind, created, 
                       | map(((rid, id), (_, _, who, _, _)) -> ((rid, id), who));
 
 -- Thread sizes per post, and messages after the request's end, by their post.
-let size    = thread | map((root, _) -> (root, ())) | count;
+let size    = thread | map((root, _) -> root) | count;
 let late    = request | map(((rid, _, end), ()) -> ((), (rid, end)))
                       | join(days, (_, ((rid, end), day)) -> (day, (rid, end)))
                       | filter((day, (_, end)) -> (day, ((end, 86400000) div, 86400000) mul) ge)
@@ -34,11 +34,11 @@ let late    = request | map(((rid, _, end), ()) -> ((), (rid, end)))
                       | join(root_of, (_, ((rid, _, _), root)) -> ((rid, root), -1));
 
 -- Per author: threads started, and messages (thread sizes minus the late messages).
-let started = posts | map(((rid, _), who) -> ((rid, who), ())) | count;
+let started = posts | map(((rid, _), who) -> (rid, who)) | count;
 let parts   = (posts | map(((rid, id), who) -> (id, (rid, who))) | join(size, (_, ((rid, who), n)) -> ((rid, who), n)))
             + (late | join(posts, ((rid, _), (minus, who)) -> ((rid, who), minus)));
 -- Sums: move each value into the multiplicity (join_function) and let `count` add them up.
-let msgs    = parts | join_function((key, n) -> ((key, ()), (0), n) enlist) | count;
+let msgs    = parts | join_function((key, n) -> (key, (0), n) enlist) | count;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked  = started | join(msgs, ((rid, who), (t, m)) -> (who, (rid, t, m)))

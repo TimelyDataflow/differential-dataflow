@@ -12,7 +12,7 @@ let pairs = candidates | map(((rid, p, q, _, _, _), ()) -> ((rid, q), p))
     | join(membership, ((rid, q), (p, ())) -> ((rid, p, q), ())) | distinct;
 let paths = pairs | map(((rid, p, q), ()) -> ((rid, q), p))
     | join(pairs | map(((rid, p, q), ()) -> ((rid, p), q)), ((rid, x), (a, b)) -> ((rid, a, b), x));
-let counts = paths | join(pairs, ((rid, _, _), (_, _)) -> (rid, ())) | count;
+let counts = paths | join(pairs, ((rid, _, _), (_, _)) -> rid) | count;
 let zero = request | map(((rid, _, _, _), ()) -> (rid, 0));
 let missing = zero - (zero | join(counts, (rid, (_, _)) -> (rid, 0)));
 output "answer" = (counts + missing) | map((rid, n) -> ((rid, 0), (n)));

@@ -34,7 +34,7 @@
  let hop1_map = asked | map((rid, (who, x, y, _, _)) -> (who, (rid, who, x, y)));
  let hop1_idx = hop1_map | arrange;
  let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, req));
-@@ -38,22 +34,16 @@
+@@ -38,24 +34,16 @@
  let circle_join = circle_idx | join(person, (node, ((rid, _, x, y), (_, _, _, _, _, _, _, city, _, _, _))) -> (city, (rid, node, x, y)));
  let circle_idx2 = circle_join | arrange;
  let circle_join2 = circle_idx2 | join(place, (_, ((rid, node, x, y), (_, _, home))) -> ((rid, node), (x, y, home)));
@@ -51,16 +51,18 @@
 -let circle_idx4 = circle | arrange;
 -let seen = visits_idx | join(circle_idx4, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 -let in_x_filter = seen | filter((_, (ix, _)) -> (ix, 1) eq);
--let in_x_map = in_x_filter | map((key, _) -> (key, ()));
--let in_x_idx = in_x_map | arrange;
+-let in_x_map = in_x_filter | map((key, _) -> key);
+-let in_x_map2 = in_x_map | map(x -> (x, ()));
+-let in_x_idx = in_x_map2 | arrange;
 +let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
-+let in_x_rows = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((key, _) -> (key, ()));
++let in_x_rows = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((a, _) -> (a, ()));
 +let in_x_idx = in_x_rows | arrange;
  let in_x = in_x_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
 -let in_y_filter = seen | filter((_, (_, iy)) -> (iy, 1) eq);
--let in_y_map = in_y_filter | map((key, _) -> (key, ()));
--let in_y_idx = in_y_map | arrange;
-+let in_y_rows = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((key, _) -> (key, ()));
+-let in_y_map = in_y_filter | map((key, _) -> key);
+-let in_y_map2 = in_y_map | map(x -> (x, ()));
+-let in_y_idx = in_y_map2 | arrange;
++let in_y_rows = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((a, _) -> (a, ()));
 +let in_y_idx = in_y_rows | arrange;
  let in_y = in_y_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
  let counts = in_x | join(in_y);

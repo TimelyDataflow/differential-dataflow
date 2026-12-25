@@ -31,7 +31,7 @@ let with_it = request | map(((rid, _, name), ()) -> (name, rid))
 -- Count the other tags on those posts, and rank by count, then name.
 let others = with_it | join(tags_of, (_, ((rid, t), other)) -> ((rid, t, other), ()))
                      | filter(((_, t, other), ()) -> (t, other) ne)
-                     | map(((rid, _, other), ()) -> ((rid, other), ())) | count;
+                     | map(((rid, _, other), ()) -> (rid, other)) | count;
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.
 let ranked = others | map(((rid, other), n) -> (other, (rid, n)))

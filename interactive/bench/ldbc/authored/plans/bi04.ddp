@@ -19,7 +19,7 @@ let thread    = input "message_by_root"  : (int, int);                      -- (
 
 -- Each person's country, and each forum's popularity (negated, so min is max).
 let country_of = place | join(residents, (_, ((_, _, country), who)) -> (who, country));
-let popularity = country_of | join(joins, (_, (country, (f, _))) -> ((f, country), ())) | count
+let popularity = country_of | join(joins, (_, (country, (f, _))) -> (f, country)) | count
                             | map(((f, _), n) -> (f, n neg)) | min;
 
 -- The request's top 100 forums created after its date.
@@ -39,7 +39,7 @@ let joined  = top | join(members, (_, (rid, (who, _))) -> ((rid, who), ())) | di
 let posted  = top | join(posts_in, (_, (rid, post)) -> (post, rid))
                   | join(thread, (_, (rid, mid)) -> (mid, rid))
                   | join(message, (_, (rid, (_, _, author, _, _, _, _, _, _, _, _, _, _))) -> ((rid, author), 1));
-let wrote   = posted | join(joined, (key, (_, ())) -> (key, ())) | count;
+let wrote   = posted | join(joined, (key, (_, ())) -> key) | count;
 let counts  = wrote + ((joined - (joined | join(wrote, (key, ((), _)) -> (key, ())))) | map((key, ()) -> (key, 0)));
 
 -- Rank members by messages (most first), then id.

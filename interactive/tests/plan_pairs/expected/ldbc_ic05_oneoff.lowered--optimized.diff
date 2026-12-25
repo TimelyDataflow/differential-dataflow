@@ -8,7 +8,7 @@
  let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
  let forum = input "forum" : (int, (List(int), int, int)); -- Reuse the bound trace's index.
  let member = input "member_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
-@@ -17,40 +16,31 @@
+@@ -17,41 +16,31 @@
  let hop1_idx3 = hop1 | arrange;
  let hop2 = hop1_idx3 | join(friend, (_, (req, (g, _))) -> (g, req));
  let circle_rows = hop1 + hop2;
@@ -29,8 +29,11 @@
 +let after = after_join | filter((_, (_, date, since)) -> (since, date) gt) | map((key, (rid, _, _)) -> (key, rid));
  let after_idx = after | arrange;
  let busy_join = after_idx | join(posted, ((_, f), (rid, n)) -> ((rid, f), n));
- let busy_rows = busy_join | join_function((key, n) -> ((key, ()), (0), n) enlist);
- let busy_idx = busy_rows | arrange;
+-let busy_rows = busy_join | join_function((key, n) -> (key, (0), n) enlist);
+-let busy_map = busy_rows | map(x -> (x, ()));
+-let busy_idx = busy_map | arrange;
++let busy_rows = busy_join | join_function((key, n) -> (key, (0), n) enlist) | map(x -> (x, ()));
++let busy_idx = busy_rows | arrange;
  let busy = busy_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
 -let circle_idx3 = circle | arrange;
 -let timed = circle_idx3 | join(first, (node, ((rid, date), since)) -> (node, (rid, date, since)));

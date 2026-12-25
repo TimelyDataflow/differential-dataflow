@@ -21,7 +21,7 @@ fn consumer() -> String {
             set reach = roots + step | distinct;
         }}
         output "hop" = roots | join(edges, (n, (_, dst)) -> (dst, n));
-        output "degree" = edges | count;
+        output "degree" = edges | map((k, _) -> k) | count;
         output "reach" = r::reach;
         output "flipped" = edges | map((src, dst) -> (dst, src));
 

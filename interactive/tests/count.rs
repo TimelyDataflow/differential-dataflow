@@ -1,5 +1,5 @@
-//! `count` is the sum of a key's diffs, of either sign, as DD's `count`: a key whose values
-//! accumulate negatively has a negative count, and one whose values cancel has none.
+//! `count` is the sum of a row's diffs, of either sign, as DD's `count`: a row that accumulates
+//! negatively has a negative count, and one whose diffs cancel has none.
 
 use interactive::server::evaluate;
 use interactive::{lower, parse};
@@ -8,10 +8,10 @@ const PROGRAM: &str = r#"
     let pairs = input 0 : ((int, int), ()) | map(((a, b), ()) -> ((a), (b)));
     let shifted = pairs | map((a, (b)) -> (a, ((b, 1) add)));
 
-    output "positive" = pairs | count;
-    output "negative" = pairs | negate | count;
-    output "mixed" = (pairs + pairs - shifted - shifted - shifted) | count;
-    output "cancel" = (pairs - shifted) | count;
+    output "positive" = pairs | map((k, _) -> k) | count;
+    output "negative" = pairs | negate | map((k, _) -> k) | count;
+    output "mixed" = (pairs + pairs - shifted - shifted - shifted) | map((k, _) -> k) | count;
+    output "cancel" = (pairs - shifted) | map((k, _) -> k) | count;
 "#;
 
 #[test]

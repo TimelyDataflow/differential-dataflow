@@ -9,7 +9,7 @@ peel: {
     let active = symm + removals;
 
     -- Count degree of each node among active edges.
-    let deg = active | map((n, _) -> (n, ())) | count;
+    let deg = active | map((n, _) -> n) | count;
     -- deg: (node, count)
 
     -- Nodes with degree >= 2 survive.
@@ -25,4 +25,4 @@ peel: {
 }
 
 let core_edges = symm + peel::removals;
-output "result" = core_edges | map((n, _) -> (n, ())) | count | inspect(kcore_degrees);
+output "result" = core_edges | map((n, _) -> n) | count | inspect(kcore_degrees);

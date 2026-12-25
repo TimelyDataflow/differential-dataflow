@@ -35,7 +35,7 @@ beam: {
 
 let energized = beam::l | map(((r, c, _, sd, si), _) -> ((r, c), (sd, si)))
     | join(cells, ((r, c), ((sd, si), _)) -> ((r, c, sd, si), ())) | distinct
-    | map(((_, _, sd, si), _) -> ((sd, si), ())) | count;
+    | map(((_, _, sd, si), _) -> (sd, si)) | count;
 -- ((sd, si), n)
 
 output "result" = energized | map((_, n) -> ((), (1000000, n) sub)) | min

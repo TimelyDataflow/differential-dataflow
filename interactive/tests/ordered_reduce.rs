@@ -58,7 +58,7 @@ fn ordered_min_collect_and_batched_reconciliation_match_their_definitions() {
             output "keyed" = x;
             output "minimum" = x | min;
             output "collected" = x | collect;
-            output "counted" = x | count;
+            output "counted" = x | map((k, _) -> k) | count;
             output "distinct" = x | distinct;
         "#,
         ));
@@ -122,7 +122,7 @@ fn batched_equality_spans_windows_and_retracts_compound_keys() {
             output "keyed" = x;
             output "minimum" = x | min;
             output "collected" = x | collect;
-            output "counted" = x | count;
+            output "counted" = x | map((k, _) -> k) | count;
         "#));
         interactive::passes::optimize(&mut program);
         let mut col = Server::new();

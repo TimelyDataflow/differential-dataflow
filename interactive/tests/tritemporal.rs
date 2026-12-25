@@ -24,7 +24,7 @@ const PROGRAM: &str = r#"
     let allowed = input "allowed" : (int, ());
     outer: {
         let scc = edges + trim;
-        let degrees = scc | map((src, _) -> (src, ())) | count;
+        let degrees = scc | map((src, _) -> src) | count;
         fwd: {
             let nodes = edges | map((_, dst) -> (dst, dst))
                 | join(allowed, (dst, (label, ())) -> (dst, label))

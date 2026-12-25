@@ -17,7 +17,7 @@ pub enum Reducer {
     Min,
     /// Records with nonzero accumulated diffs, regardless of sign.
     Distinct,
-    /// The sum of diffs, emitted only when nonzero.
+    /// Each row with the sum of its diffs, emitted only when nonzero.
     Count,
     /// Ordered values, each repeated by its positive diff.
     Collect,

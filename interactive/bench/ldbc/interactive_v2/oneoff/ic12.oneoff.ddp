@@ -23,7 +23,7 @@ let hits    = request | map(((rid, who, _), ()) -> (who, rid))
                       | join(reply, (f, (rid, (id, parent))) -> ((rid, parent), (f, id)))
                       | join(intag | map(((rid, m, name), ()) -> ((rid, m), name)), ((rid, _), ((f, id), name)) -> ((rid, f), (id, name)));
 let counts  = hits | map(((rid, f), (id, _)) -> ((rid, f, id), ())) | distinct
-                   | map(((rid, f, _), ()) -> ((rid, f), ())) | count;
+                   | map(((rid, f, _), ()) -> (rid, f)) | count;
 let tagset  = hits | map(((rid, f), (_, name)) -> ((rid, f, name), ())) | distinct
                    | map(((rid, f, name), ()) -> ((rid, f), name)) | collect;
 let ranked  = counts | join(tagset, ((rid, f), (n, list)) -> (f, (rid, n, list)))

@@ -345,12 +345,12 @@ class Compiler:
                 for i, (kind, e) in enumerate(aggs.values()):
                     aggregate = f'{name}_aggregate_{i}'
                     if kind == 'count':
-                        code = f'{group_rows} | count'
+                        code = f'{group_rows} | map((key, ()) -> key) | count'
                     else:
                         # DD adds integer contributions in the diff field. Zero
                         # time leaves the input timestamp unchanged.
                         weight = scalar(expr(e), refs)
-                        code = f'{source_name} | join_function((row, ()) -> (({group_key}, ()), (0), {weight}) enlist) | count'
+                        code = f'{source_name} | join_function((row, ()) -> ({group_key}, (0), {weight}) enlist) | count'
                     self.lines.append(f'let {aggregate} = {code};')
                     if kind == 'sum':
                         # count omits zero totals, but SQL-style grouping keeps

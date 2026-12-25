@@ -11,7 +11,11 @@ For the commands that load programs, feed them and read them, see the [server re
 -- Total sales per store, kept current as sales and refunds arrive.
 let sales = input 0 : (int, int);    -- (store, amount)
 
-output "total" = sales | sum;
+output "total" = sales
+    | map((store, amount) -> (store, ((), amount)))
+    | scale                         -- the row is `(store, ())`, and `amount` multiplies its diff
+    | map((store, ()) -> store)
+    | count;                        -- the sum of each store's diffs
 ```
 
 A session loads it, feeds rows at times, closes those times, and reads the result:
@@ -31,8 +35,8 @@ This program is the [`sum`](examples/recipes/sum.ddp) recipe.
 
 A collection is a multiset of rows that changes over time.
 A row can have any shape.
-`map`, `flatmap`, `filter`, `join_function`, `+` and `distinct` take rows of any shape.
-The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and every reduction but `distinct`.
+`map`, `flatmap`, `filter`, `join_function`, `+`, `distinct` and `count` take rows of any shape.
+The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and the reductions `min`, `collect` and `reduce`.
 So do `lift` and `scale`, which act on the value, and each `output`, which is published as an index.
 Write `map(x -> (x, ()))` to use a whole row as the key.
 Each update carries a row, a time and a diff. Inputs and published outputs use signed integer diffs.
@@ -43,9 +47,8 @@ Operators that group rows, such as `join`, `reduce` and `min`, group them by key
 When the whole row should be the key, use the unit value: `((a, b), ())` is a row keyed by the pair `(a, b)`.
 
 Any row of exactly two fields is a key and a value, whatever its fields are called.
-With `struct Cell = { row: int, col: int }`, `cells | count` counts the cells in each `row`.
-Write `cells | map(c -> (c, ())) | count` to count each cell.
-With one field, or three or more, `cells | count` is an error, as those rows have no key.
+With `struct Cell = { row: int, col: int }`, `cells | min` gives the least `col` in each `row`.
+With one field, or three or more, `cells | min` is an error, as those rows have no key.
 
 ### Shapes
 
@@ -151,7 +154,7 @@ func pair_up<K, A, B> {
     input right : (K, B);
 
     output pairs = left | join(right);
-    output counts = pairs | count;
+    output counts = pairs | map((k, _) -> k) | count;
 }
 
 let people = input 0 : (int, int);
@@ -191,7 +194,7 @@ Use an explicit `loop` inside the function for feedback.
 Recursive calls and feedback at the function root are rejected.
 For now, let DDIR infer any loop variable whose shape involves a type parameter.
 The prototype excludes `lift`, `delay`, `join_function`, and `half_join` throughout the body.
-Both `scale` and `sum` work inside functions because neither needs to know the timestamp width.
+`scale` works inside functions because it does not need to know the timestamp width.
 
 Run `ddir-plan --emit-ddp-stage parsed` to see the definitions and calls, or `ddir-plan --emit-ddp` to see the expanded plan.
 See [pairs.ddp](examples/programs/functions/pairs.ddp) for this example and [reach.ddp](examples/programs/functions/reach.ddp) for one traversal applied to two vertex shapes.
@@ -318,24 +321,26 @@ Input diffs may be tuples. Output diffs must be integers.
 | Sugar | Result per key | Expansion |
 |---|---|---|
 | `min` | the least value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
-| `count` | the sum of the diffs of all its values | `reduce((k, vals) -> let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter)` |
-| `sum` | the sum of the integer values, each weighted by its diff | `map((k, v) -> (k, ((), v))) \| scale \| count` |
 | `collect` | a `List` of the values, each repeated by its count | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten .1, 1) enlist)` |
 
 Each sugar in the table is its expansion, whatever the shape of the value, and reads its input's index by key where there is one.
 So a change to one value of a key hands the reduce all of that key's values.
-For keys with many values, move the values out of the way first.
-Write `map((k, _) -> (k, ())) | count` to count without reading the values.
 
-`distinct` gives each present row once, whatever the shape of the rows.
+`distinct` and `count` read whole rows, whatever their shape.
+
+`count` gives `(x, n)` for each present row `x`, where `n` is the sum of its diffs.
+It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter)`, so its result is an index with `x` as the key.
+To count the rows of each key, keep only the key: `map((k, _) -> k) | count`.
+
+`distinct` gives each present row once.
 It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x)`, so it groups by the whole row.
 A change to one row reads no others, and the output is rows rather than an index.
 The optimizer lets readers share the index it groups by, where they make the row the key again: `distinct | map(x -> (x, ())) | join(..)` builds no other index of those rows.
 When the rows are `(k, ())`, it groups them by `k` instead, and a reader by `k` shares that index.
 For other rows, write `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` to have the same rows indexed by `k`.
 
-[`sum`](examples/recipes/sum.ddp) uses each value as a factor and counts the resulting diffs by key.
-A key whose diffs sum to zero has no row, so a total of zero is absent.
+To sum the integer values of each key, multiply each row's diff by its value with `scale`, and then `count` the keys, as [`sum`](examples/recipes/sum.ddp) does.
+A row whose diffs sum to zero is not present, so a total of zero is absent.
 There is no `max` or top-k operator; negate the value and use `min` or `reduce(limit n, ...)`, through a tree of groups for large inputs ([`top_k`](examples/recipes/top_k.ddp)).
 
 ### Operators that read time

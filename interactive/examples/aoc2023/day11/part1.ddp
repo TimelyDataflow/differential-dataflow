@@ -16,9 +16,9 @@ let gk = g | map(((r, c), _) -> ((), (r, c)));
 let rgk = row_gaps | map((r, _) -> ((), r));
 let cgk = col_gaps | map((c, _) -> ((), c));
 
-let rcnt = gk | join(rgk, (_, ((r, c), gr)) -> ((r, c), gr)) | filter(((r, _), gr) -> (gr, r) lt) | map((rc, _) -> (rc, ())) | count;
+let rcnt = gk | join(rgk, (_, ((r, c), gr)) -> ((r, c), gr)) | filter(((r, _), gr) -> (gr, r) lt) | map((rc, _) -> rc) | count;
 let radj = (rcnt | map((rc, n) -> (rc, (1, n) mul))) + ((g - (g | join(rcnt, (rc, (_, _)) -> (rc, ())))) | map((rc, _) -> (rc, 0)));
-let ccnt = gk | join(cgk, (_, ((r, c), gc)) -> ((r, c), gc)) | filter(((_, c), gc) -> (gc, c) lt) | map((rc, _) -> (rc, ())) | count;
+let ccnt = gk | join(cgk, (_, ((r, c), gc)) -> ((r, c), gc)) | filter(((_, c), gc) -> (gc, c) lt) | map((rc, _) -> rc) | count;
 let cadj = (ccnt | map((rc, n) -> (rc, (1, n) mul))) + ((g - (g | join(ccnt, (rc, (_, _)) -> (rc, ())))) | map((rc, _) -> (rc, 0)));
 
 let gal = radj | join(cadj, ((r, c), (dr, dc)) -> (((r, dr) add, (c, dc) add), ()));
