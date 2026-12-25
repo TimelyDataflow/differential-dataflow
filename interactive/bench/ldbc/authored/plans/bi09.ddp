@@ -16,7 +16,7 @@ let thread  = input "message_by_root" : (int, int);    -- (root, message)
 
 -- Messages by day, and the request's window days.
 let byday   = message | map((id, (kind, created, who, _, _, _, _, _, _, _, _, _, day)) -> (day, (id, kind, created, who)));
-let days    = byday | map((day, _) -> (day, ())) | distinct | map((day, ()) -> ((), day));
+let days    = byday | map((day, _) -> ((), day)) | distinct;
 let windays = request | map(((rid, start, end), ()) -> ((), (rid, start, end)))
                       | join(days, (_, ((rid, start, end), day)) -> (day, (rid, start, end)))
                       | filter((day, (_, start, end)) -> ((day, ((start, 86400000) div, 86400000) mul) ge, (day, end) le) all);

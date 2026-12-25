@@ -14,7 +14,7 @@ let class_id = input "tagclass_by_name" : (List(int), int);            -- (name,
 -- ((class, day), (tag name, created)) for every tagged message, and each class's days.
 let byday   = tag | join(tagged, (_, ((name, cls), m)) -> (m, (cls, name)))
                   | join(message, (_, ((cls, name), (_, created, _, _, _, _, _, _, _, _, _, _, day))) -> ((cls, day), (name, created)));
-let days    = byday | map(((cls, day), _) -> ((cls, day), ())) | distinct | map(((cls, day), ()) -> (cls, day));
+let days    = byday | map(((cls, day), _) -> (cls, day)) | distinct;
 
 -- The request's class and its 200 window days (days with a message of the class).
 let wanted  = request | map(((rid, date, name), ()) -> (name, (rid, date)))

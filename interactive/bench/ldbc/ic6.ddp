@@ -14,8 +14,8 @@ let posts = message | filter((_, (kind, _, _)) -> (kind, 0) eq) | map((id, (_, c
 let candidates = authors | map(((rid, _, author, tag), ()) -> (author, (rid, tag)))
     | join(posts, (_, (req, m)) -> (m, req));
 let selected = candidates | join(tagged, (m, ((rid, tag), name)) -> ((rid, m, tag, name), ()))
-    | filter(((_, _, tag, name), ()) -> (tag, name) eq) | map(((rid, m, tag, _), ()) -> ((rid, m, tag), ())) | distinct;
-let counts = selected | map(((rid, m, tag), ()) -> (m, (rid, tag)))
+    | filter(((_, _, tag, name), ()) -> (tag, name) eq) | map(((rid, m, tag, _), ()) -> (rid, m, tag)) | distinct;
+let counts = selected | map((rid, m, tag) -> (m, (rid, tag)))
     | join(tagged, (_, ((rid, tag), name)) -> ((rid, name, tag), ()))
     | filter(((_, name, tag), ()) -> (name, tag) ne) | map(((rid, name, _), ()) -> (rid, name)) | count;
 output "answer" = counts | map(((rid, name), n) -> (rid, (n neg, name)))

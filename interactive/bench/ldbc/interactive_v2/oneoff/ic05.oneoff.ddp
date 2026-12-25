@@ -12,8 +12,7 @@ let hop1   = request | map(((rid, who, date), ()) -> (who, (rid, who, date)))
                      | join(friend, (_, (req, (f, _))) -> (f, req));
 let hop2   = hop1 | join(friend, (_, (req, (g, _))) -> (g, req));
 let circle = (hop1 + hop2) | filter((node, (_, who, _)) -> (node, who) ne)
-                           | map((node, (rid, _, date)) -> ((node, rid, date), ())) | distinct
-                           | map(((node, rid, date), ()) -> (node, (rid, date)));
+                           | map((node, (rid, _, date)) -> (node, (rid, date))) | distinct;
 let after  = circle | join(member, (node, ((rid, date), (f, since))) -> ((node, f), (rid, date, since)))
                     | filter((_, (_, date, since)) -> (since, date) gt)
                     | map((key, (rid, _, _)) -> (key, rid));

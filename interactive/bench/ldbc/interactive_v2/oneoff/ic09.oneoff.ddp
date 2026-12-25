@@ -9,8 +9,7 @@ let hop1    = request | map(((rid, who, max), ()) -> (who, (rid, who, max))) | j
                       | join(friend, (_, (req, (f, _))) -> (f, req));
 let hop2    = hop1 | join(friend, (_, (req, (g, _))) -> (g, req));
 let friends = (hop1 + hop2) | filter((node, (_, who, _)) -> (node, who) ne)
-                            | map((node, (rid, _, max)) -> ((node, rid, max), ())) | distinct
-                            | map(((node, rid, max), ()) -> (node, (rid, max)));
+                            | map((node, (rid, _, max)) -> (node, (rid, max))) | distinct;
 let ahead   = friends | join(newest, (f, ((rid, max), neg)) -> (f, (rid, max, neg neg)));
 let fast    = ahead | filter((_, (_, max, last)) -> (last, max) lt)
                     | join(latest, (f, ((rid, _, _), (neg, id))) -> (rid, ((neg, id), f)));
