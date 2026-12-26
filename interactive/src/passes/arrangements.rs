@@ -12,7 +12,7 @@ use crate::ir::LinearOp;
 use crate::scope_ir::{Import, Item, Node, Ref, Scope, ScopeKind, Source};
 use super::structural::compact;
 
-use super::{Observe, Pass, Timings, item_ordinals};
+use super::{Observe, item_ordinals};
 
 fn key(r: &Ref) -> (u8, usize, usize) {
     match r {
@@ -21,17 +21,15 @@ fn key(r: &Ref) -> (u8, usize, usize) {
     }
 }
 
-pub(super) fn run(scope: &mut Scope, collapse: bool, hoist: bool, timings: &mut Timings, observe: &mut Observe<'_>) -> bool {
+pub(super) fn run(scope: &mut Scope, collapse: bool, hoist: bool, observe: &mut Observe<'_>) -> bool {
     let imports = scope.import_indexes(None);
     let mut changed = false;
     if collapse {
-        changed |= timings.pass_mut(Pass::CollapseParentArranges).observed(observe, |observe| collapse_parent_arranges(scope, &imports, "root", observe));
+        changed |= collapse_parent_arranges(scope, &imports, "root", observe);
     }
     if hoist {
-        changed |= timings.pass_mut(Pass::HoistInvariant).observed(observe, |observe| {
-            hoist_statements(scope, &[], "root", observe)
-                | hoist_arranges(scope, &imports, "root", observe)
-        });
+        changed |= hoist_statements(scope, &[], "root", observe)
+            | hoist_arranges(scope, &imports, "root", observe);
     }
     changed
 }

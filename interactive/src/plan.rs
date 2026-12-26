@@ -10,8 +10,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use corgi::Shape;
 use crate::server::{HostTime, host_time};
 use crate::ir::{Lambda, LinearOp, Reducer};
-use crate::passes::{Config, Measurement, Pass, Timings};
-use std::time::Instant;
+use crate::passes::Config;
 use crate::scope_ir::{Access, Item, Node, Program, Ref, RowShape, Scope, Source};
 use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 
@@ -19,10 +18,6 @@ use crate::shapes::{self, CollShape, ItemShapes, ScopeShapes};
 /// A stage whose pass is switched off still appears, unchanged, and says so.
 pub struct Report {
     pub stages: Vec<Stage>,
-    pub timings: Timings,
-    pub parsing: Measurement,
-    /// Recovering source spellings for the DDP emitter (includes its syntax parse).
-    pub context_time: Measurement,
     /// Missing providers, even when the import declares a shape.
     pub unresolved: Vec<String>,
     /// Inferred exports for planning another program. Empty if preparation is incomplete.
@@ -81,24 +76,11 @@ pub fn report_at_width(
     read_floor: impl FnOnce(&Program) -> Result<HostTime, String>,
 ) -> Result<Report, String> {
     caught_report(|| {
-        let start = Instant::now();
         let parsed = crate::parse::pipe::parse(text);
-        let mut parsing = Measurement::default();
-        parsing.record(start.elapsed(), 0);
-        let start = Instant::now();
         let program = crate::lower::lower_tree_at_width(parsed, bindings.iter().copied(), width)?;
-        let mut lowering = Measurement::default();
-        lowering.record(start.elapsed(), 0);
-        let start = Instant::now();
         let context = ddp::Context::new(text);
-        let mut context_time = Measurement::default();
-        context_time.record(start.elapsed(), 0);
         let as_of = read_floor(&program)?;
-        let mut report = build_report(program, context, source, passes, as_of)?;
-        report.parsing = parsing;
-        report.timings.lowering = lowering;
-        report.context_time = context_time;
-        Ok(report)
+        build_report(program, context, source, passes, as_of)
     })
 }
 
@@ -157,7 +139,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
         _ => None,
     };
     let mut stages: Vec<Stage> = Vec::new();
-    let timings = crate::passes::run(&mut program, &resolve, passes, &as_of, &mut |name, program, changes| {
+    crate::passes::run(&mut program, &resolve, passes, &as_of, &mut |name, program, changes| {
         let mut next = stage(name, program.clone(), &resolve);
         next.changes = stage_changes(name, changes, stages.last(), &next);
         stages.push(next);
@@ -181,7 +163,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
     } else { BTreeMap::new() };
     let mut as_of: Vec<_> = as_of.iter().copied().map(u64::from).collect();
     as_of.resize(width, 0);
-    Ok(Report { stages, timings, parsing: Measurement::default(), context_time: Measurement::default(), unresolved, exports, context, as_of })
+    Ok(Report { stages, unresolved, exports, context, as_of })
 }
 
 fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&Stage>, after: &Stage) -> Vec<String> {
@@ -196,8 +178,6 @@ fn stage_changes(name: &str, changes: &[crate::passes::Change], before: Option<&
                 "{action} {path}/{}#{} into {path}/{}#{} (names before compaction)",
                 quote(&from.label), from.ordinal, quote(&to.label), to.ordinal,
             )),
-            // Aggregate counters are for timings, not deterministic statement diffs.
-            Change::Rewritten { .. } => {},
             Change::Masked(masked) => {
                 result.push(format!("{masked} field masks and map fusions"));
                 result.extend(changed_statements(before.unwrap(), after, "masked"));
@@ -234,7 +214,6 @@ fn stage(name: &'static str, program: Program, source: &dyn Fn(&Source) -> Optio
 pub struct PrintOptions {
     pub lambda_source: bool,
     pub check_lambdas: bool,
-    pub timings: bool,
 }
 
 /// Counts refer to operator slots, including all nested scalar bodies in each check.
@@ -269,7 +248,6 @@ impl Report {
     pub fn print(&self) -> String { self.print_with(PrintOptions::default()).text }
 
     pub fn print_with(&self, options: PrintOptions) -> PrintedPlan {
-        let start = Instant::now();
         let mut out = String::from("Not yet parseable DDP. Read-only plan report.\n");
         writeln!(out, "Imported histories advance to G = {:?}; nested lanes are zero.", self.as_of).unwrap();
         out.push_str("All updates must be at or beyond G. No frontier checks or installation.\n");
@@ -289,37 +267,8 @@ impl Report {
             lambdas.add(printed.lambdas);
         }
         writeln!(out, "Lambda total: {}", lambdas.line()).unwrap();
-        if options.timings { out.push_str(&self.timing_table(Some(("plan printing", start.elapsed())))); }
         PrintedPlan { text: out, lambdas }
     }
-
-    /// Display-only wall times. Pass rows are subtotals, not additional stage time.
-    /// `printing` lets the CLI report DDP emission separately, on stderr.
-    pub fn timing_table(&self, printing: Option<(&str, std::time::Duration)>) -> String {
-        let mut out = String::from("\nPlanning timings (wall seconds):\n");
-        writeln!(out, "{:<32} {:>10} {:>7} {:>9}", "stage / pass", "seconds", "runs", "changes").unwrap();
-        let mut row = |name: &str, measurement: &Measurement| {
-            writeln!(out, "{name:<32} {:>10.6} {:>7} {:>9}", measurement.elapsed.as_secs_f64(), measurement.runs, measurement.changes).unwrap();
-        };
-        for (name, measurement) in [
-            ("parse", &self.parsing), ("lowering", &self.timings.lowering),
-            ("optimizer", &self.timings.optimizer), ("projection", &self.timings.projection),
-            ("as-of drop", &self.timings.as_of_drop), ("report snapshots and diffs", &self.timings.observers),
-            ("DDP source context", &self.context_time),
-        ] { row(name, measurement); }
-        if let Some((name, elapsed)) = printing {
-            row(name, &Measurement { elapsed, runs: 1, changes: 0 });
-        }
-        for pass in Pass::ALL { row(&format!("  {}", pass.name()), self.timings.pass(pass)); }
-        writeln!(out, "Fixed-point rounds: optimizer={}, initial hoisting={}, projection={}",
-            self.timings.optimizer_rounds, self.timings.hoist_rounds, self.timings.projection_rounds).unwrap();
-        out.push_str("Pass totals include projection's optimizer calls and rejected candidates. Do not add them to stages.\n");
-        out.push_str("Shape inference includes schedule and projection checks; snapshot inference is in report snapshots.\n");
-        out.push_str("Changes count rewrite observations (bulk compositions count once); stage changes count accepted rewrites.\n");
-        out.push_str("Zero runs means not called. Projection includes provider/shape checks even when switched off.\n");
-        out
-    }
-
 }
 
 impl Stage {

@@ -492,7 +492,7 @@ fn execute(
                 Ok("bye".into())
             }
         },
-        Ok(PreparedCommand::Plan { name, program, width, timings, bindings }) => {
+        Ok(PreparedCommand::Plan { name, program, width, bindings }) => {
             // Only the responding worker needs the report. It reads the catalog in command
             // order, including successful loads and drops from this or other sessions.
             if let Some(response) = response.as_ref() {
@@ -505,7 +505,7 @@ fn execute(
                     },
                 ).and_then(|report| {
                     let printed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        report.print_with(interactive::plan::PrintOptions { timings, ..Default::default() })
+                        report.print_with(Default::default())
                     })).map_err(|_| "plan printing panicked".to_string())?;
                     for line in printed.text.lines() { send(response, reqid, "data", line.to_string()); }
                     let incomplete = !report.unresolved.is_empty() || report.stages.iter().any(|s| !s.problems.is_empty());

@@ -354,7 +354,7 @@ fn reviewed_plan_pairs() {
 /// on both sides before classifying the known repeated insertion; compare the whole
 /// graph, including every scalar, with as-of insertion disabled on the second plan.
 fn as_of_reinsertion(report: &Report, text: &str, catalog: &Catalog, config: &Config) -> Result<bool, String> {
-    if !config.as_of_drop || report.timings.as_of_drop.changes == 0 { return Ok(false); }
+    if !config.as_of_drop || !report.stages.last().unwrap().changes.iter().any(|c| c.starts_with("inserted ")) { return Ok(false); }
     let source = |name: &str| catalog.get(name).cloned();
     let source = &source;
     let without = plan_text(text, catalog, &Config { as_of_drop: false, ..*config })?;
