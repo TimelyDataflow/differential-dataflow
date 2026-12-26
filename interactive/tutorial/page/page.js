@@ -1,4 +1,6 @@
-{
+// A file of this site, fetched again if it has changed.
+const get = path => fetch(path, { cache: 'no-cache' }).then(reply => { if (!reply.ok) throw Error(`${path}: ${reply.status}`); return reply; });
+loadLessons(path => get(path).then(reply => reply.text())).then(LESSONS => {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -214,9 +216,8 @@ $('cols').innerHTML = Object.entries(WORDS).map(([h, ws]) => `<dl><h3>${h}</h3>$
 
 // --- Start: show the lesson, then fetch and start DDIR.
 open(location.hash.slice(1));
-fetch('ddir.wasm').then(async reply => {
-  if (!reply.ok) throw Error(`ddir.wasm: ${reply.status}`);
+get('ddir.wasm').then(async reply => {
   module = await WebAssembly.compile(await reply.arrayBuffer());
   startWorker(); run();
 }).catch(e => { module = null; $('at').textContent = 'DDIR did not load. Try reloading the page. ' + e.message; });
-}
+}).catch(e => { document.getElementById('text').textContent = 'The lessons did not load. ' + e.message; });

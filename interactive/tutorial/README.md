@@ -13,8 +13,33 @@ python3 -m http.server 8317 --directory interactive/tutorial/page
 Then open <http://localhost:8317>.
 The build needs `rustup target add wasm32-unknown-unknown`, once.
 
-After a change to the files in `page/`, reload the page.
+After a change to the files in `page/`, lessons included, reload the page.
 After a change to DDIR, run `build-wasm.sh` again and reload.
+
+## Write a lesson
+
+Each lesson is a Markdown file in `page/lessons/`, and `lessons.txt` there lists them in order under the parts they belong to.
+[`windows.md`](page/lessons/windows.md) is a good one to copy.
+
+A lesson is a `#` title, then its text, then `## Task` and `## Hint` if it has a task.
+The text can use paragraphs, `` `code` `` and `*emphasis*`, and nothing else.
+The rest is in named blocks, such as `` ```program ``, which can go anywhere in the file:
+
+| Block | Holds |
+|---|---|
+| `program` | the program the lesson starts with |
+| `rows` or `log` | what to run it on: plain rows, for a lesson without times, or rows with times |
+| `settings` | `last`, the last time to run to, which a lesson with a `log` needs; and others below |
+| `solution` | a program that does the task |
+| `extra` | a second set of rows, used only to check the task |
+| `task-log` | a log for the task, when the lesson's own does not suit it |
+| `solution-log` | in place of `solution`, for a task that changes the log and not the program |
+
+The other settings are `show`, the time to show first; `check`, the outputs to check, when not all of the solution's; `view: cells`, to draw rows as a grid; and `free: yes`, to let the reader choose the times.
+A time with two parts is written `last: 3, 3`, and makes every time in the lesson have two.
+
+The page keeps what you type into its editors, and shows that in place of the file.
+If a change to a program does not appear, press "Start this lesson over".
 
 ## Test it
 
@@ -39,7 +64,8 @@ The page does this on two logs, and `test.mjs` does the same.
 
 | File | Purpose |
 |---|---|
-| `page/lessons.js` | the lessons: text, program, rows, task, hint and answer |
+| `page/lessons/` | the lessons |
+| `page/lessons.js` | reads the lessons |
 | `page/engine.js` | runs one program on one log, checks it against an answer, and finds the line an error is on |
 | `page/page.js` | editors, the time grid, checking a task, and the word list |
 | `page/index.html` | layout and styles |

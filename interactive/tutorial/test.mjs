@@ -3,7 +3,8 @@
 // program or log the lesson starts with. `node test.mjs [lesson ...]`
 import fs from 'node:fs';
 const read = file => fs.readFileSync(new URL(`page/${file}`, import.meta.url));
-const { LESSONS, checks, runDDIR } = new Function(`${read('engine.js')}\n${read('lessons.js')}\nreturn { LESSONS, checks, runDDIR };`)();
+const { loadLessons, checks, runDDIR } = new Function(`${read('engine.js')}\n${read('lessons.js')}\nreturn { loadLessons, checks, runDDIR };`)();
+const LESSONS = await loadLessons(async file => String(read(file)));
 const module = new WebAssembly.Module(read('ddir.wasm'));
 
 let failures = 0;
