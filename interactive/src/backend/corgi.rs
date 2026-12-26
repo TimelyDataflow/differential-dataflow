@@ -306,7 +306,7 @@ impl Backend for CorgiBackend {
         // no time, so every half join compiles to one operator.
         let Arr { arranged, since } = arrangement;
         let tactic = CorgiHalfJoinTactic::new(projection, level.width(), strict, &since);
-        let yielding = |_timer: std::time::Instant, count: usize| count > 1_000_000;
+        let yielding = |count: Option<usize>| count > Some(1_000_000);
         half_join_with_tactic(stream.inner, arranged, CorgiPact, step_back, yielding, HalfJoinBatcher::new(strict, level.width()), tactic).as_collection()
     }
     fn reduce<'s>(a: Self::Arr<'s>, reducer: ReduceKernel, level: Level) -> Self::Arr<'s> {

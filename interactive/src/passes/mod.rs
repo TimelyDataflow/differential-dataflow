@@ -7,13 +7,10 @@ mod canonical;
 pub mod projection;
 pub(crate) mod reduce_demand;
 mod as_of;
-mod timing;
-pub use timing::{Measurement, Pass, Timings};
-
-use std::time::Instant;
 
 use crate::ir::Time;
 use crate::scope_ir::{Item, Program, RowShape, Scope, Source};
+use crate::shapes::infer;
 
 /// A statement label and its operator ordinal before compaction.
 pub struct ItemName {
@@ -118,8 +115,6 @@ impl Config {
 /// Changes made by a stage. Statement-level display diffs belong to the observer.
 pub enum Change {
     Structural { path: String, action: &'static str, from: ItemName, to: ItemName },
-    /// Aggregate rewrites without statement-level display diffs.
-    Rewritten { pass: Pass, count: usize },
     Masked(usize),
     AsOf(usize),
     NoProjection,
@@ -127,17 +122,6 @@ pub enum Change {
     Skipped,
     /// The named pass is switched off.
     Off(&'static str),
-}
-
-impl Change {
-    /// Rewrite events, field masks, and inserted filters; status messages count zero.
-    pub fn count(&self) -> usize {
-        match self {
-            Self::Structural { .. } => 1,
-            Self::Rewritten { count, .. } | Self::Masked(count) | Self::AsOf(count) => *count,
-            _ => 0,
-        }
-    }
 }
 
 /// Run the optimizer, projection, and the as-of drop, in that order, each as `config` says.
@@ -158,28 +142,20 @@ pub fn run(
     config: &Config,
     as_of: &Time,
     observe: &mut dyn FnMut(&'static str, &Program, &[Change]),
-) -> Timings {
-    let mut timings = Timings::default();
-    timings.observe("as lowered", program, &[], observe);
-    let start = Instant::now();
+) {
+    observe("as lowered", program, &[]);
     let mut changes = Vec::new();
-    optimize_with(program, source, config, &mut timings, &mut |path, scope, ordinals, action, from, to| {
+    optimize_with(program, source, config, &mut |path, scope, ordinals, action, from, to| {
         changes.push(Change::Structural {
             path: path.into(), action,
             from: ItemName::new(scope, ordinals, from), to: ItemName::new(scope, ordinals, to),
         });
     });
-    for pass in [Pass::DeadCode, Pass::ComposeMaps, Pass::MergeImports] {
-        let count = timings.pass(pass).changes;
-        if count > 0 { changes.push(Change::Rewritten { pass, count }); }
-    }
-    timings.optimizer.record(start.elapsed(), changes.iter().map(Change::count).sum());
     for (on, name) in [(config.dead_code, "dead-code"), (config.structural, "structural"), (config.collapse_parent_arranges, "collapse-parent-arranges"), (config.hoist_invariant, "hoist-invariant"), (config.compose_maps, "compose-maps")] {
         if !on { changes.push(Change::Off(name)); }
     }
-    timings.observe("after optimizer", program, &changes, observe);
-    let start = Instant::now();
-    let (shapes, problems) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+    observe("after optimizer", program, &changes);
+    let (shapes, problems) = infer(program, source);
     let valid = problems.conflicts.is_empty() && problems.unknown.is_empty()
         && program.root.root_feedback().is_none()
         && program.root.imports.iter().all(|import| match &import.from {
@@ -187,8 +163,8 @@ pub fn run(
             Source::Input(_) => import.shape.is_some(),
             Source::Parent(_) => false,
         });
-    let accept = |candidate: &Program, timings: &mut Timings| {
-        let (checked, problems) = timings.pass_mut(Pass::ShapeInference).infer(candidate, source);
+    let accept = |candidate: &Program| {
+        let (checked, problems) = infer(candidate, source);
         problems.conflicts.is_empty() && problems.unknown.is_empty() && checked.exports == shapes.exports
     };
     changes.clear();
@@ -198,13 +174,12 @@ pub fn run(
         let mut masked = 0;
         let mut converged = false;
         for _ in 0..16 {
-            timings.projection_rounds += 1;
-            let count = projection::pushdown_timed(&mut candidate, source, timings.pass_mut(Pass::ShapeInference)).unwrap_or(0);
+            let count = projection::pushdown(&mut candidate, source).unwrap_or(0);
             if count == 0 { converged = true; break; }
             // Masks expose optimizer rewrites. In turn, merging identical masks can
             // give a reduce one reader and make its remaining map fusible.
-            optimize_with(&mut candidate, source, config, &mut timings, &mut |_, _, _, _, _, _| {});
-            if !accept(&candidate, &mut timings) { break; }
+            optimize_with(&mut candidate, source, config, &mut |_, _, _, _, _, _| {});
+            if !accept(&candidate) { break; }
             masked += count;
         }
         if converged {
@@ -214,86 +189,82 @@ pub fn run(
             } else { changes.push(Change::NoProjection); }
         } else { changes.push(Change::Rejected); }
     } else { changes.push(Change::Skipped); }
-    timings.projection.record(start.elapsed(), changes.iter().map(Change::count).sum());
-    timings.observe("after projection", program, &changes, observe);
-    let start = Instant::now();
+    observe("after projection", program, &changes);
     changes.clear();
     if !config.as_of_drop { changes.push(Change::Off("as-of-drop")); }
     else if valid {
         let mut candidate = program.clone();
         let inserted = as_of::drop_dead_as_of(&mut candidate, as_of);
         if inserted > 0 {
-            if accept(&candidate, &mut timings) {
+            if accept(&candidate) {
                 changes.push(Change::AsOf(inserted));
                 *program = candidate;
             } else { changes.push(Change::Rejected); }
         }
     } else { changes.push(Change::Skipped); }
-    timings.as_of_drop.record(start.elapsed(), changes.iter().map(Change::count).sum());
-    timings.observe("after as-of drop", program, &changes, observe);
-    timings
+    observe("after as-of drop", program, &changes);
 }
 
 /// Optimize every scope in place with every optimizer pass, without provider shapes.
 pub fn optimize(program: &mut Program) {
-    optimize_with(program, &|_| None, &Config::all(), &mut Timings::default(), &mut |_, _, _, _, _, _| {});
+    optimize_with(program, &|_| None, &Config::all(), &mut |_, _, _, _, _, _| {});
 }
 
-fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowShape>, config: &Config, timings: &mut Timings, observe: &mut Observe<'_>) {
+fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowShape>, config: &Config, observe: &mut Observe<'_>) {
     let root = program.root_width();
     // Before any other rewrite can absorb the maps around a `distinct`.
     if config.structural {
         if let Some(distincts) = structural::UnitDistincts::find(&program.root) {
-            let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
-            timings.pass_mut(Pass::Structural).observed(observe, |observe| distincts.regroup(&mut program.root, &shapes, "root", observe));
+            let (shapes, _) = infer(program, source);
+            distincts.regroup(&mut program.root, &shapes, "root", observe);
         }
     }
     // Before fusion, so that each operator can pair the rows it makes.
     if config.compose_maps {
-        let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
-        timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::undo_shared(&mut program.root, &shapes));
+        let (shapes, _) = infer(program, source);
+        canonical::undo_shared(&mut program.root, &shapes);
     }
     // Move pure statements before fusion can absorb them into a time-sensitive chain.
     // Finish dependent moves too: a hoisted arrange can expose a join, then a map.
     if config.hoist_invariant {
         loop {
-            timings.hoist_rounds += 1;
-            if !arrangements::run(&mut program.root, config.collapse_parent_arranges, true, timings, observe) { break; }
+            if !arrangements::run(&mut program.root, config.collapse_parent_arranges, true, observe) { break; }
         }
     }
     loop {
-        timings.optimizer_rounds += 1;
         let mut changed = false;
         // Remove dead readers before structural fusion counts uses. This shares
         // the optimizer's fixed point; liveness itself makes one backward walk.
         if config.dead_code {
-            changed |= timings.pass_mut(Pass::DeadCode).rewrites(|| dead_code::run(&mut program.root));
+            changed |= dead_code::run(&mut program.root) > 0;
         }
         if config.structural {
-            let before = timings.pass(Pass::Structural).changes;
-            timings.pass_mut(Pass::Structural).observed(observe, |observe| structural::optimize_scope(&mut program.root, "root", observe));
-            if let Some(key_sets) = structural::KeySets::find(&program.root) {
-                let (shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
-                timings.pass_mut(Pass::Structural).observed(observe, |observe| key_sets.collapse(&mut program.root, &shapes, "root", observe));
-            }
             // Redirects can leave redundant names for the next dead-code pass.
-            changed |= timings.pass(Pass::Structural).changes != before;
+            let mut observe = |path: &str, scope: &Scope, ordinals: &[usize], action: &'static str, from: usize, to: usize| {
+                changed = true;
+                observe(path, scope, ordinals, action, from, to);
+            };
+            structural::optimize_scope(&mut program.root, "root", &mut observe);
+            if let Some(key_sets) = structural::KeySets::find(&program.root) {
+                let (shapes, _) = infer(program, source);
+                key_sets.collapse(&mut program.root, &shapes, "root", &mut observe);
+            }
         }
         if config.collapse_parent_arranges || config.hoist_invariant {
-            changed |= arrangements::run(&mut program.root, config.collapse_parent_arranges, config.hoist_invariant, timings, observe);
+            changed |= arrangements::run(&mut program.root, config.collapse_parent_arranges, config.hoist_invariant, observe);
         }
         if config.compose_maps {
-            let (mut shapes, _) = timings.pass_mut(Pass::ShapeInference).infer(program, source);
+            let (mut shapes, _) = infer(program, source);
             // Composed maps can show more rows that are only wrapped.
-            if timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::undo_shared(&mut program.root, &shapes)) {
+            if canonical::undo_shared(&mut program.root, &shapes) > 0 {
                 changed = true;
-                shapes = timings.pass_mut(Pass::ShapeInference).infer(program, source).0;
+                shapes = infer(program, source).0;
             }
-            changed |= timings.pass_mut(Pass::ComposeMaps).rewrites(|| canonical::canonical_linear(&mut program.root, &shapes, crate::level::Level::root(root)));
+            changed |= canonical::canonical_linear(&mut program.root, &shapes, crate::level::Level::root(root)) > 0;
         }
         // Import slots name edges, not distinct computations. Keep them interned even
         // with optional rewrites off, including programs supplied directly as IR.
-        changed |= timings.pass_mut(Pass::MergeImports).rewrites(|| structural::merge_imports(&mut program.root));
+        changed |= structural::merge_imports(&mut program.root) > 0;
         if !changed { break; }
     }
 }

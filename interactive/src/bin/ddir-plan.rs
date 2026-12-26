@@ -22,7 +22,6 @@ fn run() -> Result<(), String> {
                 let n = parse_width(&args.next().ok_or("--width requires a coordinate count")?)?;
                 if width.replace(n).is_some() { return Err("duplicate --width for the same file".into()); }
             }
-            "--timings" => options.timings = true,
             "--lambda-source" => options.lambda_source = true,
             "--check-lambdas" => options.check_lambdas = true,
             "--emit-ddp" => emit_ddp = true,
@@ -52,7 +51,7 @@ fn run() -> Result<(), String> {
             }
         }
     }
-    if files.is_empty() { return Err("usage: ddir-plan [--as-of T] [--timings] [--passes LIST] [--emit-ddp | --emit-ddp-stage STAGE | --lambda-source] [--check-lambdas] [--check-roundtrip] [--width N] [--bind label=trace ...] [name=]file.ddp [[--width N] [--bind label=trace ...] [name=]more.ddp ...]".into()); }
+    if files.is_empty() { return Err("usage: ddir-plan [--as-of T] [--passes LIST] [--emit-ddp | --emit-ddp-stage STAGE | --lambda-source] [--check-lambdas] [--check-roundtrip] [--width N] [--bind label=trace ...] [name=]file.ddp [[--width N] [--bind label=trace ...] [name=]more.ddp ...]".into()); }
     if width.is_some() { return Err("--width applies to the file after it".into()); }
     if !bindings.is_empty() { return Err("--bind binds an input of the file after it".into()); }
     if emit_ddp && options.lambda_source { return Err("--emit-ddp always checks source against the compiled graph".into()); }
@@ -74,9 +73,7 @@ fn run() -> Result<(), String> {
         if emit_ddp {
             // Earlier files supply traces. Only the requested (last) program is emitted.
             if i + 1 == files.len() {
-                let start = std::time::Instant::now();
                 let printed = report.emit_ddp_at(stage)?;
-                if options.timings { eprint!("{}", report.timing_table(Some(("DDP printing", start.elapsed())))); }
                 write!(out, "{}", printed.text).map_err(|e| e.to_string())?;
                 eprintln!("Lambdas: source={}, graph={}, graph_changed={}", printed.lambdas.source, printed.lambdas.graph, printed.lambdas.graph_changed);
                 incomplete |= printed.lambdas.graph_changed != 0;

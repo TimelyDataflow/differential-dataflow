@@ -129,11 +129,6 @@ is an `<id> data` reply, followed by `<id> ok planned ...`. The name labels the
 reply; it does not reserve a name or install anything. Bindings to traces not published and
 shape problems appear in the report and mark the reply incomplete.
 
-Add `--timings` as `plan <name> from <path> --timings` or
-`plan <name> --timings begin` to include per-stage and per-pass wall times,
-call/change counts, and fixed-point rounds. Timings are a display option;
-ordinary plan replies remain deterministic.
-
 Planning uses the configured passes and treats bound inputs as arrangements.
 Like `load`, both forms of `plan` take `width=N` and default to one root coordinate.
 For example, `plan preview width=2 begin` checks calls and prints shapes with two root coordinates.

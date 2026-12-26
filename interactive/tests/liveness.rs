@@ -77,7 +77,7 @@ fn inspect_keeps_its_input_and_enclosing_scopes() {
 
 #[test]
 fn dead_code_switch_controls_pruning_before_fusion() {
-    use interactive::passes::{self, Config, Pass};
+    use interactive::passes::{self, Config};
     let mut original = program(r#"
         let x = input 0 : (int, int);
         let alias = x;
@@ -96,17 +96,15 @@ fn dead_code_switch_controls_pruning_before_fusion() {
     assert!(Config::parse("dead-bindings").is_err());
     let run = |config| {
         let mut p = original.clone();
-        let timings = passes::run(&mut p, &|_| Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int])),
+        passes::run(&mut p, &|_| Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int])),
             &config, &interactive::server::host_time(1), &mut |_, _, _| {});
-        (p, timings)
+        p
     };
-    let (kept, off_times) = run(off);
+    let kept = run(off);
     assert_eq!(format!("{kept:?}"), format!("{original:?}"));
-    assert_eq!(off_times.pass(Pass::DeadCode).runs, 0);
-    let (pruned, on_times) = run(on);
+    let pruned = run(on);
     assert_eq!(pruned.root.imports.len(), 2);
     assert!(pruned.root.imports.iter().all(|i| matches!(i.from, Source::Input(_))));
     assert_eq!(pruned.root.items.len(), 1); // Removing the dead reader exposes fusion.
     assert!(!pruned.root.names.iter().any(|(name, _)| name == "alias"));
-    assert!(on_times.pass(Pass::DeadCode).changes > 0);
 }

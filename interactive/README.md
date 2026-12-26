@@ -449,26 +449,6 @@ The declared width determines the shape of `lift` even when the floor ends in ze
 When reloading emitted DDP, supply the same width and bindings.
 `--check-roundtrip` does this automatically.
 
-`ddir-plan --timings file.ddp` adds wall times, call counts, rewrite counts, and
-fixed-point rounds. The table separates parsing, lowering, preparation stages,
-report snapshots/diffs, source context, and printing. Pass totals include calls
-made by projection, including rejected candidates; they are subtotals of the
-stages, so do not add both. Shape inference includes schedule and projection
-checks; inference for report snapshots stays in the snapshot row. Times exclude
-file I/O. With `--emit-ddp`, the table goes to stderr, leaving DDP stdout unchanged.
-Default reports, stage diffs, and plan-pairs snapshots never contain timings.
-
-Changes use the stage's `Change` observations: structural rewrites count one per
-observation, map canonicalization counts one per rewrite (a bulk composition is
-one), binding/import cleanup counts removed bindings, and projection/as-of count
-masks/fusions and inserted filters. Pass counts include attempted rewrites; stage
-counts describe accepted changes. Disabled passes have zero calls. A disabled
-projection stage still checks providers and shapes. Fixed-point rounds include
-the final stable round; optimizer totals include projection's optimizer calls.
-`passes::run` returns `Timings`; because it receives lowered IR, the plan frontend
-supplies the lowering measurement. `report_program` leaves parse and lowering
-counts at zero. Collection uses clocks around calls, never around individual items.
-
 Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
 Both take an explicit pass configuration and default to one root coordinate and the as-of time of a fresh server.
 Use `plan::report_at_width` to choose the width and supply a read floor.

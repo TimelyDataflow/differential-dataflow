@@ -105,7 +105,7 @@ pub enum Cmd {
     },
     /// Print preparation stages without installing, using the live export catalog and
     /// binding inputs as a load does.
-    Plan { name: String, program: String, width: usize, timings: bool, bindings: BTreeMap<String, String> },
+    Plan { name: String, program: String, width: usize, bindings: BTreeMap<String, String> },
     /// Drop the named dataflow. Fails if any export of this dataflow is
     /// still imported by another live dataflow or held by a reader.
     Drop { name: String },
@@ -178,7 +178,7 @@ pub enum PreparedCommand {
     Server(ServerCommand),
     /// A group's commands, in order.
     Group(Vec<ServerCommand>),
-    Plan { name: String, program: String, width: usize, timings: bool, bindings: BTreeMap<String, String> },
+    Plan { name: String, program: String, width: usize, bindings: BTreeMap<String, String> },
     Peek { name: String, key: Option<String>, as_of: Option<HostTime>, format: ReadFormat },
     Tail { name: String, format: ReadFormat },
     Stop { tail_reqid: ReqId },
@@ -284,7 +284,7 @@ pub fn prepare(command: Cmd) -> Result<PreparedCommand, String> {
             }
             ServerCommand::Install { name: id_hint, program }
         }
-        Cmd::Plan { name, program, width, timings, bindings } => return Ok(PreparedCommand::Plan { name, program, width, timings, bindings }),
+        Cmd::Plan { name, program, width, bindings } => return Ok(PreparedCommand::Plan { name, program, width, bindings }),
         Cmd::Drop { name } => ServerCommand::Drop { name },
         Cmd::List => ServerCommand::List,
         Cmd::Peek { name, key, as_of, format } => return Ok(PreparedCommand::Peek { name, key, as_of, format }),
@@ -410,7 +410,6 @@ fn max_feed_bytes() -> usize {
 
 struct PendingLoad {
     plan: bool,
-    timings: bool,
     reqid: ReqId,
     id_hint: String,
     width: usize,
@@ -625,7 +624,7 @@ impl LineParser {
                     return Some((
                         done.reqid,
                         Ok(if done.plan {
-                            Cmd::Plan { name: done.id_hint, program: done.body, width: done.width, timings: done.timings, bindings: done.bindings }
+                            Cmd::Plan { name: done.id_hint, program: done.body, width: done.width, bindings: done.bindings }
                         } else {
                             Cmd::Load {
                                 id_hint: done.id_hint,
@@ -687,7 +686,6 @@ impl LineParser {
             ParseOutcome::Err(e) => Some((reqid, Err(e))),
             ParseOutcome::BeginLoad {
                 plan,
-                timings,
                 id_hint,
                 width,
                 bindings,
@@ -695,7 +693,6 @@ impl LineParser {
             } => {
                 self.pending_load = Some(PendingLoad {
                     plan,
-                    timings,
                     reqid,
                     id_hint,
                     width,
@@ -773,7 +770,6 @@ enum ParseOutcome {
     Err(String),
     BeginLoad {
         plan: bool,
-        timings: bool,
         id_hint: String,
         width: usize,
         bindings: BTreeMap<String, String>,
@@ -828,7 +824,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
             // body-collection mode; subsequent lines are program text terminated by
             // `<reqid> end-load`. Options: `explain`, `explain=debug`, `width=N`, `label=trace`.
             let usage = if plan {
-                "plan: expected `<name> from <path> [--timings] [width=N] [label=trace ...]` or `<name> [--timings] [width=N] [label=trace ...] begin`"
+                "plan: expected `<name> from <path> [width=N] [label=trace ...]` or `<name> [width=N] [label=trace ...] begin`"
             } else {
                 "load: expected `<name> from <path> [options]` or `<name> [options] begin`"
             };
@@ -842,11 +838,9 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
             };
             let mut bindings = BTreeMap::new();
             let mut explain = None;
-            let mut timings = false;
             let mut width = None;
             for tok in options {
                 match *tok {
-                    "--timings" if plan => { timings = true; continue; }
                     "explain" | "explain=debug" if plan => return ParseOutcome::Err("plan: explain is only available on load".into()),
                     "explain" => { explain = Some(false); continue; }
                     "explain=debug" => { explain = Some(true); continue; }
@@ -877,7 +871,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 // A file the server reads itself is not an upload, so the program-size
                 // gate (an intake defense) does not apply to it.
                 Some(path) => match std::fs::read_to_string(path) {
-                    Ok(program) if plan => ParseOutcome::Cmd(Cmd::Plan { name: id_hint, program, width, timings, bindings }),
+                    Ok(program) if plan => ParseOutcome::Cmd(Cmd::Plan { name: id_hint, program, width, bindings }),
                     Ok(program) => ParseOutcome::Cmd(Cmd::Load {
                         id_hint,
                         width,
@@ -889,7 +883,6 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 },
                 None => ParseOutcome::BeginLoad {
                     plan,
-                    timings,
                     id_hint,
                     width,
                     bindings,
@@ -1371,12 +1364,14 @@ mod tests {
         let got = feed_all(&mut p, &[
             "r0 plan preview begin", "output \"out\" = input 0 : (int, ());", "r0 end-plan",
         ]);
-        let [(_, Ok(Cmd::Plan { name, program, width, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
+        let [(_, Ok(Cmd::Plan { name, program, width, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
         assert_eq!(name, "preview");
-        assert!(!timings);
-        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), width: *width, timings: *timings, bindings: BTreeMap::new() }).unwrap();
+        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), width: *width, bindings: BTreeMap::new() }).unwrap();
         assert!(matches!(prepared, PreparedCommand::Plan { width: 1, .. }));
         assert!(p.catalog.shape("preview", &InputId::Number(0)).is_err());
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/plan_pairs/cases/as_of_shared.ddp");
+        assert!(matches!(p.feed(&format!("plan p from {path} width=2")), Some((_, Ok(Cmd::Plan { width: 2, .. })))));
+        assert!(matches!(p.feed("plan p --typo begin"), Some((_, Err(e))) if e.starts_with("plan: expected")));
         assert!(matches!(p.feed("plan p from /nonexistent/plan.ddp"), Some((_, Err(e))) if e.starts_with("plan: cannot read")));
         for option in ["explain", "explain=debug"] {
             assert!(matches!(p.feed(&format!("plan p {option} begin")), Some((_, Err(e))) if e.contains("only available on load")));
@@ -1388,21 +1383,6 @@ mod tests {
         assert!(p.feed("output \"out\" = input 0;").is_none());
         assert!(matches!(p.feed("p end-plan"), Some((_, Err(e))) if e.starts_with("plan: program body exceeds")));
         assert!(matches!(p.feed("list"), Some((_, Ok(Cmd::List)))));
-    }
-
-    #[test]
-    fn plan_timings_survive_framing_and_preparation() {
-        let mut p = LineParser::new(Catalog::default());
-        let got = feed_all(&mut p, &[
-            "r0 plan preview --timings begin", "output \"out\" = input 0 : (int, ());", "r0 end-plan",
-        ]);
-        let [(_, Ok(Cmd::Plan { name, program, width, timings, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
-        assert!(*timings);
-        let prepared = prepare(Cmd::Plan { name: name.clone(), program: program.clone(), width: *width, timings: *timings, bindings: BTreeMap::new() }).unwrap();
-        assert!(matches!(prepared, PreparedCommand::Plan { timings: true, .. }));
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/plan_pairs/cases/as_of_shared.ddp");
-        assert!(matches!(p.feed(&format!("plan p from {path} --timings width=2")), Some((_, Ok(Cmd::Plan { width: 2, timings: true, .. })))));
-        assert!(matches!(p.feed("plan p --typo begin"), Some((_, Err(e))) if e.starts_with("plan: expected")));
     }
 
     #[test]
