@@ -70,7 +70,7 @@ pub fn half_join_with_tactic<'scope, Tr, FF, P, Y, Bat, Tac, CIn, CMid, C>(
     mut arrangement: Arranged<'scope, Tr>,
     pact: P,
     frontier_func: FF,
-    yield_function: Y,
+    mut yield_function: Y,
     mut batcher: Bat,
     mut tactic: Tac,
 ) -> Stream<'scope, Tr::Time, C>
@@ -78,7 +78,7 @@ where
     Tr: TraceReader + Clone + 'static,
     FF: Fn(&Tr::Time, &mut Antichain<Tr::Time>) + 'static,
     P: ParallelizationContract<Tr::Time, CIn>,
-    Y: Fn(std::time::Instant, usize) -> bool + 'static,
+    Y: FnMut(usize) -> bool + 'static,
     Bat: Batcher<CIn, Time = Tr::Time, Output = Vec<CMid>> + 'static,
     Tac: HalfJoinTactic<Tr::Time, Tr::Batch, CMid, C> + 'static,
     CIn: Container,
@@ -137,9 +137,8 @@ where
             // Perform some amount of outstanding work, shipping each container stamped with the
             // unit's capabilities, which cover every update it released. Work is measured in output
             // records.
-            let timer = std::time::Instant::now();
             let mut work = 0;
-            while !yield_function(timer, work) {
+            while !yield_function(work) {
                 let Some((caps, iter)) = todo.front_mut() else { break };
                 match iter.next() {
                     Some(mut container) => {
@@ -236,7 +235,7 @@ pub mod cursors {
                 builder.push_into((dout, initial.clone(), diff));
             }
         };
-        half_join_internal_unsafe::<_, _, _, _, _, _, _, CapacityContainerBuilder<Vec<_>>>(stream, arrangement, frontier_func, strict, |_timer, _count| false, output_func)
+        half_join_internal_unsafe::<_, _, _, _, _, _, _, CapacityContainerBuilder<Vec<_>>>(stream, arrangement, frontier_func, strict, |_count| false, output_func)
             .as_collection()
     }
 
@@ -266,10 +265,13 @@ pub mod cursors {
     /// with a non-strict one, which is what makes each pair of matching updates interact exactly once.
     ///
     /// The `yield_function` allows the caller to indicate when the operator should
-    /// yield control, as a function of the elapsed time and the number of records in
-    /// the output containers shipped so far. Joined work is suspended at container
+    /// yield control, as a function of the number of records in the output containers
+    /// shipped so far in this activation. Joined work is suspended at container
     /// boundaries, so the count advances a container at a time rather than a record
     /// at a time.
+    ///
+    /// To yield by elapsed time, `yield_function` can hold its own timer, started when
+    /// first called and cleared when it returns `true`.
     pub fn half_join_internal_unsafe<'scope, K, V, R, Tr, FF, Y, S, CB>(
         stream: VecCollection<'scope, Tr::Time, (K, V, Tr::Time), R>,
         arrangement: Arranged<'scope, Tr>,
@@ -286,7 +288,7 @@ pub mod cursors {
         BatchCursor<Tr>: Cursor<Time = Tr::Time>,
         <BatchCursor<Tr> as Cursor>::KeyContainer: BatchContainer<Owned=K>,
         FF: Fn(&Tr::Time, &mut Antichain<Tr::Time>) + 'static,
-        Y: Fn(std::time::Instant, usize) -> bool + 'static,
+        Y: FnMut(usize) -> bool + 'static,
         S: FnMut(&mut CB, &K, &V, BatchVal<'_, Tr>, &Tr::Time, &R, &mut Vec<(Tr::Time, BatchDiff<Tr>)>) + 'static,
         CB: ContainerBuilder,
     {

@@ -67,6 +67,6 @@ where
     // `strict` now reaches the join as a value rather than as a comparison closure, so there is
     // nothing left to monomorphize by branching here; the test is made per arrangement time.
     half_join_unsafe::<_, _, _, _, _, _, _, Output<P, Tr::Time, R>>(
-        requests, arrangement, frontier_func, strict, |_timer, _count| false, output_func)
+        requests, arrangement, frontier_func, strict, |_count| false, output_func)
     .as_collection()
 }
