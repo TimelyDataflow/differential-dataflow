@@ -25,3 +25,8 @@ diagnostics = { path = "../diagnostics" }
 
 [features]
 default = ["timely/getopts"]
+
+[[example]]
+name = "optimizer"
+path = "optimizer/main.rs"
+test = true

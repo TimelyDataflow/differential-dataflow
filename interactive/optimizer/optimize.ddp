@@ -1,0 +1,87 @@
+-- One scope, in dependency order. The payload of a pure operator identifies
+-- everything but its inputs. The children are ordered and may repeat.
+-- Boundary ids (imports, variables and child exports) are negative.
+enum Op = Arrange | Reduce int | Inspect int | Other int | Linear int;
+
+-- An arrange has no work if its input already supplies an index.
+-- Follow a chain to the first build, reduction or imported trace.
+func reuse_index {
+    input terms : (int, (Op, List(int)));
+    input traces : (int, ());
+    let builds = terms(id, (Arrange, kids)) |- (id, kids) | flatmap((id, kids) -> (id, kids) cap_list);
+    let indexed = traces + (terms(id, (Reduce(_), _)) |- (id, ())) + (builds(id, _) |- (id, ()));
+    let redundant = builds(id, kid) * ?indexed(kid, _) |- (id, kid);
+    let walk = loop {
+        let last = redundant(id, kid) * !redundant(kid, _) |- (id, kid);
+        let back = redundant(id, kid) * end(kid, root) |- (id, root);
+        set end = last + back | distinct;
+    };
+    output moves = walk::end;
+}
+
+-- Give each node the earliest definition of its operator on equivalent inputs.
+-- Each boundary names itself. An alias gets its target's name. The loop also
+-- handles a node whose inputs become equal only after another node is shared.
+func share_equal {
+    input terms : (int, (Op, List(int)));
+    input aliases : (int, int);
+    let kept = terms(id, term) * !aliases(id, _) |- (id, term);
+    let uses = kept | flatmap((id, (_, kids)) -> (id, ((0, kids len) range, kids) zip) cap_list
+        map ((id, (port, kid)) -> (kid, (id, port))));
+    let outside = (uses(kid, _) |- (kid, ())) + (aliases(_, kid) |- (kid, ())) | distinct;
+    let boundary = outside(kid, _) * !terms(kid, _) |- (kid, kid);
+    let walk = loop {
+        let args = uses | join(name, (_, ((id, port), rep)) -> (id, (port, rep))) | collect;
+        -- Wait for all ports. A nullary operator already has all of them.
+        let ready = kept | join(args)
+            | filter((_, ((_, kids), got)) -> (kids len, got len) eq)
+            | map((id, ((op, _), got)) -> ((op, got map ((_, rep) -> rep)), id));
+        let leaves = kept | filter((_, (_, kids)) -> (kids len, 0) eq) | map((id, term) -> (term, id));
+        let keys = ready + leaves;
+        let least = keys | min;
+        set name = boundary + (aliases(id, kid) * name(kid, rep) |- (id, rep))
+                 + (keys | join(least, (_, (id, rep)) -> (id, rep)));
+    };
+    output names = walk::name;
+}
+
+-- Only representatives reachable from a consumer or an inspect must run.
+func live {
+    input terms : (int, (Op, List(int)));
+    input roots : (int, ());
+    input names : (int, int);
+    let uses = terms | flatmap((id, (_, kids)) -> (id, kids) cap_list);
+    let start = roots + (terms(id, (Inspect(_), _)) |- (id, ()));
+    let walk = loop {
+        let need = start + (seen(id, _) * uses(id, kid) |- (kid, ()));
+        set seen = need(id, _) * names(id, rep) |- (rep, ()) | distinct;
+    };
+    output keep = walk::seen;
+}
+
+-- Count uses after sharing and liveness. Roots (including child imports)
+-- and repeated ports each contribute a use. Never fuse across a scope.
+func fuse_linear {
+    input terms : (int, (Op, List(int)));
+    input roots : (int, ());
+    input names : (int, int);
+    input keep : (int, ());
+    let nodes = terms(id, term) * ?keep(id, _) |- (id, term);
+    let edges = nodes | flatmap((id, (_, kids)) -> (id, kids) cap_list);
+    let uses = edges(id, kid) * names(kid, rep) |- (rep, id);
+    let exits = roots(id, _) * names(id, rep) |- (rep, ());
+    let readers = (exits + (uses(rep, _) |- (rep, ()))) | count;
+    let linear = nodes(id, (Linear(_), _)) |- (id, ());
+    output links = uses(a, b) * ?linear(a, _) * ?linear(b, _) * ?readers(a, 1) |- (b, a);
+}
+
+let terms = input 0 : (int, (Op, List(int)));
+let roots = input 1 : (int, ());
+let traces = input 2 : (int, ());
+let reuse = call reuse_index { terms = terms, traces = traces };
+let same = call share_equal { terms = terms, aliases = reuse::moves };
+let needed = call live { terms = terms, roots = roots, names = same::names };
+output "names" = same::names;
+output "keep" = needed::keep;
+let fusion = call fuse_linear { terms = terms, roots = roots, names = same::names, keep = needed::keep };
+output "fuse" = fusion::links;

@@ -215,7 +215,8 @@ impl Node {
     pub(crate) fn inputs(&self) -> impl Iterator<Item = (&Ref, Access)> { inputs!(self) }
     pub(crate) fn inputs_mut(&mut self) -> impl Iterator<Item = (&mut Ref, Access)> { inputs!(self) }
     pub(crate) fn refs(&self) -> impl Iterator<Item = &Ref> { self.inputs().map(|(r, _)| r) }
-    pub(crate) fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
+    /// Visit each input in port order, including repeated uses.
+    pub fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
         for (r, _) in self.inputs_mut() { f(r); }
     }
 }
@@ -460,8 +461,8 @@ impl Scope {
     }
 
     /// Apply `f` to every `Ref` in this scope: operator inputs, child-scope
-    /// import edges, binds, and exports.
-    pub(crate) fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
+    /// import edges, binds, exports and diagnostic names. Does not descend into children.
+    pub fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
         for item in self.items.iter_mut() { item.for_each_ref(&mut f); }
         for b in self.binds.iter_mut() { f(&mut b.value); }
         for e in self.exports.iter_mut() { f(&mut e.value); }
