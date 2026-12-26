@@ -78,7 +78,7 @@ where
     Tr: TraceReader + Clone + 'static,
     FF: Fn(&Tr::Time, &mut Antichain<Tr::Time>) + 'static,
     P: ParallelizationContract<Tr::Time, CIn>,
-    Y: FnMut(usize) -> bool + 'static,
+    Y: FnMut(Option<usize>) -> bool + 'static,
     Bat: Batcher<CIn, Time = Tr::Time, Output = Vec<CMid>> + 'static,
     Tac: HalfJoinTactic<Tr::Time, Tr::Batch, CMid, C> + 'static,
     CIn: Container,
@@ -136,13 +136,14 @@ where
 
             // Perform some amount of outstanding work, shipping each container stamped with the
             // unit's capabilities, which cover every update it released. Work is measured in output
-            // records.
-            let mut work = 0;
+            // records, and is `None` until some has been attempted.
+            let mut work = None;
             while !yield_function(work) {
                 let Some((caps, iter)) = todo.front_mut() else { break };
+                let shipped = work.get_or_insert(0);
                 match iter.next() {
                     Some(mut container) => {
-                        work += container.record_count() as usize;
+                        *shipped += container.record_count() as usize;
                         output.session_with_builder(&*caps).give_container(&mut container);
                     }
                     None => { todo.pop_front(); }
@@ -270,8 +271,9 @@ pub mod cursors {
     /// boundaries, so the count advances a container at a time rather than a record
     /// at a time.
     ///
-    /// To yield by elapsed time, `yield_function` can hold its own timer, started when
-    /// first called and cleared when it returns `true`.
+    /// Each activation calls `yield_function` with `None` once, before any work, and with
+    /// `Some(count)` after each step of work. To yield by elapsed time, hold a timer and
+    /// restart it on `None`. A function that returns `true` on `None` prevents any work.
     pub fn half_join_internal_unsafe<'scope, K, V, R, Tr, FF, Y, S, CB>(
         stream: VecCollection<'scope, Tr::Time, (K, V, Tr::Time), R>,
         arrangement: Arranged<'scope, Tr>,
@@ -288,7 +290,7 @@ pub mod cursors {
         BatchCursor<Tr>: Cursor<Time = Tr::Time>,
         <BatchCursor<Tr> as Cursor>::KeyContainer: BatchContainer<Owned=K>,
         FF: Fn(&Tr::Time, &mut Antichain<Tr::Time>) + 'static,
-        Y: FnMut(usize) -> bool + 'static,
+        Y: FnMut(Option<usize>) -> bool + 'static,
         S: FnMut(&mut CB, &K, &V, BatchVal<'_, Tr>, &Tr::Time, &R, &mut Vec<(Tr::Time, BatchDiff<Tr>)>) + 'static,
         CB: ContainerBuilder,
     {
