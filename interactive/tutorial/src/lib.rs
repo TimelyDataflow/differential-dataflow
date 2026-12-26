@@ -1,8 +1,9 @@
 //! DDIR in a web page: the in-process `Server` on one worker, behind a few exported functions.
 //!
-//! Text goes in and text comes out. `load` installs a program at a root time width. `run` feeds
-//! it a log of timed rows, closes every time up to a horizon, and returns the timed changes to
-//! each output. A panic stops the module, so the page makes a new instance for each program.
+//! Text goes in and text comes out. `load` installs a program at a root time width, beside those
+//! already there. `run` feeds them a log of timed rows, closes every time up to a horizon, and
+//! returns the timed changes to each output. A panic stops the module, so the page makes a new
+//! instance for each run.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -17,9 +18,7 @@ use timely::progress::Antichain;
 use timely::worker::Worker;
 use timely::WorkerConfig;
 
-const NAME: &str = "page";
-
-struct Host { worker: Worker, server: Server, inputs: Vec<InputId>, outputs: Vec<String>, width: usize }
+struct Host { worker: Worker, server: Server, width: usize }
 
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
@@ -31,46 +30,54 @@ fn numbers(text: &str) -> Result<Vec<u64>, String> {
 }
 
 impl Host {
-    /// Install `text` at root width `width`. The reply lists the program's inputs and outputs, one
-    /// per line, `<input|output>\t<name>\t<key shape>\t<value shape>`.
-    fn load(text: &str, width: usize) -> Result<(Self, String), String> {
-        let program: Program = interactive::lower::lower_tree_at_width(interactive::parse::pipe::parse(text), [], width)?;
-        let mut worker = Worker::new(WorkerConfig::default(), Allocator::Thread(Thread::default()), None);
+    fn new(width: usize) -> Self {
+        let worker = Worker::new(WorkerConfig::default(), Allocator::Thread(Thread::default()), None);
         let mut server = Server::new();
         server.set_export_taps(true);
-        server.install(&mut worker, NAME, &program)?;
-        let (mut inputs, mut outputs, mut reply) = (Vec::new(), Vec::new(), String::new());
+        Host { worker, server, width }
+    }
+
+    /// Install a program. The first line of `text` is its name and then its bindings,
+    /// `<label>=<trace>`, all separated by tabs, and the rest is the program. The reply lists the
+    /// inputs to feed and the outputs, one per line, `<input|output>\t<name>\t<key shape>\t<value shape>`.
+    fn load(&mut self, text: &str) -> Result<String, String> {
+        let (header, text) = text.split_once('\n').ok_or("no program")?;
+        let mut header = header.split('\t');
+        let name = header.next().ok_or("no name")?;
+        let bindings: Vec<_> = header.filter_map(|b| b.split_once('=')).collect();
+        let program: Program = interactive::lower::lower_tree_at_width(interactive::parse::pipe::parse(text), bindings, self.width)?;
+        self.server.install(&mut self.worker, name, &program)?;
+        let mut reply = String::new();
         for import in &program.root.imports {
             if let (Source::Input(id), Some(row)) = (&import.from, &import.shape) {
                 let (key, val) = interactive::shapes::columns(row);
-                let label = match id { InputId::Number(n) => n.to_string(), InputId::Name(name) => name.to_string() };
+                let label = match id { InputId::Number(n) => n.to_string(), InputId::Name(s) => s.to_string() };
                 reply.push_str(&format!("input\t{label}\t{key}\t{val}\n"));
-                inputs.push(id.clone());
             }
         }
         for export in &program.root.exports {
-            let (key, val) = server.trace_shape(&output_name(NAME, &export.name)).ok_or("not installed")?;
+            let (key, val) = self.server.trace_shape(&output_name(name, &export.name)).ok_or("not installed")?;
             reply.push_str(&format!("output\t{}\t{key}\t{val}\n", export.name));
-            outputs.push(export.name.clone());
         }
-        Ok((Host { worker, server, inputs, outputs, width }, reply))
+        Ok(reply)
     }
 
     /// The first line of `text` is the horizon, one coordinate per dimension, and each other line
-    /// one update, `<input>\t<time>\t<row>`. The reply holds one change per line, `<output>\t<row>`.
+    /// one update, `<program>\t<input>\t<time>\t<row>`. The reply holds one change per line,
+    /// `<program>\t<output>\t<row>`.
     fn run(&mut self, text: &str) -> Result<String, String> {
         let mut lines = text.lines();
         let horizon = numbers(lines.next().ok_or("no horizon")?)?;
         if horizon.len() != self.width { return Err(format!("the horizon needs {} coordinates", self.width)); }
-        let mut feeds: BTreeMap<(InputId, Vec<u64>), String> = BTreeMap::new();
+        let mut feeds: BTreeMap<(&str, InputId, Vec<u64>), String> = BTreeMap::new();
         for line in lines {
-            let mut parts = line.splitn(3, '\t');
-            let (Some(input), Some(time), Some(row)) = (parts.next(), parts.next(), parts.next()) else { return Err(format!("not an update: {line:?}")) };
-            let rows = feeds.entry((InputId::from(input), numbers(time)?)).or_default();
+            let mut parts = line.splitn(4, '\t');
+            let (Some(name), Some(input), Some(time), Some(row)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return Err(format!("not an update: {line:?}")) };
+            let rows = feeds.entry((name, InputId::from(input), numbers(time)?)).or_default();
             rows.push_str(row);
             rows.push('\n');
         }
-        for ((input, time), rows) in &feeds { self.server.feed_at(NAME, input, rows, &host_point(time.iter().copied())?)?; }
+        for ((name, input, time), rows) in &feeds { self.server.feed_at(name, input, rows, &host_point(time.iter().copied())?)?; }
         // What can still change after the horizon: times past it in at least one coordinate.
         let mut frontier = Antichain::new();
         for i in 0..self.width {
@@ -78,17 +85,18 @@ impl Host {
             point[i] = horizon[i] + 1;
             frontier.insert(host_point(point)?);
         }
-        for input in &self.inputs { self.server.seal(NAME, input, &frontier)?; }
+        let programs = self.server.program_info();
+        for p in &programs { for input in &p.inputs { self.server.seal(&p.name, input, &frontier)?; } }
         self.server.spin(&mut self.worker);
         let mut reply = String::new();
-        for output in &self.outputs {
-            for c in self.server.take_changes(&output_name(NAME, output)) {
+        for (name, output) in programs.iter().flat_map(|p| p.exports.iter().map(move |e| (&p.name, e))) {
+            for c in self.server.take_changes(output) {
                 let lanes = c.times.to_lanes();
                 let rows = render_rows_with(&Updates { keys: c.keys, vals: c.vals, diffs: c.diffs }, |line, i| {
                     let time: Vec<_> = (0..self.width).map(|l| lanes.get(l).map_or(0, |lane| lane[i]).to_string()).collect();
                     line.push_str(&format!(" time={}", time.join(",")));
                 });
-                for row in rows { reply.push_str(&format!("{output}\t{row}\n")); }
+                for row in rows { reply.push_str(&format!("{name}\t{}\t{row}\n", output.rsplit("::").next().unwrap())); }
             }
         }
         Ok(reply)
@@ -133,10 +141,7 @@ pub unsafe extern "C" fn parse(ptr: *mut u8, len: usize) -> u32 {
 pub unsafe extern "C" fn load(ptr: *mut u8, len: usize, width: usize) -> u32 {
     let program = unsafe { text(ptr, len) };
     keep_panics();
-    answer(Host::load(&program, width).map(|(host, about)| {
-        HOST.with(|h| *h.borrow_mut() = Some(host));
-        about
-    }))
+    answer(HOST.with(|h| h.borrow_mut().get_or_insert_with(|| Host::new(width)).load(&program)))
 }
 
 /// # Safety

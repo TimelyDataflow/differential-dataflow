@@ -983,3 +983,10 @@ for (const l of LESSONS) {
   if (l.still) l.horizon = [0];
   l.width ??= 1;
 }
+
+// What to run to check a reader's work on a lesson's task: their program on two logs, or for a
+// task about the log, their log just once.
+function checks(l, program, log) {
+  const answer = log => ({ program: l.solution ?? l.program, log, names: l.check });
+  return l.solutionLog ? [{ program, log, answer: answer(l.solutionLog) }] : [l.taskLog ?? l.log, l.extra].map(log => ({ program, log, answer: answer(log) }));
+}

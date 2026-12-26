@@ -1,12 +1,15 @@
 // Runs one DDIR program on one log of rows, with DDIR compiled to WebAssembly (ddir.wasm).
 // runDDIR is self-contained so that the page can hand its source text to a worker.
 //
-// job:    {program, log, width, horizon, still}, with one horizon coordinate per time coordinate;
+// job:    {program, log, width, horizon, still, answer}, with one horizon coordinate per time coordinate;
 //         when still, the log's lines are plain rows with no times, all fed at time 0
-// result: {inputs, outputs, fed, beyond, changes}, or {error, line, where} with where 'program' or 'log'
-//         fed and changes hold {name, row, time, diff}; a row is {text, sort}
+//         answer, if present, is {program, log, names} to check the job against
+// result: {inputs, outputs, fed, beyond, changes, mistakes}, or {error, line, where} with where 'program', 'log',
+//         or 'answers' when the outputs cannot be compared with the answer's
+//         fed, changes and mistakes hold {name, row, time, diff}; a row is {text, sort}
+//         mistakes is what is left of the outputs after subtracting the answer's
 //         beyond counts the log's rows past the horizon, which are not fed
-function runDDIR(module, { program, log, width, horizon, still }) {
+function runDDIR(module, { program, log, width, horizon, still, answer }) {
   // --- Values. DDP writes (1, "a"); DDIR's feeds and reads write tuple(1,list(97)).
   const enums = []; // [[variant name, has a payload], ...] for each enum declared in the program
   const bare = program.replace(/--.*/g, '');
@@ -123,7 +126,7 @@ function runDDIR(module, { program, log, width, horizon, still }) {
     const complaint = tidy(message);
     for (let n = 0; n < ends.length; n++) {
       let same = false;
-      try { start()('load', program.slice(0, ends[n]), width); } catch (e) { same = tidy(e.message) === complaint; }
+      try { start()('load', 'page\n' + program.slice(0, ends[n]), width); } catch (e) { same = tidy(e.message) === complaint; }
       if (same) return first(n ? ends[n - 1] : 0);
     }
   }
@@ -132,28 +135,53 @@ function runDDIR(module, { program, log, width, horizon, still }) {
 
   // --- The run.
   const call = start();
-  let about;
-  try { about = call('load', program, width).split('\n').filter(Boolean).map(l => l.split('\t')); }
+  const install = (name, program, ...bindings) => {
+    const about = call('load', [name, ...bindings].join('\t') + '\n' + program, width).split('\n').filter(Boolean).map(l => l.split('\t'));
+    return ['input', 'output'].map(kind => about.filter(a => a[0] === kind).map(([, name, key, val]) => { const is = shapeOf(`(${key}, ${val})`); return { name, is, shape: spell(is) }; }));
+  };
+  let inputs, outputs;
+  try { [inputs, outputs] = install('page', program); }
   catch (e) { return { error: tidy(e.message), line: locate(e.message), where: 'program' }; }
-  const list = kind => about.filter(a => a[0] === kind).map(([, name, key, val]) => { const is = shapeOf(`(${key}, ${val})`); return { name, is, shape: spell(is) }; });
-  const inputs = list('input'), outputs = list('output'), fed = [], lines = []; let beyond = 0;
-  for (const [i, text] of log.split('\n').entries()) {
-    const clean = text.replace(/--.*/, '').trim();
-    if (!clean) continue;
-    try {
-      const line = still ? clean.replace(/^([A-Za-z_]\w*)\s*(-?)/, (_, name, sign) => `0 ${name} ${sign || '+'} `) : clean;
-      const m = line.match(/^(\d+|\(\s*\d+(?:\s*,\s*\d+)*\s*\))\s+(\w+)\s*([+-])\s*(?:(\d+)\s*\*\s*)?(.+)$/);
-      if (!m || still && line === clean) throw Error(`Write a line as: ${still ? '' : width > 1 ? '(0, 0) ' : '0 '}${inputs[0]?.name ?? 'name'} ${still ? '' : '+ '}(key, value)`);
-      const time = m[1].match(/\d+/g).map(Number), diff = Number(m[3] + (m[4] ?? 1)), v = read(m[5]);
-      if (time.length !== width) throw Error(width > 1 ? `A time here has ${width} parts, such as (0, 1)` : 'A time here is one number');
-      if (!inputs.some(x => x.name === m[2])) throw Error(`The program does not read an input called ${m[2]}`);
-      if (v.tuple?.length !== 2) throw Error('A row is a pair: (key, value). Use () for no value');
-      const input = inputs.find(x => x.name === m[2]);
-      if (!fits(v, input.is)) throw Error(`This row does not have the shape of ${m[2]}, ${input.shape}`);
-      if (time.some((t, l) => t > horizon[l])) { beyond++; continue; }
-      lines.push(`${m[2]}\t${time}\t${feed(v.tuple[0])} val=${feed(v.tuple[1])} diff=${diff}`);
-      fed.push({ name: m[2], row: row(...v.tuple), time, diff, line: i + 1 });
-    } catch (e) { return { error: e.message, line: i + 1, where: 'log' }; }
+  const lines = [];
+  // Read a log for one program, and return the rows it feeds.
+  function readLog(name, inputs, log) {
+    const fed = []; let beyond = 0;
+    for (const [i, text] of log.split('\n').entries()) {
+      const clean = text.replace(/--.*/, '').trim();
+      if (!clean) continue;
+      try {
+        const line = still ? clean.replace(/^([A-Za-z_]\w*)\s*(-?)/, (_, name, sign) => `0 ${name} ${sign || '+'} `) : clean;
+        const m = line.match(/^(\d+|\(\s*\d+(?:\s*,\s*\d+)*\s*\))\s+(\w+)\s*([+-])\s*(?:(\d+)\s*\*\s*)?(.+)$/);
+        if (!m || still && line === clean) throw Error(`Write a line as: ${still ? '' : width > 1 ? '(0, 0) ' : '0 '}${inputs[0]?.name ?? 'name'} ${still ? '' : '+ '}(key, value)`);
+        const time = m[1].match(/\d+/g).map(Number), diff = Number(m[3] + (m[4] ?? 1)), v = read(m[5]);
+        if (time.length !== width) throw Error(width > 1 ? `A time here has ${width} parts, such as (0, 1)` : 'A time here is one number');
+        if (!inputs.some(x => x.name === m[2])) throw Error(`The program does not read an input called ${m[2]}`);
+        if (v.tuple?.length !== 2) throw Error('A row is a pair: (key, value). Use () for no value');
+        const input = inputs.find(x => x.name === m[2]);
+        if (!fits(v, input.is)) throw Error(`This row does not have the shape of ${m[2]}, ${input.shape}`);
+        if (time.some((t, l) => t > horizon[l])) { beyond++; continue; }
+        lines.push(`${name}\t${m[2]}\t${time}\t${feed(v.tuple[0])} val=${feed(v.tuple[1])} diff=${diff}`);
+        fed.push({ name: m[2], row: row(...v.tuple), time, diff, line: i + 1 });
+      } catch (e) { return { error: e.message, line: i + 1, where: 'log' }; }
+    }
+    return { fed, beyond };
+  }
+  const { fed, beyond, ...bad } = readLog('page', inputs, log);
+  if (bad.error) return bad;
+
+  // To check, run the answer too, and have a third program subtract its outputs from these.
+  if (answer) {
+    const [takes, gives] = install('answer', answer.program);
+    const { error } = readLog('answer', takes, answer.log);
+    if (error) throw Error(`The answer's log: ${error}`);
+    const wanted = gives.filter(o => answer.names?.includes(o.name) ?? true), wrong = error => ({ error, where: 'answers' });
+    for (const o of wanted) {
+      const mine = outputs.find(x => x.name === o.name);
+      if (!mine) return wrong(`There is no output called “${o.name}” yet.`);
+      if (mine.shape !== o.shape) return wrong(`The rows of “${o.name}” should have the shape ${o.shape}, and yours have ${mine.shape}.`);
+    }
+    install('check', wanted.map((o, i) => `output "${o.name}" = (input "mine${i}" : ${o.shape}) - (input "right${i}" : ${o.shape});`).join('\n'),
+      ...wanted.flatMap((o, i) => [`mine${i}=page::${o.name}`, `right${i}=answer::${o.name}`]));
   }
   let reply;
   try { reply = call('run', [horizon.join(','), ...lines].join('\n')); }
@@ -161,14 +189,15 @@ function runDDIR(module, { program, log, width, horizon, still }) {
   // Add up changes to the same row at the same time.
   const sums = new Map();
   for (const text of reply.split('\n').filter(Boolean)) {
-    const [, name, key, val, time, diff] = text.match(/^(.*?)\t(\S+)(?: val=(\S+))?(?: time=(\S+))(?: diff=(\S+))?$/);
+    const [, from, name, key, val, time, diff] = text.match(/^(.*?)\t(.*?)\t(\S+)(?: val=(\S+))?(?: time=(\S+))(?: diff=(\S+))?$/);
     const at = time.split(',').map(Number);
     if (at.some((t, l) => t > horizon[l])) continue;
-    const id = [name, key, val, time].join('\t');
+    const id = [from, name, key, val, time].join('\t');
     if (sums.has(id)) sums.get(id).diff += Number(diff ?? 1);
-    else sums.set(id, { name, row: row(read(key), read(val ?? 'tuple()')), time: at, diff: Number(diff ?? 1) });
+    else sums.set(id, { from, name, row: row(read(key), read(val ?? 'tuple()')), time: at, diff: Number(diff ?? 1) });
   }
-  return { inputs, outputs, fed, beyond, changes: [...sums.values()].filter(c => c.diff) };
+  const changed = from => [...sums.values()].filter(c => c.diff && c.from === from);
+  return { inputs, outputs, fed, beyond, changes: changed('page'), mistakes: changed('check') };
 }
 
 // The rows of one output at one time: changes at or before it in every coordinate, added up.

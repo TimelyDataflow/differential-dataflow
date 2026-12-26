@@ -115,30 +115,26 @@ function draw() {
   }).join('') || '<p>This program has no output yet.</p>';
 }
 
-// --- Checking a task: the reader's program and a solution must agree at every time, on two logs.
-function difference(mine, right, wanted) {
-  for (const name of wanted) if (!mine.outputs.some(o => o.name === name)) return `There is no output called “${name}” yet.`;
-  const all = r => new Map(r.changes.filter(c => wanted.includes(c.name)).map(c => [[c.name, c.time, c.row.text].join('\t'), c]));
-  const a = all(mine), b = all(right);
-  const points = [...new Map([...a.values(), ...b.values()].map(c => [c.time.join(), c.time])).values()].sort((x, y) => { for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; });
-  for (const p of points) for (const name of wanted) {
-    const [x, y] = [mine, right].map(r => new Map(rowsAt(r.changes, name, p).map(r => [r.row.text, r.weight])));
-    const when = lesson.still ? '' : `At time ${width() === 2 ? `(${p.join(', ')})` : p[0]}, `;
-    for (const [row, n] of y) if (n !== (x.get(row) ?? 0)) return `${when}“${name}” should ${n ? 'have' : 'no longer have'} ${row}${n === 0 || n === 1 ? '' : ` with count ${n}`}. ${x.get(row) ? `Yours has it with count ${x.get(row)}.` : 'Yours does not.'}`;
-    for (const [row, n] of x) if (n && !y.get(row)) return `${when}“${name}” has a row it should not have: ${row}.`;
-  }
+// --- Checking a task: DDIR runs a solution beside the reader's program and subtracts the two, on
+// two logs. Nothing should be left at any time.
+function explain({ changes, mistakes }) { // the first mistake, and a missing row before an extra one
+  const [first] = mistakes.sort((x, y) => { const i = x.time.findIndex((t, i) => t !== y.time[i]); return i < 0 ? x.diff - y.diff : x.time[i] - y.time[i]; });
+  if (!first) return;
+  const { name, time, row: { text } } = first, count = list => rowsAt(list, name, time).find(r => r.row.text === text)?.weight ?? 0;
+  const mine = count(changes), right = mine - count(mistakes);
+  const when = lesson.still ? '' : `At time ${width() === 2 ? `(${time.join(', ')})` : time[0]}, `;
+  if (!right) return `${when}“${name}” has a row it should not have: ${text}.`;
+  return `${when}“${name}” should have ${text}${right === 1 ? '' : ` with count ${right}`}. ${mine ? `Yours has it with count ${mine}.` : 'Yours does not.'}`;
 }
 async function check() {
   const l = lesson, program = $('program').value, say = (good, html) => { if (l === lesson) { $('verdict').className = good ? 'good' : ''; $('verdict').innerHTML = html; } };
   say(false, 'Checking…');
-  // Pairs of the reader's work and the right one: on two logs, or for a task about the log, just once.
-  const logs = l.solutionLog ? [$('log').value] : [l.taskLog ?? l.log, l.extra];
-  const r = await ask(logs.flatMap(log => [job(program, log), l.solutionLog ? job(l.program, l.solutionLog) : job(l.solution, log)]));
-  if (r[0].error) return say(false, r[0].where === 'log' && l.taskLog ? `This does not work with the log for this task: ${esc(r[0].error)}` : esc(`The ${r[0].where} has a mistake. ${r[0].line ? `Line ${r[0].line}: ` : ''}${r[0].error}`));
-  const wanted = l.check ?? r[1].outputs.map(o => o.name);
-  for (const i of logs.keys()) {
-    const mine = r[2 * i], right = r[2 * i + 1], wrong = mine.error ?? difference(mine, right, wanted);
-    if (wrong) return say(false, i || l.taskLog ? `${i ? 'It works on the rows above, but not on these. ' : 'We ran it on this log. '}${esc(wrong)}<pre>${esc(logs[i])}</pre>` : esc(wrong));
+  const tries = checks(l, program, $('log').value);
+  const results = await ask(tries.map(t => ({ ...job(t.program, t.log), answer: t.answer })));
+  if (['program', 'log'].includes(results[0].where)) return say(false, results[0].where === 'log' && l.taskLog ? `This does not work with the log for this task: ${esc(results[0].error)}` : esc(`The ${results[0].where} has a mistake. ${results[0].line ? `Line ${results[0].line}: ` : ''}${results[0].error}`));
+  for (const [i, r] of results.entries()) {
+    const wrong = r.error ?? explain(r);
+    if (wrong) return say(false, i || l.taskLog ? `${i ? 'It works on the rows above, but not on these. ' : 'We ran it on this log. '}${esc(wrong)}<pre>${esc(tries[i].log)}</pre>` : esc(wrong));
   }
   if (!saved.done.includes(l.id)) saved.done.push(l.id);
   save(); list();
