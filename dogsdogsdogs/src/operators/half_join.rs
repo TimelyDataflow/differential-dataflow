@@ -65,6 +65,11 @@ pub trait HalfJoinTactic<T, B, C0, C1> {
 ///
 /// The `pact` distributes the streamed updates, which should land each at the appropriate worker.
 /// A likely implementation is an exchange by a hash of a common key.
+///
+/// The `yield_function` returns `true` to have the operator yield control. Each activation calls
+/// it with `None` once, before any work, and with `Some(count)` after each step of work, where
+/// `count` is the number of records shipped so far in this activation. To yield by elapsed time,
+/// hold a timer and restart it on `None`. A function that returns `true` on `None` prevents any work.
 pub fn half_join_with_tactic<'scope, Tr, FF, P, Y, Bat, Tac, CIn, CMid, C>(
     stream: Stream<'scope, Tr::Time, CIn>,
     mut arrangement: Arranged<'scope, Tr>,
@@ -271,9 +276,7 @@ pub mod cursors {
     /// boundaries, so the count advances a container at a time rather than a record
     /// at a time.
     ///
-    /// Each activation calls `yield_function` with `None` once, before any work, and with
-    /// `Some(count)` after each step of work. To yield by elapsed time, hold a timer and
-    /// restart it on `None`. A function that returns `true` on `None` prevents any work.
+    /// See [`half_join_with_tactic`] for when it is called, and how to yield by elapsed time.
     pub fn half_join_internal_unsafe<'scope, K, V, R, Tr, FF, Y, S, CB>(
         stream: VecCollection<'scope, Tr::Time, (K, V, Tr::Time), R>,
         arrangement: Arranged<'scope, Tr>,
