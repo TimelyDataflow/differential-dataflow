@@ -6,7 +6,7 @@ Each lesson has a program, rows to run it on, and a task that the page checks.
 ## See it, change it
 
 ```
-interactive/tutorial/build.sh
+interactive/tutorial/build-wasm.sh
 python3 -m http.server 8317 --directory interactive/tutorial/page
 ```
 
@@ -14,7 +14,7 @@ Then open <http://localhost:8317>.
 The build needs `rustup target add wasm32-unknown-unknown`, once.
 
 After a change to the files in `page/`, reload the page.
-After a change to DDIR, run `build.sh` again and reload.
+After a change to DDIR, run `build-wasm.sh` again and reload.
 
 ## Test it
 
@@ -44,6 +44,6 @@ The page does this on two logs, and `test.mjs` does the same.
 | `page/page.js` | editors, the time grid, checking a task, and the word list |
 | `page/index.html` | layout and styles |
 | `src/lib.rs` | the in-process DDIR server, behind functions that JavaScript can call |
-| `page/ddir.wasm` | made by `build.sh`, and not in the repository |
+| `page/ddir.wasm` | made by `build-wasm.sh`, and not in the repository |
 
 The page is the files in `page/` and nothing else, so any host that serves files can show it.
