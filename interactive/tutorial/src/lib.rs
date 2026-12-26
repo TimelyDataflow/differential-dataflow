@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use interactive::runtime::container::Updates;
 use interactive::runtime::feed::render_rows_with;
-use interactive::scope_ir::{InputId, Program, RowShape, Source};
+use interactive::scope_ir::{InputId, Program, Source};
 use interactive::server::{host_point, output_name, Server};
 use timely::communication::allocator::thread::Thread;
 use timely::communication::Allocator;
@@ -31,34 +31,29 @@ fn numbers(text: &str) -> Result<Vec<u64>, String> {
 }
 
 impl Host {
-    /// Install `text` at root width `width`.
-    fn load(text: &str, width: usize) -> Result<Self, String> {
+    /// Install `text` at root width `width`. The reply lists the program's inputs and outputs, one
+    /// per line, `<input|output>\t<name>\t<key shape>\t<value shape>`.
+    fn load(text: &str, width: usize) -> Result<(Self, String), String> {
         let program: Program = interactive::lower::lower_tree_at_width(interactive::parse::pipe::parse(text), [], width)?;
         let mut worker = Worker::new(WorkerConfig::default(), Allocator::Thread(Thread::default()), None);
         let mut server = Server::new();
         server.set_export_taps(true);
         server.install(&mut worker, NAME, &program)?;
-        let info = server.program_info().into_iter().find(|p| p.name == NAME).ok_or("not installed")?;
-        let outputs = program.root.exports.iter().map(|e| e.name.clone()).collect();
-        Ok(Host { worker, server, inputs: info.inputs, outputs, width })
-    }
-
-    /// The program's inputs and outputs, one per line, `<input|output>\t<name>\t<key shape>\t<value shape>`.
-    fn describe(&self, text: &str) -> String {
-        let mut reply = String::new();
-        let program = interactive::lower::lower_tree_at_width(interactive::parse::pipe::parse(text), [], self.width).expect("it installed");
+        let (mut inputs, mut outputs, mut reply) = (Vec::new(), Vec::new(), String::new());
         for import in &program.root.imports {
             if let (Source::Input(id), Some(row)) = (&import.from, &import.shape) {
-                // An input whose rows are not pairs is fed each row as the key, with no value.
-                let (key, val) = match row { RowShape::Prod(kv) if kv.len() == 2 => (&kv[0], &kv[1]), row => (row, &RowShape::Unit) };
+                let (key, val) = interactive::shapes::columns(row);
                 let label = match id { InputId::Number(n) => n.to_string(), InputId::Name(name) => name.to_string() };
                 reply.push_str(&format!("input\t{label}\t{key}\t{val}\n"));
+                inputs.push(id.clone());
             }
         }
-        for output in &self.outputs {
-            if let Some((key, val)) = self.server.trace_shape(&output_name(NAME, output)) { reply.push_str(&format!("output\t{output}\t{key}\t{val}\n")); }
+        for export in &program.root.exports {
+            let (key, val) = server.trace_shape(&output_name(NAME, &export.name)).ok_or("not installed")?;
+            reply.push_str(&format!("output\t{}\t{key}\t{val}\n", export.name));
+            outputs.push(export.name.clone());
         }
-        reply
+        Ok((Host { worker, server, inputs, outputs, width }, reply))
     }
 
     /// The first line of `text` is the horizon, one coordinate per dimension, and each other line
@@ -138,8 +133,7 @@ pub unsafe extern "C" fn parse(ptr: *mut u8, len: usize) -> u32 {
 pub unsafe extern "C" fn load(ptr: *mut u8, len: usize, width: usize) -> u32 {
     let program = unsafe { text(ptr, len) };
     keep_panics();
-    answer(Host::load(&program, width).map(|host| {
-        let about = host.describe(&program);
+    answer(Host::load(&program, width).map(|(host, about)| {
         HOST.with(|h| *h.borrow_mut() = Some(host));
         about
     }))

@@ -557,6 +557,7 @@ output "cut_off" = places(p, _) * !seen(p, _) |- (p, ());`, check: ['cut_off'],
 { id: 'windows', at: [3], part: 'Time as data', title: 'Rows that expire',
   text: `<p><code>lift</code> reads a row’s time, and <code>delay</code> moves a row to a later one. Together they make a row leave by itself: send a copy into the future, and subtract it there.</p>
 <p>The answers at times 3 and 5 change although nothing arrives then. No clock ticks inside the program, and no scan looks for old rows. The removals were scheduled when each row arrived.</p>
+<p>This works because the log only adds rows. If a row were taken back early, its scheduled removal would still come, and its count would go below zero.</p>
 <p>The double brackets in <code>(_, (_, (t)))</code> matter. A time is a list of parts, and here it has one part. <code>((t, 3) add)</code> builds a time again.</p>`,
   program: `let events = input "events" : (int, ());   -- a sensor that fired
 
@@ -885,15 +886,14 @@ output "reached" = search::seen;`,
 (1, 1) links - (2, 3)
 -- report 2: a link we missed
 (2, 2) links + (1, 4)`, horizon: [3, 3],
-  task: `Let each link last two days and then close, whichever report it came in.`,
-  hint: `Use the trick from “Rows that expire”, on the second part of the time only: <code>delay((_, (_, (report, day))) -> (report, (day, 2) add))</code>.`,
+  task: `Let every change to a link take effect one day later, whichever report it came in.`,
+  hint: `Use <code>lift</code> and <code>delay</code> as in “Rows that expire”, on the second part of the time only: <code>delay((_, (_, (report, day))) -> (report, (day, 1) add))</code>. This time there is nothing to subtract.`,
   solution: `let links  = input "links"  : (int, int);
 let starts = input "starts" : (int, ());
 
-let ended = links | lift
-    | delay((_, (_, (report, day))) -> (report, (day, 2) add))
+let open = links | lift
+    | delay((_, (_, (report, day))) -> (report, (day, 1) add))
     | map((from, (to, _)) -> (from, to));
-let open = links - ended;
 
 let search = loop {
     var seen : (int, ());
