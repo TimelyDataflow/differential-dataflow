@@ -34,11 +34,12 @@ function readLesson(id, part, source) {
 
 // `read` returns a promise of the text of a file.
 async function loadLessons(read) {
+  const text = async path => (await read(path)).replace(/\r\n/g, '\n');
   const order = []; let part;
-  for (const line of (await read('lessons/lessons.txt')).split('\n').filter(l => l.trim())) {
+  for (const line of (await text('lessons/lessons.txt')).split('\n').filter(l => l.trim())) {
     if (/^\s/.test(line)) order.push([line.trim(), part]); else part = line.trim();
   }
-  return Promise.all(order.map(async ([id, part]) => readLesson(id, part, await read(`lessons/${id}.md`))));
+  return Promise.all(order.map(async ([id, part]) => readLesson(id, part, await text(`lessons/${id}.md`))));
 }
 
 // What to run to check a reader's work on a lesson's task: their program on two logs, or for a

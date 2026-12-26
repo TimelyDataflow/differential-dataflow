@@ -11,75 +11,88 @@
 //         beyond counts the log's rows past the horizon, which are not fed
 function runDDIR(module, { program, log, width, horizon, still, answer }) {
   // --- Values. DDP writes (1, "a"); DDIR's feeds and reads write tuple(1,list(97)).
-  const enums = []; // [[variant name, has a payload], ...] for each enum declared in the program
-  const bare = program.replace(/--.*/g, '');
-  for (const [, name, body] of bare.matchAll(/\b(?:enum|type)\s+(\w+)\s*=([^;]*);/g)) {
-    const parts = []; let depth = 0, at = 0;
-    for (let i = 0; i < body.length; i++) {
-      if ('(<'.includes(body[i])) depth++; if (')>'.includes(body[i])) depth--;
-      if (body[i] === '|' && !depth) { parts.push(body.slice(at, i)); at = i + 1; }
-    }
-    if (at) enums.push(Object.assign([...parts, body.slice(at)].map(p => { const [name, ...rest] = p.trim().split(/\s+/); return [name, rest.length > 0]; }), { name }));
-  }
-  enums.push(Object.assign([['Some', true], ['None', false]], { name: 'Option' }));
-
-  // A reader for both spellings. It returns numbers, {tuple}, {list} and {tag, of}.
-  function read(text) {
-    let at = 0;
-    const skip = () => { while (/\s/.test(text[at] ?? '')) at++; };
-    const fail = what => { throw Error(`${what} in ${text.trim()}`); };
-    const items = end => { const out = []; skip(); while (text[at] !== end) { out.push(value()); skip(); if (text[at] === ',') { at++; skip(); } else if (text[at] !== end) fail(`Expected , or ${end}`); } at++; return out; };
-    function value() {
-      skip();
-      const rest = text.slice(at);
-      let m = rest.match(/^-?\d+(\.\d+)?(e[+-]?\d+)?|^-?(inf|NaN)/);
-      if (m) { at += m[0].length; return m[1] || m[2] || m[3] ? { float: m[0] } : BigInt(m[0]); }
-      if ((m = rest.match(/^"([^"]*)"/))) { at += m[0].length; return { list: [...new TextEncoder().encode(m[1])].map(BigInt) }; }
-      if (rest[0] === '(') { at++; return { tuple: items(')') }; }
-      if (rest[0] === '[') { at++; return { list: items(']') }; }
-      if ((m = rest.match(/^(tuple|list|inject)\(/))) { at += m[0].length; const inner = items(')'); return m[1] === 'inject' ? { tag: Number(inner[0]), of: inner[1] } : { [m[1]]: inner }; }
-      if ((m = rest.match(/^[A-Z]\w*/))) {
-        at += m[0].length;
-        const tag = enums.map(e => e.findIndex(v => v[0] === m[0])).find(i => i >= 0);
-        if (tag === undefined) fail(`No variant ${m[0]}`);
-        skip();
-        return { tag, of: text[at] === '(' ? (at++, (p => p.length === 1 ? p[0] : { tuple: p })(items(')'))) : { tuple: [] } };
+  // Each program has its own enums, and the order of an enum's variants is part of a value.
+  function language(program) {
+    const enums = []; // [[variant name, has a payload], ...] for each enum declared in the program
+    const bare = program.replace(/--.*/g, '');
+    for (const [, name, body] of bare.matchAll(/\b(?:enum|type)\s+(\w+)\s*=([^;]*);/g)) {
+      const parts = []; let depth = 0, at = 0;
+      for (let i = 0; i < body.length; i++) {
+        if ('(<'.includes(body[i])) depth++; if (')>'.includes(body[i])) depth--;
+        if (body[i] === '|' && !depth) { parts.push(body.slice(at, i)); at = i + 1; }
       }
-      fail(rest ? `Did not expect ${rest[0]}` : 'Something is missing');
+      if (at) enums.push(Object.assign([...parts, body.slice(at)].map(p => { const [name, ...rest] = p.trim().split(/\s+/); return [name, rest.length > 0]; }), { name }));
     }
-    const v = value(); skip();
-    if (at < text.length) fail(`Did not expect ${text[at]}`);
-    return v;
-  }
-  const feed = v => typeof v === 'bigint' ? String(v) : v.float ?? (v.tuple ? `tuple(${v.tuple.map(feed)})` : v.list ? `list(${v.list.map(feed)})` : `inject(${v.tag},${feed(v.of)})`);
-  function show(v) {
-    if (typeof v === 'bigint') return String(v);
-    if (v.float) return v.float;
-    if (v.tuple) return `(${v.tuple.map(show).join(', ')})`;
-    if (v.list) {
-      const codes = v.list.every(x => typeof x === 'bigint' && x > 31n && x < 127n) ? String.fromCharCode(...v.list.map(Number)) : '';
-      return /[A-Za-z]/.test(codes) ? `"${codes}"` : `[${v.list.map(show).join(', ')}]`;
-    }
-    const bare = v.of.tuple?.length === 0, e = enums.find(e => e[v.tag] && e[v.tag][1] !== bare);
-    return (e ? e[v.tag][0] : `variant ${v.tag}`) + (bare ? '' : v.of.tuple ? show(v.of) : `(${show(v.of)})`);
-  }
-  const flat = v => typeof v === 'bigint' ? [Number(v)] : v.float ? [Number(v.float)] : v.tuple ? v.tuple.flatMap(flat) : v.list ? [...v.list.flatMap(flat), -Infinity] : [v.tag, ...flat(v.of)];
-  const row = (key, val) => ({ text: show({ tuple: [key, val] }), sort: flat({ tuple: [key, val] }) });
+    enums.push(Object.assign([['Some', true], ['None', false]], { name: 'Option' }));
 
-  // --- Shapes. DDIR reports Int, List<Int> and {A | B}; DDP writes int, List(int) and an enum's name.
-  function shapeOf(text) {
-    let at = 0;
-    const take = s => { while (text[at] === ' ') at++; if (!text.startsWith(s, at)) return false; at += s.length; return true; };
-    const some = (sep, end) => { const out = []; while (!take(end)) { out.push(one()); take(sep); } return out; };
-    const one = () => take('Int') ? { is: 'int' } : take('Float') ? { is: 'float' } : take('List<') ? { is: 'list', of: some(',', '>')[0] }
-      : take('(') ? { is: 'tuple', of: some(',', ')') } : take('{') ? { is: 'sum', of: some('|', '}') } : (at = text.length, { is: text });
-    return one();
+    // A reader for both spellings. It returns numbers, {tuple}, {list} and {tag, of}.
+    function read(text) {
+      let at = 0;
+      const skip = () => { while (/\s/.test(text[at] ?? '')) at++; };
+      const fail = what => { throw Error(`${what} in ${text.trim()}`); };
+      const items = end => { const out = []; skip(); while (text[at] !== end) { out.push(value()); skip(); if (text[at] === ',') { at++; skip(); } else if (text[at] !== end) fail(`Expected , or ${end}`); } at++; return out; };
+      function value() {
+        skip();
+        const rest = text.slice(at);
+        let m = rest.match(/^-?\d+(\.\d+)?(e[+-]?\d+)?|^-?(inf|NaN)/);
+        if (m) { at += m[0].length; return m[1] || m[2] || m[3] ? { float: m[0] } : BigInt(m[0]); }
+        if ((m = rest.match(/^"([^"]*)"/))) { at += m[0].length; return { list: [...new TextEncoder().encode(m[1])].map(BigInt) }; }
+        if (rest[0] === '(') { at++; return { tuple: items(')') }; }
+        if (rest[0] === '[') { at++; return { list: items(']') }; }
+        if ((m = rest.match(/^(tuple|list|inject)\(/))) { at += m[0].length; const inner = items(')'); return m[1] === 'inject' ? { tag: Number(inner[0]), of: inner[1] } : { [m[1]]: inner }; }
+        if ((m = rest.match(/^[A-Z]\w*/))) {
+          at += m[0].length;
+          const tag = enums.map(e => e.findIndex(v => v[0] === m[0])).find(i => i >= 0);
+          if (tag === undefined) fail(`No variant ${m[0]}`);
+          skip();
+          return { tag, of: text[at] === '(' ? (at++, (p => p.length === 1 ? p[0] : { tuple: p })(items(')'))) : { tuple: [] } };
+        }
+        fail(rest ? `Did not expect ${rest[0]}` : 'Something is missing');
+      }
+      const v = value(); skip();
+      if (at < text.length) fail(`Did not expect ${text[at]}`);
+      return v;
+    }
+    const feed = v => typeof v === 'bigint' ? String(v) : v.float ?? (v.tuple ? `tuple(${v.tuple.map(feed)})` : v.list ? `list(${v.list.map(feed)})` : `inject(${v.tag},${feed(v.of)})`);
+    function show(v) {
+      if (typeof v === 'bigint') return String(v);
+      if (v.float) return v.float;
+      if (v.tuple) return `(${v.tuple.map(show).join(', ')})`;
+      if (v.list) {
+        const codes = v.list.every(x => typeof x === 'bigint' && x > 31n && x < 127n) ? String.fromCharCode(...v.list.map(Number)) : '';
+        return /[A-Za-z]/.test(codes) ? `"${codes}"` : `[${v.list.map(show).join(', ')}]`;
+      }
+      const bare = v.of.tuple?.length === 0, e = enums.find(e => e[v.tag] && e[v.tag][1] !== bare);
+      return (e ? e[v.tag][0] : `variant ${v.tag}`) + (bare ? '' : v.of.tuple ? show(v.of) : `(${show(v.of)})`);
+    }
+    const flat = v => typeof v === 'bigint' ? [Number(v)] : v.float ? [Number(v.float)] : v.tuple ? v.tuple.flatMap(flat) : v.list ? [...v.list.flatMap(flat), -Infinity] : [v.tag, ...flat(v.of)];
+    const row = (key, val) => ({ text: show({ tuple: [key, val] }), sort: flat({ tuple: [key, val] }) });
+
+    // --- Shapes. DDIR reports Int, List<Int> and {A | B}; DDP writes int, List(int) and an enum's name.
+    function shapeOf(text) {
+      let at = 0;
+      const take = s => { while (text[at] === ' ') at++; if (!text.startsWith(s, at)) return false; at += s.length; return true; };
+      const some = (sep, end) => { const out = []; while (!take(end)) { out.push(one()); take(sep); } return out; };
+      const one = () => take('Int') ? { is: 'int' } : take('Float') ? { is: 'float' } : take('List<') ? { is: 'list', of: some(',', '>')[0] }
+        : take('(') ? { is: 'tuple', of: some(',', ')') } : take('{') ? { is: 'sum', of: some('|', '}') } : (at = text.length, { is: text });
+      return one();
+    }
+    const empty = s => s.is === 'tuple' && !s.of.length;
+    const enumOf = s => enums.find(e => e.length === s.of.length && e.every((v, i) => v[1] !== empty(s.of[i])));
+    // Write a shape in DDP, with `sum` to write an enum: by default, as its name.
+    function spell(s, sum = s => enumOf(s)?.name ?? 'enum') {
+      const inner = s => spell(s, sum);
+      return s.is === 'list' ? `List(${inner(s.of)})` : s.is === 'tuple' ? `(${s.of.map(inner).join(', ')})` : s.is === 'sum' ? sum(s, inner) : s.is;
+    }
+    const forms = (s, inner, name) => s.of.map(of => empty(of) ? '' : ' ' + inner(of)).map((of, i) => name(i) + of).join(' | ');
+    // A shape with each enum written out, so that two programs' shapes can be compared.
+    const inFull = s => spell(s, (s, inner) => `{${forms(s, inner, i => enumOf(s)?.[i][0] ?? 'variant ' + i)}}`);
+    // A shape with a new name for each enum, declared in `types`.
+    const declare = (s, types) => spell(s, (s, inner) => { const body = forms(s, inner, i => `V${types.length}_${i}`); return `E${types.push(`enum E${types.length} = ${body};\n`) - 1}`; });
+    const fits = (v, s) => s.is === 'int' ? typeof v === 'bigint' : s.is === 'float' ? typeof v === 'bigint' || !!v.float : s.is === 'list' ? !!v.list && v.list.every(x => fits(x, s.of))
+      : s.is === 'tuple' ? v.tuple?.length === s.of.length && v.tuple.every((x, i) => fits(x, s.of[i])) : s.is === 'sum' ? !!v.of && !!s.of[v.tag] && fits(v.of, s.of[v.tag]) : true;
+    return { read, feed, row, shapeOf, spell, inFull, declare, fits };
   }
-  const empty = s => s.is === 'tuple' && !s.of.length;
-  const spell = s => s.is === 'list' ? `List(${spell(s.of)})` : s.is === 'tuple' ? `(${s.of.map(spell).join(', ')})`
-    : s.is === 'sum' ? enums.find(e => e.length === s.of.length && e.every((v, i) => v[1] !== empty(s.of[i])))?.name ?? 'enum' : s.is;
-  const fits = (v, s) => s.is === 'int' ? typeof v === 'bigint' : s.is === 'float' ? typeof v === 'bigint' || !!v.float : s.is === 'list' ? !!v.list && v.list.every(x => fits(x, s.of))
-    : s.is === 'tuple' ? v.tuple?.length === s.of.length && v.tuple.every((x, i) => fits(x, s.of[i])) : s.is === 'sum' ? !!v.of && !!s.of[v.tag] && fits(v.of, s.of[v.tag]) : true;
 
   // --- Calls into the module. A panic stops an instance, so each program gets a new one.
   function start() {
@@ -135,16 +148,17 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
 
   // --- The run.
   const call = start();
-  const install = (name, program, ...bindings) => {
+  const mine = language(program);
+  const install = (name, program, { shapeOf, spell }, ...bindings) => {
     const about = call('load', [name, ...bindings].join('\t') + '\n' + program, width).split('\n').filter(Boolean).map(l => l.split('\t'));
     return ['input', 'output'].map(kind => about.filter(a => a[0] === kind).map(([, name, key, val]) => { const is = shapeOf(`(${key}, ${val})`); return { name, is, shape: spell(is) }; }));
   };
   let inputs, outputs;
-  try { [inputs, outputs] = install('page', program); }
+  try { [inputs, outputs] = install('page', program, mine); }
   catch (e) { return { error: tidy(e.message), line: locate(e.message), where: 'program' }; }
   const lines = [];
-  // Read a log for one program, and return the rows it feeds.
-  function readLog(name, inputs, log) {
+  // Read a log for one program, in its language, and return the rows it feeds.
+  function readLog(name, inputs, log, { read, feed, row, fits }) {
     const fed = []; let beyond = 0;
     for (const [i, text] of log.split('\n').entries()) {
       const clean = text.replace(/--.*/, '').trim();
@@ -166,22 +180,25 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
     }
     return { fed, beyond };
   }
-  const { fed, beyond, ...bad } = readLog('page', inputs, log);
+  const { fed, beyond, ...bad } = readLog('page', inputs, log, mine);
   if (bad.error) return bad;
 
   // To check, run the answer too, and have a third program subtract its outputs from these.
   if (answer) {
-    const [takes, gives] = install('answer', answer.program);
-    const { error } = readLog('answer', takes, answer.log);
-    if (error) throw Error(`The answer's log: ${error}`);
-    const wanted = gives.filter(o => answer.names?.includes(o.name) ?? true), wrong = error => ({ error, where: 'answers' });
+    const wrong = error => ({ error, where: 'answers' }), theirs = language(answer.program), types = [];
+    const [takes, gives] = install('answer', answer.program, theirs);
+    const { error } = readLog('answer', takes, answer.log, theirs);
+    if (error) return wrong(`The answer's log: ${error}`);
+    const unknown = answer.names?.find(name => !gives.some(o => o.name === name));
+    if (unknown) return wrong(`The answer has no output called “${unknown}”.`);
+    const wanted = gives.filter(o => answer.names?.includes(o.name) ?? true);
     for (const o of wanted) {
-      const mine = outputs.find(x => x.name === o.name);
-      if (!mine) return wrong(`There is no output called “${o.name}” yet.`);
-      if (mine.shape !== o.shape) return wrong(`The rows of “${o.name}” should have the shape ${o.shape}, and yours have ${mine.shape}.`);
+      const found = outputs.find(x => x.name === o.name), shape = theirs.inFull(o.is);
+      if (!found) return wrong(`There is no output called “${o.name}” yet.`);
+      if (mine.inFull(found.is) !== shape) return wrong(`The rows of “${o.name}” should have the shape ${shape}, and yours have ${mine.inFull(found.is)}.`);
     }
-    install('check', wanted.map((o, i) => `output "${o.name}" = (input "mine${i}" : ${o.shape}) - (input "right${i}" : ${o.shape});`).join('\n'),
-      ...wanted.flatMap((o, i) => [`mine${i}=page::${o.name}`, `right${i}=answer::${o.name}`]));
+    const minus = wanted.map((o, i) => { const shape = theirs.declare(o.is, types); return `output "${o.name}" = (input "mine${i}" : ${shape}) - (input "right${i}" : ${shape});`; });
+    install('check', types.join('') + minus.join('\n'), mine, ...wanted.flatMap((o, i) => [`mine${i}=page::${o.name}`, `right${i}=answer::${o.name}`]));
   }
   let reply;
   try { reply = call('run', [horizon.join(','), ...lines].join('\n')); }
@@ -194,7 +211,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
     if (at.some((t, l) => t > horizon[l])) continue;
     const id = [from, name, key, val, time].join('\t');
     if (sums.has(id)) sums.get(id).diff += Number(diff ?? 1);
-    else sums.set(id, { from, name, row: row(read(key), read(val ?? 'tuple()')), time: at, diff: Number(diff ?? 1) });
+    else sums.set(id, { from, name, row: mine.row(mine.read(key), mine.read(val ?? 'tuple()')), time: at, diff: Number(diff ?? 1) });
   }
   const changed = from => [...sums.values()].filter(c => c.diff && c.from === from);
   return { inputs, outputs, fed, beyond, changes: changed('page'), mistakes: changed('check') };
