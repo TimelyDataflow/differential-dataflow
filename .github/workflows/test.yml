@@ -122,7 +122,7 @@ jobs:
         with:
           target: wasm32-unknown-unknown
       - name: Build the page's DDIR
-        run: interactive/tutorial/build.sh
+        run: interactive/tutorial/build-wasm.sh
       - name: Run every lesson
         run: node interactive/tutorial/test.mjs
 
