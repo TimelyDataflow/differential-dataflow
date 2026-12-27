@@ -196,14 +196,15 @@ impl Projection {
     /// A deliberately small subset of Corgi: bindings, tuple patterns, field selections,
     /// tuples and unit. Reject arithmetic, calls, and all other expressions.
     pub(crate) fn parse(source: &str) -> Option<Self> {
+        use std::borrow::Cow;
         #[derive(Clone)]
-        enum Pattern<'a> { Name(&'a str), Tuple(Vec<Pattern<'a>>) }
-        struct Parser<'a> { tokens: Vec<&'a str>, at: usize, names: std::collections::BTreeMap<&'a str, Projection> }
+        enum Pattern<'a> { Name(Cow<'a, str>), Tuple(Vec<Pattern<'a>>) }
+        struct Parser<'a> { tokens: Vec<Cow<'a, str>>, at: usize, names: std::collections::BTreeMap<Cow<'a, str>, Projection> }
         impl<'a> Parser<'a> {
             fn eat(&mut self, token: &str) -> bool {
-                if self.tokens.get(self.at) == Some(&token) { self.at += 1; true } else { false }
+                if self.tokens.get(self.at).is_some_and(|t| t == token) { self.at += 1; true } else { false }
             }
-            fn next(&mut self) -> Option<&'a str> { let token = *self.tokens.get(self.at)?; self.at += 1; Some(token) }
+            fn next(&mut self) -> Option<Cow<'a, str>> { let token = self.tokens.get(self.at)?.clone(); self.at += 1; Some(token) }
             fn pattern(&mut self) -> Option<Pattern<'a>> {
                 if self.eat("(") {
                     let mut parts = Vec::new();
@@ -213,7 +214,7 @@ impl Projection {
             }
             fn bind(&mut self, pattern: &Pattern<'a>, value: Projection) -> Option<()> {
                 match pattern {
-                    Pattern::Name(name) => { self.names.insert(name, value); }
+                    Pattern::Name(name) => { self.names.insert(name.clone(), value); }
                     Pattern::Tuple(parts) => for (i, p) in parts.iter().enumerate() { self.bind(p, value.field(i)?)?; },
                 }
                 Some(())
@@ -234,24 +235,24 @@ impl Projection {
                     let mut parts = Vec::new();
                     if !self.eat(")") { loop { parts.push(self.expr()?); if self.eat(")") { break; } if !self.eat(",") { return None; } } }
                     if parts.is_empty() { Projection::Unit } else { Projection::Tuple(parts) }
-                } else { let name = self.next()?; self.names.get(name)?.clone() };
+                } else { let name = self.next()?; self.names.get(&name)?.clone() };
                 while self.eat(".") { value = value.field(self.next()?.parse().ok()?)?; }
                 Some(value)
             }
         }
         let mut tokens = Vec::new();
-        let mut start = 0;
-        let bytes = source.as_bytes();
-        while start < bytes.len() {
-            if bytes[start].is_ascii_whitespace() { start += 1; continue; }
-            let mut end = start + 1;
-            if bytes[start].is_ascii_alphanumeric() || bytes[start] == b'_' {
-                while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') { end += 1; }
-            } else if !b"(),.=".contains(&bytes[start]) { return None; }
-            tokens.push(&source[start..end]);
-            start = end;
+        let mut rest = source.trim_start();
+        while let Some(c) = rest.chars().next() {
+            let (token, after) = corgi::ident(rest).or_else(|| {
+                let end = if c.is_ascii_digit() { rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len()) }
+                    else if "(),.=_".contains(c) { 1 }
+                    else { return None };
+                Some((rest[..end].into(), &rest[end..]))
+            })?;
+            tokens.push(token);
+            rest = after.trim_start();
         }
-        let mut parser = Parser { tokens, at: 0, names: [("input", Self::Field(Vec::new()))].into_iter().collect() };
+        let mut parser = Parser { tokens, at: 0, names: [("input".into(), Self::Field(Vec::new()))].into_iter().collect() };
         let result = parser.expr()?;
         (parser.at == parser.tokens.len()).then_some(result)
     }
@@ -278,9 +279,10 @@ fn functions() -> &'static std::sync::RwLock<std::collections::HashMap<String, F
 /// Register `f` under its name, for programs parsed afterwards (the parser resolves calls
 /// against the registry). Registering a name again replaces it; a name may not shadow a builtin.
 pub fn register(f: Function) {
-    assert!(!is_base_word(f.name()) && !crate::ir::KEYWORDS.contains(&f.name()), "`{}` is a builtin or keyword and cannot be registered", f.name());
+    let name = crate::names::whole(f.name()).unwrap_or_else(|| panic!("`{}` is not a name, and cannot be registered", f.name())).into_owned();
+    assert!(!is_base_word(&name) && !crate::ir::KEYWORDS.contains(&name.as_str()), "`{}` is a builtin or keyword and cannot be registered", f.name());
     assert!(matches!(f.input(), corgi::Shape::Unit | corgi::Shape::Prod(_)), "`{}`: a function's input is `()` or the tuple of its arguments", f.name());
-    functions().write().unwrap().insert(f.name().to_string(), f);
+    functions().write().unwrap().insert(name, f);
 }
 
 /// Every registered function.
@@ -290,7 +292,7 @@ pub(crate) fn registered() -> Vec<Function> {
 
 /// The registered function called `name`, if any.
 pub fn lookup(name: &str) -> Option<Function> {
-    functions().read().unwrap().get(name).cloned()
+    functions().read().unwrap().get(crate::names::whole(name)?.as_ref()).cloned()
 }
 
 // ---------------------------------------------------------------------------
@@ -712,6 +714,32 @@ mod tests {
     fn float_pairs() -> Vec<(f64, f64)> {
         let specials = [f64::NEG_INFINITY, -2.5, -1.0, -0.0, 0.0, 0.5, 1.0, 2.0, 3.7, f64::INFINITY, f64::NAN, -f64::NAN];
         specials.iter().flat_map(|&a| specials.iter().map(move |&b| (a, b))).collect()
+    }
+
+    /// A lambda that only moves fields is recognized whatever its names, spelled in any way.
+    #[test]
+    fn projections_read_names_as_corgi_does() {
+        let swap = Projection::parse("let (a, b) = input in (b, a.0.1)");
+        assert!(swap.is_some());
+        for text in ["let (α, 数量) = input in (数量, α.0.1)", "let (e\u{301}, _b) = input in (_b, \u{e9}.0 .1)", "let (x1, b)=input in(b,x1.0.1)"] {
+            assert_eq!(Projection::parse(text), swap, "{text}");
+        }
+        for text in ["let a = input in b", "let a = input in (a, 1) add", "let x\u{fe0f} = input in x\u{fe0f}"] { assert_eq!(Projection::parse(text), None, "{text}"); }
+    }
+
+    /// A function is found by any spelling of its name, and its name is one a program can write.
+    #[test]
+    fn functions_register_under_their_names() {
+        struct Named(&'static str);
+        impl corgi::HostKernel for Named {
+            fn name(&self) -> &str { self.0 }
+            fn input(&self) -> &Shape { &Shape::Unit }
+            fn output(&self) -> &Shape { &Shape::Unit }
+            fn eval(&self, _: &mut Heap<'_>, input: Handle) -> Handle { input }
+        }
+        register(std::sync::Arc::new(Named("mesure\u{301}")));
+        assert!(lookup("mesur\u{e9}").is_some() && lookup("mesure\u{301}").is_some());
+        for name in ["_", "two words", "let", "fsqrt"] { assert!(std::panic::catch_unwind(|| register(std::sync::Arc::new(Named(name)))).is_err(), "{name}"); }
     }
 
     /// What a Float word gives in Rust, a float or an integer.

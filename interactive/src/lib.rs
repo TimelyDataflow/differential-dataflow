@@ -8,6 +8,8 @@
 
 #![warn(unreachable_pub)]
 
+// `canonical`: the spelling names are kept in, which corgi's rule for names decides.
+pub mod names;
 // The IR's vocabulary, and the expression language its slots are written in.
 // Time coordinates, exposed through the server.
 mod coordinate;

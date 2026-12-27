@@ -162,7 +162,7 @@
 
 use super::*;
 use crate::ir::Lambda;
-use crate::plan::ddp::identifier;
+use crate::names::identifier;
 
 mod fragment;
 
@@ -170,6 +170,8 @@ mod fragment;
 enum Token {
     Let, Var, Set, Output, Type, Enum, Struct,
     Input, Import,
+    /// `_`, a pattern's wildcard, which is not a name.
+    Wild,
     Ident(String), Int(i64), Str(String),
     /// A slot written as a corgi lambda, `pat -> body`, kept as corgi source.
     Lambda { pat: String, body: String },
@@ -190,7 +192,7 @@ impl std::fmt::Display for Token {
             Token::Head(row) => row,
             Token::RelationArgs(args) => return write!(f, "`({})`", args.join(",")),
             Token::Eof => return f.write_str("the end of the program"),
-            Token::Turnstile => "|-", Token::LParen => "(", Token::RParen => ")", Token::LBrace => "{", Token::RBrace => "}",
+            Token::Wild => "_", Token::Turnstile => "|-", Token::LParen => "(", Token::RParen => ")", Token::LBrace => "{", Token::RBrace => "}",
             Token::Comma => ",", Token::Semi => ";", Token::Colon => ":", Token::ColonColon => "::", Token::Eq => "=", Token::Lt => "<", Token::Gt => ">",
             Token::Pipe => "|", Token::Plus => "+", Token::Minus => "-", Token::Star => "*", Token::Bang => "!", Token::Question => "?", Token::At => "@",
             Token::LBracket => "[", Token::RBracket => "]", Token::DotDot => "..",
@@ -419,16 +421,15 @@ fn lex(input: &str, from: usize) -> Vec<Token> {
                 while let Some(&c) = chars.peek() { if c.is_ascii_digit() { num.push(c); chars.next(); } else { break; } }
                 tokens.push(Token::Int(num.parse().unwrap()));
             },
-            c if c.is_ascii_alphabetic() || c == '_' => {
-                let mut ident = String::new();
-                while let Some(&c) = chars.peek() { if c.is_ascii_alphanumeric() || c == '_' { ident.push(c); chars.next(); } else { break; } }
-                let token = match tokens.last() {
-                    Some(Token::At) => Token::Ident(ident),
-                    _ => keyword(&ident).unwrap_or(Token::Ident(ident)),
-                };
-                tokens.push(token);
+            other => match corgi::ident(&input[chars.at..]) {
+                Some((ident, rest)) => {
+                    chars.at = input.len() - rest.len();
+                    let keyword = if tokens.last() == Some(&Token::At) { None } else { keyword(&ident) };
+                    tokens.push(keyword.unwrap_or_else(|| Token::Ident(ident.into_owned())));
+                }
+                None if other == '_' => { chars.next(); tokens.push(Token::Wild); },
+                None => panic!("Unexpected character: {:?}", other),
             },
-            other => panic!("Unexpected character: {:?}", other),
         }
     }
     tokens
@@ -1204,6 +1205,19 @@ mod tests {
                 output {word} = a | join({word}::{word}) | inspect(\"{word}\");");
             assert_eq!(parse(&text).len(), 4, "{word}");
         }
+    }
+
+    /// Names are corgi's: any script, and equivalent spellings (`é` as one character or two) are one.
+    #[test]
+    fn names_are_unicode() {
+        let fragment = |a: &str, b: &str| format!("input 数量 : (int, int); output {a} = 数量({a}, x) * 数量({b}, _) * @lt({a}, x) |- ({b}, x);");
+        let (one, two) = ("\u{e9}", "e\u{301}");
+        assert_eq!(format!("{:?}", parse(&fragment(one, one))), format!("{:?}", parse(&fragment(two, one))));
+        assert_eq!(super::tokenize("e\u{301}::数量 _1"), super::tokenize("\u{e9}::数量 _1"));
+        assert_eq!(panic_text("type \u{e9} = int; type e\u{301} = int;"), "type `\u{e9}` declared twice");
+        // `_` is a wildcard, and invisible characters are refused
+        assert_eq!(panic_text("let _ = a;"), "expected a name, got `_`");
+        assert_eq!(panic_text("let x\u{fe0f} = a;"), "Unexpected character: '\\u{fe0f}'");
     }
 
     #[test]

@@ -77,9 +77,7 @@ fn moved_name(scope: &Scope, names: &mut MovedNames, preferred: Option<&str>, no
         },
         _ => "rows",
     };
-    let mut base: String = format!("{source}_{role}").chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    if base.as_bytes()[0].is_ascii_digit() { base.insert_str(0, "x_"); }
+    let base = crate::names::identifier(&format!("{source}_{role}"));
     let mut name = base.clone();
     let n = names.next.entry(base.clone()).or_insert(2);
     while !used.insert(name.clone()) { name = format!("{base}{n}"); *n += 1; }

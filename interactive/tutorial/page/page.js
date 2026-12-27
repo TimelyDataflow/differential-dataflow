@@ -63,7 +63,7 @@ function example(id) {
   return inputs.map(([name, row]) => lesson.still ? `${name} ${row}` : `${width() === 2 ? '(0, 0)' : 0} ${name} + ${row}`).join('\n');
 }
 function paint(id, bad) {
-  const words = id === 'log' && lesson.still ? /(--.*)|("[^"]*")|(^\s*\w+)/g : id === 'log' ? TIMED : /(--.*)|("[^"]*"|(?<=\boutput\s+)\w+)|\b(let|input|output|var|set|loop|region|func|call|enum|type|struct|in|match|inject)\b|(?<=\|\s*)([a-z_]\w*)/g; // colored as text, an output's name; last, a step: the word after a |
+  const words = id === 'log' && lesson.still ? /(--.*)|("[^"]*")|(^\s*\p{XID_Continue}+)/gu : id === 'log' ? TIMED : /(--.*)|("[^"]*"|(?<=(?<!\p{XID_Continue})output\s+)\p{XID_Continue}+)|(?<!\p{XID_Continue})(let|input|output|var|set|loop|region|func|call|enum|type|struct|in|match|inject)(?!\p{XID_Continue})|(?<=\|\s*)([a-z_]\w*)(?!\p{XID_Continue})/gu; // colored as text, an output's name; last, a step: the word after a |
   const text = $(id).value, pre = $(id).previousElementSibling;
   pre.className = text ? '' : 'example'; $(id).placeholder = example(id);
   pre.innerHTML = color(text || example(id), words, line => bad === line ? 'bad' : id === 'log' ? marks.get(line) : '');

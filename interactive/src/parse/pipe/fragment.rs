@@ -181,12 +181,7 @@ impl Argument {
     fn parse(text: String) -> Self {
         let text = text.trim();
         assert!(text != "_", "a computed relation cannot use a wildcard");
-        let mut chars = text.chars();
-        if chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
-            return Self::Name(text.into());
-        }
+        if let Some(name) = crate::names::whole(text) { return Self::Name(name.into_owned()); }
         // A corgi list accepts only constants, including nested tuples and lists.
         corgi::parse_ml(&format!("[\n{text}\n]")).unwrap_or_else(|error|
             panic!("computed relation argument must be a variable or literal: {error}"));
@@ -324,7 +319,7 @@ impl Parser {
                 self.expect(&Token::RParen);
                 Pattern::Tuple(ps)
             }
-            Token::Ident(n) if n == "_" => Pattern::Wild,
+            Token::Wild => Pattern::Wild,
             Token::Ident(n) if *self.peek() == Token::LBrace => self.struct_pattern(&n),
             Token::Ident(mut n) => {
                 if *self.peek() == Token::ColonColon { self.next(); n += &format!("::{}", self.parse_ident()); }

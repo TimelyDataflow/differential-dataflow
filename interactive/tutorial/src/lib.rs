@@ -164,6 +164,17 @@ pub unsafe extern "C" fn parse(ptr: *mut u8, len: usize) -> u32 {
     answer(Ok(String::new()))
 }
 
+/// The name that some text starts with, as DDIR keeps it, or nothing; then a line break, and the
+/// rest of the text. The page has no rule of its own: a browser's Unicode may be older than DDIR's.
+/// # Safety
+/// See `text`.
+#[no_mangle]
+pub unsafe extern "C" fn name(ptr: *mut u8, len: usize) -> u32 {
+    let text = unsafe { text(ptr, len) };
+    let (name, rest) = interactive::names::ident(&text).unwrap_or(("".into(), &text));
+    answer(Ok(format!("{name}\n{rest}")))
+}
+
 /// # Safety
 /// See `text`.
 #[no_mangle]

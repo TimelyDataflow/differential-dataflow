@@ -33,6 +33,7 @@ use crate::ControlEvent;
 use interactive::runtime::container::Updates;
 use interactive::runtime::feed::FeedDecoder;
 use interactive::ir::Diff;
+use interactive::names::canonical;
 use interactive::scope_ir::Source;
 use interactive::server::{Command as ServerCommand, host_point, host_time, parse_point, parse_width, FeedTimes, HostTime, InputId, ColumnShapes};
 
@@ -616,7 +617,7 @@ impl LineParser {
             let mut parts = trimmed.split_whitespace();
             if let (Some(tok0), Some(tok1), None) = (parts.next(), parts.next(), parts.next()) {
                 let end = if pl.plan { "end-plan" } else { "end-load" };
-                if (tok0 == pl.reqid || tok0 == pl.id_hint) && tok1 == end {
+                if (tok0 == pl.reqid || canonical(tok0) == pl.id_hint) && tok1 == end {
                     let done = self.pending_load.take().unwrap();
                     if let Some(err) = done.poisoned {
                         return Some((done.reqid, Err(err)));
@@ -861,12 +862,12 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                     if width.replace(n).is_some() { return ParseOutcome::Err(format!("{cmd}: duplicate width")); }
                     continue;
                 }
-                if bindings.insert(k.to_string(), v.to_string()).is_some() {
+                if bindings.insert(InputId::parse(k).label(), v.to_string()).is_some() {
                     return ParseOutcome::Err(format!("{cmd}: duplicate binding for {:?}", k));
                 }
             }
             let width = width.unwrap_or(1);
-            let id_hint = id_hint.to_string();
+            let id_hint = canonical(id_hint);
             match path {
                 // A file the server reads itself is not an upload, so the program-size
                 // gate (an intake defense) does not apply to it.
@@ -914,13 +915,13 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
             let args: Vec<_> = [*prog, *input].into_iter().chain(body.iter().copied().filter(|s| !s.starts_with("time="))).collect();
             let args = args.as_slice();
             if let [prog, input, "begin"] = args {
-                return ParseOutcome::BeginFeed { prog: (*prog).into(), input: InputId::parse(input), time };
+                return ParseOutcome::BeginFeed { prog: canonical(prog), input: InputId::parse(input), time };
             }
             if let [prog, input, "frame", nbytes] = args {
                 let Ok(nbytes) = nbytes.parse() else {
                     return ParseOutcome::Err(format!("feed: <nbytes> must be a number, got {nbytes:?}"));
                 };
-                return ParseOutcome::BeginFrame { prog: (*prog).to_string(), input: InputId::parse(input), nbytes, time };
+                return ParseOutcome::BeginFrame { prog: canonical(prog), input: InputId::parse(input), nbytes, time };
             }
             let time = match time { Ok(time) => time, Err(error) => return ParseOutcome::Err(error) };
             if let [prog, input, "from", source, rest @ ..] = args {
@@ -938,7 +939,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 };
                 return match diff {
                     Ok(diff) => ParseOutcome::Cmd(Cmd::Source {
-                        prog: (*prog).to_string(),
+                        prog: canonical(prog),
                         input: InputId::parse(input),
                         time,
                         source: (*source).to_string(),
@@ -955,7 +956,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                     format!("{cmd}: expected a program, input and row"),
                 );
             }
-            let prog = args[0].to_string();
+            let prog = canonical(args[0]);
             let input = InputId::parse(args[1]);
             let key = args[2];
             let mut val = None;
@@ -997,12 +998,12 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 _ => return ParseOutcome::Err(format!("{cmd}: expected `<prog> <in> <frontier>` or `<prog>::<in> <frontier>`")),
             };
             match write_frontier(time) {
-                Ok(frontier) => ParseOutcome::Cmd(Cmd::Seal { prog: prog.to_string(), input: InputId::parse(input), frontier }),
+                Ok(frontier) => ParseOutcome::Cmd(Cmd::Seal { prog: canonical(prog), input: InputId::parse(input), frontier }),
                 Err(error) => ParseOutcome::Err(format!("{cmd}: {error}")),
             }
         }
         "drop" => match args {
-            [name] => ParseOutcome::Cmd(Cmd::Drop { name: (*name).to_string() }),
+            [name] => ParseOutcome::Cmd(Cmd::Drop { name: canonical(name) }),
             _ => ParseOutcome::Err("drop: expected `<name>`".into()),
         },
         "list" => match args {
@@ -1019,13 +1020,13 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                 _ => (args, None),
             };
             match args {
-                [name] => ParseOutcome::Cmd(Cmd::Peek { name: (*name).to_string(), key: None, as_of, format }),
-                [name, key] => ParseOutcome::Cmd(Cmd::Peek { name: (*name).to_string(), key: Some((*key).to_string()), as_of, format }),
+                [name] => ParseOutcome::Cmd(Cmd::Peek { name: canonical(name), key: None, as_of, format }),
+                [name, key] => ParseOutcome::Cmd(Cmd::Peek { name: canonical(name), key: Some((*key).to_string()), as_of, format }),
                 _ => ParseOutcome::Err("peek: expected `<name> [key] [as-of <time>] [as columns|corgi]`".into()),
             }
         }
         "tail" => match read_format(args) {
-            ([name], format) => ParseOutcome::Cmd(Cmd::Tail { name: (*name).to_string(), format }),
+            ([name], format) => ParseOutcome::Cmd(Cmd::Tail { name: canonical(name), format }),
             _ => ParseOutcome::Err("tail: expected `<name> [as columns|corgi]`".into()),
         },
         "stop" => match args {
@@ -1036,7 +1037,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
         },
         "trim" => match args {
             [trace, time] => match read_floor(time) {
-                Ok(frontier) => ParseOutcome::Cmd(Cmd::Trim { trace: (*trace).into(), frontier }),
+                Ok(frontier) => ParseOutcome::Cmd(Cmd::Trim { trace: canonical(trace), frontier }),
                 Err(error) => ParseOutcome::Err(format!("trim: {error}")),
             },
             _ => ParseOutcome::Err("trim: expected `<trace> <frontier>`".into()),
@@ -1306,6 +1307,32 @@ mod tests {
         }
         assert!(p.feed(&format!("r2 feed world 1 frame {}", bytes.len())).is_none());
         assert!(matches!(p.frame(&bytes), Some((_, Err(e))) if e.contains("shape")));
+    }
+
+    /// A command finds a name by any equivalent spelling: here `é` as two characters.
+    #[test]
+    fn commands_read_names_as_programs_do() {
+        let mut p = LineParser::new(Catalog::default());
+        let got = feed_all(&mut p, &[
+            "load e\u{301} begin", "input a as rows : (int, ()); output r = rows;", "e\u{301} end-load",
+            "seal e\u{301} e\u{301} 3", "seal e\u{301}::e\u{301} 3", "peek e\u{301}::e\u{301} \"e\u{301}\"",
+            "tail e\u{301}::e\u{301}", "trim e\u{301}::e\u{301} 3", "drop e\u{301}", "drop e\u{301}-1",
+        ]);
+        assert!(matches!(&got[0].1, Ok(Cmd::Load { id_hint, .. }) if id_hint == "\u{e9}"), "{got:?}");
+        for seal in &got[1..3] {
+            assert!(matches!(&seal.1, Ok(Cmd::Seal { prog, input: InputId::Name(name), .. }) if prog == "\u{e9}" && name == "\u{e9}"), "{seal:?}");
+        }
+        // one input bound twice is refused, however its label is spelled
+        for (one, two, label) in [("\u{e9}", "e\u{301}", "e\u{301}"), ("0", "00", "00")] {
+            let load = LineParser::new(Catalog::default()).feed(&format!("load p {one}=q::a {two}=q::b begin"));
+            assert!(matches!(&load, Some((_, Err(e))) if *e == format!("load: duplicate binding for {label:?}")), "{load:?}");
+        }
+        // the key is data, and stays as it was written
+        assert!(matches!(&got[3].1, Ok(Cmd::Peek { name, key: Some(key), .. }) if name == "\u{e9}::\u{e9}" && key == "\"e\u{301}\""), "{:?}", got[3]);
+        assert!(matches!(&got[4].1, Ok(Cmd::Tail { name, .. }) if name == "\u{e9}::\u{e9}"), "{:?}", got[4]);
+        assert!(matches!(&got[5].1, Ok(Cmd::Trim { trace, .. }) if trace == "\u{e9}::\u{e9}"), "{:?}", got[5]);
+        assert!(matches!(&got[6].1, Ok(Cmd::Drop { name }) if name == "\u{e9}"), "{:?}", got[6]);
+        assert!(matches!(&got[7].1, Ok(Cmd::Drop { name }) if name == "e\u{301}-1"), "a program's name may be no name: {:?}", got[7]);
     }
 
     /// A named or numbered input can be sealed after an ordinary load.

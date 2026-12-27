@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use corgi::Shape;
 use crate::ir::{Lambda, LinearOp, Reducer};
+use crate::names::identifier;
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
 use crate::shapes::{self, ItemShapes, ScopeShapes};
 use super::Report;
@@ -115,16 +116,6 @@ struct Printer<'a> {
     context: &'a Context,
     types: Vec<(String, Vec<(String, Shape)>)>,
     counts: LambdaCounts,
-}
-
-/// `text`, changed as little as makes it a name.
-pub(crate) fn identifier(text: &str) -> String {
-    let mut name: String = text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-    if name.is_empty() { name.push('x'); }
-    // The label of a numbered input is its digits; its local name is `input<N>`.
-    if crate::scope_ir::InputId::is_number(&name) { name.insert_str(0, "input"); }
-    if name.as_bytes()[0].is_ascii_digit() || crate::ir::KEYWORDS.contains(&name.as_str()) { name.insert_str(0, "x_"); }
-    name
 }
 
 fn fresh(base: &str, used: &mut BTreeSet<String>, next: &mut BTreeMap<String, usize>) -> String {
@@ -508,16 +499,16 @@ fn qualify(src: &str, types: &[(String, Vec<(String, Shape)>)]) -> String {
                 if c == '"' && next == '\\' { if let Some((_, escaped)) = chars.next() { out.push(escaped); } }
                 else if (c == '"' && next == '"') || (c == '#' && next == '\n') { break; }
             }
-        } else if c.is_ascii_alphabetic() || c == '_' {
-            let mut end = start + c.len_utf8();
-            while let Some(&(i, next)) = chars.peek() {
-                if !(next.is_ascii_alphanumeric() || next == '_' || next == ':') { break; }
-                chars.next(); end = i + next.len_utf8();
+        } else if let Some((mut word, mut rest)) = corgi::ident(&src[start..]) {
+            // A variant already written with its enum is one word, `Foo::Bar`.
+            while let Some((name, after)) = rest.strip_prefix("::").and_then(corgi::ident) {
+                word = format!("{word}::{name}").into();
+                rest = after;
             }
-            let word = &src[start..end];
-            let matches: Vec<_> = types.iter().filter(|(_, vs)| vs.iter().any(|(v, _)| v == word)).collect();
+            while chars.next_if(|&(i, _)| i < src.len() - rest.len()).is_some() {}
+            let matches: Vec<_> = types.iter().filter(|(_, vs)| vs.iter().any(|(v, _)| *v == word)).collect();
             if inject && matches.len() == 1 && !src.contains("enum ") { write!(out, "{}::{word}", matches[0].0).unwrap(); }
-            else { out.push_str(word); }
+            else { out.push_str(&word); }
             inject = word == "inject";
         } else { out.push(c); if !c.is_whitespace() { inject = false; } }
     }
@@ -537,6 +528,24 @@ mod tests {
         assert!(before.compare_final(&after).is_empty(), "{:?}\n{output}", before.compare_final(&after));
         assert_eq!(output, after.emit_ddp().unwrap().text);
         output
+    }
+
+    #[test]
+    fn names_in_any_script_round_trip() {
+        let output = roundtrip(r#"
+            enum État = Payée int | Ouverte;
+            struct 注文 = { 数量: int, 単価: int };
+            input ventes as v : (int, 注文);
+            func 集計 { input 行 : (int, int); output 合計 = 行 | scale | count; }
+            let état = v | map((k, o : 注文) -> (k, o.数量 inject Payée));
+            let s = call 集計 { 行 = v | map((k, 注文 { 数量, 単価 }) -> (k, (数量, 単価) mul)) };
+            let β = loop { var α : (int, int); set α = α + s::合計 | distinct; };
+            output été = β::α;
+            output вид = état;
+        "#);
+        for name in ["input ventes", "output été", "output вид", "État::Payée"] { assert!(output.contains(name), "{name}: {output}"); }
+        // the names it makes up keep the letters of those they come from
+        assert!(!output.contains("__"), "{output}");
     }
 
     #[test]
