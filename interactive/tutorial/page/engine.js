@@ -216,7 +216,11 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
       busy = more.slice(0, end).split('\t'); reply += more.slice(end);
     }
   }
-  catch (e) { return { error: tidy(e.message), where: 'log' }; }
+  catch (e) {
+    // The reader's program is not to blame if it runs beside a copy of itself.
+    const copy = { program, log }, tried = !answer || answer.program === program && answer.log === log;
+    return { error: tidy(e.message), where: tried || runDDIR(module, { ...copy, width, horizon, still, answer: copy }).error ? 'log' : 'page' };
+  }
   // Add up changes to the same row at the same time.
   const sums = new Map();
   for (const text of reply.split('\n').filter(Boolean)) {

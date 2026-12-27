@@ -31,6 +31,12 @@ if (!only.length) {
   // An answer that does not run is the page's mistake, and not the reader's.
   const blamed = runDDIR(module, { program: answer, log, width: 1, horizon: [0], still: true, answer: { program: 'output "same" = a;', log } });
   if (blamed.where !== 'page') { failures++; console.log(`the checker blames the ${blamed.where} for a mistake in the answer`); }
+  // Nor is a number too large for DDIR, which is found only when the programs run.
+  const large = 'a (1, 99999999999999999999)';
+  for (const [mine, right, where] of [[log, large, 'page'], [large, log, 'log'], [large, large, 'log']]) {
+    const r = runDDIR(module, { program: answer, log: mine, width: 1, horizon: [0], still: true, answer: { program: answer, log: right } });
+    if (r.where !== where) { failures++; console.log(`the checker blames the ${r.where} and not the ${where} for a number that is too large`); }
+  }
   // Right at every time shown, and not after: rows that come late, and a loop with no end.
   const base = 'input a : (int, ()); output same = a;', turn = 'var n : (int, ()); set n = a + n | map((k, _) -> ((k, 1) add, ())) ';
   for (const [what, end, wanted] of [

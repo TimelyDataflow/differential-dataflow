@@ -9,7 +9,6 @@
 :root{--tint:color-mix(in srgb,var(--green) 13%,var(--sheet));--display:"Space Grotesk",Inter,system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-html{scroll-padding-top:16px}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
 header{background:var(--band);color:#f4f7f5;padding:clamp(20px,3vw,36px) max(3vw,16px)}
 h1,h2,h3{font-family:var(--display);font-weight:600;text-wrap:balance}
@@ -22,7 +21,7 @@ code,pre,textarea,.out li{font-family:var(--mono);font-variant-ligatures:none}
 code{font-size:.86em;overflow-wrap:anywhere}
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer}
-:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+:focus-visible{outline:3px solid var(--green);outline-offset:2px}#title{outline:none}
 .small{font-size:14.5px;line-height:1.45;color:var(--soft)}
 a{color:var(--green)}
 #page{display:grid;grid-template-columns:232px minmax(0,1fr)}
