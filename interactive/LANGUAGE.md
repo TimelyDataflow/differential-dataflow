@@ -105,7 +105,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 | Statement | Meaning |
 |---|---|
-| `let x = expr;` | name a collection |
+| `let x = expr;` or `let x : shape = expr;` | name a collection, optionally specifying the shape of its rows |
 | `output x = expr;` | bind `x` like a `let` and export it from the program or function |
 | `output "x" = expr;` | publish as `PROGRAM::x` without binding a local name |
 | `let name = region { ... };` | group a computation at the enclosing time |
@@ -118,6 +118,16 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 A `--` starts a comment to the end of the line, inside lambdas too.
 Within a scope the order of statements does not matter.
+
+DDIR infers the shape of a `let`, and refuses the program if the `let` declares another.
+Declare one to say what you expect, and to have a mistake reported by the name of the collection:
+
+```ddp
+let sales = input "sales" : (int, (int, int));
+let totals : (int, int) = sales | map((store, (_, dollars)) -> (store, dollars));
+```
+
+A `let` that names a region, a loop or a call takes no shape, because each may hold several collections.
 
 An unquoted output name is available throughout the body, including before its definition.
 At the program root, `output pairs = expr;` means `let pairs = expr;` followed by `output "pairs" = pairs;`.
@@ -135,6 +145,7 @@ Each output name must be unique, even when mixing the two forms.
 An input's label is its identity, and the order inputs are written in never matters.
 Writing a label again reads the same input.
 An input must declare its shape.
+`let edges : (int, int) = input "edges";` is another way to write `let edges = input "edges" : (int, int);`.
 
 A program does not name the traces it reads.
 The client feeds an input by its label, or the load binds it to another program's output instead, as `load p from p.ddp edges=graph::edges`.

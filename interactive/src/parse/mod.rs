@@ -62,7 +62,8 @@ pub enum Stmt {
     Func { name: String, params: Vec<String>, inputs: Vec<(String, crate::scope_ir::RowShape)>, body: Vec<Stmt> },
     /// A region whose visible bindings are the function's named outputs.
     Call { name: String, func: String, args: Vec<(String, Expr)> },
-    Let(String, Expr),
+    /// `let name = expr;`, with an optional declared shape as for `var`.
+    Let(String, Option<crate::scope_ir::RowShape>, Expr),
     /// Optional feedback declaration: `var name;` or `var name : shape;`.
     Var(String, Option<crate::scope_ir::RowShape>),
     /// Feedback binding: `set name = expr;`.

@@ -107,8 +107,8 @@
 //! Feedback advances the last coordinate by one. Inside a loop this is the
 //! innermost round. An optional `var x;` or
 //! `var x : (key_shape, val_shape);` declares a feedback variable; the latter
-//! checks the shape inferred for its `set` value. An `output` may also declare
-//! its shape. `enum Name = V0 shape? | V1 shape? …;` declares a sum type, an
+//! checks the shape inferred for its `set` value. A `let` or `output` may also
+//! declare its shape. `enum Name = V0 shape? | V1 shape? …;` declares a sum type, an
 //! enum of the program's lambdas (below); `type Name = shape;` declares an erased alias;
 //! `struct Name = { f: shape, … };` declares a tuple whose fields have names, a struct of the
 //! program's lambdas. No declaration emits IR.
@@ -118,7 +118,7 @@
 //! may name other types declared anywhere in the program, including inside a scope. Types are
 //! global to the program and may appear in any order, but cannot be recursive.
 //!
-//! A collection's shape, as `input`, `var` and `output` declare it, is the shape of its rows.
+//! A collection's shape, as `input`, `let`, `var` and `output` declare it, is the shape of its rows.
 //! What reads or builds an index needs a pair, `(key_shape, val_shape)`: `((int, int), ())` is a
 //! two-field key with a unit value, and `(int, int)` keys by the first int with the second as the
 //! value. Rows of any other shape are held as a key column and a unit value column.
@@ -732,9 +732,13 @@ impl Parser {
             Token::Let => {
                 self.next();
                 let name = self.parse_ident();
+                let shape = self.declared_shape();
                 self.expect(&Token::Eq);
                 // Contextual keywords keep existing bindings named loop, region or call valid.
                 let stmt = match &self.tokens[self.pos..] {
+                    [Token::Ident(word), Token::LBrace, ..] | [Token::Ident(word), Token::Ident(_), Token::LBrace, ..]
+                        if shape.is_some() && matches!(word.as_str(), "region" | "loop" | "call") =>
+                        panic!("`{name}` names a {word}, which may hold several collections, so it takes no shape"),
                     [Token::Ident(word), Token::LBrace, ..] if word == "region" || word == "loop" => {
                         let kind = if word == "loop" { ScopeKind::Loop } else { ScopeKind::Region };
                         self.next();
@@ -746,7 +750,11 @@ impl Parser {
                     }
                     [Token::Ident(func), Token::LBrace, ..] =>
                         panic!("use `let {name} = call {func} {{ ... }};` to call a collection function"),
-                    _ => Stmt::Let(name, self.parse_pipe_expr()),
+                    _ => match (self.parse_pipe_expr(), shape) {
+                        // An input has no shape but the one it is declared at.
+                        (input @ Expr::Input(_), Some(shape)) => Stmt::Let(name, None, Expr::TypedSource(Box::new(input), shape)),
+                        (expr, shape) => Stmt::Let(name, shape, expr),
+                    },
                 };
                 self.expect(&Token::Semi);
                 stmt
