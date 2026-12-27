@@ -235,9 +235,6 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             if let Some(declared) = declared.filter(|d| *d != diff) {
                 pass.conflicts.push(format!("{at}: output `{}` is declared with diff {declared} but has diff {diff}", e.name));
             }
-            if at == "root" && diff != Shape::Int {
-                pass.conflicts.push(format!("{at}: output `{}` has diff {diff}. Reduce product diffs to integers before publication", e.name));
-            }
             let row = match (value, e.shape.as_ref().map(|d| &d.row)) {
                 (Some(c), Some(row)) if c.row != *row => {
                     pass.conflicts.push(format!("{at}: output `{}` is declared {row} but is {}", e.name, c.row));

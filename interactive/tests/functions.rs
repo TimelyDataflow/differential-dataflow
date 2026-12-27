@@ -229,15 +229,19 @@ fn sum_in_a_function_lowers_without_time() {
 }
 
 #[test]
-fn a_function_input_may_have_product_diffs() {
+fn functions_may_take_and_give_product_diffs() {
     let src = r#"
+        func weigh<K> {
+            input rows : (K, int);
+            output parts : K -> (int, int) = rows | map((k, v) -> (k, (1, v))) | scale;
+        }
         func average<K> {
             input sums : K -> (int, int);
             output mean = sums | count | map((k, (n, total)) -> (k, (total, n) div));
         }
         let sales = input 0 : (int, int) -> int;
-        let parts = sales | map((k, v) -> (k, (1, v))) | scale;
-        let a = call average { sums = parts };
+        let w = call weigh { rows = sales };
+        let a = call average { sums = w::parts };
         output result : (int, int) -> int = a::mean;
     "#;
     for passes in [Config::none(), Config::all()] {
@@ -248,10 +252,18 @@ fn a_function_input_may_have_product_diffs() {
             assert!(plan.compare_final(&again).is_empty(), "{text}");
         }
     }
-    reject(&src.replace("sums = parts", "sums = sales | map((k, _) -> k)"),
+    reject(&src.replace("sums = w::parts", "sums = sales | map((k, _) -> k)"),
         "call `a` to `average`, input `sums`: expected diff (Int, Int), got Int");
     reject(&src.replace("K -> (int, int)", "K -> int"), "function `average`");
     reject(&src.replace("K -> (int, int)", "K"), "function `average`");
+    // An input that does not say has `int` diffs, so a call cannot break what an output declares.
+    let same = "func same { input x : int; output y : int -> int = x; }";
+    let call = "let s = input 0 : (int, int) | map((k, v) -> (k, (1, v))) | scale;";
+    reject(&format!("{same} {call} let a = call same {{ x = s }}; output r = a::y | count;"),
+        "call `a` to `same`, input `x`: expected diff Int, got (Int, Int)");
+    reject(&format!("{same} func outer {{ input x : int -> (int, int); let i = call same {{ x = x }}; output z = i::y | count; }}
+        {call} let a = call outer {{ x = s }}; output r = a::z;"),
+        "function `outer`: call `i` to `same`, input `x`: expected diff Int, got (Int, Int)");
 }
 
 #[test]

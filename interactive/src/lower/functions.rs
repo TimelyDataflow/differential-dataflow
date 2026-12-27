@@ -194,7 +194,8 @@ impl Template {
             let actual = shape.as_ref().ok_or_else(|| format!("{here}: cannot infer the argument shape"))?;
             let expected = port.shape.as_ref().unwrap();
             match_shape(&expected.row, &actual.row, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
-            if let Some(diff) = expected.diff.as_ref().filter(|d| **d != actual.diff) {
+            let diff = expected.diff.as_ref().unwrap_or(&Shape::Int);
+            if *diff != actual.diff {
                 return Err(format!("{here}: expected diff {diff}, got {}", actual.diff));
             }
         }

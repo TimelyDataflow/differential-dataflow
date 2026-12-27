@@ -127,7 +127,7 @@
 //! A declaration may go on to say the shape of the diffs, as `: row -> diff`: `int`, or a tuple of
 //! diffs, as in `(int, int) -> (int, int)`. It is checked, and changes nothing else. Without it the
 //! diff is inferred. An `input` and a published `output` have `int` diffs, so there it can only be `int`.
-//! A function's input has `int` diffs unless it says otherwise.
+//! A function's inputs and outputs may have any diffs. An input that does not say has `int` diffs, and a call must match.
 //!
 //! # Lambdas
 //!
@@ -860,10 +860,7 @@ impl Parser {
 
     fn source_shape(&mut self, source: Expr) -> Expr {
         match self.declared_shape() {
-            Some(shape) => {
-                assert!(shape.diff.as_ref().is_none_or(|diff| *diff == corgi::Shape::Int), "an input's diffs are `int`");
-                Expr::TypedSource(Box::new(source), shape)
-            }
+            Some(shape) => Expr::TypedSource(Box::new(source), shape),
             None => source,
         }
     }
@@ -1214,7 +1211,6 @@ mod tests {
         for (text, expected) in [
             ("s: { var x : int -> List(int); }", "a diff is `int`, or a tuple of diffs, not List<Int>"),
             ("s: { var x : int -> (); }", "a diff is `int`, or a tuple of diffs, not ()"),
-            ("let a = input 0 : int -> (int, int);", "an input's diffs are `int`"),
         ] {
             assert_eq!(panic_text(text), expected, "{text}");
         }

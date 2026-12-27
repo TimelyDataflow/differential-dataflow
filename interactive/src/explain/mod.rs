@@ -815,7 +815,8 @@ pub fn explain_with(p: &Program, options: Options) -> Program {
 pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String> {
     let width = p.root_width();
     assert!(p.root.root_feedback().is_none(), "explain does not cover feedback variables at a program's root");
-    let (shapes, problems) = crate::shapes::infer(p, &|_| None);
+    let (shapes, mut problems) = crate::shapes::infer(p, &|_| None);
+    problems.conflicts.extend(crate::validate::published_diffs(p, &shapes));
     // Otherwise a bad time can appear as a missing shape on the generated query input.
     if !problems.conflicts.is_empty() { return Err(format!("explain: {}", problems.conflicts.join("; "))); }
     let mut p = p.clone();

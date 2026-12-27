@@ -17,6 +17,7 @@
 //!    built on its behalf.
 //! 6. **Shapes.** Every collection has a known, concrete shape, and all uses of it agree: with
 //!    each other, with declarations, and with what the program's sources supply.
+//!    The program's inputs and outputs have `int` diffs.
 //! 7. **Lambdas.** Every lambda compiles at the shapes it reads.
 //!    Finding shapes already types every lambda, so no program is known to fail only here.
 //!
@@ -97,10 +98,25 @@ pub(crate) fn check(program: &Program, source: &dyn Fn(&Source) -> Option<RowSha
     for (export, shape) in program.root.exports.iter().zip(&shapes.exports) {
         if let Some(Err(e)) = shape.as_ref().map(|s| s.pair()) { problems.push(format!("root: output `{}` {e}", export.name)); }
     }
+    problems.extend(published_diffs(program, &shapes));
     if !found.unknown.is_empty() { problems.push(format!("collections without a shape: {}", found.unknown.join("; "))); }
     // The rest follow from what is reported above, if anything is.
     if problems.is_empty() { known(&program.root, &shapes, "root", &mut problems); }
     if problems.is_empty() { Ok(shapes) } else { Err(problems) }
+}
+
+/// What a program reads and publishes has `int` diffs. A function's inputs and outputs, which
+/// inference also sees, may have others.
+pub(crate) fn published_diffs(program: &Program, shapes: &ScopeShapes) -> Vec<String> {
+    let inputs = program.root.imports.iter().filter_map(|import| {
+        let diff = import.shape.as_ref()?.diff.as_ref().filter(|d| **d != Shape::Int)?;
+        Some(format!("root: input `{}` is declared with diff {diff}, and a program's inputs have `int` diffs", import.name))
+    });
+    let outputs = program.root.exports.iter().zip(&shapes.exports).filter_map(|(export, shape)| {
+        let diff = &shape.as_ref().filter(|s| s.diff != Shape::Int)?.diff;
+        Some(format!("root: output `{}` has diff {diff}. Reduce product diffs to integers before publication", export.name))
+    });
+    inputs.chain(outputs).collect()
 }
 
 /// Check links, feedback, names and limits, which need no shapes. No other walk of the program
