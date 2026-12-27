@@ -3,9 +3,11 @@
 
 use std::borrow::Cow;
 
+pub use corgi::ident;
+
 /// `text` as a name, in NFC, if all of it is one. `_` is not.
 pub(crate) fn whole(text: &str) -> Option<Cow<'_, str>> {
-    corgi::ident(text).filter(|(_, rest)| rest.is_empty()).map(|(name, _)| name)
+    ident(text).filter(|(_, rest)| rest.is_empty()).map(|(name, _)| name)
 }
 
 /// A program's or a trace's name as a client writes it, spelled as the server keeps it: each part

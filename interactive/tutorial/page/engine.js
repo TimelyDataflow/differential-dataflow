@@ -14,20 +14,25 @@
 //         endless is whether the program was then still busy, and the answer was not
 //         beyond counts the log's rows past the horizon, which are not fed
 function runDDIR(module, { program, log, width, horizon, still, answer }) {
-  // Names are DDIR's: `[\p{XID_Start}_]\p{XID_Continue}*`, in any script. DDIR keeps and reports them in NFC,
-  // so names read here are put in it too, and strings, which are data, are not.
+  // DDIR reads the names, as this browser's Unicode may be older than its own: `nameIn(text)` is the name
+  // that text starts with, in the one spelling that DDIR keeps and reports, or ''; and the rest of the text.
+  const reader = start();
+  const nameIn = text => { const reply = reader('name', text), end = reply.indexOf('\n'); return [reply.slice(0, end), reply.slice(end + 1)]; };
+  // Text that should be a name and no more, as DDIR spells it; anything else, as it is.
+  const spelled = text => { const [name, rest] = nameIn(text); return rest ? text : name; };
+
   // --- Values. DDP writes (1, "a"); DDIR's feeds and reads write tuple(1,list(97)).
   // Each program has its own enums, and the order of an enum's variants is part of a value.
   function language(program) {
     const enums = []; // [[variant name, has a payload], ...] for each enum declared in the program
-    const bare = program.replace(/--.*/g, '').normalize('NFC');
-    for (const [, name, body] of bare.matchAll(/(?<!\p{XID_Continue})(?:enum|type)\s+(\p{XID_Continue}+)\s*=([^;]*);/gu)) {
+    const bare = program.replace(/--.*/g, '');
+    for (const [, name, body] of bare.matchAll(/(?<![^\s;{}])(?:enum|type)\s+([^\s=]+)\s*=([^;]*);/g)) {
       const parts = []; let depth = 0, at = 0;
       for (let i = 0; i < body.length; i++) {
         if ('(<'.includes(body[i])) depth++; if (')>'.includes(body[i])) depth--;
         if (body[i] === '|' && !depth) { parts.push(body.slice(at, i)); at = i + 1; }
       }
-      if (at) enums.push(Object.assign([...parts, body.slice(at)].map(p => { const [name, ...rest] = p.trim().split(/\s+/); return [name, rest.length > 0]; }), { name }));
+      if (at) enums.push(Object.assign([...parts, body.slice(at)].map(p => { const [name, rest] = nameIn(p.trim()); return [name, rest.trim() !== '']; }), { name: spelled(name) }));
     }
     enums.push(Object.assign([['Some', true], ['None', false]], { name: 'Option' }));
 
@@ -40,15 +45,16 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
       function value() {
         skip();
         const rest = text.slice(at);
-        let m = rest.match(/^-?\d+(\.\d+)?(e[+-]?\d+)?|^-?(inf|NaN)(?!\p{XID_Continue})/u);
-        if (m) { at += m[0].length; return m[1] || m[2] || m[3] ? { float: m[0] } : BigInt(m[0]); }
+        let m = rest.match(/^-?\d+(\.\d+)?(e[+-]?\d+)?|^-?(inf|NaN)/);
+        if (m && (!m[3] || m[0] !== m[3] || nameIn(rest)[0] === m[3])) { at += m[0].length; return m[1] || m[2] || m[3] ? { float: m[0] } : BigInt(m[0]); }
         if ((m = rest.match(/^"([^"]*)"/))) { at += m[0].length; return { list: [...new TextEncoder().encode(m[1])].map(BigInt) }; }
         if (rest[0] === '(') { at++; return { tuple: items(')') }; }
         if (rest[0] === '[') { at++; return { list: items(']') }; }
         if ((m = rest.match(/^(tuple|list|inject)\(/))) { at += m[0].length; const inner = items(')'); return m[1] === 'inject' ? { tag: Number(inner[0]), of: inner[1] } : { [m[1]]: inner }; }
-        if ((m = rest.match(/^[\p{XID_Start}_]\p{XID_Continue}*/u))) {
-          at += m[0].length;
-          const name = m[0].normalize('NFC'), tag = enums.map(e => e.findIndex(v => v[0] === name)).find(i => i >= 0);
+        const [name, after] = nameIn(rest);
+        if (name) {
+          at += rest.length - after.length;
+          const tag = enums.map(e => e.findIndex(v => v[0] === name)).find(i => i >= 0);
           if (tag === undefined) fail(`No variant ${name}`);
           skip();
           return { tag, of: text[at] === '(' ? (at++, (p => p.length === 1 ? p[0] : { tuple: p })(items(')'))) : { tuple: [] } };
@@ -118,7 +124,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
   function locate(message) {
     const said = tidy(message).match(/^the `.` on line (\d+) /);
     if (said) return Number(said[1]);
-    const line = (at, text = program) => at >= 0 ? text.slice(0, at).split('\n').length : undefined;
+    const line = at => at >= 0 ? program.slice(0, at).split('\n').length : undefined;
     const first = at => { for (let m; (m = program.slice(at).match(/^(\s+|--.*)/));) at += m[0].length; return line(at); };
     // The ends of the top-level statements.
     const ends = []; let depth = 0;
@@ -143,8 +149,12 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
       if (at >= 0) return line(where[at]);
     }
     if ((m = message.match(/unresolved name `([^`]+)`/))) {
-      const text = program.normalize('NFC'); // of as many lines
-      return line(text.search(new RegExp(`(?<!\\p{XID_Continue})${m[1]}(?!\\p{XID_Continue})`, 'u')), text);
+      for (let at = 0; at < program.length;) {
+        const [name, after] = nameIn(program.slice(at));
+        if (name === m[1]) return line(at);
+        at = name ? program.length - after.length : at + 1;
+      }
+      return;
     }
     // Otherwise, the first statement after which the same complaint appears.
     const complaint = tidy(message);
@@ -175,10 +185,11 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
       const clean = text.replace(/--.*/, '').trim();
       if (!clean) continue;
       try {
-        const line = still ? clean.replace(/^([\p{XID_Start}_]\p{XID_Continue}*)\s*(-?)/u, (_, name, sign) => `0 ${name} ${sign || '+'} `) : clean;
-        const m = line.match(/^(\d+|\(\s*\d+(?:\s*,\s*\d+)*\s*\))\s+(\p{XID_Continue}+)\s*([+-])\s*(?:(\d+)\s*\*\s*)?(.+)$/u);
-        if (!m || still && line === clean) throw Error(`Write a line as: ${still ? '' : width > 1 ? '(0, 0) ' : '0 '}${inputs[0]?.name ?? 'name'} ${still ? '' : '+ '}(key, value)`);
-        const time = m[1].match(/\d+/g).map(Number), diff = Number(m[3] + (m[4] ?? 1)), to = m[2].normalize('NFC'), v = read(m[5]);
+        const [first, rest] = still ? nameIn(clean) : [];
+        const line = first ? `0 ${first} ${rest.replace(/^\s*(-?)/, (_, sign) => `${sign || '+'} `)}` : clean;
+        const m = line.match(/^(\d+|\(\s*\d+(?:\s*,\s*\d+)*\s*\))\s+([^\s()+-]+)\s*([+-])\s*(?:(\d+)\s*\*\s*)?(.+)$/);
+        if (!m || still && !first) throw Error(`Write a line as: ${still ? '' : width > 1 ? '(0, 0) ' : '0 '}${inputs[0]?.name ?? 'name'} ${still ? '' : '+ '}(key, value)`);
+        const time = m[1].match(/\d+/g).map(Number), diff = Number(m[3] + (m[4] ?? 1)), to = spelled(m[2]), v = read(m[5]);
         if (time.length !== width) throw Error(width > 1 ? `A time here has ${width} parts, such as (0, 1)` : 'A time here is one number');
         if (!inputs.some(x => x.name === to)) throw Error(`The program does not read an input called ${to}`);
         if (v.tuple?.length !== 2) throw Error('A row is a pair: (key, value). Use () for no value');
@@ -196,13 +207,13 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
 
   // To check, run the answer too, and have a third program subtract its outputs from these.
   if (answer) try {
-    const wrong = error => ({ error, where: 'answers' }), theirs = language(answer.program), types = [];
+    const wrong = error => ({ error, where: 'answers' }), theirs = language(answer.program), types = [], names = answer.names?.map(spelled);
     const [takes, gives] = install('answer', answer.program, theirs);
     const { error } = readLog('answer', takes, answer.log, theirs);
     if (error) throw Error(`The answer's log: ${error}`);
-    const unknown = answer.names?.find(name => !gives.some(o => o.name === name));
+    const unknown = names?.find(name => !gives.some(o => o.name === name));
     if (unknown) throw Error(`The answer has no output called “${unknown}”.`);
-    const wanted = gives.filter(o => answer.names?.includes(o.name) ?? true);
+    const wanted = gives.filter(o => names?.includes(o.name) ?? true);
     for (const o of wanted) {
       const found = outputs.find(x => x.name === o.name), shape = theirs.inFull(o.is);
       if (!found) return wrong(`There is no output called “${o.name}” yet.`);

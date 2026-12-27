@@ -862,7 +862,7 @@ fn parse_cmd(cmd: &str, args: &[&str], catalog: &Catalog) -> ParseOutcome {
                     if width.replace(n).is_some() { return ParseOutcome::Err(format!("{cmd}: duplicate width")); }
                     continue;
                 }
-                if bindings.insert(k.to_string(), v.to_string()).is_some() {
+                if bindings.insert(InputId::parse(k).label(), v.to_string()).is_some() {
                     return ParseOutcome::Err(format!("{cmd}: duplicate binding for {:?}", k));
                 }
             }
@@ -1321,6 +1321,11 @@ mod tests {
         assert!(matches!(&got[0].1, Ok(Cmd::Load { id_hint, .. }) if id_hint == "\u{e9}"), "{got:?}");
         for seal in &got[1..3] {
             assert!(matches!(&seal.1, Ok(Cmd::Seal { prog, input: InputId::Name(name), .. }) if prog == "\u{e9}" && name == "\u{e9}"), "{seal:?}");
+        }
+        // one input bound twice is refused, however its label is spelled
+        for (one, two, label) in [("\u{e9}", "e\u{301}", "e\u{301}"), ("0", "00", "00")] {
+            let load = LineParser::new(Catalog::default()).feed(&format!("load p {one}=q::a {two}=q::b begin"));
+            assert!(matches!(&load, Some((_, Err(e))) if *e == format!("load: duplicate binding for {label:?}")), "{load:?}");
         }
         // the key is data, and stays as it was written
         assert!(matches!(&got[3].1, Ok(Cmd::Peek { name, key: Some(key), .. }) if name == "\u{e9}::\u{e9}" && key == "\"e\u{301}\""), "{:?}", got[3]);
