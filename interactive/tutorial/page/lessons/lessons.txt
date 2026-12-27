@@ -1,19 +1,25 @@
 Start here
   start
-Rows
+Programs
   rows
+  parts
+  top-down
+  functions
+Rows
   map-filter
   lists
   variants
-Groups
+Aggregation
+  counts
+  totals
+  weights
   groups
   reduce
-  weights
 Matches
   join
   rules
+  tests
   missing
-  functions
 Loops
   loops
   distances

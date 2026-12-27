@@ -37,7 +37,8 @@ Leave out returned orders.
 
 ## Hint
 
-Map each order to a day first, with something odd such as -2 for `Returned`, then filter that out.
+Filter out the returned orders first, then map the rest to a day.
+The second `match` must still cover `Returned`, though no such row reaches it.
 
 ```solution
 type Text = List(int);
@@ -52,9 +53,10 @@ let shipped = orders | filter((id, order : Order) ->
 output "shipped" = shipped | map((id, order : Order) -> (id, order.dollars));
 
 output "on_the_way" = orders
+    | filter((id, order : Order) ->
+        order.status match (Placed (_ -> 1), Shipped (_ -> 1), Returned (_ -> 0)))
     | map((id, order : Order) ->
-        (id, order.status match (Placed (_ -> -1), Shipped (day -> day), Returned (_ -> -2))))
-    | filter((id, day) -> (day, -2) ne);
+        (id, order.status match (Placed (_ -> -1), Shipped (day -> day), Returned (_ -> 0))));
 ```
 
 ```extra

@@ -7,8 +7,9 @@ This is the finished program from "Match rows by key".
 
 In place of plain rows there is now a log.
 Each line has a time, an input, and a row to add (`+`) or remove (`-`).
-Click a time to see its lines in the log and the answers then.
-They are the answers the program gives for the rows that are there at that time.
+The output has a log of its own, in the same form.
+Click a time to see the input and the output then, and the lines of that time in both logs.
+The output is always what the program gives for the input at that time.
 
 At time 2 Ada moves: one row leaves and another arrives.
 Both of her orders move with her, and two totals change.
@@ -38,7 +39,6 @@ output "by_city" = sales | scale | count;
 
 ```settings
 last: 4
-show: 2
 ```
 
 ## Task

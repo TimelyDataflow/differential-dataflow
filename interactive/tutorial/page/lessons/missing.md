@@ -1,7 +1,9 @@
-# Keep the rows with no match
+# Fill in what is missing
 
-A join drops rows that match nothing.
-To keep them, make the matched rows and the unmatched rows, and add the two together.
+A match drops rows that match nothing, so an order from a customer with no name would disappear.
+To keep it, write two rules: one for the orders with a name, and one, with `!`, for the orders without.
+Then add the two together.
+
 An `enum` says which is which, and `x inject Known` builds one of its forms.
 
 ```program

@@ -7,7 +7,10 @@ The rows of an output must be pairs too.
 In between, a row can be anything.
 
 Below the program is the data, one row to a line, after the name of its input.
-Change the program or the data, and the answers follow.
+
+You can type in both boxes.
+Try it now: add the line `web (3, 10)` to the input rows, and watch the output.
+You cannot break anything, and "Start this lesson over" brings back the original.
 
 A collection counts its rows.
 The web store sold `(1, 40)` twice, so that row has a count of 2.

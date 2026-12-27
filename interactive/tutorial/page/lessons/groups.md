@@ -1,27 +1,19 @@
 # One answer per key
 
-`min` gathers the rows that share a key and keeps the least value for each key.
-`collect` makes a list of the values instead.
+Counts and totals only need adding, so they can live in the counts of the rows.
+The least value is different.
+If the cheapest sale is taken back, you have to look at the others to find the next one.
 
-`count` looks at whole rows.
-It gives each row `x` once, as `(x, n)`, where `n` is how many there are.
-To count the sales of each store, first keep only the store.
-`distinct` gives each row once, without the number.
+`min` does that: it gathers the rows that share a key, and keeps the least value for each key.
 
-`scale` goes the other way: it turns a row `(x, n)` into `n` copies of `x`.
-A sale of 40 at store 1 becomes 40 copies of store 1, so `scale` and then `count` give a total.
-DDIR does not write the copies out.
-It keeps one row, with 40 as its count.
-
-A store with no sales has no answer.
-Store 3 sold nothing, so it gets no row, not even a zero.
+This is where a row must be a pair.
+The key says which rows belong together, and the value is what `min` compares.
+Store 1 has two sales, and gets one answer.
 
 ```program
 -- Rows are (store, dollars).
 let sales = input "sales" : (int, int);
 
-output "total"    = sales | scale | count;
-output "orders"   = sales | map((store, _) -> store) | count;
 output "cheapest" = sales | min;
 ```
 
@@ -49,8 +41,6 @@ The largest value is the least one after you flip the signs.
 ```solution
 let sales = input "sales" : (int, int);
 
-output "total"    = sales | scale | count;
-output "orders"   = sales | map((store, _) -> store) | count;
 output "cheapest" = sales | min;
 
 output "largest" = sales
