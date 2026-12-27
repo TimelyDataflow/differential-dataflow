@@ -447,6 +447,11 @@ fn keyword(ident: &str) -> Option<Token> {
     })
 }
 
+/// The label of `input n`. A target's `usize` may be narrower than the number.
+fn numbered(n: i64) -> crate::scope_ir::InputId {
+    crate::scope_ir::InputId::Number(n.try_into().unwrap_or_else(|_| panic!("input {n} is too large a number")))
+}
+
 struct Parser {
     params: Option<Vec<String>>,
     tokens: Vec<Token>,
@@ -724,7 +729,7 @@ impl Parser {
         self.next();
         let label = match self.next() {
             Token::Ident(name) => InputId::Name(name),
-            Token::Int(n) if self.params.is_none() => InputId::Number(n as usize),
+            Token::Int(n) if self.params.is_none() => numbered(n),
             Token::Str(name) => panic!("an input's declaration takes its name without quotes, as `input {name}`"),
             other => panic!("expected an input's name, got {other}"),
         };
@@ -844,7 +849,7 @@ impl Parser {
                 self.next();
                 assert!(self.params.is_none(), "a function can only read its declared inputs");
                 let input = match self.next() {
-                    Token::Int(n) => crate::scope_ir::InputId::Number(n as usize),
+                    Token::Int(n) => numbered(n),
                     Token::Str(name) => {
                         assert!(crate::scope_ir::InputId::is_name(&name), "input name {name:?} must be an identifier");
                         crate::scope_ir::InputId::Name(name)
