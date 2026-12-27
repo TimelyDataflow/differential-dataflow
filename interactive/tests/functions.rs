@@ -353,8 +353,8 @@ fn a_let_may_declare_its_shape() {
             output out = turned;
         }
         enum Size = Small | Large int;
-        let edges : (int, int) = input "edges";
-        let sizes : (int, Size) = input "sizes";
+        let edges : (int, int) = input "edges" : (int, int);
+        let sizes = input "sizes" : (int, Size);
         let starts : int = edges | map((a, _) -> a);
         let back = call swap { rows = edges };
         let near = loop {
@@ -372,8 +372,8 @@ fn a_let_may_declare_its_shape() {
         ("next : (int, int)", "next : (int, ())", "`next` is declared (Int, ()) but is (Int, Int)"),
         // A name no one reads is checked too.
         ("output \"sizes\"", "let unread : int = sizes; output \"sizes\"", "`unread` is declared Int but is (Int, "),
-        ("input \"edges\"", "input \"edges\" : (int, ())", "`edges` is declared (Int, Int) but is (Int, ())"),
-        ("input \"edges\";", "input \"edges\" | map(row -> row);", "cannot check the shape of `edges`: root: source `edges` has no shape"),
+        ("input \"edges\" : (int, int)", "input \"edges\" : (int, ())", "`edges` is declared (Int, Int) but is (Int, ())"),
+        ("input \"edges\" : (int, int)", "input \"edges\"", "cannot check the shape of `edges`: root: source `edges` has no shape"),
     ] {
         reject(&src.replacen(from, to, 1), why);
     }
@@ -381,7 +381,7 @@ fn a_let_may_declare_its_shape() {
     let wrong = plan::report(&src.replacen("(b, a));\n            output", "(b, c));\n            output", 1), &|_| None, &Config::none());
     assert!(!wrong.err().unwrap().contains("cannot check"));
     for (kind, body) in [("loop", "loop { let x = edges; }"), ("region", "region { let x = edges; }"), ("call", "call swap { rows = edges }")] {
-        let text = format!("let edges : (int, int) = input 0; let many : int = {body};");
+        let text = format!("let edges = input 0 : (int, int); let many : int = {body};");
         let panic = std::panic::catch_unwind(|| parse::pipe::parse(&text)).unwrap_err();
         assert!(panic.downcast_ref::<String>().unwrap().contains(&format!("`many` names a {kind}")));
     }

@@ -145,7 +145,6 @@ Each output name must be unique, even when mixing the two forms.
 An input's label is its identity, and the order inputs are written in never matters.
 Writing a label again reads the same input.
 An input must declare its shape.
-`let edges : (int, int) = input "edges";` is another way to write `let edges = input "edges" : (int, int);`.
 
 A program does not name the traces it reads.
 The client feeds an input by its label, or the load binds it to another program's output instead, as `load p from p.ddp edges=graph::edges`.

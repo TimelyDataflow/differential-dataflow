@@ -750,11 +750,7 @@ impl Parser {
                     }
                     [Token::Ident(func), Token::LBrace, ..] =>
                         panic!("use `let {name} = call {func} {{ ... }};` to call a collection function"),
-                    _ => match (self.parse_pipe_expr(), shape) {
-                        // An input has no shape but the one it is declared at.
-                        (input @ Expr::Input(_), Some(shape)) => Stmt::Let(name, None, Expr::TypedSource(Box::new(input), shape)),
-                        (expr, shape) => Stmt::Let(name, shape, expr),
-                    },
+                    _ => Stmt::Let(name, shape, self.parse_pipe_expr()),
                 };
                 self.expect(&Token::Semi);
                 stmt
