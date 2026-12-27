@@ -197,6 +197,8 @@ impl Template {
             let actual = shape.as_ref().ok_or_else(|| format!("{here}: cannot infer the argument shape"))?;
             let expected = port.shape.as_ref().unwrap();
             match_shape(expected, &actual.row, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
+            // The definition was checked with `int` diffs, and an input cannot declare others.
+            if actual.diff != Shape::Int { return Err(format!("{here}: expected diff {}, got {}", Shape::Int, actual.diff)); }
         }
         if let Some(i) = bindings.iter().position(Option::is_none) {
             return Err(format!("{at}: parameter `{}` does not occur in any input", self.params[i]));

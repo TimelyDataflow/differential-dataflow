@@ -203,6 +203,7 @@ Recursive calls and feedback at the function root are rejected.
 For now, let DDIR infer any loop variable whose shape involves a type parameter.
 The prototype excludes `lift`, `delay`, `join_function`, and `half_join` throughout the body.
 `scale` works inside functions because it does not need to know the timestamp width.
+An argument's diffs must be integers, so `count` rows whose diffs are tuples before you pass them.
 
 Run `ddir-plan --emit-ddp-stage parsed` to see the definitions and calls, or `ddir-plan --emit-ddp` to see the expanded plan.
 See [pairs.ddp](examples/programs/functions/pairs.ddp) for this example and [reach.ddp](examples/programs/functions/reach.ddp) for one traversal applied to two vertex shapes.
