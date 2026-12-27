@@ -2,14 +2,14 @@
 -- scored 4 if person1 replied to person2, 1 for the reverse, 10 if person1 liked a
 -- message of person2's, 1 for the reverse. The best pair per person1's city; top 100.
 
-let request = input 0 : ((int, List(int), List(int)), ());    -- (rid, country 1, country 2)
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let likes   = input "likes_by_message" : (int, (int, int));     -- (message, (liker, created))
-let place   = input "place" : (int, (List(int), List(int), int));
-let friend  = input "friend" : (int, (int, int));             -- (person, (friend, since))
-let place_by_name   = input "place_by_name"   : (List(int), int);
-let place_by_parent = input "place_by_parent" : (int, int);
-let person_by_city  = input "person_by_city"  : (int, int);
+input 0 as request : ((int, List(int), List(int)), ());    -- (rid, country 1, country 2)
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input likes_by_message as likes : (int, (int, int));     -- (message, (liker, created))
+input place : (int, (List(int), List(int), int));
+input friend : (int, (int, int));             -- (person, (friend, since))
+input place_by_name : (List(int), int);
+input place_by_parent : (int, int);
+input person_by_city : (int, int);
 
 -- Residents of country 1 with their city and its name; residents of country 2
 -- (country name -> country -> cities -> people).

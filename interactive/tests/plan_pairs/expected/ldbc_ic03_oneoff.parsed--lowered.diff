@@ -3,13 +3,13 @@
 @@ -1,20 +1,69 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- let request = input 0 : ((int, int, List(int), List(int), int, int), ());
--let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
--let friend = input "friend" : (int, (int, int));
--let place = input "place" : (int, (List(int), List(int), int));
--let by_name = input "place_by_name" : (List(int), int);
--let sent_from = input "sent_from" : (int, (int, int));
+ input 0 as request : ((int, int, List(int), List(int), int, int), ());
+-input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-input friend : (int, (int, int));
+-input place : (int, (List(int), List(int), int));
+-input place_by_name as by_name : (List(int), int);
+-input sent_from : (int, (int, int));
 -let asked = request | map(((rid, who, x, y, start, days), ()) -> (x, (rid, who, y, start, (start, (days, 86400000) mul) add))) | join(by_name, (_, (req, x)) -> (x, req)) | join(place, (x, ((rid, who, y, start, end), (_, kind, _))) -> ((kind, [67,111,117,110,116,114,121]) eq, (y, (rid, who, x, start, end)))) | filter((country, _) -> country) | map((_, row) -> row) | join(by_name, (_, (req, y)) -> (y, req)) | join(place, (y, ((rid, who, x, start, end), (_, kind, _))) -> ((kind, [67,111,117,110,116,114,121]) eq, (rid, (who, x, y, start, end)))) | filter((country, _) -> country) | map((_, row) -> row);
 -let window = (asked | map((rid, (_, x, _, start, end)) -> (x, (rid, start, end, 1, 0)))) + (asked | map((rid, (_, _, y, start, end)) -> (y, (rid, start, end, 0, 1))));
 -let visits = window | join(sent_from, (_, ((rid, start, end, ix, iy), (author, created))) -> ((rid, author), (created, start, end, ix, iy))) | filter((_, (created, start, end, _, _)) -> ((created, start) ge, (created, end) lt) all) | map((key, (_, _, _, ix, iy)) -> (key, (ix, iy)));
@@ -19,12 +19,12 @@
 -let seen = visits | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 -let in_x = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((key, _) -> key) | count;
 -let in_y = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((key, _) -> key) | count;
-+let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-+let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-+let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
-+let by_name = input "place_by_name" : (List(int), int); -- Reuse the bound trace's index.
-+let sent_from = input "sent_from" : (int, (int, int)); -- Reuse the bound trace's index.
++input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
++input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
++input friend : (int, (int, int)); -- Reuse the bound trace's index.
++input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
++input place_by_name as by_name : (List(int), int); -- Reuse the bound trace's index.
++input sent_from : (int, (int, int)); -- Reuse the bound trace's index.
 +let asked_map = request | map(((rid, who, x, y, start, days), ()) -> (x, (rid, who, y, start, (start, (days, 86400000) mul) add)));
 +let asked_idx = asked_map | arrange;
 +let asked_join = asked_idx | join(by_name, (_, (req, x)) -> (x, req));

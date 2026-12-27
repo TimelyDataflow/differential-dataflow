@@ -5,11 +5,11 @@
 -- times by primary key, their thread roots; rank on narrow rows, then fetch the ten
 -- winners' text and their root posts' authors' names.
 
-let request = input 0 : ((int, int), ());                    -- (rid, person)
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let by_creator = input "message_by_creator" : (int, int);
-let root_of    = input "message_root" : (int, int);
+input 0 as request : ((int, int), ());                    -- (rid, person)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input message_by_creator as by_creator : (int, int);
+input message_root as root_of : (int, int);
 
 -- The person's messages, newest first (ties by larger id), keeping only ids and times to rank.
 let mine   = request | map(((rid, who), ()) -> (who, rid))

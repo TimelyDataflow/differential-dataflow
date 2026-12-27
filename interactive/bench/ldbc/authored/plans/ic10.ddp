@@ -4,13 +4,13 @@
 -- Kept for all requests (private copies of the graph traces it reads): every person with the name of
 -- their city, every post keyed by its author, and interests keyed by (person, tag).
 
-let request  = input 0 : ((int, int, int), ());               -- (rid, person, month)
-let person   = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message  = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend   = input "friend" : (int, (int, int));              -- (person, (friend, since))
-let place    = input "place" : (int, (List(int), List(int), int));
-let tags_of  = input "mtag_by_message" : (int, int);            -- (message, tag)
-let interest = input "interest_by_person" : (int, int);         -- (person, tag)
+input 0 as request : ((int, int, int), ());               -- (rid, person, month)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));              -- (person, (friend, since))
+input place : (int, (List(int), List(int), int));
+input mtag_by_message as tags_of : (int, int);       -- (message, tag)
+input interest_by_person as interest : (int, int);   -- (person, tag)
 
 -- Least hops to each person within two, keeping those at exactly two.
 let hop1   = request | map(((rid, who, month), ()) -> (who, (rid, who, month)))

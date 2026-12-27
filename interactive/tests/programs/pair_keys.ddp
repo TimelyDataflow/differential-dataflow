@@ -2,8 +2,10 @@
 -- lane-buffer walk + tuple-needle probe, ordinal tokens) rather than the
 -- single-lane or structural walks. The gate is agreement with vec.
 
-let left  = input 0 : ((int, int, int), ()) | map(((a, b, c), ()) -> ((a, b), c));
-let right = input 1 : ((int, int, int), ()) | map(((a, b, c), ()) -> ((a, b), c));
+input 0 as left_in : ((int, int, int), ());
+let left  = left_in | map(((a, b, c), ()) -> ((a, b), c));
+input 1 as right_in : ((int, int, int), ());
+let right = right_in | map(((a, b, c), ()) -> ((a, b), c));
 let out = left | join(right, (k, (l, r)) -> (k, (l, r) add));
 
 output "result" = out | arrange | inspect(total);

@@ -1,4 +1,5 @@
-let rows = input 0 : (int, (int, int)) | map((k, v) -> (k, v));
+input 0 as rows_in : (int, (int, int));
+let rows = rows_in | map((k, v) -> (k, v));
 output "first" = rows | map((k, (a, _)) -> (k, a));
 output "second" = rows | map((k, (_, b)) -> (k, b));
 output "counts" = rows | count;

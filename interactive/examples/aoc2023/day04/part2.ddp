@@ -2,7 +2,7 @@
 -- Copies are collection multiplicities; the cascade is a set fixpoint.
 -- input 0: (card, side, idx, value)
 
-let numbers = input 0 : ((int, int, int, int), ());
+input 0 as numbers : ((int, int, int, int), ());
 let winners = numbers | filter(((_, side, _, _), _) -> (side, 0) eq) | map(((card, _, _, value), _) -> ((card, value), ()));
 let ours    = numbers | filter(((_, side, _, _), _) -> (side, 1) eq) | map(((card, _, _, value), _) -> ((card, value), ()));
 let matches = ours | join(winners, (k, (_, _)) -> (k, ())) | map(((card, _), _) -> card) | count;

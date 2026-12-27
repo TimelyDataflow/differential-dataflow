@@ -9,7 +9,7 @@ A word alone does not say which note it came from, so `cap_list` pairs every wor
 
 ```program
 type Text = List(int);
-let notes = input "notes" : (int, Text);
+input notes : (int, Text);
 
 output "words" = notes
     | flatmap((id, text) -> (id, text split " ") cap_list)
@@ -36,7 +36,7 @@ You do not need the id, so there is nothing to pair up: `flatmap((id, text) -> t
 
 ```solution
 type Text = List(int);
-let notes = input "notes" : (int, Text);
+input notes : (int, Text);
 
 output "words" = notes
     | flatmap((id, text) -> (id, text split " ") cap_list)

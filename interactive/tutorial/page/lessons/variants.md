@@ -12,7 +12,7 @@ type Text = List(int);
 enum Status = Placed | Shipped int | Returned Text;   -- the day, the reason
 struct Order = { store: int, dollars: int, status: Status };
 
-let orders = input "orders" : (int, Order);
+input orders : (int, Order);
 
 let shipped = orders | filter((id, order : Order) ->
     order.status match (Placed (_ -> 0), Shipped (_ -> 1), Returned (_ -> 0)));
@@ -45,7 +45,7 @@ type Text = List(int);
 enum Status = Placed | Shipped int | Returned Text;
 struct Order = { store: int, dollars: int, status: Status };
 
-let orders = input "orders" : (int, Order);
+input orders : (int, Order);
 
 let shipped = orders | filter((id, order : Order) ->
     order.status match (Placed (_ -> 0), Shipped (_ -> 1), Returned (_ -> 0)));

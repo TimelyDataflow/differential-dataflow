@@ -10,7 +10,8 @@
 
 enum Dir = Fwd int | Bwd int;
 
-let rows = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+input 0 as rows_in : ((int, int), ());
+let rows = rows_in | map(((a, b), ()) -> (a, b));
 
 -- eight derived values per row
 let lists = rows

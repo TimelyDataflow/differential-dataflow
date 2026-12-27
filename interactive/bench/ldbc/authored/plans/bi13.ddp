@@ -2,14 +2,14 @@
 -- once a month on average; scored by the share of likes on their messages that came
 -- from other zombies (likers created before the end date); top 100.
 
-let request = input 0 : ((int, List(int), int, int), ());    -- (rid, country, end, end month as year*12+month)
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let wrote   = input "message_by_creator" : (int, int);          -- (person, message)
-let liked   = input "likes_by_message"   : (int, (int, int));   -- (message, (liker, created))
-let place_by_name   = input "place_by_name"   : (List(int), int);
-let place_by_parent = input "place_by_parent" : (int, int);
-let person_by_city  = input "person_by_city"  : (int, int);
+input 0 as request : ((int, List(int), int, int), ());    -- (rid, country, end, end month as year*12+month)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input message_by_creator as wrote : (int, int);        -- (person, message)
+input likes_by_message as liked : (int, (int, int));   -- (message, (liker, created))
+input place_by_name : (List(int), int);
+input place_by_parent : (int, int);
+input person_by_city : (int, int);
 
 -- Candidates: residents (country name -> country -> cities -> people) created before
 -- the end, with their creation date and month.

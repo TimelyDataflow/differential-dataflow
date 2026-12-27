@@ -1,7 +1,7 @@
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend  = input "friend"  : (int, (int, int));
-let tag     = input "tag"     : (int, (List(int), int));
-let mtag    = input "mtag_by_tag" : (int, int);
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));
+input tag : (int, (List(int), int));
+input mtag_by_tag as mtag : (int, int);
 let posts  = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq)
                      | map((id, (_, created, who, _, _, _, _, _, _, _, _, _, _)) -> (who, (id, created)));
 let tags   = mtag | join(tag, (t, (m, (name, _))) -> (m, (t, name)));

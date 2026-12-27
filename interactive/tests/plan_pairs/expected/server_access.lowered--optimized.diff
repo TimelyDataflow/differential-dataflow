@@ -1,9 +1,9 @@
 --- lowered
 +++ optimized
 @@ -4,34 +4,33 @@
- let grants = input 0 : (int, (Member, Access));
- let groups = input 1 : (int, Member);
- let blocks = input 2 : (int, Member);
+ input 0 as grants : (int, (Member, Access));
+ input 1 as groups : (int, Member);
+ input 2 as blocks : (int, Member);
 +let grants_map = grants | map((doc, (who, acc)) -> ((who, doc), acc));
 +let blocks_map = blocks | map((doc, who) -> (who, doc));
  let members = groups | map((grp, who) -> (grp inject Member::Group, who));

@@ -5,7 +5,8 @@
 enum Dir = Fwd int   -- src < dst
          | Bwd int;  -- otherwise
 
-let edges = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+input 0 as edges_in : ((int, int), ());
+let edges = edges_in | map(((a, b), ()) -> (a, b));
 
 let tagged = edges
     | map((a, b) ->

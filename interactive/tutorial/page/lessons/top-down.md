@@ -28,11 +28,11 @@ let wanted = asked + window;
 -- What is in the shop or on its way, and not broken.
 let on_hand = shelf + coming - broken;
 
-let asked  = input "asked"  : (Text, ());
-let window = input "window" : (Text, ());
-let shelf  = input "shelf"  : (Text, ());
-let coming = input "coming" : (Text, ());
-let broken = input "broken" : (Text, ());
+input asked : (Text, ());
+input window : (Text, ());
+input shelf : (Text, ());
+input coming : (Text, ());
+input broken : (Text, ());
 ```
 
 ```rows
@@ -72,12 +72,12 @@ let wanted = asked + window;
 -- What is in the shop or on its way, and not broken.
 let on_hand = shelf + coming - broken + repaired;
 
-let asked  = input "asked"  : (Text, ());
-let window = input "window" : (Text, ());
-let shelf  = input "shelf"  : (Text, ());
-let coming = input "coming" : (Text, ());
-let broken = input "broken" : (Text, ());
-let repaired = input "repaired" : (Text, ());
+input asked : (Text, ());
+input window : (Text, ());
+input shelf : (Text, ());
+input coming : (Text, ());
+input broken : (Text, ());
+input repaired : (Text, ());
 ```
 
 ```solution-log

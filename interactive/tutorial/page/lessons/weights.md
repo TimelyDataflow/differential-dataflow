@@ -10,7 +10,7 @@ Store 2 has three sales, for 91 dollars in all, so its row is `(2, (91, 3))`.
 
 ```program
 -- Rows are (store, dollars).
-let sales = input "sales" : (int, int);
+input sales : (int, int);
 
 output "sums" = sales
     | map((store, dollars) -> (store, (dollars, 1)))
@@ -40,7 +40,7 @@ Name the sums with `let`, so that you can use them twice.
 Then map `(store, (total, n))` to `(store, (total, n) div)`.
 
 ```solution
-let sales = input "sales" : (int, int);
+input sales : (int, int);
 
 let sums = sales
     | map((store, dollars) -> (store, (dollars, 1)))

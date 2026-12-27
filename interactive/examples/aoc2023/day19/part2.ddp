@@ -3,7 +3,8 @@
 -- contribute negative products (their oracle answer is negative too).
 -- input 0: rules (state, prio, field, cmp, val, next)
 
-let rules = input 0 : ((int, int, int, int, int, int), ()) | map(((st, prio, f, cmp, v, nx), ()) -> ((st, prio), (f, cmp, v, nx)));
+input 0 as rules_in : ((int, int, int, int, int, int), ());
+let rules = rules_in | map(((st, prio, f, cmp, v, nx), ()) -> ((st, prio), (f, cmp, v, nx)));
 -- ((state, prio), (field, cmp, val, next))
 
 flow: {

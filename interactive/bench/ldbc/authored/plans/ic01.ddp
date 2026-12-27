@@ -3,15 +3,15 @@
 -- Everything after the friendship hops is a lookup for the people found: profile and
 -- city by primary key, emails, languages, study and work by their person indexes.
 
-let request  = input 0 : ((int, int, List(int)), ());           -- (rid, person, first name)
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let friend  = input "friend"  : (int, (int, int));      -- (person, (friend, since))
-let place   = input "place"   : (int, (List(int), List(int), int));
-let org      = input "org"      : (int, (List(int), List(int), int));
-let study    = input "study_by_person" : (int, (int, int));   -- (person, (org, year))
-let work     = input "work_by_person"  : (int, (int, int));
-let email    = input "email_by_person"    : (int, List(int));
-let language = input "language_by_person" : (int, List(int));
+input 0 as request : ((int, int, List(int)), ());           -- (rid, person, first name)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input friend : (int, (int, int));      -- (person, (friend, since))
+input place : (int, (List(int), List(int), int));
+input org : (int, (List(int), List(int), int));
+input study_by_person as study : (int, (int, int));   -- (person, (org, year))
+input work_by_person as work : (int, (int, int));
+input email_by_person as email : (int, List(int));
+input language_by_person as language : (int, List(int));
 
 -- The circle with distances: least hops (1 to 3) to each person, not the person.
 let hop1   = request | map(((rid, who, name), ()) -> (who, (rid, who, name)))

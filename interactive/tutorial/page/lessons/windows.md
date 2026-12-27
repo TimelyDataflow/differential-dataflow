@@ -15,7 +15,7 @@ A time is a list of parts, and here it has one part.
 `((t, 3) add)` builds a time again.
 
 ```program
-let events = input "events" : (int, ());   -- a sensor that fired
+input events : (int, ());   -- a sensor that fired
 
 -- A copy of each row, three steps later.
 let expired = events | lift | delay((_, (_, (t))) -> ((t, 3) add)) | map((sensor, _) -> (sensor, ()));
@@ -56,8 +56,8 @@ Make `due`, a copy of `sent` two steps later.
 Then keep the rows of `due` with no match in `paid`.
 
 ```solution
-let sent = input "sent" : (int, ());
-let paid = input "paid" : (int, ());
+input sent : (int, ());
+input paid : (int, ());
 
 let due = sent | lift | delay((_, (_, (t))) -> ((t, 2) add)) | map((invoice, _) -> (invoice, ()));
 output "overdue" = due(invoice, _) * !paid(invoice, _) |- (invoice, ());

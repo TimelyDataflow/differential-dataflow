@@ -3,13 +3,13 @@
 @@ -1,14 +1,33 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- let request = input 0 : ((int, int, int), ());
--let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
--let friend = input "friend" : (int, (int, int));
--let by_author = input "by_author" : (int, (int, int));
--let latest = input "latest" : (int, (int, int));
--let newest = input "newest" : (int, int);
+ input 0 as request : ((int, int, int), ());
+-input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-input friend : (int, (int, int));
+-input by_author : (int, (int, int));
+-input latest : (int, (int, int));
+-input newest : (int, int);
 -let friends = request | map(((rid, who, max), ()) -> (who, (rid, max))) | join(friend, (_, (req, (f, _))) -> (f, req));
 -let ahead = friends | join(newest, (f, ((rid, max), neg)) -> (f, (rid, max, neg neg)));
 -let fast = ahead | filter((_, (_, max, last)) -> (last, max) lt) | join(latest, (f, ((rid, _, _), (neg, id))) -> (rid, ((neg, id), f)));
@@ -17,12 +17,12 @@
 -let top = fast + slow | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
 -let answer = top | map((rid, (rank, ((neg, id), f))) -> (id, (rid, rank, neg neg, f))) | join(message, (id, ((rid, rank, created, f), (_, _, _, _, content, image, _, _, _, _, _, _, _))) -> (f, (rid, rank, id, ((content len, 0) gt, content, image) select, created))) | join(person, (f, ((rid, rank, id, body, created), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, rank), (f, first, last, id, body, created)));
 -output "answer" = answer | arrange;
-+let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-+let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-+let by_author = input "by_author" : (int, (int, int)); -- Reuse the bound trace's index.
-+let latest = input "latest" : (int, (int, int)); -- Reuse the bound trace's index.
-+let newest = input "newest" : (int, int); -- Reuse the bound trace's index.
++input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
++input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
++input friend : (int, (int, int)); -- Reuse the bound trace's index.
++input by_author : (int, (int, int)); -- Reuse the bound trace's index.
++input latest : (int, (int, int)); -- Reuse the bound trace's index.
++input newest : (int, int); -- Reuse the bound trace's index.
 +let friends_map = request | map(((rid, who, max), ()) -> (who, (rid, max)));
 +let friends_idx = friends_map | arrange;
 +let friends = friends_idx | join(friend, (_, (req, (f, _))) -> (f, req));

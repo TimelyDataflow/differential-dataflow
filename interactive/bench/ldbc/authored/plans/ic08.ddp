@@ -2,11 +2,11 @@
 -- text and the repliers' names are fetched only for the 20.
 -- Reaches the replies through the author and parent indexes.
 
-let request = input 0 : ((int, int), ());                    -- (rid, person)
-let person  = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let wrote   = input "message_by_creator" : (int, int);          -- (author, message)
-let replies = input "message_by_parent" : (int, int);           -- (parent, message)
+input 0 as request : ((int, int), ());                    -- (rid, person)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input message_by_creator as wrote : (int, int);    -- (author, message)
+input message_by_parent as replies : (int, int);   -- (parent, message)
 
 -- Top k: `reduce` sees a key's values in sort order and keeps the first k (copies capped
 -- at k), emitting (rank, value). Changes below the top k produce no output.

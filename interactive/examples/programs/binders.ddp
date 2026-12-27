@@ -3,7 +3,8 @@
 -- a wrong index would hit the fold's Int element and panic on Proj.
 enum Node = Node List(int);
 
-let rows = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, (a enlist, b enlist) append inject Node));
+input 0 as rows_in : ((int, int), ());
+let rows = rows_in | map(((a, b), ()) -> (a, (a enlist, b enlist) append inject Node));
 
 -- the fold step: xs[0] + element, with xs captured into the step by `cap_list`
 let summed = rows

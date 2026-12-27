@@ -100,9 +100,9 @@ def _encode_column(shape, values):
 
 def declared_inputs(program):
     """The declared shapes of a program's unit-valued inputs, by index, as the client takes
-    them to send frames: `input N : (shape, ())` becomes `{N: (parse_shape(shape), 'unit')}`."""
+    them to send frames: `input N as name : (shape, ())` becomes `{N: (parse_shape(shape), 'unit')}`."""
     return {int(n): (parse_shape(shape), 'unit')
-            for n, shape in re.findall(r'input (\d+) : \((.*)(?:,| ;) \(\)\)', program)}
+            for n, shape in re.findall(r'input (\d+) as \w+ : \((.*)(?:,| ;) \(\)\)', program)}
 
 
 def encode_frame(shape, keys, diffs, vals=None, *, times=None):
@@ -367,13 +367,16 @@ class Server:
         """Collect the installed plan’s fed inputs and named outputs for seals and trims, and bind
         each named input to the output of that name, `.` written `_`, of one of `providers`."""
         source = re.sub(r'--[^\n]*', '', program)
+        # A function's inputs are given by its callers, so read only what is outside all braces.
+        nested = 1
+        while nested: source, nested = re.subn(r'\{[^{}]*\}', '', source)
         inputs = sorted({int(number) for number in re.findall(r'\binput\s+(\d+)', source)})
         bindings = []
-        for label in sorted(set(re.findall(r'\binput\s+"([^"]+)"', source))):
+        for label in sorted(set(re.findall(r'\binput\s+([A-Za-z_]\w*)(?:\s+as\s+\w+)?\s*:', source))):
             found = [f'{p}::{o}' for p in providers if p in self.interfaces
                      for o in self.interfaces[p][1] if o.replace('.', '_') == label]
             if len(found) != 1:
-                raise ValueError(f'{name}: input "{label}" matches {found or "no output"} of {providers}')
+                raise ValueError(f'{name}: input {label} matches {found or "no output"} of {providers}')
             bindings.append(f' {label}={found[0]}')
         outputs = re.findall(r'\boutput\s+"([^"]+)"', source)
         self.interfaces[name] = inputs, outputs

@@ -1,9 +1,9 @@
 --- lowered
 +++ optimized
 @@ -22,290 +22,212 @@
- let del_knows = input 20 : ((int, int, int), ());
- let del_member = input 21 : ((int, int, int), ());
- let del_likes = input 22 : ((int, int, int), ());
+ input 20 as del_knows : ((int, int, int), ());
+ input 21 as del_member : ((int, int, int), ());
+ input 22 as del_likes : ((int, int, int), ());
 -let tag = tag_in;
 -let tagclass = tagclass_in;
 -let place = place_in;

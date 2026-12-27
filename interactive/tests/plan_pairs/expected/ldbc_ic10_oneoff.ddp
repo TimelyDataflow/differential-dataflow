@@ -1,11 +1,11 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-let request = input 0 : ((int, int, int), ());
-let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-let tags_of = input "mtag_by_message" : (int, int); -- Reuse the bound trace's index.
-let people = input "people" : (int, (List(int), List(int), List(int), List(int), int, int)); -- Reuse the bound trace's index.
-let posts = input "posts" : (int, int); -- Reuse the bound trace's index.
-let likes = input "likes" : ((int, int), ()); -- Reuse the bound trace's index.
+input 0 as request : ((int, int, int), ());
+input friend : (int, (int, int)); -- Reuse the bound trace's index.
+input mtag_by_message as tags_of : (int, int); -- Reuse the bound trace's index.
+input people : (int, (List(int), List(int), List(int), List(int), int, int)); -- Reuse the bound trace's index.
+input posts : (int, int); -- Reuse the bound trace's index.
+input likes : ((int, int), ()); -- Reuse the bound trace's index.
 let hop1_map = request | map(((rid, who, month), ()) -> (who, (rid, who, month)));
 let hop1_idx = hop1_map | arrange;
 let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));

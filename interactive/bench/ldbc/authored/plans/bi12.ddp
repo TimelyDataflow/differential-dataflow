@@ -3,10 +3,10 @@
 -- (zero for everyone else). Messages are kept keyed by their thread's language for
 -- all requests, so a request reads only its languages.
 
-let request = input 0 : ((int, int, int, List(int), int), ());   -- (rid, start, length, language, enabled); one row per language
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let root    = input "message_root" : (int, int);                  -- (message, root post of its thread)
+input 0 as request : ((int, int, int, List(int), int), ());   -- (rid, start, length, language, enabled); one row per language
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input message_root as root : (int, int);                  -- (message, root post of its thread)
 
 -- Messages with text, keyed by their thread's language (the root post's language).
 let texts   = message | filter((_, (_, _, _, _, text, _, _, _, _, _, _, _, _)) -> (text len, 0) gt)

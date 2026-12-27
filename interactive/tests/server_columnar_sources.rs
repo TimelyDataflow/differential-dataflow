@@ -12,12 +12,13 @@ fn install(server: &mut Server, worker: &mut timely::worker::Worker, name: &str,
 
 /// A fed input, read through another program's bound input.
 const LOOSE: &str = r#"
-    output "loose" = input 0 : ((int), ());
+    input 0 as rows : ((int), ());
+    output "loose" = rows;
 "#;
 
 /// An input bound to that input's export, its shape checked at install.
 const DECLARING: &str = r#"
-    let l = input "loose" : ((int), ());
+    input loose as l : ((int), ());
     output "doubled" = l | map(((n), ()) -> (((n, 2) mul), ()));
 
 "#;

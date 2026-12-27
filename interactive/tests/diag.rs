@@ -11,7 +11,7 @@ use interactive::{diag, lower, parse};
 const DIAG: &str = include_str!("../server/diag.ddp");
 
 const PAIRS: &str = "
-let edges = input 0 : ((int, int), ());
+input 0 as edges : ((int, int), ());
 let forward = edges | map(((a, b), ()) -> (a, b));
 let pairs = forward | join(forward, (_, (x, y)) -> ((x, y), ()));
 output \"NAME\" = pairs | distinct;
@@ -120,7 +120,7 @@ fn diagnostic_sources_have_a_width_before_publication() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
         server.set_diagnostics(diag::register(worker));
-        let text = r#"output rows = input "time" : ((int, int), ());"#;
+        let text = r#"input time : ((int, int), ()); output rows = time;"#;
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(text), [], 0).unwrap();
         diag::bind_sources(&mut program).unwrap();
         let error = server.install(worker, "p", &program).unwrap_err();

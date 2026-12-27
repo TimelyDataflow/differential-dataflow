@@ -1,8 +1,8 @@
-let request = input 0 : ((int, int), ());
-let person  = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let wrote   = input "message_by_creator" : (int, int);
-let replies = input "message_by_parent" : (int, int);
+input 0 as request : ((int, int), ());
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input message_by_creator as wrote : (int, int);
+input message_by_parent as replies : (int, int);
 let top     = request | map(((rid, who), ()) -> (who, rid))
                       | join(wrote, (_, (rid, op)) -> (op, rid))
                       | join(replies, (_, (rid, id)) -> (id, rid))

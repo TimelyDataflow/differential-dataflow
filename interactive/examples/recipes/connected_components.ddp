@@ -8,7 +8,7 @@
 -- The cost moves to some later edits: deleting and re-adding a bridge to a long path took
 -- longer with the delay than without (0.7 s and 3.4 s against 37 ms, for a 300-node path).
 
-let raw = input 0 : (int, int);    -- an undirected edge, either way round
+input 0 as raw : (int, int);    -- an undirected edge, either way round
 let edges = raw + (raw | map((a, b) -> (b, a))) | distinct;
 let nodes = edges | map((a, _) -> (a, ())) | distinct;
 

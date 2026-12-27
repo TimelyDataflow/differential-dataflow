@@ -17,8 +17,8 @@ What DDIR passes from step to step is the changes themselves, which are rows wit
 
 ```program
 type Text = List(int);
-let orders = input "orders" : (Text, int);
-let people = input "people" : (Text, Text);
+input orders : (Text, int);
+input people : (Text, Text);
 
 let sales = orders
     | join(people, (customer, (dollars, city)) -> (city, dollars));

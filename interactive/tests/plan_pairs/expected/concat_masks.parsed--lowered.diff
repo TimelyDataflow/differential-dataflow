@@ -2,7 +2,7 @@
 +++ lowered
 @@ -1,4 +1,7 @@
 +-- Time lanes: epoch.
- let rows = input 0 : ((int, int), ());
+ input 0 as rows : ((int, int), ());
  let left = rows | map((row, ()) -> (row, ()));
  let merged = rows + left;
 -output "out" = merged | map(((a, _), ()) -> (a, ()));

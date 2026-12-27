@@ -1,24 +1,24 @@
 --- parsed
 +++ lowered
 @@ -1,17 +1,35 @@
--let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
--let friend = input "friend" : (int, (int, int));
--let tag = input "tag" : (int, (List(int), int));
--let by_class = input "tag_by_class" : (int, int);
--let tagclass = input "tagclass" : (int, (List(int), int));
--let classes = input "tagclass_by_name" : (List(int), int);
--let mtag = input "mtag_by_tag" : (int, int);
+-input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-input friend : (int, (int, int));
+-input tag : (int, (List(int), int));
+-input tag_by_class as by_class : (int, int);
+-input tagclass : (int, (List(int), int));
+-input tagclass_by_name as classes : (List(int), int);
+-input mtag_by_tag as mtag : (int, int);
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
-+let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-+let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-+let tag = input "tag" : (int, (List(int), int)); -- Reuse the bound trace's index.
-+let by_class = input "tag_by_class" : (int, int); -- Reuse the bound trace's index.
-+let tagclass = input "tagclass" : (int, (List(int), int)); -- Reuse the bound trace's index.
-+let classes = input "tagclass_by_name" : (List(int), int); -- Reuse the bound trace's index.
-+let mtag = input "mtag_by_tag" : (int, int); -- Reuse the bound trace's index.
++input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
++input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
++input friend : (int, (int, int)); -- Reuse the bound trace's index.
++input tag : (int, (List(int), int)); -- Reuse the bound trace's index.
++input tag_by_class as by_class : (int, int); -- Reuse the bound trace's index.
++input tagclass : (int, (List(int), int)); -- Reuse the bound trace's index.
++input tagclass_by_name as classes : (List(int), int); -- Reuse the bound trace's index.
++input mtag_by_tag as mtag : (int, int); -- Reuse the bound trace's index.
  let selves = tagclass | map((id, _) -> ((id, id), ()));
  let below = loop {
 -    let step = below | map(((low, high), ()) -> (high, low)) | join(tagclass, (_, (low, (_, parent))) -> (low, parent)) | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));

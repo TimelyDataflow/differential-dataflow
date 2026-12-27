@@ -9,7 +9,7 @@ For the commands that load programs, feed them and read them, see the [server re
 
 ```
 -- Total sales per store, kept current as sales and refunds arrive.
-let sales = input 0 : (int, int);    -- (store, amount)
+input 0 as sales : (int, int);    -- (store, amount)
 
 output "total" = sales
     | scale     -- the row is `store`, and `amount` multiplies its diff
@@ -90,8 +90,8 @@ The names are erased when the program is parsed, so a program that uses them is 
 ```
 struct Person = { id: int, city: int };
 struct Post = { author: Person, likes: int };
-let people = input 0 : (int, Person);
-let posts = input 1 : (int, Post);
+input 0 as people : (int, Person);
+input 1 as posts : (int, Post);
 let by_city = people | map((k, p : Person) -> (p.city, p.id));
 let liked = posts(post, Post { author = Person { id, .. }, likes }) * people(id, Person { city, .. })
           |- (city, likes);
@@ -124,7 +124,7 @@ DDIR infers the shape of a `let`, and refuses the program if the `let` declares 
 Declare one to say what you expect, and to have a mistake reported by the name of the collection:
 
 ```ddp
-let sales = input "sales" : (int, (int, int));
+input sales : (int, (int, int));
 let totals : (int, int) = sales | map((store, (_, dollars)) -> (store, dollars));
 ```
 
@@ -152,19 +152,14 @@ Only the name is bound, so `person_by_city` is still free for an output or a `le
 Clients, loads and calls use the label, and never see the name.
 A label may be a number, except in a function, and then needs a name.
 
-Declare inputs anywhere at the root of a program or function, each label once, and always with the shape of its rows.
+Declare inputs at the root of a program or function, in any order, each label once, and always with the shape of its rows.
+Then use the name wherever a collection can be.
 
 ### Sources
 
 | Source | Meaning |
 |---|---|
-| `input N : shape` | the input labelled `N`, with its shape, read without declaring it |
-| `input "name" : shape` | the same for the input labelled `name`, an identifier |
-| `name`, `scope::name` | a binding in this scope, an enclosing one, or a child scope's result |
-
-An input's label is its identity, and the order inputs are written in never matters.
-Writing a label again reads the same input.
-An input must declare its shape.
+| `name`, `scope::name` | an input or binding in this scope, an enclosing one, or a child scope's result |
 
 A program does not name the traces it reads.
 The client feeds an input by its label, or the load binds it to another program's output instead, as `load p from p.ddp edges=graph::edges`.
@@ -185,8 +180,8 @@ func pair_up<K, A, B> {
     output counts = pairs | map((k, _) -> k) | count;
 }
 
-let people = input 0 : (int, int);
-let addresses = input 1 : (int, List(int));
+input 0 as people : (int, int);
+input 1 as addresses : (int, List(int));
 let matches = call pair_up { left = people, right = addresses };
 output pairs = matches::pairs;
 output counts = matches::counts;
@@ -266,8 +261,8 @@ For example, retracting two copies of `((k, v), 3)` retracts six copies of `(k, 
 To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and count the keys.
 
 ```
-output totals = input 0 : (int, int)
-    | map((k, v) -> (k, (1, v)))
+input 0 as rows : (int, int);
+output totals = rows | map((k, v) -> (k, (1, v)))
     | scale
     | count;
 ```
@@ -472,7 +467,7 @@ With `width=0`, a row has time `()` outside the loop and `(round)` inside it.
 Leaving the loop removes the round and returns to `()`.
 
 ```
-let rows = input 0 : (int, int);
+input 0 as rows : (int, int);
 let bundle = region {
     let low = rows | min;
     let traversal = loop {
@@ -531,7 +526,7 @@ A `set` breaks a dependency cycle in the scope that owns the variable.
 For example, the parent can read a region's output to update a variable that the region reads.
 
 ```
-let x = input 0 : (int, ());
+input 0 as x : (int, ());
 let r = region { let next = x + s; };
 set s = r::next;
 output "previous" = s;

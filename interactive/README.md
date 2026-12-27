@@ -54,9 +54,9 @@ Enums are structural: variant names are for reading and erase, so two enums with
 enum Access = Owner | Edit | View;           -- decreasing levels of access
 enum Member = User int | Group int;          -- a user, or group of members
 
-let grants = input 0 : (int, (Member, Access));   -- doc -> (member, access)
-let groups = input 1 : (int, Member);             -- group id -> member
-let blocks = input 2 : (int, Member);             -- doc -> blocked member
+input 0 as grants : (int, (Member, Access));   -- doc -> (member, access)
+input 1 as groups : (int, Member);             -- group id -> member
+input 2 as blocks : (int, Member);             -- doc -> blocked member
 ```
 
 <details>

@@ -1,5 +1,5 @@
 -- Time lanes: epoch.
-let input0 = input 0 : (int, ());
-let out_map = input0 | map((k, ()) -> (k call plan_pair_identity, ()));
+input 0 as rows : (int, ());
+let out_map = rows | map((k, ()) -> (k call plan_pair_identity, ()));
 -- Renderer: build an export arrangement.
 output "out" = out_map;

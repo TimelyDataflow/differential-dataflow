@@ -4,18 +4,18 @@
 -- are checked against the country through their city; the class's messages are found
 -- first, then kept if their author qualifies.
 
-let request  = input 0 : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, country, class, minimum, maximum)
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input 0 as request : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, country, class, minimum, maximum)
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
     -- (id, (first, last, gender, birthday, created, ip, browser, city, birth month, birth day, creation month))
-let friend   = input "friend"          : (int, (int, int));             -- (person, (friend, since))
-let place    = input "place"           : (int, (List(int), List(int), int));  -- (id, (name, type, parent))
-let tag      = input "tag"             : (int, (List(int), int));        -- (id, (name, class))
-let class_id = input "tagclass_by_name" : (List(int), int);              -- (name, id)
-let in_class = input "tag_by_class"    : (int, int);                     -- (class, tag)
-let tagged   = input "mtag_by_tag"     : (int, int);                     -- (tag, message)
-let tags_of  = input "mtag_by_message" : (int, int);                     -- (message, tag)
+input friend : (int, (int, int));                        -- (person, (friend, since))
+input place : (int, (List(int), List(int), int));        -- (id, (name, type, parent))
+input tag : (int, (List(int), int));                     -- (id, (name, class))
+input tagclass_by_name as class_id : (List(int), int);   -- (name, id)
+input tag_by_class as in_class : (int, int);             -- (class, tag)
+input mtag_by_tag as tagged : (int, int);                -- (tag, message)
+input mtag_by_message as tags_of : (int, int);           -- (message, tag)
 
 -- Breadth-first search from the person, growing only below `maximum` hops.
 let starts = request | map(((rid, who, _, _, _, most), ()) -> ((rid, most, who, 0), ()));

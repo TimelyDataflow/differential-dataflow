@@ -60,7 +60,7 @@ Every response line starts with the request's id (`_7 ok …`, `_7 data …`,
 
 A program installed as `<name>` publishes each `output "x"` as the trace `<name>::x`, so two programs may name their outputs alike, and one file may be loaded several times under different names.
 
-An input `<in>` is its position or the name it is written with, as `edges` in `input "edges" : …`, and `<prog> <in>` may be written `<prog>::<in>`.
+An input `<in>` is its label, the number or the name after `input`, as `0` in `input 0 as roots : …` or `edges` in `input edges : …`, and `<prog> <in>` may be written `<prog>::<in>`.
 
 A `<value>` is read at the shape its input declares, **written without spaces**:
 an integer, a decimal number for a float, `tuple(a,b)`, `list(1,2,3)`, and

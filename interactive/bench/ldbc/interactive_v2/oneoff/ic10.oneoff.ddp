@@ -1,13 +1,13 @@
-let request  = input 0 : ((int, int, int), ());
-let person   = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message  = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend   = input "friend" : (int, (int, int));
-let place    = input "place" : (int, (List(int), List(int), int));
-let tags_of  = input "mtag_by_message" : (int, int);
-let interest = input "interest_by_person" : (int, int);
-let people = input "people" : (int, (List(int), List(int), List(int), List(int), int, int));
-let posts = input "posts" : (int, int);
-let likes = input "likes" : ((int, int), ());
+input 0 as request : ((int, int, int), ());
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));
+input place : (int, (List(int), List(int), int));
+input mtag_by_message as tags_of : (int, int);
+input interest_by_person as interest : (int, int);
+input people : (int, (List(int), List(int), List(int), List(int), int, int));
+input posts : (int, int);
+input likes : ((int, int), ());
 let hop1   = request | map(((rid, who, month), ()) -> (who, (rid, who, month)))
                      | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
 let hop2   = hop1 | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));

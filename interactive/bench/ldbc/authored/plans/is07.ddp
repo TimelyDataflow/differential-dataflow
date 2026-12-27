@@ -1,11 +1,11 @@
 -- IS7. Replies to a message, newest first, flagging whether each replier knows the
 -- message's author.
 
-let request   = input 0 : ((int, int), ());                  -- (rid, message)
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let by_parent = input "message_by_parent" : (int, int);
-let friend    = input "friend" : (int, (int, int));    -- (person, (friend, since))
+input 0 as request : ((int, int), ());                  -- (rid, message)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input message_by_parent as by_parent : (int, int);
+input friend : (int, (int, int));    -- (person, (friend, since))
 
 -- The request's replies: ((replier, author of the message), (rid, comment, content, created)).
 let reply   = request | map(((rid, m), ()) -> (m, rid))

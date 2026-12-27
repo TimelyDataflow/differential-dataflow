@@ -9,7 +9,7 @@ use interactive::server::Server;
 use interactive::{lower, parse};
 
 const SRC: &str = "
-let edges = input 0 : ((int) ; (int));
+input 0 as edges : ((int) ; (int));
 let pairs = edges | join(edges, (k, (a, b)) -> (a, b));
 let counts = pairs | map((k, _) -> k) | count;
 reach: {

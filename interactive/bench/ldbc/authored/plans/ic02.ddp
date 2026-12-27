@@ -5,10 +5,10 @@
 -- The per-author lists cover every author, so they are built from the whole message
 -- relation (a private arrangement), not looked up.
 
-let request = input 0 : ((int, int, int), ());              -- (rid, person, max date)
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend  = input "friend"  : (int, (int, int));      -- (person, (friend, since))
+input 0 as request : ((int, int, int), ());              -- (rid, person, max date)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));      -- (person, (friend, since))
 
 -- Every message, by author, in recency order (newest first, then smaller id).
 let by_author = message | map((id, (_, created, author, _, _, _, _, _, _, _, _, _, _)) -> (author, (created neg, id)));

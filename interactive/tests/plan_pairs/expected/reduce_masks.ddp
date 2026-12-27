@@ -1,6 +1,6 @@
 -- Time lanes: epoch.
-let rows = input 0 : ((int, int), ());
-let values = input 1 : (int, (int, int));
+input 0 as rows : ((int, int), ());
+input 1 as values : (int, (int, int));
 let rows_idx = rows | arrange;
 let counted = rows_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 let values_idx = values | arrange;

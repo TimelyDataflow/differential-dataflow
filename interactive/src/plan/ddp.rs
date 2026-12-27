@@ -330,16 +330,9 @@ impl Printer<'_> {
             match &imp.from {
                 Source::Input(_) | Source::Trace(_) => {
                     // An input is written by its label; a bound input's binding belongs to the load.
-                    let source = if crate::scope_ir::InputId::is_number(&imp.name) {
-                        format!("input {}", imp.name)
-                    } else if crate::scope_ir::InputId::is_name(&imp.name) {
-                        format!("input {}", quoted(&imp.name)?)
-                    } else {
-                        return Err(format!("source {:?} has no input label", imp.name));
-                    };
                     let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| s.row.clone())).ok_or("source shape unknown")?;
                     let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
-                    writeln!(out, "{indent}let {name} = {source} : {};{index}", self.shape(&shape)?).unwrap();
+                    writeln!(out, "{indent}{} : {};{index}", input(&imp.name, name)?, self.shape(&shape)?).unwrap();
                     defined.insert(name.clone());
                 }
                 Source::Parent(_) => {},
@@ -461,6 +454,13 @@ pub(crate) fn limit_text(limit: Option<usize>) -> String {
     limit.map_or(String::new(), |k| format!("limit {k}, "))
 }
 
+/// `input label as name`, leaving out a name that is the label.
+fn input(label: &str, name: &str) -> Result<String, String> {
+    use crate::scope_ir::InputId;
+    if !InputId::is_number(label) && !InputId::is_name(label) { return Err(format!("source {label:?} has no input label")); }
+    Ok(if label == name { format!("input {label}") } else { format!("input {label} as {name}") })
+}
+
 fn quoted(text: &str) -> Result<String, String> {
     if text.contains('"') { return Err("DDP quoted names cannot contain a quote".into()); }
     Ok(format!("\"{text}\""))
@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn binding_a_trace_supplies_its_index() {
         let text = r#"
-            let x = input "x" : (int, int);
+            input x : (int, int);
             output "relay" = x;
             output "min" = x | min;
         "#;
@@ -536,8 +536,8 @@ mod tests {
     #[test]
     fn a_loop_reuses_its_parent_index_without_optimization() {
         let before = plan(r#"
-            let edges = input "edges" : (int, int);
-            let seed = input "seed" : (int, ());
+            input edges : (int, int);
+            input seed : (int, ());
             let index = edges | arrange;
             s: {
                 var seen : (int, ());
@@ -557,9 +557,9 @@ mod tests {
     #[test]
     fn named_inputs_round_trip() {
         let text = r#"
-            let a = input "first" : ((int), ());
-            let b = input 0 : ((int), ());
-            let c = input "third" : ((int), ());
+            input first as a : ((int), ());
+            input 0 as b : ((int), ());
+            input third as c : ((int), ());
             output "out" = c + b + a;
         "#;
         let inputs = |report: &Report| {
@@ -569,7 +569,7 @@ mod tests {
             inputs
         };
         let output = roundtrip(text);
-        assert!(output.contains(r#"input "first""#) && output.contains(r#"input "third""#), "{output}");
+        assert!(output.contains("input first") && output.contains("input third"), "{output}");
         assert_eq!(inputs(&plan(text)), inputs(&plan(&output)), "{output}");
         use crate::scope_ir::InputId::{Name, Number};
         assert_eq!(inputs(&plan(text)), vec![Number(0), Name("first".into()), Name("third".into())]);
@@ -578,7 +578,7 @@ mod tests {
     #[test]
     fn source_names_types_aliases_and_scope_paths() {
         roundtrip(r#"
-            let source = input 0 : (int, ());
+            input 0 as source : (int, ());
             outer: {
                 first: { let result = source; }
                 second: { let result = outer::first::result; }
@@ -601,7 +601,7 @@ mod tests {
             ("half_join", "b, 0, (k, ((l, r), _)) -> (k, (r, l))", true),
         ] {
             let left = if operator == "half_join" { "a | lift" } else { "a" };
-            let text = format!(r#"let a = input 0 : (int, int); let b = input 1 : (int, int);
+            let text = format!(r#"input 0 as a : (int, int); input 1 as b : (int, int);
                 output "out" = {left} | {operator}({args});"#);
             let report = plan(&text);
             for stage in DdpStage::ALL {
@@ -616,8 +616,8 @@ mod tests {
     #[test]
     fn concat_flattens_private_inputs_and_keeps_shared_ones() {
         let text = roundtrip(r#"
-            let a = input 0 : (int, ());
-            let b = input 1 : (int, ());
+            input 0 as a : (int, ());
+            input 1 as b : (int, ());
             let shared = a + b;
             let part = b + shared;
             let more = part + a;
@@ -630,7 +630,7 @@ mod tests {
     #[test]
     fn fused_names_and_generated_names_do_not_collide() {
         let output = roundtrip(r#"
-            let x = input 0 : (int, int);
+            input 0 as x : (int, int);
             let result_idx = x | map((k, v) -> (v, k));
             let intermediate = x | filter((k, _) -> (k, 0) gt);
             let result = intermediate | map((k, v) -> (k, v)) | join(result_idx);
@@ -643,10 +643,10 @@ mod tests {
 
     #[test]
     fn comparison_checks_edges_sharing_graphs_and_export_names() {
-        let source = r#"let a = input 0 : (int, int); let b = input 1 : (int, int);
+        let source = r#"input 0 as a : (int, int); input 1 as b : (int, int);
             let x = a | map((k, v) -> (k, (v, 1) add)); output "out" = x + b;"#;
         let a = plan(source);
-        let renamed = plan(&source.replace("let a =", "let renamed =").replace("= a |", "= renamed |"));
+        let renamed = plan(&source.replace("input 0 as a", "input 0 as renamed").replace("= a |", "= renamed |"));
         assert!(a.compare_final(&renamed).is_empty());
         for different in [source.replace("(v, 1) add", "(v, 2) add"), source.replace("x + b", "b + x"), source.replace("\"out\"", "\"other\"")] {
             assert!(!a.compare_final(&plan(&different)).is_empty());
@@ -655,16 +655,27 @@ mod tests {
 
     #[test]
     fn incomplete_plans_are_not_emitted_as_executable_ddp() {
-        let report = super::super::report_bound(r#"output "out" = input "missing" : (int, ());"#, &[("missing", "absent::missing")], &|_| None, &crate::passes::Config::all()).unwrap();
+        let report = super::super::report_bound(r#"input missing : (int, ()); output "out" = missing;"#, &[("missing", "absent::missing")], &|_| None, &crate::passes::Config::all()).unwrap();
         assert!(report.emit_ddp().is_err());
+    }
+
+    /// Only a program not written as text can have such a label, and its plan would not parse.
+    #[test]
+    fn labels_that_are_not_names_are_not_emitted() {
+        let mut report = plan(r#"input edges : (int, int); output "out" = edges;"#);
+        assert!(report.emit_ddp().is_ok());
+        for label in ["let", "input", "a b"] {
+            for stage in &mut report.stages { stage.program.root.imports[0].name = label.into(); }
+            assert!(report.emit_ddp().is_err(), "{label}");
+        }
     }
 
     #[test]
     fn parsed_view_preserves_grouping_paths_and_all_statements() {
         let source = r#"
-            let a = input 0 : (int, int);
-            let b = input 1 : (int, int);
-            let unused = input 2 : (int, int);
+            input 0 as a : (int, int);
+            input 1 as b : (int, int);
+            input 2 as unused : (int, int);
             empty: {}
             nested: { let both = (a + b) + (a | negate); }
             let x = nested::both + (b | map((k, v) -> (v, k)));
@@ -676,14 +687,14 @@ mod tests {
         let after = plan(&parsed.text);
         assert!(before.compare_final(&after).is_empty(), "{:?}", before.compare_final(&after));
         assert_eq!(parsed.text, after.emit_ddp_at(DdpStage::Parsed).unwrap().text);
-        assert!(parsed.text.contains("input 2 : (int, int)"));
+        assert!(parsed.text.contains("input 2 as unused : (int, int)"));
         assert!(parsed.text.contains("let empty = loop {\n};"));
         assert!(!parsed.text.contains(" | arrange"));
     }
 
     #[test]
     fn graph_wins_over_stale_source_and_uses_declared_sums() {
-        let report = plan("enum Member = User int | Group int; let x = input 0 : (int, Member); output \"out\" = x | map((k, v) -> (k inject Group, v));");
+        let report = plan("enum Member = User int | Group int; input 0 as x : (int, Member); output \"out\" = x | map((k, v) -> (k inject Group, v));");
         let mut printer = Printer { params: None, as_of: &report.as_of, context: &report.context, types: report.context.types.clone(), counts: LambdaCounts::default() };
         let mut lambda = Lambda::new("let (k, v) = input in (k inject Group, v)".into(), &report.context.scope);
         lambda.src = "let (k, v) = input in (k, v)".into();
@@ -700,7 +711,7 @@ mod tests {
         assert_eq!(output.lambdas.graph_changed, 0);
         assert!(before.compare_final(&plan(&output.text)).is_empty());
         assert_eq!(output.text, plan(&output.text).emit_ddp().unwrap().text);
-        let before = plan(r#"let a = input 0 : (int, ()); let b = input 1 : (int, ());
+        let before = plan(r#"input 0 as a : (int, ()); input 1 as b : (int, ());
             output "out" = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#);
         let output = before.emit_ddp().unwrap().text;
         assert!(output.contains("| lift | filter("), "{output}");
@@ -710,7 +721,7 @@ mod tests {
     }
     #[test]
     fn hoisted_names_placement_and_aliases_are_stable() {
-        let text = r#"let rows = input 0 : (int, int);
+        let text = r#"input 0 as rows : (int, int);
             let reads = rows | filter((k, _) -> (k, 0) ge);
             let occupied = rows | negate;
             let tail = rows | filter((k, _) -> (k, 4) ge);
@@ -733,7 +744,7 @@ mod tests {
 
     #[test]
     fn hoisted_joins_follow_the_latest_input() {
-        let text = r#"let rows = input 0 : (int, int);
+        let text = r#"input 0 as rows : (int, int);
             let early = rows | map((k, v) -> (v, k));
             let late = rows | filter((k, v) -> (k, v) lt);
             let between = rows | map((k, v) -> (k, v neg));

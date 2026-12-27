@@ -166,7 +166,7 @@ struct Case {
 impl Case {
     fn inputs(&self) -> Vec<(usize, Sh, Sh)> {
         if let Some(raw) = &self.raw {
-            // `input N : (K, V)`: the index, and whether the value is unit (all `row_text` needs).
+            // `input N as name : (K, V)`: the index, and whether the value is unit (all `row_text` needs).
             return raw.match_indices("input ").filter_map(|(at, _)| {
                 let rest = &raw[at + "input ".len()..];
                 let (n, rest) = rest.split_once(" : (")?;
@@ -182,7 +182,7 @@ impl Case {
                     }
                 }
                 let val = &rest[sep? + 1..end?];
-                Some((n.trim().parse().ok()?, Sh::Int, if val.trim() == "()" { Sh::Unit } else { Sh::Int }))
+                Some((n.split(" as ").next()?.trim().parse().ok()?, Sh::Int, if val.trim() == "()" { Sh::Unit } else { Sh::Int }))
             }).collect();
         }
         self.stmts.iter().filter_map(|s| match s {
@@ -231,7 +231,7 @@ fn render_stmts(stmts: &[Stmt], delta: bool, indent: &str, out: &mut String) {
         match stmt {
             Stmt::Raw(line) => writeln!(out, "{indent}{line}").unwrap(),
             Stmt::Input { name, input, key, val } => {
-                writeln!(out, "{indent}let {name} = input {input} : ({}, {});", key.text(), val.text()).unwrap();
+                writeln!(out, "{indent}input {input} as {name} : ({}, {});", key.text(), val.text()).unwrap();
             }
             Stmt::Let(l) => writeln!(out, "{}", render_let(l, delta, indent)).unwrap(),
             Stmt::Scope { name, body } => {
@@ -1091,7 +1091,7 @@ fn split(case: &Case) -> Option<(String, String, usize)> {
     let mut consumer = format!("{SUM_DECL}\n");
     for (name, key, val) in &named {
         writeln!(producer, "output \"shared_{name}\" = {name};").unwrap();
-        writeln!(consumer, "let {name} = input \"shared_{name}\" : ({}, {});", key.text(), val.text()).unwrap();
+        writeln!(consumer, "input shared_{name} as {name} : ({}, {});", key.text(), val.text()).unwrap();
     }
     render_stmts(after, false, "", &mut consumer);
     Some((producer, consumer, late))
@@ -1110,7 +1110,7 @@ fn asof_programs(case: &Case, optimize: bool) -> Result<Vec<(String, Program, us
             Stmt::Input { name, key, val, .. } => {
                 render_stmts(std::slice::from_ref(stmt), false, "", &mut producer);
                 writeln!(producer, "output \"shared_{name}\" = {name};").unwrap();
-                writeln!(consumer, "let {name} = input \"shared_{name}\" : ({}, {});", key.text(), val.text()).unwrap();
+                writeln!(consumer, "input shared_{name} as {name} : ({}, {});", key.text(), val.text()).unwrap();
             }
             _ => render_stmts(std::slice::from_ref(stmt), true, "", &mut consumer),
         }
@@ -1534,8 +1534,8 @@ fn passes_are_optional() {
 #[test]
 fn shared_arrangements_across_scopes() {
     let text = r#"
-let edges = input 0 : (int, int);
-let roots = input 1 : (int, ());
+input 0 as edges : (int, int);
+input 1 as roots : (int, ());
 left: {
     var reached : (int, ());
     let edges_idx = ::edges | arrange;
@@ -1579,8 +1579,8 @@ output "roots" = reader::reduced_idx;
 #[test]
 fn invariant_statements_across_nested_feedback() {
     let mut case = parse_case(r#"
-let edges = input 0 : (int, int);
-let roots = input 1 : (int, ());
+input 0 as edges : (int, int);
+input 1 as roots : (int, ());
 outer: {
     var again : (int, ());
     inner: {

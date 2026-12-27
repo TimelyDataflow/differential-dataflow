@@ -13,7 +13,7 @@ Every authored plan answers exactly like the generated plan for the same query.
 
 An authored plan is a drop-in replacement for the generated one:
 
-- **Request input.** `input 0` is the request relation, with the fields of the
+- **Request input.** `input 0 as request` is the request relation, with the fields of the
   query's `@query(...)` declaration in `snb/queries.py`, prefixed by `rid`. For
   example IC3 is `(rid, person, country X, country Y, start, days)`. Byte strings
   are `List(int)`.

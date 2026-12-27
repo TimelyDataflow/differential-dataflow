@@ -1,2 +1,3 @@
 -- Distinct reads and writes an index by its key, whatever the value.
-output "out" = input 0 : (int, int) | distinct;
+input 0 as rows : (int, int);
+output "out" = rows | distinct;

@@ -3,8 +3,10 @@
 -- shapes, so such terms need no separate path. The gate is its recorded answer.
 enum L = L int;
 
-let left = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
-let right = input 1 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+input 0 as left_in : ((int, int), ());
+let left = left_in | map(((a, b), ()) -> (a, b));
+input 1 as right_in : ((int, int), ());
+let right = right_in | map(((a, b), ()) -> (a, b));
 let out = left | join(right, (k, (l, r)) -> (k, ((l, r) add inject L match (L (s -> s)), r)));
 
 output "result" = out | arrange | inspect(total);

@@ -15,8 +15,8 @@ A test cannot name anything new, because it only says yes or no.
 
 ```program
 type Text = List(int);
-let people = input "people" : (Text, Text);   -- the customer, and their city
-let orders = input "orders" : (Text, int);    -- the customer, and the dollars
+input people : (Text, Text);   -- the customer, and their city
+input orders : (Text, int);    -- the customer, and the dollars
 
 output "matches" = people(who, city) * orders(who, _)  |- (who, city);
 output "buyers"  = people(who, city) * ?orders(who, _) |- (who, city);
@@ -45,8 +45,8 @@ It is the rule for `"buyers"`, with one character changed.
 
 ```solution
 type Text = List(int);
-let people = input "people" : (Text, Text);   -- the customer, and their city
-let orders = input "orders" : (Text, int);    -- the customer, and the dollars
+input people : (Text, Text);   -- the customer, and their city
+input orders : (Text, int);    -- the customer, and the dollars
 
 output "matches" = people(who, city) * orders(who, _)  |- (who, city);
 output "buyers"  = people(who, city) * ?orders(who, _) |- (who, city);

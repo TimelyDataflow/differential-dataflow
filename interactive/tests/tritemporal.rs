@@ -19,9 +19,10 @@ use timely::order::PartialOrder;
 // each inner loop. The result is SCC on the subgraph induced by the allowed nodes.
 // `count` depends on the outer feedback, so it cannot be hoisted out of the loop.
 const PROGRAM: &str = r#"
-    let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));
+    input 0 as edges_in : ((int, int), ());
+    let edges = edges_in | map(((src, dst), ()) -> (src, dst));
     let trans = edges | map((src, dst) -> (dst, src));
-    let allowed = input "allowed" : (int, ());
+    input allowed : (int, ());
     outer: {
         let scc = edges + trim;
         let degrees = scc | map((src, _) -> src) | count;
@@ -156,7 +157,7 @@ struct Checks {
 fn run(steps: Vec<Step>, workers: usize) -> Checks {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
-        let allow = lower::lower_tree(parse::pipe::parse(r#"output "allowed" = input 0 : (int, ());"#));
+        let allow = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : (int, ()); output "allowed" = rows;"#));
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(PROGRAM), [], 3).unwrap();
         program.bind([("allowed", "allow::allowed")]).unwrap();
         server.install(worker, "allow", &allow).unwrap();

@@ -1,10 +1,10 @@
-let request = input 0 : ((int, int, int, int), ());
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend  = input "friend"  : (int, (int, int));
-let tag     = input "tag"     : (int, (List(int), int));
-let mtag    = input "mtag_by_tag" : (int, int);
-let posts = input "posts" : (int, (int, int));
-let tags = input "tags" : (int, (int, List(int)));
+input 0 as request : ((int, int, int, int), ());
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));
+input tag : (int, (List(int), int));
+input mtag_by_tag as mtag : (int, int);
+input posts : (int, (int, int));
+input tags : (int, (int, List(int)));
 let seen   = request | map(((rid, who, start, days), ()) -> (who, (rid, start, (start, (days, 86400000) mul) add)))
                      | join(friend, (_, (req, (f, _))) -> (f, req))
                      | join(posts, (_, ((rid, start, end), (m, created))) -> (m, (rid, created, start, end)))

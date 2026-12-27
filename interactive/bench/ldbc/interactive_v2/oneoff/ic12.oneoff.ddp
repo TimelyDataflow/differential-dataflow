@@ -1,14 +1,14 @@
-let request  = input 0 : ((int, int, List(int)), ());
-let person   = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message  = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend   = input "friend" : (int, (int, int));
-let tag      = input "tag" : (int, (List(int), int));
-let by_class = input "tag_by_class" : (int, int);
-let tagclass = input "tagclass" : (int, (List(int), int));
-let classes  = input "tagclass_by_name" : (List(int), int);
-let mtag     = input "mtag_by_tag" : (int, int);
-let below_hl = input "below_hl" : (int, int);
-let reply = input "reply" : (int, (int, int));
+input 0 as request : ((int, int, List(int)), ());
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));
+input tag : (int, (List(int), int));
+input tag_by_class as by_class : (int, int);
+input tagclass : (int, (List(int), int));
+input tagclass_by_name as classes : (List(int), int);
+input mtag_by_tag as mtag : (int, int);
+input below_hl : (int, int);
+input reply : (int, (int, int));
 let intag   = request | map(((rid, _, name), ()) -> (name, rid))
                       | join(classes, (_, (rid, high)) -> (high, rid))
                       | join(below_hl, (_, (rid, low)) -> (low, rid))

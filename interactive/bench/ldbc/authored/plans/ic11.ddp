@@ -2,12 +2,12 @@
 -- country before a given year; ordered by start year, person, then company name
 -- descending; top 10.
 
-let request = input 0 : ((int, int, List(int), int), ());    -- (rid, person, country name, before year)
-let person  = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let friend  = input "friend" : (int, (int, int));              -- (person, (friend, since))
-let work    = input "work_by_person" : (int, (int, int));      -- (person, (org, since))
-let org     = input "org" : (int, (List(int), List(int), int));
-let place   = input "place" : (int, (List(int), List(int), int));
+input 0 as request : ((int, int, List(int), int), ());    -- (rid, person, country name, before year)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input friend : (int, (int, int));                   -- (person, (friend, since))
+input work_by_person as work : (int, (int, int));   -- (person, (org, since))
+input org : (int, (List(int), List(int), int));
+input place : (int, (List(int), List(int), int));
 
 -- The circle: one or two hops from the person, not the person.
 let hop1   = request | map(((rid, who, country, year), ()) -> (who, (rid, who, country, year)))

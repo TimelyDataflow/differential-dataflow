@@ -1,7 +1,7 @@
 # Write your own program
 
 This page is yours: name your own inputs, and give their rows any shape you like.
-For example, `let visits = input "visits" : (int, int);` makes an input called `visits`.
+For example, `input visits : (int, int);` makes an input called `visits`.
 Then the line `0 visits + (1, 3)` in the log gives it a row at time 0.
 
 There is a program here to start from, which you can change, or delete and write your own.
@@ -12,9 +12,9 @@ You cannot break anything, and your browser remembers what you write.
 Choose one or two kinds of time, and how far to run.
 
 ```program
-let purchases = input "purchases" : (int, (int, int));  -- card -> (store, dollars)
-let links     = input "links"     : (int, int);         -- card -> linked card
-let reports   = input "reports"   : (int, ());          -- cards reported stolen
+input purchases : (int, (int, int));   -- card -> (store, dollars)
+input links : (int, int);              -- card -> linked card
+input reports : (int, ());             -- cards reported stolen
 
 let linked = links + (links | map((a, b) -> (b, a)));   -- a link works both ways
 

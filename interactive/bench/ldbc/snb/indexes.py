@@ -60,21 +60,22 @@ def binders(schema):
 
 
 def input_rows(name):
-    """DDP for a source relation's rows, `((fields...), ())`, from its published arrangement.
+    """DDP that declares an input for a source relation's published arrangement, and that gives the
+    relation's rows, `((fields...), ())`, from it.
     The input's label is the graph output's name with `.` written `_`, and a load binds it."""
     schema = SCHEMA[name]
     fields = list(schema)
     b = binders(schema)
     if name in PRIMARY:
         rest = fields[1:]
-        return (f'(input "{name}" : (int, {shape(rest, schema)}) '
-                f'| map(({b[0]}, ({", ".join(b[1:])})) -> (({", ".join(b)}), ())))')
+        return (f'input {name} : (int, {shape(rest, schema)});',
+                f'({name} | map(({b[0]}, ({", ".join(b[1:])})) -> (({", ".join(b)}), ())))')
     first = INDEXES[name][0]
     assert first == fields[0], name
     rest = fields[1:]
     value = f'({", ".join(b[1:])})' if len(rest) > 1 else b[1]
-    return (f'(input "{name}_by_{first}" : ({SHAPE[schema[first]]}, {shape(rest, schema) if len(rest) > 1 else SHAPE[schema[rest[0]]]}) '
-            f'| map(({b[0]}, {value}) -> (({", ".join(b)}), ())))')
+    return (f'input {name}_by_{first} : ({SHAPE[schema[first]]}, {shape(rest, schema) if len(rest) > 1 else SHAPE[schema[rest[0]]]});',
+            f'({name}_by_{first} | map(({b[0]}, {value}) -> (({", ".join(b)}), ())))')
 
 
 def graph_program():
@@ -84,7 +85,7 @@ def graph_program():
         fields = list(schema)
         b = binders(schema)
         row = f'(({", ".join(b)}), ())'
-        lines.append(f'let {name} = input {i} : ({shape(fields, schema)}, ());')
+        lines.append(f'input {i} as {name} : ({shape(fields, schema)}, ());')
         if name in PRIMARY:
             lines.append(f'output "{name}" = {name} | map({row} -> ({b[0]}, ({", ".join(b[1:])}))) | arrange;')
             for f in INDEXES[name]:

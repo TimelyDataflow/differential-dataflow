@@ -6,13 +6,13 @@
 -- Threads come from the published thread roots; messages by day are this plan's own
 -- (no published index is keyed by day).
 
-let request = input 0 : ((int, int, int), ());               -- (rid, start, end)
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input 0 as request : ((int, int, int), ());               -- (rid, start, end)
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
     -- (id, (first, last, gender, birthday, created, ip, browser, city, birth month, birth day, creation month))
-let root_of = input "message_root"    : (int, int);    -- (message, thread root)
-let thread  = input "message_by_root" : (int, int);    -- (root, message)
+input message_root as root_of : (int, int);     -- (message, thread root)
+input message_by_root as thread : (int, int);   -- (root, message)
 
 -- Messages by day, and the request's window days.
 let byday   = message | map((id, (kind, created, who, _, _, _, _, _, _, _, _, _, day)) -> (day, (id, kind, created, who)));

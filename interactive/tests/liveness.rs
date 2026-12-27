@@ -8,7 +8,7 @@ fn program(src: &str) -> Program { lower::lower_tree(parse::pipe::parse(src)) }
 #[test]
 fn unread_operators_and_recursive_scopes_are_removed() {
     let original = program(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let used = x | map((k, v) -> (v, k));
         let dead = x | map((k, v) -> (k, (v, 1) add)) | arrange;
         let dead2 = dead | reduce((k, vs) -> vs);
@@ -37,8 +37,8 @@ fn unread_operators_and_recursive_scopes_are_removed() {
 #[test]
 fn inspect_keeps_its_input_and_enclosing_scopes() {
     let mut p = program(r#"
-        let unused = input 0 : (int, int);
-        let x = input 1 : (int, int);
+        input 0 as unused : (int, int);
+        input 1 as x : (int, int);
         values: {
             let dead = unused | map((k, v) -> (v, k));
             let used = x | map((k, v) -> (v, k));
@@ -79,10 +79,10 @@ fn inspect_keeps_its_input_and_enclosing_scopes() {
 fn dead_code_switch_controls_pruning_before_fusion() {
     use interactive::passes::{self, Config};
     let mut original = program(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let alias = x;
-        let unused = input 1 : (int, int);
-        let absent = input "absent" : (int, int);
+        input 1 as unused : (int, int);
+        input absent : (int, int);
         let prefix = x | map((k, v) -> (k, (v, 1) add));
         let dead = prefix | filter((_, v) -> (v, 0) gt);
         lost: { let dead = ::absent | map((k, v) -> (v, k)); }

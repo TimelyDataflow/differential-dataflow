@@ -300,7 +300,7 @@ fn register_test_functions() {
 /// A filter predicate must be an `Int`: a tuple is rejected rather than keeping nothing.
 #[test]
 fn filter_requires_an_int_predicate() {
-    let mut tree = lower::lower_tree(parse::pipe::parse(r#"output "result" = input 0 : ((int, int), ()) | filter((k, ()) -> k);"#));
+    let mut tree = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : ((int, int), ()); output "result" = rows | filter((k, ()) -> k);"#));
     interactive::passes::optimize(&mut tree);
     let inputs = vec![rows(&[&[1, 10], &[0, 20]])];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || evaluate(timely::Config::process(1), &tree, &inputs)));
@@ -312,7 +312,7 @@ fn filter_requires_an_int_predicate() {
 fn call_argument_shapes_are_checked() {
     register_test_functions();
     // `blend` takes a pair; pass it an Int.
-    let mut tree = lower::lower_tree(parse::pipe::parse(r#"output "result" = input 0 : ((int), ()) | map(((n), ()) -> ((n), (n call blend)));"#
+    let mut tree = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : ((int), ()); output "result" = rows | map(((n), ()) -> ((n), (n call blend)));"#
 ));
     interactive::passes::optimize(&mut tree);
     let inputs = vec![rows(&[&[1], &[2]])];
@@ -338,8 +338,8 @@ fn join_projects_the_same_row_as_map() {
 
     timely::execute_directly(|worker| {
         let source = r#"
-            let l = input 0 : (int, int);
-            let r = input 1 : (int, (int, int));
+            input 0 as l : (int, int);
+            input 1 as r : (int, (int, int));
             let pairs = l | join(r);
             output "pairs" = pairs;
             output "identity" = l | join(r, row -> row);

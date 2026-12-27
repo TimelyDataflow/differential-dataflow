@@ -4,7 +4,8 @@
 -- disagreeing by float drift; enumeration is exact).
 -- input 0: (time, distance)
 
-let races = input 0 : ((int, int), ()) | map(((t, d), ()) -> (t, d));
+input 0 as races_in : ((int, int), ());
+let races = races_in | map(((t, d), ()) -> (t, d));
 
 cands: {
     let step = c | filter(((t, h), ()) -> ((h, 1) add, t) lt) | map(((t, h), ()) -> ((t, (h, 1) add), ()));
