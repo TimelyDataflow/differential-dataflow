@@ -28,8 +28,8 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
     }
     let mut pending = std::collections::BTreeMap::new();
     for stmt in std::mem::take(stmts) {
-        if let Stmt::Func { name, params, inputs, body } = stmt {
-            if pending.insert(name.clone(), (params, inputs, body)).is_some() {
+        if let Stmt::Func { name, params, body } = stmt {
+            if pending.insert(name.clone(), (params, body)).is_some() {
                 return Err(format!("duplicate function `{name}`"));
             }
         } else {
@@ -50,7 +50,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         }
     }
     let mut deps = std::collections::BTreeMap::new();
-    for (name, (_, _, body)) in &pending {
+    for (name, (_, body)) in &pending {
         let mut calls = BTreeSet::new();
         callees(body, &mut calls);
         if let Some(f) = calls.iter().find(|f| !pending.contains_key(*f)) {
@@ -62,14 +62,8 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         let Some(name) = pending.keys().find(|n| deps[*n].iter().all(|f| funcs.contains_key(f))).cloned() else {
             return Err(format!("recursive function calls involving {:?}: use a loop with set", pending.keys()));
         };
-        let (params, inputs, mut body) = pending.remove(&name).unwrap();
-        let mut args = Vec::new();
-        for (label, shape) in inputs {
-            let input = Expr::Input(st::InputId::Name(label.clone()));
-            args.push(Stmt::Let(label, None, Expr::TypedSource(Box::new(input), shape)));
-        }
-        args.append(&mut body);
-        let (mut program, work) = lower_body(args, &funcs, width);
+        let (params, body) = pending.remove(&name).unwrap();
+        let (mut program, work) = lower_body(body, &funcs, width);
         program.root.name = name.clone();
         let root = &mut program.root;
         if root.exports.is_empty() {

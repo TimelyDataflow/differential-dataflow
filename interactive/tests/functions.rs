@@ -386,3 +386,49 @@ fn a_let_may_declare_its_shape() {
         assert!(panic.downcast_ref::<String>().unwrap().contains(&format!("`many` names a {kind}")));
     }
 }
+
+#[test]
+fn inputs_are_declared_by_label() {
+    let src = r#"
+        output orders = raw | map((id, (store, dollars)) -> (store, dollars));
+        input orders as raw : (int, (int, int));
+        input 0 as rates : (int, int);
+        input as : (int, ());
+        func total<K> {
+            output amounts = pairs | map((k, v) -> (k, v)) | scale | count;
+            input amounts as pairs : (K, int);
+            input kept : (K, ());
+            output kept_amounts = amounts | join(kept, (k, (v, _)) -> (k, v));
+        }
+        let c = call total { kept = as, amounts = orders + rates };
+        output count = c::kept_amounts;
+    "#;
+    for config in [Config::none(), Config::all()] {
+        // Written out as `let`s of input expressions, it is the same plan.
+        let old = src.replace("input orders as raw", "let raw = input \"orders\"")
+            .replace("input 0 as rates", "let rates = input 0").replace("input as :", "let as = input \"as\" :");
+        let (new, old) = (plan::report(src, &|_| None, &config).unwrap(), plan::report(&old, &|_| None, &config).unwrap());
+        assert!(new.compare_final(&old).is_empty(), "{:?}", new.compare_final(&old));
+        for text in [new.emit_ddp_at(DdpStage::Parsed).unwrap().text, new.emit_ddp().unwrap().text] {
+            let again = plan::report(&text, &|_| None, &config).unwrap();
+            assert!(new.compare_final(&again).is_empty(), "{text}");
+        }
+    }
+    // Only a label can be bound or passed, and only a name can be read.
+    let bound = plan::report_bound(src, &[("orders", "shop::orders")], &|_| Some(Prod(vec![Int, Prod(vec![Int, Int])])), &Config::none()).unwrap();
+    assert!(bound.unresolved.is_empty());
+    let message = |text: String| {
+        let panic = std::panic::catch_unwind(|| lower::lower_tree(parse::pipe::parse(&text))).unwrap_err();
+        panic.downcast_ref::<String>().cloned().unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())
+    };
+    for (from, to, why) in [
+        ("amounts = orders", "pairs = orders", "unknown input `pairs` to `total`"),
+        ("input as :", "input orders as other :", "input `orders` is declared twice"),
+        ("input as :", "input other as raw :", "two inputs are named `raw`"),
+        ("input as :", "input orders_2 as orders :", "`orders` names an input, and is defined again in this scope"),
+        ("raw | map", "orders_in | map", "unresolved name `orders_in`"),
+    ] {
+        let found = message(src.replacen(from, to, 1));
+        assert!(found.contains(why), "expected {why} in {found}");
+    }
+}

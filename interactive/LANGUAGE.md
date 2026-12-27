@@ -105,6 +105,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 | Statement | Meaning |
 |---|---|
+| `input x : shape;` or `input label as x : shape;` | declare an [input](#inputs) and name it `x` |
 | `let x = expr;` or `let x : shape = expr;` | name a collection, optionally specifying the shape of its rows |
 | `output x = expr;` | bind `x` like a `let` and export it from the program or function |
 | `output "x" = expr;` | publish as `PROGRAM::x` without binding a local name |
@@ -129,17 +130,36 @@ let totals : (int, int) = sales | map((store, (_, dollars)) -> (store, dollars))
 
 A `let` that names a region, a loop or a call takes no shape, because each may hold several collections.
 
+The words of the operators, such as `count` and `join`, are ordinary names wherever an operator cannot be, so `output count = rows | count;` is fine.
+
 An unquoted output name is available throughout the body, including before its definition.
 At the program root, `output pairs = expr;` means `let pairs = expr;` followed by `output "pairs" = pairs;`.
 A quoted label belongs only to the program’s exports, so `output "top" = top | count;` can use an existing local `top`.
 Each output name must be unique, even when mixing the two forms.
 
+### Inputs
+
+An input has a label, by which the outside knows it, and a name, by which the program does:
+
+```ddp
+input edges : (int, int);
+input person_by_city as residents : (int, int);
+input 0 as roots : (int, ());
+```
+
+The name is the label unless `as` gives another.
+Only the name is bound, so `person_by_city` is still free for an output or a `let`.
+Clients, loads and calls use the label, and never see the name.
+A label may be a number, except in a function, and then needs a name.
+
+Declare inputs anywhere at the root of a program or function, each label once, and always with the shape of its rows.
+
 ### Sources
 
 | Source | Meaning |
 |---|---|
-| `input N : shape` | the input labelled `N`, with its shape |
-| `input "name" : shape` | the input labelled `name`, an identifier, with its shape |
+| `input N : shape` | the input labelled `N`, with its shape, read without declaring it |
+| `input "name" : shape` | the same for the input labelled `name`, an identifier |
 | `name`, `scope::name` | a binding in this scope, an enclosing one, or a child scope's result |
 
 An input's label is its identity, and the order inputs are written in never matters.

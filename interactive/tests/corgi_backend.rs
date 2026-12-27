@@ -329,7 +329,7 @@ fn reregistering_a_function_replaces_it() {
     assert!(std::sync::Arc::ptr_eq(&first, &interactive::lambda::lookup("reregistered").unwrap()));
     let second = one();
     assert!(std::sync::Arc::ptr_eq(&second, &interactive::lambda::lookup("reregistered").unwrap()));
-    assert!(std::panic::catch_unwind(|| register("min", vec![], corgi::Shape::Int, |_, x| x)).is_err());
+    assert!(std::panic::catch_unwind(|| register("let", vec![], corgi::Shape::Int, |_, x| x)).is_err());
 }
 
 #[test]
