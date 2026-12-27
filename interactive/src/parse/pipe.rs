@@ -249,21 +249,33 @@ struct CorgiGroup {
 
 fn corgi_group(src: &str, from: usize, mut comma: impl FnMut(usize)) -> CorgiGroup {
     let bytes = src.as_bytes();
-    let (mut depth, mut start, mut arrow) = (0usize, from, None);
+    let (mut start, mut arrow) = (from, None);
+    // The brackets still open, the group's own `(` first, and the first quote that does not close on its line.
+    let (mut open, mut quote) = (vec![from - 1], None);
+    let place = |at: usize| format!("the `{}` on line {}", bytes[at] as char, src[..at].matches('\n').count() + 1);
     let mut i = from;
     while i < bytes.len() {
+        let depth = open.len() - 1;
         match bytes[i] {
             b'"' => {
+                let opened = i;
                 i += 1;
                 while i < bytes.len() && bytes[i] != b'"' { i += 1; }
+                if i >= bytes.len() || bytes[opened..i].contains(&b'\n') { quote = quote.or(Some(opened)); }
             }
             b'#' => { while i < bytes.len() && bytes[i] != b'\n' { i += 1; } }
             b'-' if bytes.get(i + 1) == Some(&b'-') => { while i < bytes.len() && bytes[i] != b'\n' { i += 1; } }
             b'-' if bytes.get(i + 1) == Some(&b'>') && depth == 0 && arrow.is_none() => { arrow = Some(i); i += 1; }
-            b'(' | b'[' | b'{' => depth += 1,
+            b'(' | b'[' | b'{' => open.push(i),
             b')' if depth == 0 => return CorgiGroup { close: i, lambda: arrow.map(|a| (start, a)) },
-            b']' | b'}' if depth == 0 => break,
-            b')' | b']' | b'}' => depth -= 1,
+            b')' | b']' | b'}' => {
+                let last = open.pop().expect("the group's own `(` is open");
+                if !matches!((bytes[last], bytes[i]), (b'(', b')') | (b'[', b']') | (b'{', b'}')) {
+                    // A quote left open swallows brackets, so it is the likelier mistake.
+                    if quote.is_some() { break; }
+                    panic!("{} does not match {}", place(last), place(i));
+                }
+            }
             b',' if depth == 0 => {
                 comma(i);
                 if arrow.is_none() { start = i + 1; }
@@ -272,7 +284,10 @@ fn corgi_group(src: &str, from: usize, mut comma: impl FnMut(usize)) -> CorgiGro
         }
         i += 1;
     }
-    panic!("the `(` on line {} is not closed", src[..from].matches('\n').count() + 1)
+    match quote {
+        Some(at) => panic!("{} is not closed on that line", place(at)),
+        None => panic!("{} is not closed", place(from - 1)),
+    }
 }
 
 /// A DDIR `--` comment becomes corgi's `#` comment when retaining source text.
@@ -1173,7 +1188,12 @@ mod tests {
     fn errors_quote_the_source() {
         for (text, expected) in [
             ("let a = input 0 : (int, int);\nlet b = a\n  | map((k, v) -> (k, (v, 1) add)\n  | count;", "the `(` on line 3 is not closed"),
-            ("r: {\n  let b = a | join(c,\n    (k, x) -> (k, x); }", "the `(` on line 2 is not closed"),
+            ("r: {\n  let b = a | join(c,\n    (k, x) -> (k, x); }", "the `(` on line 2 does not match the `}` on line 3"),
+            ("output \"b\" = a\n  | map((k, v) -> (k, [1, 2));", "the `[` on line 2 does not match the `)` on line 2"),
+            ("output \"b\" = a\n  | map((k, v) -> (k, v]));", "the `(` on line 2 does not match the `]` on line 2"),
+            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput b = b;", "the `\"` on line 2 is not closed on that line"),
+            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput \"b\" = b;", "the `\"` on line 2 is not closed on that line"),
+            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput \"b)]\" = b | map((k, v) -> (k, \"y\"));", "the `\"` on line 2 is not closed on that line"),
             ("let b = a\noutput \"b\" = b;", "expected `;`, got `output`"),
             ("output \"b\" = a | map((k, v) -> (k, v)));", "expected `;`, got `)`"),
             ("output \"b\" = a | mpa((k, v) -> (k, v));", "expected a step after `|`, got `mpa`"),
