@@ -24,16 +24,20 @@ if (!only.length) {
     const r = runDDIR(module, { program, log, width: 1, horizon: [0], still: true, answer: { program: answer, log, names } });
     if ((r.where ?? r.mistakes.length) !== wanted) { failures++; console.log(`the checker, on ${what}: ${r.error ?? JSON.stringify(r.mistakes)}`); }
   }
-  // Right at every time shown, and not after: a row that comes late, and a loop with no end.
+  // Right at every time shown, and not after: rows that come late, and a loop with no end.
   const base = 'let a = input "a" : (int, ()); output "same" = a;', turn = 'var n : (int, ()); set n = a + n | map((k, _) -> ((k, 1) add, ())) ';
   for (const [what, end, wanted] of [
     ['a program that finishes', '| filter((k, _) -> (k, 9) lt); output "same" = a + (n | filter((k, _) -> (k, 20) eq));', [0, false]],
     ['a row that comes late', '| filter((k, _) -> (k, 9) lt); output "same" = a + (n | filter((k, _) -> (k, 8) eq));', [1, false]],
+    ['a row that comes much later', '; output "same" = a + (a | lift | delay((_, (_, (t))) -> ((t, 500) add)) | map((k, _) -> (k, ())));', [1, false]],
     ['a program that never finishes', '; output "same" = a + (n | filter((k, _) -> (k, 0) lt));', [0, true]],
   ]) {
     const log = '0 a + (1, ())\n1 a - (1, ())', r = runDDIR(module, { program: base.replace(/output.*/, turn) + end, log, width: 1, horizon: [5], answer: { program: base, log } });
     if (r.error || Math.min(r.mistakes.length, 1) !== wanted[0] || r.endless !== wanted[1]) { failures++; console.log(`the checker, on ${what}: ${r.error ?? JSON.stringify([r.mistakes, r.endless])}`); }
   }
+  // A task that changes the program and the rows, with the rows right and the program wrong.
+  const parts = LESSONS.find(l => l.id === 'parts'), tries = checks(parts, parts.solution.replace(' - returned', ''), parts.solutionLog);
+  if (!runDDIR(module, { width: parts.width, horizon: parts.horizon, still: true, ...tries[1] }).mistakes?.length) { failures++; console.log('the checker blames the rows for a mistake in the program'); }
   const windows = await loadLessons(async file => String(read(file)).replace(/\n/g, '\r\n'));
   if (JSON.stringify(windows) !== JSON.stringify(LESSONS)) { failures++; console.log('Lessons with CRLF line endings read differently'); }
 }

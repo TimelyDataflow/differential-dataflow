@@ -8,7 +8,8 @@
 //         or 'answers' when the outputs cannot be compared with the answer's
 //         fed, changes and mistakes hold {name, row, time, diff}; a row is {text, sort}
 //         mistakes is what is left of the outputs after subtracting the answer's; to look for them, the
-//         inputs end at the horizon and both programs run on, until they are done or for 100 more times
+//         inputs end at the horizon and both programs run on, until they are done or for 100 more times.
+//         DDIR gives only changes that are complete, so all it gives count, however late they are
 //         endless is whether the program was then still busy, and the answer was not
 //         beyond counts the log's rows past the horizon, which are not fed
 function runDDIR(module, { program, log, width, horizon, still, answer }) {
@@ -202,12 +203,11 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
     const minus = wanted.map((o, i) => { const shape = theirs.declare(o.is, types); return `output "${o.name}" = (input "mine${i}" : ${shape}) - (input "right${i}" : ${shape});`; });
     install('check', types.join('') + minus.join('\n'), mine, ...wanted.flatMap((o, i) => [`mine${i}=page::${o.name}`, `right${i}=answer::${o.name}`]));
   }
-  let reply, busy = '', last = horizon;
+  let reply, busy = '';
   try {
     reply = call('run', [horizon.join(','), ...lines].join('\n'));
     if (answer) {
-      last = horizon.map(t => t + 100);
-      const more = call('finish', last.join(',')), end = more.indexOf('\n');
+      const more = call('finish', horizon.map(t => t + 100).join(',')), end = more.indexOf('\n');
       busy = more.slice(0, end).split('\t'); reply += more.slice(end);
     }
   }
@@ -217,7 +217,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
   for (const text of reply.split('\n').filter(Boolean)) {
     const [, from, name, key, val, time, diff] = text.match(/^(.*?)\t(.*?)\t(\S+)(?: val=(\S+))?(?: time=(\S+))(?: diff=(\S+))?$/);
     const at = time.split(',').map(Number);
-    if (at.some((t, l) => t > last[l])) continue;
+    if (!answer && at.some((t, l) => t > horizon[l])) continue;
     const id = [from, name, key, val, time].join('\t');
     if (sums.has(id)) sums.get(id).diff += Number(diff ?? 1);
     else sums.set(id, { from, name, row: mine.row(mine.read(key), mine.read(val ?? 'tuple()')), time: at, diff: Number(diff ?? 1) });

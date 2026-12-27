@@ -60,8 +60,12 @@ A third program has one line for each output, `output "x" = mine - right;`, and 
 Anything it does produce is the mistake the page reports.
 
 After the last time the input ends, and both programs run on until they have nothing left to do, or for 100 more times.
+Every change they produce in that time counts, however late it is.
 So a program cannot be right only for the times the page shows.
 If the answer finishes and the reader's program does not, the page says so and does not accept it.
+
+When a task changes both the program and its rows, the reader's program also runs on the right rows.
+That tells the page which of the two to correct.
 The page does this on two logs, and `test.mjs` does the same.
 
 ## What is here

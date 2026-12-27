@@ -43,9 +43,11 @@ async function loadLessons(read) {
 }
 
 // What to run to check a reader's work on a lesson's task: their program on the
-// lesson's log, or on their own log when the task is to change it, and then on other rows if there are any.
+// lesson's log, and then on other rows if there are any. When the task is to change the log, their own log
+// comes first. If the program changes too, it then also runs on the right log, to tell which one is wrong.
 function checks(l, program, log) {
   const answer = log => ({ program: l.solution ?? l.program, log, names: l.check });
   const on = (log, right = log) => ({ program, log, answer: answer(right) });
-  return [l.solutionLog ? on(log, l.solutionLog) : on(l.taskLog ?? l.log), ...l.extra ? [on(l.extra)] : []];
+  const logs = l.solutionLog ? l.solution ? [l.solutionLog] : [] : [l.taskLog ?? l.log];
+  return [...l.solutionLog ? [on(log, l.solutionLog)] : [], ...[...logs, ...l.extra ? [l.extra] : []].map(log => on(log))];
 }

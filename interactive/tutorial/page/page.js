@@ -191,6 +191,7 @@ function explain({ changes, mistakes }) { // the first mistake, and a missing ro
   if (!right) return `${when}“${name}” has a row it should not have: ${text}.`;
   return `${when}“${name}” should have ${text}${right === 1 ? '' : ` with count ${right}`}. ${mine ? `Yours has it with count ${mine}.` : 'Yours does not.'}`;
 }
+const problem = r => r.error ?? explain(r) ?? (r.endless ? 'The rows are right so far, but your program did not finish. We stopped the input and let it run for 100 more times, and it was still busy.' : undefined);
 async function check() {
   const l = lesson, program = $('program').value, say = (good, html) => { if (l === lesson) { $('verdict').className = good ? 'good' : ''; $('verdict').innerHTML = html; } };
   say(false, 'Checking…');
@@ -198,8 +199,8 @@ async function check() {
   const results = await ask(tries.map(t => ({ ...job(t.program, t.log), answer: t.answer })));
   if (['program', 'log'].includes(results[0].where)) return say(false, results[0].where === 'log' && l.taskLog ? `This does not work with the log for this task: ${esc(results[0].error)}` : esc(`The ${results[0].where} has a mistake. ${results[0].line ? `Line ${results[0].line}: ` : ''}${results[0].error}`));
   for (const [i, r] of results.entries()) {
-    const wrong = r.error ?? explain(r) ?? (r.endless ? 'The rows are right so far, but your program did not finish. We stopped the input and let it run for 100 more times, and it was still busy.' : undefined);
-    if (wrong && !i && l.solutionLog && results[1]?.mistakes?.length === 0) return say(false, `Your program is right. Now change the ${l.still ? 'rows' : 'log'} as the task asks. ${esc(wrong)}`);
+    const wrong = problem(r);
+    if (wrong && !i && l.solutionLog && l.solution && !results.slice(1).some(problem)) return say(false, `Your program is right. Now change the ${l.still ? 'rows' : 'log'} as the task asks. ${esc(wrong)}`);
     if (wrong) return say(false, i || l.taskLog ? `${i ? 'It works on the rows above, but not on these. ' : 'We ran it on this log. '}${esc(wrong)}<pre>${esc(tries[i].log)}</pre>` : esc(wrong));
   }
   if (!saved.done.includes(l.id)) saved.done.push(l.id);
