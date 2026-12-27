@@ -276,7 +276,7 @@ impl Parser {
                 fresh += 1;
                 if !written.contains(&name) { break name; }
             };
-            hoisted.push(Stmt::Let(name.clone(), rows));
+            hoisted.push(Stmt::Let(name.clone(), None, rows));
             Expr::Name(name)
         });
         self.fresh = fresh;

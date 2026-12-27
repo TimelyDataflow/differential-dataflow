@@ -12,10 +12,13 @@ pub(super) struct Template {
     params: Vec<String>,
 }
 
+/// What the shapes of a lowered body must satisfy. The tree does not record these.
 #[derive(Default)]
 pub(super) struct Pending {
     pub(super) path: Vec<usize>,
     calls: Vec<(Vec<usize>, String, String)>,
+    /// Each declared `let`: the path of its scope, its name, its value and its shape.
+    pub(super) lets: Vec<(Vec<usize>, String, st::Ref, Shape)>,
 }
 
 pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functions, String> {
@@ -63,7 +66,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         let mut args = Vec::new();
         for (label, shape) in inputs {
             let input = Expr::Input(st::InputId::Name(label.clone()));
-            args.push(Stmt::Let(label, Expr::TypedSource(Box::new(input), shape)));
+            args.push(Stmt::Let(label, None, Expr::TypedSource(Box::new(input), shape)));
         }
         args.append(&mut body);
         let (mut program, work) = lower_body(args, &funcs, width);
@@ -77,7 +80,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         }
         prepare_body(root, &name)?;
         let (inferred, problems) = shapes::infer(&program, &|_| None);
-        work.check_calls(&funcs, &inferred, &params).map_err(|e| format!("function `{name}`: {e}"))?;
+        work.check(&funcs, &inferred, &problems, &params).map_err(|e| format!("function `{name}`: {e}"))?;
         if let Some(issue) = problems.conflicts.first().or(problems.unknown.first()) {
             let issue = issue.strip_prefix("root: ").unwrap_or(issue);
             return Err(format!("function `{name}`: {}", name_shapes(issue, &params)));
@@ -194,6 +197,8 @@ impl Template {
             let actual = shape.as_ref().ok_or_else(|| format!("{here}: cannot infer the argument shape"))?;
             let expected = port.shape.as_ref().unwrap();
             match_shape(expected, &actual.row, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
+            // The definition was checked with `int` diffs, and an input cannot declare others.
+            if actual.diff != Shape::Int { return Err(format!("{here}: expected diff {}, got {}", Shape::Int, actual.diff)); }
         }
         if let Some(i) = bindings.iter().position(Option::is_none) {
             return Err(format!("{at}: parameter `{}` does not occur in any input", self.params[i]));
@@ -240,9 +245,18 @@ fn match_shape<'a>(
 }
 
 impl Pending {
-    pub(super) fn has_calls(&self) -> bool { !self.calls.is_empty() }
+    pub(super) fn is_empty(&self) -> bool { self.calls.is_empty() && self.lets.is_empty() }
 
-    pub(super) fn check_calls(&self, funcs: &Functions, shapes: &ScopeShapes, caller: &[String]) -> Result<(), String> {
+    pub(super) fn check(&self, funcs: &Functions, shapes: &ScopeShapes, problems: &shapes::Problems, caller: &[String]) -> Result<(), String> {
+        for (path, name, value, declared) in &self.lets {
+            match shapes.at(path).of(value) {
+                Some(actual) if actual.row != *declared => return Err(format!("`{name}` is declared {} but is {}",
+                    name_shapes(&declared.to_string(), caller), name_shapes(&actual.row.to_string(), caller))),
+                // Later checks report conflicts, but a load may yet settle what is only unknown.
+                None if problems.conflicts.is_empty() => return Err(format!("cannot check the shape of `{name}`: {}", problems.unknown.join("; "))),
+                _ => {}
+            }
+        }
         for (path, name, func) in &self.calls {
             funcs[func].check_inputs(&format!("call `{name}` to `{func}`"), shapes.at(path), caller)?;
         }

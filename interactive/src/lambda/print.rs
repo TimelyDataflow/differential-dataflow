@@ -481,7 +481,7 @@ fn check_text(original: &G, shape: &Shape, text: &str) -> Check {
         // Use the real DDP slot reader, including its lambda boundaries, comments and
         // registered-word scope. Typing below supplies the original slot's input shape.
         let statements = crate::parse::pipe::parse(&format!("let printed = input 0 | map({text});"));
-        let [crate::parse::Stmt::Let(_, crate::parse::Expr::Map(_, lambda))] = statements.as_slice() else {
+        let [crate::parse::Stmt::Let(_, _, crate::parse::Expr::Map(_, lambda))] = statements.as_slice() else {
             return Err("printed text did not read back as one DDP lambda".into());
         };
         let parsed = lambda.graph()?.as_ref();
@@ -614,7 +614,7 @@ mod tests {
                     assert!(graph_text(&graph).lines().any(|line| line.ends_with(&format!(" {word}"))));
                     let text = checked_lambda(&graph_lambda(graph), list(Shape::Int));
                     let statements = crate::parse::pipe::parse(&format!("let printed = input 0 | map({text});"));
-                    let [crate::parse::Stmt::Let(_, crate::parse::Expr::Map(_, lambda))] = statements.as_slice() else {
+                    let [crate::parse::Stmt::Let(_, _, crate::parse::Expr::Map(_, lambda))] = statements.as_slice() else {
                         panic!("expected a map with one lambda for {text}");
                     };
                     let actual = eval_graph(lambda.graph().unwrap(), input.clone());

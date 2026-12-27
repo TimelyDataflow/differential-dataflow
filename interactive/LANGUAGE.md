@@ -105,7 +105,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 | Statement | Meaning |
 |---|---|
-| `let x = expr;` | name a collection |
+| `let x = expr;` or `let x : shape = expr;` | name a collection, optionally specifying the shape of its rows |
 | `output x = expr;` | bind `x` like a `let` and export it from the program or function |
 | `output "x" = expr;` | publish as `PROGRAM::x` without binding a local name |
 | `let name = region { ... };` | group a computation at the enclosing time |
@@ -118,6 +118,16 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 A `--` starts a comment to the end of the line, inside lambdas too.
 Within a scope the order of statements does not matter.
+
+DDIR infers the shape of a `let`, and refuses the program if the `let` declares another.
+Declare one to say what you expect, and to have a mistake reported by the name of the collection:
+
+```ddp
+let sales = input "sales" : (int, (int, int));
+let totals : (int, int) = sales | map((store, (_, dollars)) -> (store, dollars));
+```
+
+A `let` that names a region, a loop or a call takes no shape, because each may hold several collections.
 
 An unquoted output name is available throughout the body, including before its definition.
 At the program root, `output pairs = expr;` means `let pairs = expr;` followed by `output "pairs" = pairs;`.
@@ -193,6 +203,7 @@ Recursive calls and feedback at the function root are rejected.
 For now, let DDIR infer any loop variable whose shape involves a type parameter.
 The prototype excludes `lift`, `delay`, `join_function`, and `half_join` throughout the body.
 `scale` works inside functions because it does not need to know the timestamp width.
+An argument's diffs must be integers, so `count` rows whose diffs are tuples before you pass them.
 
 Run `ddir-plan --emit-ddp-stage parsed` to see the definitions and calls, or `ddir-plan --emit-ddp` to see the expanded plan.
 See [pairs.ddp](examples/programs/functions/pairs.ddp) for this example and [reach.ddp](examples/programs/functions/reach.ddp) for one traversal applied to two vertex shapes.

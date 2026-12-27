@@ -343,3 +343,68 @@ fn rows_without_a_key_go_in_and_out() {
         output "same" = r::same | map((a, b, c) -> (a, (b, c)));
     "#);
 }
+
+#[test]
+fn a_let_may_declare_its_shape() {
+    let src = r#"
+        func swap<A, B> {
+            input rows : (A, B);
+            let turned : (B, A) = rows | map((a, b) -> (b, a));
+            output out = turned;
+        }
+        enum Size = Small | Large int;
+        let edges : (int, int) = input "edges" : (int, int);
+        let sizes = input "sizes" : (int, Size);
+        let starts : int = edges | map((a, _) -> a);
+        let back = call swap { rows = edges };
+        let near = loop {
+            var reach : (int, int);
+            let next : (int, int) = reach | join(edges, (_, (a, b)) -> (b, a));
+            set reach = edges + next | distinct;
+        };
+        output "near" = near::next + back::out + (starts | map(k -> (k, k)));
+        output "sizes" = sizes;
+    "#;
+    roundtrip(src);
+    for (from, to, why) in [
+        ("turned : (B, A)", "turned : (A, B)", "function `swap`: `turned` is declared (A, B) but is (B, A)"),
+        ("starts : int", "starts : (int, int)", "`starts` is declared (Int, Int) but is Int"),
+        ("next : (int, int)", "next : (int, ())", "`next` is declared (Int, ()) but is (Int, Int)"),
+        // A name no one reads is checked too.
+        ("output \"sizes\"", "let unread : int = sizes; output \"sizes\"", "`unread` is declared Int but is (Int, "),
+        ("input \"edges\" : (int, int)", "input \"edges\" : (int, ())", "`edges` is declared (Int, Int) but is (Int, ())"),
+        ("input \"edges\" : (int, int)", "input \"edges\"", "cannot check the shape of `edges`: root: source `edges` has no shape"),
+    ] {
+        reject(&src.replacen(from, to, 1), why);
+    }
+    // A mistake inside the value is reported as itself.
+    let wrong = plan::report(&src.replacen("(b, a));\n            output", "(b, c));\n            output", 1), &|_| None, &Config::none());
+    assert!(!wrong.err().unwrap().contains("cannot check"));
+    for (kind, body) in [("loop", "loop { let x = edges; }"), ("region", "region { let x = edges; }"), ("call", "call swap { rows = edges }")] {
+        let text = format!("let edges = input 0 : (int, int); let many : int = {body};");
+        let panic = std::panic::catch_unwind(|| parse::pipe::parse(&text)).unwrap_err();
+        assert!(panic.downcast_ref::<String>().unwrap().contains(&format!("`many` names a {kind}")));
+    }
+}
+
+/// A definition is checked with `int` diffs, so a call may not bring others.
+#[test]
+fn arguments_have_int_diffs() {
+    let src = r#"
+        func totals<K> {
+            input xs : K;
+            let counts : (K, int) = xs | count;
+            output result = counts;
+        }
+        let pairs = input 0 : (int, (int, int)) | scale;
+        let a = call totals { xs = pairs };
+        output out = a::result;
+    "#;
+    let why = "call `a` to `totals`, input `xs`: expected diff Int, got (Int, Int)";
+    reject(src, why);
+    plan::report(&src.replace("(int, (int, int))", "(int, int)"), &|_| None, &Config::none()).unwrap();
+    // A call inside a function has the same rule.
+    let inner = src.replace("let pairs = input 0 : (int, (int, int)) | scale;", "func outer { input rows : (int, (int, int)); let a = call totals { xs = rows | scale }; output out = a::result; }")
+        .replace("let a = call totals { xs = pairs };\n        output out = a::result;", "let b = call outer { rows = input 0 : (int, (int, int)) };\n        output out = b::out;");
+    reject(&inner, &format!("function `outer`: {why}"));
+}

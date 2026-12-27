@@ -23,10 +23,11 @@ impl Printer<'_> {
                         .collect::<Result<Vec<_>,String>>()?;
                     writeln!(out, "{indent}let {name} = call {func} {{ {} }};", args.join(", ")).unwrap();
                 }
-                Stmt::Let(name, expr) | Stmt::Set(name, expr) => {
-                    let word = if matches!(stmt, Stmt::Let(..)) { "let" } else { "set" };
-                    writeln!(out, "{indent}{word} {name} = {};", self.expression(expr)?).unwrap();
+                Stmt::Let(name, shape, expr) => {
+                    let shape = self.declaration(shape.as_ref())?;
+                    writeln!(out, "{indent}let {name}{shape} = {};", self.expression(expr)?).unwrap();
                 }
+                Stmt::Set(name, expr) => writeln!(out, "{indent}set {name} = {};", self.expression(expr)?).unwrap(),
                 Stmt::Var(name, shape) => {
                     let shape = self.declaration(shape.as_ref())?;
                     writeln!(out, "{indent}var {name}{shape};").unwrap();
