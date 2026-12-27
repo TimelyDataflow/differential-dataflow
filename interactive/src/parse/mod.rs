@@ -30,7 +30,7 @@ pub enum Expr {
     /// An input, by its label: `input N` or `input "name"`. The label is the input's identity.
     Input(crate::scope_ir::InputId),
     /// Shape ascription on an input: `input N : shape`.
-    TypedSource(Box<Expr>, corgi::Shape),
+    TypedSource(Box<Expr>, crate::scope_ir::Declared),
     Name(String),
     /// A scope path. The bool marks a leading `::`.
     Path(Vec<String>, bool),
@@ -59,18 +59,18 @@ pub enum Expr {
 #[derive(Debug)]
 pub enum Stmt {
     /// A closed collection program. Type parameter IDs are local to this definition.
-    Func { name: String, params: Vec<String>, inputs: Vec<(String, crate::scope_ir::RowShape)>, body: Vec<Stmt> },
+    Func { name: String, params: Vec<String>, inputs: Vec<(String, crate::scope_ir::Declared)>, body: Vec<Stmt> },
     /// A region whose visible bindings are the function's named outputs.
     Call { name: String, func: String, args: Vec<(String, Expr)> },
     Let(String, Expr),
     /// Optional feedback declaration: `var name;` or `var name : shape;`.
-    Var(String, Option<crate::scope_ir::RowShape>),
+    Var(String, Option<crate::scope_ir::Declared>),
     /// Feedback binding: `set name = expr;`.
     Set(String, Expr),
     Scope(String, crate::scope_ir::ScopeKind, Vec<Stmt>),
     /// `output name = expr;` binds a local name like a let and exports that binding.
-    PublicLet(String, Option<crate::scope_ir::RowShape>, Expr),
+    PublicLet(String, Option<crate::scope_ir::Declared>, Expr),
     /// `output "name" = expr;` — registers a named output in the program, with
     /// an optional declared shape as for `var`. Only valid at the root scope.
-    Output(String, Option<crate::scope_ir::RowShape>, Expr),
+    Output(String, Option<crate::scope_ir::Declared>, Expr),
 }

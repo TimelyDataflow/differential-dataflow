@@ -22,7 +22,7 @@
 
 use crate::ir::LinearOp;
 use crate::level::Level;
-use crate::scope_ir::{Bind, Export, Import, Item, Node, Program, Ref, Scope, ScopeKind, Source, Var};
+use crate::scope_ir::{Bind, Declared, Export, Import, Item, Node, Program, Ref, Scope, ScopeKind, Source, Var};
 
 /// A value-producing site in an original tree: the `path` of `Sub` item
 /// indices from the root, then the site within that scope. Sites are ops and
@@ -740,7 +740,7 @@ fn query_shape(shapes: &crate::shapes::ScopeShapes) -> Option<crate::scope_ir::R
 fn pad_rows(scope: &mut Scope, shapes: &crate::shapes::ScopeShapes) {
     let bare = |shape: Option<crate::shapes::CollShape>| shape.is_some_and(|s| !crate::shapes::is_pair(&s.row));
     let declared = scope.imports.iter_mut().map(|i| &mut i.shape).chain(scope.vars.iter_mut().map(|v| &mut v.shape)).chain(scope.exports.iter_mut().map(|e| &mut e.shape));
-    for row in declared.flatten() {
+    for Declared { row, .. } in declared.flatten() {
         if !crate::shapes::is_pair(row) { *row = corgi::Shape::Prod(vec![row.clone(), corgi::Shape::Unit]); }
     }
     for (i, item) in scope.items.iter_mut().enumerate() {
@@ -831,7 +831,7 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     root.s.imports = p.root.imports.clone();
     let src_refs: Vec<Ref> = (0..n_sources).map(Ref::Import).collect();
     let query_ref = root.import("query".into(), Source::Input(query));
-    if let Ref::Import(q) = query_ref { root.s.imports[q].shape = query_shape(&shapes); }
+    if let Ref::Import(q) = query_ref { root.s.imports[q].shape = query_shape(&shapes).map(Into::into); }
     let witness: BTreeMap<Addr, Ref> = clone_into(&p.root, &mut root.s, &src_refs, width).into_iter().collect();
     // The witness clone re-exported the original program's exports; the
     // explain output's exports are the demand sets only.
@@ -892,7 +892,7 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
         if let (Ref::Var(i), Site::Var(v)) = (&dv, &a.site) {
             if let Some((key, val)) = shapes.at(&a.path).vars[*v].as_ref().and_then(|user| user.pair().ok()) {
                 let fields = std::iter::once(val).chain(std::iter::repeat_n(corgi::Shape::Int, loop_depth(&p.root, &a.path) + 1)).collect();
-                ex.s.vars[*i].shape = Some(corgi::Shape::Prod(vec![key, corgi::Shape::Prod(fields)]));
+                ex.s.vars[*i].shape = Some(corgi::Shape::Prod(vec![key, corgi::Shape::Prod(fields)]).into());
             }
         }
         demand.insert(a.clone(), dv);

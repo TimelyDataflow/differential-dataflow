@@ -229,6 +229,32 @@ fn sum_in_a_function_lowers_without_time() {
 }
 
 #[test]
+fn a_function_input_may_have_product_diffs() {
+    let src = r#"
+        func average<K> {
+            input sums : K -> (int, int);
+            output mean = sums | count | map((k, (n, total)) -> (k, (total, n) div));
+        }
+        let sales = input 0 : (int, int) -> int;
+        let parts = sales | map((k, v) -> (k, (1, v))) | scale;
+        let a = call average { sums = parts };
+        output result : (int, int) -> int = a::mean;
+    "#;
+    for passes in [Config::none(), Config::all()] {
+        let plan = plan::report(src, &|_| None, &passes).unwrap();
+        for text in [plan.emit_ddp_at(DdpStage::Parsed).unwrap().text, plan.emit_ddp().unwrap().text] {
+            assert!(text.contains(": (int, int) -> int"), "{text}");
+            let again = plan::report(&text, &|_| None, &passes).unwrap();
+            assert!(plan.compare_final(&again).is_empty(), "{text}");
+        }
+    }
+    reject(&src.replace("sums = parts", "sums = sales | map((k, _) -> k)"),
+        "call `a` to `average`, input `sums`: expected diff (Int, Int), got Int");
+    reject(&src.replace("K -> (int, int)", "K -> int"), "function `average`");
+    reject(&src.replace("K -> (int, int)", "K"), "function `average`");
+}
+
+#[test]
 fn generic_reductions_follow_updates_and_retractions() {
     use interactive::server::{host_time, Server};
     use timely::progress::Antichain;

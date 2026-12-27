@@ -106,7 +106,7 @@ fn name_shapes(text: &str, params: &[String]) -> String {
 
 fn prepare_body(scope: &mut st::Scope, name: &str) -> Result<(), String> {
     for var in &scope.vars {
-        if var.shape.as_ref().is_some_and(|row| !row.is_concrete()) {
+        if var.shape.as_ref().is_some_and(|d| !d.row.is_concrete()) {
             return Err(format!("function `{name}`: omit the generic type annotation on variable `{}`", var.name));
         }
     }
@@ -193,7 +193,10 @@ impl Template {
             let here = format!("{at}, input `{}`", port.name);
             let actual = shape.as_ref().ok_or_else(|| format!("{here}: cannot infer the argument shape"))?;
             let expected = port.shape.as_ref().unwrap();
-            match_shape(expected, &actual.row, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
+            match_shape(&expected.row, &actual.row, &self.params, caller, &mut bindings).map_err(|e| format!("{here}: {e}"))?;
+            if let Some(diff) = expected.diff.as_ref().filter(|d| **d != actual.diff) {
+                return Err(format!("{here}: expected diff {diff}, got {}", actual.diff));
+            }
         }
         if let Some(i) = bindings.iter().position(Option::is_none) {
             return Err(format!("{at}: parameter `{}` does not occur in any input", self.params[i]));

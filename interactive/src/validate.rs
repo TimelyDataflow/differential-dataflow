@@ -85,9 +85,9 @@ pub(crate) fn check(program: &Program, source: &dyn Fn(&Source) -> Option<RowSha
     if let Err(e) = program.root.check_indexes(None) { problems.push(e); }
     for import in &program.root.imports {
         let (Source::Trace(trace), Some(declared), Some(shape)) = (&import.from, &import.shape, source(&import.from)) else { continue };
-        if shape != *declared {
+        if shape != declared.row {
             problems.push(format!("input {:?}, bound to {trace:?}, is declared {} but it is published as {}",
-                import.name, declared, shape));
+                import.name, declared.row, shape));
         }
     }
     // Only a trace's shape comes from outside; an input's must be declared.

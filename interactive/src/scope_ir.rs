@@ -114,6 +114,18 @@ pub enum Source {
 /// The shape of a collection's rows. An operator that reads an index needs a `(key, val)` pair.
 pub type RowShape = corgi::Shape;
 
+/// What a program declares of a collection: `row`, or `row -> diff`. The diff is checked where it
+/// is written, and inferred where it is not.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Declared {
+    pub row: RowShape,
+    pub diff: Option<corgi::Shape>,
+}
+
+impl From<RowShape> for Declared {
+    fn from(row: RowShape) -> Self { Declared { row, diff: None } }
+}
+
 // Install commands cross workers in bincode's positional format. Keep
 // absent shapes and empty labels on the wire so later fields stay aligned.
 /// A value brought into a scope — `enter_region` (+ `enter_dynamic` if iterating).
@@ -124,7 +136,7 @@ pub struct Import {
     /// Optional external encoding contract; unlike derived intermediate shapes,
     /// this can describe empty lists and sum lanes absent from the input rows.
     #[serde(default)]
-    pub shape: Option<RowShape>,
+    pub shape: Option<Declared>,
 }
 
 /// A value surrendered up — `leave_region` (+ `leave_dynamic` if iterating).
@@ -134,7 +146,7 @@ pub struct Export {
     pub value: Ref,
     /// A declared shape, checked against the shape inferred for `value` (see `shapes`).
     #[serde(default)]
-    pub shape: Option<RowShape>,
+    pub shape: Option<Declared>,
 }
 
 /// A feedback variable, identified by its index in `Scope::vars`. Carries its
@@ -145,7 +157,7 @@ pub struct Var {
     pub name: String,
     /// A declared shape, checked against the shape of what is bound to it (see `shapes`).
     #[serde(default)]
-    pub shape: Option<RowShape>,
+    pub shape: Option<Declared>,
 }
 
 /// Closes a feedback loop: `var <- value`.
@@ -300,11 +312,11 @@ pub(crate) enum ItemKey<'a> {
     Op(&'a Node),
     Sub {
         kind: ScopeKind,
-        imports: Vec<(&'a Source, &'a Option<RowShape>)>,
-        vars: Vec<&'a Option<RowShape>>,
+        imports: Vec<(&'a Source, &'a Option<Declared>)>,
+        vars: Vec<&'a Option<Declared>>,
         items: Vec<ItemKey<'a>>,
         binds: &'a [Bind],
-        exports: Vec<(&'a Ref, &'a Option<RowShape>)>,
+        exports: Vec<(&'a Ref, &'a Option<Declared>)>,
     },
 }
 

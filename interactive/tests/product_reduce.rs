@@ -121,7 +121,7 @@ fn direct_and_netted_products_share_a_window() {
 
 #[test]
 fn feedback_annotation_preserves_the_bound_diff() {
-    for declaration in ["var y;", "var y : (int, ());"] {
+    for declaration in ["var y;", "var y : (int, ());", "var y : (int, ()) -> (int, int);"] {
         let src = format!(r#"
             let x = input 0 : (int, int) | map((k,v) -> ((k,()),(1,v))) | scale;
             r: {{ {declaration} set y = x; }}

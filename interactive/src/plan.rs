@@ -121,8 +121,8 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
             Source::Trace(name) => {
                 let shape = catalog.entry(name.clone()).or_insert_with(|| source(name));
                 if let Some(shape) = shape {
-                    if import.shape.as_ref().is_some_and(|declared| declared != shape) {
-                        return Err(format!("input {} bound to {} declares {} but its provider has {}", quote(&import.name), quote(name), import.shape.as_ref().unwrap(), shape));
+                    if import.shape.as_ref().is_some_and(|declared| declared.row != *shape) {
+                        return Err(format!("input {} bound to {} declares {} but its provider has {}", quote(&import.name), quote(name), import.shape.as_ref().unwrap().row, shape));
                     }
                 } else {
                     unresolved.push(name.clone());

@@ -452,7 +452,7 @@ impl ScopeLower {
                 assert!(self.is_root, "external shape ascriptions belong at the root");
                 let shape = shape.clone();
                 if let Some(previous) = &self.imports[i].shape {
-                    assert_eq!(previous, &shape, "conflicting source shape ascriptions");
+                    assert_eq!(previous.row, shape.row, "conflicting source shape ascriptions");
                 }
                 self.imports[i].shape = Some(shape);
                 r
@@ -554,7 +554,7 @@ fn lower_scope_tree(
     let mut lets: HashMap<String, &Expr> = HashMap::new();
     let mut sets: Vec<(&str, &Expr)> = Vec::new();
     let mut set_names = HashSet::new();
-    let mut declarations: HashMap<&str, &Option<st::RowShape>> = HashMap::new();
+    let mut declarations: HashMap<&str, &Option<st::Declared>> = HashMap::new();
     let mut child_bodies: HashMap<String, Child> = HashMap::new();
     let mut order: Vec<(ItemKind, String)> = Vec::new();
     let mut output_names = HashSet::new();

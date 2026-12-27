@@ -49,8 +49,8 @@ impl Host {
         self.server.install(&mut self.worker, name, &program)?;
         let mut reply = String::new();
         for import in &program.root.imports {
-            if let (Source::Input(id), Some(row)) = (&import.from, &import.shape) {
-                let (key, val) = interactive::shapes::columns(row);
+            if let (Source::Input(id), Some(shape)) = (&import.from, &import.shape) {
+                let (key, val) = interactive::shapes::columns(&shape.row);
                 let label = match id { InputId::Number(n) => n.to_string(), InputId::Name(s) => s.to_string() };
                 reply.push_str(&format!("input\t{label}\t{key}\t{val}\n"));
             }

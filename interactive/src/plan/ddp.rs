@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use corgi::Shape;
 use crate::ir::{Lambda, LinearOp, Reducer};
-use crate::scope_ir::{Item, Node, Ref, Scope, Source};
+use crate::scope_ir::{Declared, Item, Node, Ref, Scope, Source};
 use crate::shapes::{self, ItemShapes, ScopeShapes};
 use super::Report;
 use crate::parse::{Expr, Stmt};
@@ -337,16 +337,16 @@ impl Printer<'_> {
                     } else {
                         return Err(format!("source {:?} has no input label", imp.name));
                     };
-                    let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| s.row.clone())).ok_or("source shape unknown")?;
+                    let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| s.row.clone().into())).ok_or("source shape unknown")?;
                     let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
-                    writeln!(out, "{indent}let {name} = {source} : {};{index}", self.shape(&shape)?).unwrap();
+                    writeln!(out, "{indent}let {name} = {source}{};{index}", self.declaration(Some(&shape))?).unwrap();
                     defined.insert(name.clone());
                 }
                 Source::Parent(_) => {},
             }
         }
         for var in &scope.vars {
-            let shape = var.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
+            let shape = self.declaration(var.shape.as_ref())?;
             writeln!(out, "{indent}var {}{shape};", var.name).unwrap();
             defined.insert(var.name.clone());
         }
@@ -390,7 +390,7 @@ impl Printer<'_> {
                     "build an export arrangement"
                 };
                 writeln!(out, "{indent}-- Renderer: {storage}.").unwrap();
-                let shape = export.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
+                let shape = self.declaration(export.shape.as_ref())?;
                 writeln!(out, "{indent}output {}{shape} = {value};", quoted(&export.name)?).unwrap();
             } else if !local.contains("::") && !defined.contains(&local) {
                 writeln!(out, "{indent}let {local} = {value};").unwrap();
