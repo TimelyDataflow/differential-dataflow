@@ -38,6 +38,11 @@ if (!only.length) {
   // A task that changes the program and the rows, with the rows right and the program wrong.
   const parts = LESSONS.find(l => l.id === 'parts'), tries = checks(parts, parts.solution.replace(' - returned', ''), parts.solutionLog);
   if (!runDDIR(module, { width: parts.width, horizon: parts.horizon, still: true, ...tries[1] }).mistakes?.length) { failures++; console.log('the checker blames the rows for a mistake in the program'); }
+  // The page takes the line of an unclosed bracket from the message, not from where the statement starts, or from a name.
+  for (const [program, line] of [['let b = a\n  | map((k, v) -> (k, (v, 1) add);', 2], ['let "sales on line 42 today" = a;', 1]]) {
+    const r = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
+    if (r.line !== line) { failures++; console.log(`a mistake on line ${line} is reported on line ${r.line}: ${r.error}`); }
+  }
   const windows = await loadLessons(async file => String(read(file)).replace(/\n/g, '\r\n'));
   if (JSON.stringify(windows) !== JSON.stringify(LESSONS)) { failures++; console.log('Lessons with CRLF line endings read differently'); }
 }

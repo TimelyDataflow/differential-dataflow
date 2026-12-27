@@ -176,6 +176,27 @@ enum Token {
     Pipe, Plus, Minus, Star, Bang, Question, At, LBracket, RBracket, DotDot, Eof,
 }
 
+/// A token as an error shows it: the way the source spells it.
+impl std::fmt::Display for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Token::Ident(name) => name,
+            Token::Int(n) => return write!(f, "`{n}`"),
+            Token::Str(label) => return write!(f, "`\"{label}\"`"),
+            Token::Lambda { pat, body } => return write!(f, "`{pat} -> {body}`"),
+            Token::Head(row) => row,
+            Token::RelationArgs(args) => return write!(f, "`({})`", args.join(",")),
+            Token::Eof => return f.write_str("the end of the program"),
+            Token::Turnstile => "|-", Token::LParen => "(", Token::RParen => ")", Token::LBrace => "{", Token::RBrace => "}",
+            Token::Comma => ",", Token::Semi => ";", Token::Colon => ":", Token::ColonColon => "::", Token::Eq => "=", Token::Lt => "<", Token::Gt => ">",
+            Token::Pipe => "|", Token::Plus => "+", Token::Minus => "-", Token::Star => "*", Token::Bang => "!", Token::Question => "?", Token::At => "@",
+            Token::LBracket => "[", Token::RBracket => "]", Token::DotDot => "..",
+            word => crate::ir::KEYWORDS.iter().find(|k| keyword(k).as_ref() == Some(word)).expect("the other tokens are keywords"),
+        };
+        write!(f, "`{text}`")
+    }
+}
+
 /// A shape before names in type declarations have been resolved.
 enum TypeShape {
     Unit, Int, Float,
@@ -226,23 +247,35 @@ struct CorgiGroup {
     lambda: Option<(usize, usize)>,
 }
 
-fn corgi_group(src: &str, from: usize, mut comma: impl FnMut(usize)) -> Option<CorgiGroup> {
+fn corgi_group(src: &str, from: usize, mut comma: impl FnMut(usize)) -> CorgiGroup {
     let bytes = src.as_bytes();
-    let (mut depth, mut start, mut arrow) = (0usize, from, None);
+    let (mut start, mut arrow) = (from, None);
+    // The brackets still open, the group's own `(` first, and the first quote that does not close on its line.
+    let (mut open, mut quote) = (vec![from - 1], None);
+    let place = |at: usize| format!("the `{}` on line {}", bytes[at] as char, src[..at].matches('\n').count() + 1);
     let mut i = from;
     while i < bytes.len() {
+        let depth = open.len() - 1;
         match bytes[i] {
             b'"' => {
+                let opened = i;
                 i += 1;
                 while i < bytes.len() && bytes[i] != b'"' { i += 1; }
+                if i >= bytes.len() || bytes[opened..i].contains(&b'\n') { quote = quote.or(Some(opened)); }
             }
             b'#' => { while i < bytes.len() && bytes[i] != b'\n' { i += 1; } }
             b'-' if bytes.get(i + 1) == Some(&b'-') => { while i < bytes.len() && bytes[i] != b'\n' { i += 1; } }
             b'-' if bytes.get(i + 1) == Some(&b'>') && depth == 0 && arrow.is_none() => { arrow = Some(i); i += 1; }
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' if depth == 0 => return Some(CorgiGroup { close: i, lambda: arrow.map(|a| (start, a)) }),
-            b']' | b'}' if depth == 0 => return None,
-            b')' | b']' | b'}' => depth -= 1,
+            b'(' | b'[' | b'{' => open.push(i),
+            b')' if depth == 0 => return CorgiGroup { close: i, lambda: arrow.map(|a| (start, a)) },
+            b')' | b']' | b'}' => {
+                let last = open.pop().expect("the group's own `(` is open");
+                if !matches!((bytes[last], bytes[i]), (b'(', b')') | (b'[', b']') | (b'{', b'}')) {
+                    // A quote left open swallows brackets, so it is the likelier mistake.
+                    if quote.is_some() { break; }
+                    panic!("{} does not match {}", place(last), place(i));
+                }
+            }
             b',' if depth == 0 => {
                 comma(i);
                 if arrow.is_none() { start = i + 1; }
@@ -251,7 +284,10 @@ fn corgi_group(src: &str, from: usize, mut comma: impl FnMut(usize)) -> Option<C
         }
         i += 1;
     }
-    None
+    match quote {
+        Some(at) => panic!("{} is not closed on that line", place(at)),
+        None => panic!("{} is not closed", place(from - 1)),
+    }
 }
 
 /// A DDIR `--` comment becomes corgi's `#` comment when retaining source text.
@@ -287,14 +323,14 @@ fn corgi_text(text: &str, keep_comments: bool) -> String {
 }
 
 fn tokenize(input: &str) -> Vec<Token> {
-    let mut tokens = lex(input);
+    let mut tokens = lex(input, 0);
     tokens.push(Token::Eof);
     tokens
 }
 
-fn lex(input: &str) -> Vec<Token> {
+fn lex(input: &str, from: usize) -> Vec<Token> {
     let mut tokens = Vec::new();
-    let mut chars = Chars { src: input, at: 0, peeked: None };
+    let mut chars = Chars { src: input, at: from, peeked: None };
     while let Some(&ch) = chars.peek() {
         match ch {
             ' ' | '\t' | '\n' | '\r' => { chars.next(); },
@@ -305,7 +341,7 @@ fn lex(input: &str) -> Vec<Token> {
                 chars.next();
                 if matches!(tokens.last(), Some(Token::Turnstile)) {
                     let mut commas = 0;
-                    let group = corgi_group(input, chars.at, |_| commas += 1).expect("unclosed fragment head; write `|- (key, value)`");
+                    let group = corgi_group(input, chars.at, |_| commas += 1);
                     assert!(commas == 1 && group.lambda.is_none(), "a fragment head must be a tuple `|- (key, value)`");
                     tokens.push(Token::Head(corgi_text(&input[chars.at - 1..=group.close], true)));
                     chars.at = group.close + 1;
@@ -317,7 +353,7 @@ fn lex(input: &str) -> Vec<Token> {
                     let group = corgi_group(input, start, |end| {
                         args.push(corgi_text(&input[start..end], false));
                         start = end + 1;
-                    }).expect("unclosed computed relation arguments");
+                    });
                     let last = corgi_text(&input[start..group.close], false);
                     if !args.is_empty() || !last.trim().is_empty() { args.push(last); }
                     tokens.push(Token::RelationArgs(args));
@@ -327,8 +363,8 @@ fn lex(input: &str) -> Vec<Token> {
                 tokens.push(Token::LParen);
                 // The last top-level comma before an arrow separates a lambda from
                 // preceding arguments, as in join.
-                if let Some(CorgiGroup { close, lambda: Some((start, arrow)), .. }) = corgi_group(input, chars.at, |_| {}) {
-                    tokens.extend(lex(&input[chars.at..start]));
+                if let CorgiGroup { close, lambda: Some((start, arrow)) } = corgi_group(input, chars.at, |_| {}) {
+                    tokens.extend(lex(&input[..start], chars.at));
                     let (pat, body) = (corgi_text(input[start..arrow].trim(), true), corgi_text(input[arrow + 2..close].trim(), true));
                     tokens.push(Token::Lambda { pat, body });
                     tokens.push(Token::RParen);
@@ -466,7 +502,7 @@ impl Parser {
     }
     fn peek(&self) -> &Token { &self.tokens[self.pos] }
     fn next(&mut self) -> Token { let t = self.tokens[self.pos].clone(); self.pos += 1; t }
-    fn expect(&mut self, expected: &Token) { let t = self.next(); assert_eq!(&t, expected, "Expected {:?}, got {:?}", expected, t); }
+    fn expect(&mut self, expected: &Token) { let t = self.next(); assert!(t == *expected, "expected {expected}, got {t}"); }
 
     /// Collect declarations at every brace depth, then remove them from the statement stream.
     fn collect_types(&mut self) {
@@ -590,7 +626,7 @@ impl Parser {
                 }
                 name => Shape::Named(name.to_owned()),
             },
-            other => panic!("expected a shape, got {:?}", other),
+            other => panic!("expected a shape, got {other}"),
         }
     }
 
@@ -734,8 +770,8 @@ impl Parser {
                 let (name, public) = match self.next() {
                     Token::Ident(s) => (s, true),
                     Token::Str(s) if self.params.is_none() => (s, false),
-                    o if self.params.is_some() => panic!("expected a function output name, got {o:?}"),
-                    o => panic!("expected an identifier or quoted label after `output`, got {o:?}"),
+                    o if self.params.is_some() => panic!("expected a function output name, got {o}"),
+                    o => panic!("expected an identifier or quoted label after `output`, got {o}"),
                 };
                 let shape = self.declared_shape();
                 self.expect(&Token::Eq);
@@ -751,11 +787,11 @@ impl Parser {
                 let n = self.parse_ident(); self.expect(&Token::Colon);
                 self.scope(n, ScopeKind::Loop)
             },
-            other => panic!("Unexpected token: {:?}", other),
+            other => panic!("expected a statement, got {other}"),
         }
     }
 
-    fn parse_ident(&mut self) -> String { match self.next() { Token::Ident(s) => s, other => panic!("Expected ident, got {:?}", other) } }
+    fn parse_ident(&mut self) -> String { match self.next() { Token::Ident(s) => s, other => panic!("expected a name, got {other}") } }
 
     /// An atom followed by stages, applied left to right: `| op`, `+ atom` and `- atom`. A run of
     /// `+`/`-` stages is one `Concat`.
@@ -796,7 +832,7 @@ impl Parser {
                         assert!(crate::scope_ir::InputId::is_name(&name), "input name {name:?} must be an identifier");
                         crate::scope_ir::InputId::Name(name)
                     }
-                    other => panic!("`input` takes a number or a name, got {other:?}"),
+                    other => panic!("`input` takes a number or a name, got {other}"),
                 };
                 self.source_shape(Expr::Input(input))
             },
@@ -813,7 +849,7 @@ impl Parser {
                 else { Expr::Name(parts.pop().unwrap()) }
             },
             Token::LParen => { self.next(); let e = self.parse_pipe_expr(); self.expect(&Token::RParen); e },
-            other => panic!("Unexpected token in atom: {:?}", other),
+            other => panic!("expected a collection, got {other}"),
         }
     }
 
@@ -875,7 +911,7 @@ impl Parser {
                     self.next();
                     let k = match self.next() {
                         Token::Int(k) if k > 0 => k as usize,
-                        other => panic!("reduce: a limit is a positive integer, not {other:?}"),
+                        other => panic!("reduce: a limit is a positive integer, not {other}"),
                     };
                     self.expect(&Token::Comma);
                     Some(k)
@@ -896,7 +932,7 @@ impl Parser {
                 let strict = match self.next() {
                     Token::Int(0) => false,
                     Token::Int(1) => true,
-                    other => panic!("half_join: strict is 0 or 1, not {other:?}"),
+                    other => panic!("half_join: strict is 0 or 1, not {other}"),
                 };
                 let p = self.join_projection();
                 self.expect(&Token::RParen);
@@ -909,7 +945,7 @@ impl Parser {
                 Expr::JoinFunction(Box::new(lhs), Lambda::compose("(k, v)", &[(&time, "(k, v)".into())], |r| format!("((k, v), {}, 1) enlist", r[0])))
             },
             Token::Inspect => { self.next(); self.expect(&Token::LParen); let l = self.parse_ident(); self.expect(&Token::RParen); Expr::Inspect(Box::new(lhs), l) },
-            other => panic!("Expected pipe operator, got {:?}", other),
+            other => panic!("expected a step after `|`, got {other}"),
         }
     }
 
@@ -933,7 +969,7 @@ impl Parser {
                 }
                 lambda
             },
-            other => panic!("expected a lambda `pat -> body`, got {other:?}"),
+            other => panic!("expected a lambda `pat -> body`, got {other}"),
         }
     }
 }
@@ -1145,6 +1181,26 @@ mod tests {
             let err = std::panic::catch_unwind(|| parse(old)).unwrap_err();
             let message = err.downcast_ref::<String>().expect("string panic");
             assert!(message.contains(expected), "{message}");
+        }
+    }
+
+    #[test]
+    fn errors_quote_the_source() {
+        for (text, expected) in [
+            ("let a = input 0 : (int, int);\nlet b = a\n  | map((k, v) -> (k, (v, 1) add)\n  | count;", "the `(` on line 3 is not closed"),
+            ("r: {\n  let b = a | join(c,\n    (k, x) -> (k, x); }", "the `(` on line 2 does not match the `}` on line 3"),
+            ("output \"b\" = a\n  | map((k, v) -> (k, [1, 2));", "the `[` on line 2 does not match the `)` on line 2"),
+            ("output \"b\" = a\n  | map((k, v) -> (k, v]));", "the `(` on line 2 does not match the `]` on line 2"),
+            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput b = b;", "the `\"` on line 2 is not closed on that line"),
+            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput \"b\" = b;", "the `\"` on line 2 is not closed on that line"),
+            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput \"b)]\" = b | map((k, v) -> (k, \"y\"));", "the `\"` on line 2 is not closed on that line"),
+            ("let b = a\noutput \"b\" = b;", "expected `;`, got `output`"),
+            ("output \"b\" = a | map((k, v) -> (k, v)));", "expected `;`, got `)`"),
+            ("output \"b\" = a | mpa((k, v) -> (k, v));", "expected a step after `|`, got `mpa`"),
+            ("output \"b\" = a", "expected `;`, got the end of the program"),
+        ] {
+            let message = panic_text(text);
+            assert_eq!(message, expected, "{text}");
         }
     }
 
