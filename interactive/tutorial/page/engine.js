@@ -14,12 +14,14 @@
 //         endless is whether the program was then still busy, and the answer was not
 //         beyond counts the log's rows past the horizon, which are not fed
 function runDDIR(module, { program, log, width, horizon, still, answer }) {
+  // Names are DDIR's: `[\p{XID_Start}_]\p{XID_Continue}*`, in any script. DDIR keeps and reports them in NFC,
+  // so names read here are put in it too, and strings, which are data, are not.
   // --- Values. DDP writes (1, "a"); DDIR's feeds and reads write tuple(1,list(97)).
   // Each program has its own enums, and the order of an enum's variants is part of a value.
   function language(program) {
     const enums = []; // [[variant name, has a payload], ...] for each enum declared in the program
-    const bare = program.replace(/--.*/g, '');
-    for (const [, name, body] of bare.matchAll(/\b(?:enum|type)\s+(\w+)\s*=([^;]*);/g)) {
+    const bare = program.replace(/--.*/g, '').normalize('NFC');
+    for (const [, name, body] of bare.matchAll(/(?<!\p{XID_Continue})(?:enum|type)\s+(\p{XID_Continue}+)\s*=([^;]*);/gu)) {
       const parts = []; let depth = 0, at = 0;
       for (let i = 0; i < body.length; i++) {
         if ('(<'.includes(body[i])) depth++; if (')>'.includes(body[i])) depth--;
@@ -38,16 +40,16 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
       function value() {
         skip();
         const rest = text.slice(at);
-        let m = rest.match(/^-?\d+(\.\d+)?(e[+-]?\d+)?|^-?(inf|NaN)/);
+        let m = rest.match(/^-?\d+(\.\d+)?(e[+-]?\d+)?|^-?(inf|NaN)(?!\p{XID_Continue})/u);
         if (m) { at += m[0].length; return m[1] || m[2] || m[3] ? { float: m[0] } : BigInt(m[0]); }
         if ((m = rest.match(/^"([^"]*)"/))) { at += m[0].length; return { list: [...new TextEncoder().encode(m[1])].map(BigInt) }; }
         if (rest[0] === '(') { at++; return { tuple: items(')') }; }
         if (rest[0] === '[') { at++; return { list: items(']') }; }
         if ((m = rest.match(/^(tuple|list|inject)\(/))) { at += m[0].length; const inner = items(')'); return m[1] === 'inject' ? { tag: Number(inner[0]), of: inner[1] } : { [m[1]]: inner }; }
-        if ((m = rest.match(/^[A-Z]\w*/))) {
+        if ((m = rest.match(/^[\p{XID_Start}_]\p{XID_Continue}*/u))) {
           at += m[0].length;
-          const tag = enums.map(e => e.findIndex(v => v[0] === m[0])).find(i => i >= 0);
-          if (tag === undefined) fail(`No variant ${m[0]}`);
+          const name = m[0].normalize('NFC'), tag = enums.map(e => e.findIndex(v => v[0] === name)).find(i => i >= 0);
+          if (tag === undefined) fail(`No variant ${name}`);
           skip();
           return { tag, of: text[at] === '(' ? (at++, (p => p.length === 1 ? p[0] : { tuple: p })(items(')'))) : { tuple: [] } };
         }
@@ -116,7 +118,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
   function locate(message) {
     const said = tidy(message).match(/^the `.` on line (\d+) /);
     if (said) return Number(said[1]);
-    const line = at => at >= 0 ? program.slice(0, at).split('\n').length : undefined;
+    const line = (at, text = program) => at >= 0 ? text.slice(0, at).split('\n').length : undefined;
     const first = at => { for (let m; (m = program.slice(at).match(/^(\s+|--.*)/));) at += m[0].length; return line(at); };
     // The ends of the top-level statements.
     const ends = []; let depth = 0;
@@ -136,11 +138,14 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
     let m = message.match(/`let .*? = input in ([\s\S]*?)`: /);
     if (m) { // a lambda: look for its body, whatever its spacing
       const body = m[1].replace(/\s+/g, ''), where = [];
-      const packed = [...program].filter((c, i) => /\s/.test(c) ? false : (where.push(i), true)).join('');
+      const packed = program.split('').filter((c, i) => /\s/.test(c) ? false : (where.push(i), true)).join('');
       const at = packed.indexOf('->' + body);
       if (at >= 0) return line(where[at]);
     }
-    if ((m = message.match(/unresolved name `([^`]+)`/))) return line(program.search(new RegExp(`\\b${m[1]}\\b`)));
+    if ((m = message.match(/unresolved name `([^`]+)`/))) {
+      const text = program.normalize('NFC'); // of as many lines
+      return line(text.search(new RegExp(`(?<!\\p{XID_Continue})${m[1]}(?!\\p{XID_Continue})`, 'u')), text);
+    }
     // Otherwise, the first statement after which the same complaint appears.
     const complaint = tidy(message);
     for (let n = 0; n < ends.length; n++) {
@@ -150,7 +155,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
     }
   }
   const tidy = message => message.replace(/^panicked at [^\n]*:\n/, '').replace(/^assertion `left == right` failed: /, '').replace(/\n +left: [\s\S]*/, '')
-    .replace(/corgi program `let (.*?) = input in ([\s\S]*?)`: (?:\d+:\d+: )?([\s\S]*)/, '$3\nin ($1 -> $2)').replace(/^program "page"( is not valid)?: ((conflicting|unknown) shapes: )?/, '').replace(/\broot\/(\w+\/)*n\d+: /g, '');
+    .replace(/corgi program `let (.*?) = input in ([\s\S]*?)`: (?:\d+:\d+: )?([\s\S]*)/, '$3\nin ($1 -> $2)').replace(/^program "page"( is not valid)?: ((conflicting|unknown) shapes: )?/, '').replace(/\broot\/([^\s/]+\/)*n\d+: /g, '');
 
   // --- The run.
   const call = start();
@@ -170,18 +175,18 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
       const clean = text.replace(/--.*/, '').trim();
       if (!clean) continue;
       try {
-        const line = still ? clean.replace(/^([A-Za-z_]\w*)\s*(-?)/, (_, name, sign) => `0 ${name} ${sign || '+'} `) : clean;
-        const m = line.match(/^(\d+|\(\s*\d+(?:\s*,\s*\d+)*\s*\))\s+(\w+)\s*([+-])\s*(?:(\d+)\s*\*\s*)?(.+)$/);
+        const line = still ? clean.replace(/^([\p{XID_Start}_]\p{XID_Continue}*)\s*(-?)/u, (_, name, sign) => `0 ${name} ${sign || '+'} `) : clean;
+        const m = line.match(/^(\d+|\(\s*\d+(?:\s*,\s*\d+)*\s*\))\s+(\p{XID_Continue}+)\s*([+-])\s*(?:(\d+)\s*\*\s*)?(.+)$/u);
         if (!m || still && line === clean) throw Error(`Write a line as: ${still ? '' : width > 1 ? '(0, 0) ' : '0 '}${inputs[0]?.name ?? 'name'} ${still ? '' : '+ '}(key, value)`);
-        const time = m[1].match(/\d+/g).map(Number), diff = Number(m[3] + (m[4] ?? 1)), v = read(m[5]);
+        const time = m[1].match(/\d+/g).map(Number), diff = Number(m[3] + (m[4] ?? 1)), to = m[2].normalize('NFC'), v = read(m[5]);
         if (time.length !== width) throw Error(width > 1 ? `A time here has ${width} parts, such as (0, 1)` : 'A time here is one number');
-        if (!inputs.some(x => x.name === m[2])) throw Error(`The program does not read an input called ${m[2]}`);
+        if (!inputs.some(x => x.name === to)) throw Error(`The program does not read an input called ${to}`);
         if (v.tuple?.length !== 2) throw Error('A row is a pair: (key, value). Use () for no value');
-        const input = inputs.find(x => x.name === m[2]);
-        if (!fits(v, input.is)) throw Error(`This row does not have the shape of ${m[2]}, ${input.shape}`);
+        const input = inputs.find(x => x.name === to);
+        if (!fits(v, input.is)) throw Error(`This row does not have the shape of ${to}, ${input.shape}`);
         if (time.some((t, l) => t > horizon[l])) { beyond++; continue; }
-        lines.push(`${name}\t${m[2]}\t${time}\t${feed(v.tuple[0])} val=${feed(v.tuple[1])} diff=${diff}`);
-        fed.push({ name: m[2], row: row(...v.tuple), time, diff, line: i + 1 });
+        lines.push(`${name}\t${to}\t${time}\t${feed(v.tuple[0])} val=${feed(v.tuple[1])} diff=${diff}`);
+        fed.push({ name: to, row: row(...v.tuple), time, diff, line: i + 1 });
       } catch (e) { return { error: e.message, line: i + 1, where: 'log' }; }
     }
     return { fed, beyond };

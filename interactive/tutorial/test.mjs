@@ -56,6 +56,20 @@ if (!only.length) {
     const r = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
     if (r.line !== line) { failures++; console.log(`a mistake on line ${line} is reported on line ${r.line}: ${r.error}`); }
   }
+  // Names in any script, and `é` typed as one character or as two, in the program and in the log.
+  const e = '\u{e9}', ee = 'e\u{301}';
+  const ventes = `enum État = pay${ee} int | 未払い; enum 𝒯 = infini | b;\ninput v${ee}lo : (int, État); input 数量 : (int, 𝒯);\noutput ${e}t${ee} = v${e}lo;\noutput β = 数量;`;
+  const lines = [`v${e}lo (1, pay${ee}(3))`, `v${ee}lo (2, 未払い)`, '数量 (7, infini)'], wrote = `(1, pay${e}(3)) (2, 未払い) (7, infini)`;
+  for (const [still, log] of [[true, lines.join('\n')], [false, lines.map(l => '0 ' + l.replace(' ', ' + ')).join('\n')]]) {
+    const r = runDDIR(module, { program: ventes, log, width: 1, horizon: [0], still, answer: { program: ventes, log, names: [`${e}t${e}`, 'β'] } });
+    const rows = r.fed?.map(f => f.row.text).join(' ');
+    if (r.mistakes?.length !== 0 || rows !== wrote) { failures++; console.log(`names in other scripts: ${r.error ?? JSON.stringify([rows, r.mistakes])}`); }
+  }
+  // A mistake is found by its name, also as part of longer names, and beside characters that JavaScript counts as two.
+  for (const [program, line] of [[`input a : (int, int);\noutput m${e}t${ee} = a;\noutput b = ${ee}t${ee};`, 3], ['input 𝒯𝒯𝒯𝒯𝒯𝒯𝒯𝒯 : (int, int);\noutput b = 𝒯𝒯𝒯𝒯𝒯𝒯𝒯𝒯\n  | map((k, v) -> (k, (v, 1) ad));', 3]]) {
+    const r = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
+    if (r.line !== line) { failures++; console.log(`a mistake on line ${line} is reported on line ${r.line}: ${r.error}`); }
+  }
   // An input's number is not cut to the 32 bits of a WebAssembly `usize`.
   const { error, inputs } = runDDIR(module, { program: 'input 4294967296 as x : (int, int);\noutput a = x;', log: '', width: 1, horizon: [0], still: true });
   if (!error?.includes('too large')) { failures++; console.log(`input 4294967296 is read as ${error ?? inputs[0].name}`); }
