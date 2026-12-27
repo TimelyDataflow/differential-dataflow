@@ -308,6 +308,9 @@ fn outputs_take_names_and_tags_take_quotes() {
     for (text, expected) in [
         ("output \"b\" = a;", "an output's name takes no quotes, as `output b = …;`"),
         ("func f { output \"b\" = x; }", "takes no quotes"),
+        ("output \"person.by_city\" = a;", "as `output person_by_city = …;`"),
+        ("output \"type\" = a;", "as `output x_type = …;`"),
+        ("input \"person.by_city\" : (int, int);", "as `input person_by_city`"),
         ("output b = a | inspect(tag);", "text in quotes, as `inspect(\"tag\")`"),
         ("output a = a;", "`a`"),
         ("let b = a; output b = a;", "`b` defined twice"),

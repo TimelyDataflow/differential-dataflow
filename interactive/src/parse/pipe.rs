@@ -162,6 +162,7 @@
 
 use super::*;
 use crate::ir::Lambda;
+use crate::plan::ddp::identifier;
 
 mod fragment;
 
@@ -728,7 +729,7 @@ impl Parser {
         let label = match self.next() {
             Token::Ident(name) => InputId::Name(name),
             Token::Int(n) if self.params.is_none() => numbered(n),
-            Token::Str(name) => panic!("an input's declaration takes its name without quotes, as `input {name}`"),
+            Token::Str(name) => panic!("an input's declaration takes its name without quotes, as `input {}`", identifier(&name)),
             other => panic!("expected an input's name, got {other}"),
         };
         let name = match (&label, self.peek()) {
@@ -789,7 +790,7 @@ impl Parser {
                 self.next();
                 let name = match self.next() {
                     Token::Ident(name) => name,
-                    Token::Str(name) => panic!("an output's name takes no quotes, as `output {name} = …;`"),
+                    Token::Str(name) => panic!("an output's name takes no quotes, as `output {} = …;`", identifier(&name)),
                     other => panic!("expected an output's name, got {other}"),
                 };
                 let shape = self.declared_shape();

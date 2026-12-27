@@ -24,6 +24,10 @@ if (!only.length) {
     const r = runDDIR(module, { program, log, width: 1, horizon: [0], still: true, answer: { program: answer, log, names } });
     if ((r.where ?? r.mistakes.length) !== wanted) { failures++; console.log(`the checker, on ${what}: ${r.error ?? JSON.stringify(r.mistakes)}`); }
   }
+  // Outputs may have the names the checker would give its own inputs.
+  const clash = 'input a : (int, ()); output mine0 = a; output right0 = a; output xmine0 = a; output xxright1 = a;';
+  const same = runDDIR(module, { program: clash, log: 'a (1, ())', width: 1, horizon: [0], still: true, answer: { program: clash, log: 'a (1, ())' } });
+  if (same.mistakes?.length !== 0) { failures++; console.log(`the checker, on outputs named like its inputs: ${same.error ?? JSON.stringify(same.mistakes)}`); }
   // Right at every time shown, and not after: rows that come late, and a loop with no end.
   const base = 'input a : (int, ()); output same = a;', turn = 'var n : (int, ()); set n = a + n | map((k, _) -> ((k, 1) add, ())) ';
   for (const [what, end, wanted] of [

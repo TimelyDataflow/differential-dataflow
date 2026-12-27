@@ -117,7 +117,8 @@ struct Printer<'a> {
     counts: LambdaCounts,
 }
 
-fn identifier(text: &str) -> String {
+/// `text`, changed as little as makes it a name.
+pub(crate) fn identifier(text: &str) -> String {
     let mut name: String = text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
     if name.is_empty() { name.push('x'); }
     // The label of a numbered input is its digits; its local name is `input<N>`.
@@ -313,6 +314,12 @@ impl Printer<'_> {
     }
 
     fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
+        // A name the printed text reads must be of one collection, or it would read the other.
+        let vars: Vec<_> = scope.vars.iter().enumerate().map(|(i, v)| (&v.name, Ref::Var(i))).collect();
+        let mut bound = BTreeMap::new();
+        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).chain(vars.iter().map(|(n, r)| (*n, r))).chain(scope.exports.iter().map(|e| (&e.name, &e.value))) {
+            if *bound.entry(name).or_insert(r) != r { return Err(format!("`{name}` names two collections in scope `{}`", scope.name)); }
+        }
         let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
         if scope.kind == crate::scope_ir::ScopeKind::Loop {
@@ -669,6 +676,35 @@ mod tests {
     fn incomplete_plans_are_not_emitted_as_executable_ddp() {
         let report = super::super::report_bound(r#"input missing : (int, ()); output out = missing;"#, &[("missing", "absent::missing")], &|_| None, &crate::passes::Config::all()).unwrap();
         assert!(report.emit_ddp().is_err());
+    }
+
+    /// Only a program not written as text can give one name to two collections. Its plan is
+    /// refused, unless preparing it dropped one of the two.
+    #[test]
+    fn a_name_of_two_collections_is_not_emitted() {
+        for (text, name) in [
+            ("input a : (int, int); let z = a | negate; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("input a : (int, int); s: { let n = ::a | negate; } let z = s::n; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("input a : (int, int); s: { let z = ::a | negate; let y = z + z; let w = ::a; } output o = s::y + s::w;", "z"),
+            ("input a : (int, int); s: { set v = ::a; let y = v | negate; let w = y + y; } output o = s::y + s::w;", "v"),
+        ] {
+            for config in [crate::passes::Config::none(), crate::passes::Config::all()] {
+                let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
+                let root = &mut program.root;
+                let scope = if text.contains("output w") { root } else {
+                    root.items.iter_mut().find_map(|i| if let Item::Sub(s) = i { Some(s) } else { None }).unwrap()
+                };
+                scope.exports.iter_mut().find(|e| e.name == "w").unwrap().name = name.into();
+                let report = super::super::report_program(program, &|_| None, &config).unwrap();
+                match report.emit_ddp() {
+                    Err(error) => assert!(error.contains("names two collections"), "{error}"),
+                    Ok(emitted) => {
+                        assert!(config != crate::passes::Config::none(), "{}", emitted.text);
+                        assert!(report.compare_final(&plan(&emitted.text)).is_empty(), "{}", emitted.text);
+                    }
+                }
+            }
+        }
     }
 
     /// Only a program not written as text can have such a label, and its plan would not parse.
