@@ -387,6 +387,28 @@ fn a_let_may_declare_its_shape() {
     }
 }
 
+/// A definition is checked with `int` diffs, so a call may not bring others.
+#[test]
+fn arguments_have_int_diffs() {
+    let src = r#"
+        func totals<K> {
+            input xs : K;
+            let counts : (K, int) = xs | count;
+            output result = counts;
+        }
+        let pairs = input 0 : (int, (int, int)) | scale;
+        let a = call totals { xs = pairs };
+        output out = a::result;
+    "#;
+    let why = "call `a` to `totals`, input `xs`: expected diff Int, got (Int, Int)";
+    reject(src, why);
+    plan::report(&src.replace("(int, (int, int))", "(int, int)"), &|_| None, &Config::none()).unwrap();
+    // A call inside a function has the same rule.
+    let inner = src.replace("let pairs = input 0 : (int, (int, int)) | scale;", "func outer { input rows : (int, (int, int)); let a = call totals { xs = rows | scale }; output out = a::result; }")
+        .replace("let a = call totals { xs = pairs };\n        output out = a::result;", "let b = call outer { rows = input 0 : (int, (int, int)) };\n        output out = b::out;");
+    reject(&inner, &format!("function `outer`: {why}"));
+}
+
 #[test]
 fn inputs_are_declared_by_label() {
     let src = r#"
