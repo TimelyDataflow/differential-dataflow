@@ -43,6 +43,11 @@ if (!only.length) {
     const r = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
     if (r.line !== line) { failures++; console.log(`a mistake on line ${line} is reported on line ${r.line}: ${r.error}`); }
   }
+  // An input's number is not cut to the 32 bits of a WebAssembly `usize`.
+  for (const program of ['input 4294967296 as x : (int, int);\noutput a = x;', 'let x = input 4294967296 : (int, int);\noutput a = x;']) {
+    const { error, inputs } = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
+    if (!error?.includes('too large')) { failures++; console.log(`input 4294967296 is read as ${error ?? inputs[0].name}`); }
+  }
   const windows = await loadLessons(async file => String(read(file)).replace(/\n/g, '\r\n'));
   if (JSON.stringify(windows) !== JSON.stringify(LESSONS)) { failures++; console.log('Lessons with CRLF line endings read differently'); }
 }

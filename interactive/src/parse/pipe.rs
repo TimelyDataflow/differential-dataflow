@@ -101,6 +101,10 @@
 //! Even the parsed view shows the expansion.
 //!
 //! Statements include `let x = …;`, `set x = …;` and root-only `output "name" = …;`.
+//! At a program or function root, `input edges : shape;` declares the input labelled `edges` and
+//! binds it to that name. `input edges as links : shape;` binds only `links`, and leaves the name
+//! `edges` free; clients, loads and calls still use the label. A program's numbered input needs a
+//! name, as `input 0 as links : shape;`. A label is declared once.
 //! At a program or function root, `output name = …;` also binds `name` as a local let.
 //! Both `let name = region { … };` and `let name = loop { … };` nest scopes.
 //! Only a loop adds a coordinate. The spelling `name: { … }` also means loop.
@@ -166,7 +170,7 @@ mod fragment;
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Let, Var, Set, Output, Type, Enum, Struct,
-    Input, Import, Map, Join, Min, Distinct, Count, Collect, Arrange, Negate, Filter, FlatMap, Inspect,
+    Input, Import,
     Ident(String), Int(i64), Str(String),
     /// A slot written as a corgi lambda, `pat -> body`, kept as corgi source.
     Lambda { pat: String, body: String },
@@ -432,20 +436,20 @@ fn lex(input: &str, from: usize) -> Vec<Token> {
 }
 
 /// The lexer's keywords: an identifier spelled like one lexes as the keyword, never as a name.
+/// The operators' words are not here: an operator only follows `|`, so its word may also be a name.
 /// `crate::ir::KEYWORDS` lists the same names, for code below the parser.
 fn keyword(ident: &str) -> Option<Token> {
     Some(match ident {
         "let" => Token::Let, "var" => Token::Var, "set" => Token::Set, "output" => Token::Output,
         "type" => Token::Type, "enum" => Token::Enum, "struct" => Token::Struct,
         "input" => Token::Input, "import" => Token::Import,
-        "map" => Token::Map,
-        "join" => Token::Join, "min" => Token::Min, "distinct" => Token::Distinct,
-        "count" => Token::Count, "collect" => Token::Collect,
-        "flatmap" => Token::FlatMap,
-        "arrange" => Token::Arrange, "negate" => Token::Negate,
-        "filter" => Token::Filter, "inspect" => Token::Inspect,
         _ => return None,
     })
+}
+
+/// The label of `input n`. A target's `usize` may be narrower than the number.
+fn numbered(n: i64) -> crate::scope_ir::InputId {
+    crate::scope_ir::InputId::Number(n.try_into().unwrap_or_else(|_| panic!("input {n} is too large a number")))
 }
 
 struct Parser {
@@ -674,6 +678,8 @@ impl Parser {
         self.expect(&Token::RBrace);
         assert!(!body.iter().any(|s| matches!(s, Stmt::PublicLet(..))),
             "declare outputs at the program or function root");
+        assert!(!body.iter().any(|s| matches!(s, Stmt::Input(..))),
+            "declare inputs at the program or function root");
         Stmt::Scope(name, kind, body)
     }
 
@@ -696,18 +702,9 @@ impl Parser {
         }
         self.params = Some(params);
         self.expect(&Token::LBrace);
-        let mut inputs = Vec::new();
-        while *self.peek() == Token::Input {
-            self.next();
-            let label = self.parse_ident();
-            assert!(!inputs.iter().any(|(n, _)| *n == label), "duplicate input `{label}` in `{name}`");
-            let row = self.declared_shape().unwrap_or_else(|| panic!("input `{label}` in `{name}` needs a shape"));
-            self.expect(&Token::Semi);
-            inputs.push((label, row));
-        }
         let body = self.parse_program();
         self.expect(&Token::RBrace);
-        Stmt::Func { name, params: self.params.take().unwrap(), inputs, body }
+        Stmt::Func { name, params: self.params.take().unwrap(), body }
     }
 
     fn call(&mut self, name: String) -> Stmt {
@@ -726,9 +723,30 @@ impl Parser {
         Stmt::Call { name, func, args }
     }
 
+    /// `input label as name : shape;`. The name is the label when it is left out.
+    fn input(&mut self) -> Stmt {
+        use crate::scope_ir::InputId;
+        self.next();
+        let label = match self.next() {
+            Token::Ident(name) => InputId::Name(name),
+            Token::Int(n) if self.params.is_none() => numbered(n),
+            Token::Str(name) => panic!("an input's declaration takes its name without quotes, as `input {name}`"),
+            other => panic!("expected an input's name, got {other}"),
+        };
+        let name = match (&label, self.peek()) {
+            (_, Token::Ident(word)) if word == "as" => { self.next(); self.parse_ident() }
+            (InputId::Name(name), _) => name.clone(),
+            (InputId::Number(n), _) => panic!("input {n} needs a name, as `input {n} as name`"),
+        };
+        let shape = self.declared_shape().unwrap_or_else(|| panic!("input `{}` needs a shape", label.label()));
+        self.expect(&Token::Semi);
+        Stmt::Input(label, name, shape)
+    }
+
     fn parse_stmt(&mut self) -> Stmt {
         use crate::scope_ir::ScopeKind;
         match self.peek().clone() {
+            Token::Input => self.input(),
             Token::Let => {
                 self.next();
                 let name = self.parse_ident();
@@ -831,7 +849,7 @@ impl Parser {
                 self.next();
                 assert!(self.params.is_none(), "a function can only read its declared inputs");
                 let input = match self.next() {
-                    Token::Int(n) => crate::scope_ir::InputId::Number(n as usize),
+                    Token::Int(n) => numbered(n),
                     Token::Str(name) => {
                         assert!(crate::scope_ir::InputId::is_name(&name), "input name {name:?} must be an identifier");
                         crate::scope_ir::InputId::Name(name)
@@ -895,8 +913,8 @@ impl Parser {
 
     fn parse_pipe_op(&mut self, lhs: Expr) -> Expr {
         match self.peek().clone() {
-            Token::Map => { self.next(); Expr::Map(Box::new(lhs), self.slot()) },
-            Token::Join => {
+            Token::Ident(name) if name == "map" => { self.next(); Expr::Map(Box::new(lhs), self.slot()) },
+            Token::Ident(name) if name == "join" => {
                 self.next();
                 self.expect(&Token::LParen);
                 let rhs = self.parse_pipe_expr();
@@ -904,10 +922,10 @@ impl Parser {
                 self.expect(&Token::RParen);
                 Expr::Join(Box::new(lhs), Box::new(rhs), projection)
             },
-            Token::Min => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Min) },
-            Token::Distinct => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Distinct) },
-            Token::Count => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Count) },
-            Token::Collect => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Collect) },
+            Token::Ident(name) if name == "min" => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Min) },
+            Token::Ident(name) if name == "distinct" => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Distinct) },
+            Token::Ident(name) if name == "count" => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Count) },
+            Token::Ident(name) if name == "collect" => { self.next(); Expr::Reduce(Box::new(lhs), Reducer::Collect) },
             Token::Ident(name) if name == "reduce" => {
                 self.next(); self.expect(&Token::LParen);
                 // `reduce(limit k, (k, vals) -> …)`: the lambda is handed each key's first `k` values.
@@ -924,10 +942,10 @@ impl Parser {
                 self.expect(&Token::RParen);
                 Expr::Reduce(Box::new(lhs), Reducer::Expr(lambda, limit))
             },
-            Token::FlatMap => { self.next(); Expr::FlatMap(Box::new(lhs), self.slot()) },
-            Token::Arrange => { self.next(); Expr::Arrange(Box::new(lhs)) },
-            Token::Negate => { self.next(); Expr::Negate(Box::new(lhs)) },
-            Token::Filter => { self.next(); Expr::Filter(Box::new(lhs), self.slot()) },
+            Token::Ident(name) if name == "flatmap" => { self.next(); Expr::FlatMap(Box::new(lhs), self.slot()) },
+            Token::Ident(name) if name == "arrange" => { self.next(); Expr::Arrange(Box::new(lhs)) },
+            Token::Ident(name) if name == "negate" => { self.next(); Expr::Negate(Box::new(lhs)) },
+            Token::Ident(name) if name == "filter" => { self.next(); Expr::Filter(Box::new(lhs), self.slot()) },
             Token::Ident(name) if name == "scale" => { self.next(); Expr::Scale(Box::new(lhs)) },
             Token::Ident(name) if name == "lift" => { self.next(); Expr::Lift(Box::new(lhs)) },
             Token::Ident(name) if name == "half_join" => {
@@ -948,7 +966,7 @@ impl Parser {
                 let time = self.slot();
                 Expr::JoinFunction(Box::new(lhs), Lambda::compose("(k, v)", &[(&time, "(k, v)".into())], |r| format!("((k, v), {}, 1) enlist", r[0])))
             },
-            Token::Inspect => { self.next(); self.expect(&Token::LParen); let l = self.parse_ident(); self.expect(&Token::RParen); Expr::Inspect(Box::new(lhs), l) },
+            Token::Ident(name) if name == "inspect" => { self.next(); self.expect(&Token::LParen); let l = self.parse_ident(); self.expect(&Token::RParen); Expr::Inspect(Box::new(lhs), l) },
             other => panic!("expected a step after `|`, got {other}"),
         }
     }
@@ -1188,9 +1206,26 @@ mod tests {
         }
     }
 
+    /// An operator only follows `|`, so its word may also name a binding.
+    #[test]
+    fn operator_words_are_names_too() {
+        for word in ["map", "join", "min", "distinct", "count", "collect", "flatmap", "arrange", "negate", "filter", "inspect"] {
+            let text = format!("input {word} : (int, int);
+                let a = {word} | distinct + {word}(k, v) * {word}(v, w) |- (k, w);
+                {word}: {{ set {word} = {word}; }}
+                output {word} = a | join({word}::{word}) | inspect({word});");
+            assert_eq!(parse(&text).len(), 4, "{word}");
+        }
+    }
+
     #[test]
     fn errors_quote_the_source() {
         for (text, expected) in [
+            ("input a;", "input `a` needs a shape"),
+            ("input 0 : int;", "input 0 needs a name, as `input 0 as name`"),
+            ("input \"a\" : int;", "an input's declaration takes its name without quotes, as `input a`"),
+            ("func f { input 0 as a : int; output b = a; }", "expected an input's name, got `0`"),
+            ("s: { input a : int; }", "declare inputs at the program or function root"),
             ("let a = input 0 : (int, int);\nlet b = a\n  | map((k, v) -> (k, (v, 1) add)\n  | count;", "the `(` on line 3 is not closed"),
             ("r: {\n  let b = a | join(c,\n    (k, x) -> (k, x); }", "the `(` on line 2 does not match the `}` on line 3"),
             ("output \"b\" = a\n  | map((k, v) -> (k, [1, 2));", "the `[` on line 2 does not match the `)` on line 2"),

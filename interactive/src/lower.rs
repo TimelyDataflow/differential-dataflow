@@ -77,7 +77,7 @@ fn collect_scopes(funcs: &Functions, body: &[Stmt], path: &[String], visible: &m
     for stmt in body {
         let name = match stmt {
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
-            Stmt::Let(n, ..) | Stmt::PublicLet(n, ..) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => n,
+            Stmt::Input(_, n, _) | Stmt::Let(n, ..) | Stmt::PublicLet(n, ..) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => n,
             Stmt::Var(..) | Stmt::Output(..) => continue,
         };
         // Duplicate and conflicting definitions are reported while lowering.
@@ -220,7 +220,7 @@ fn resolve_body(body: &mut [Stmt], here: &[String], scopes: &HashMap<Vec<String>
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
             Stmt::Let(name, _, expr) | Stmt::PublicLet(name, _, expr) => resolve_expr(expr, here, Some(name), scopes, plan),
             Stmt::Set(_, expr) | Stmt::Output(_, _, expr) => resolve_expr(expr, here, None, scopes, plan),
-            Stmt::Var(..) => {},
+            Stmt::Input(..) | Stmt::Var(..) => {},
             Stmt::Call { name, args, .. } => {
                 for (_, arg) in args { resolve_expr(arg, here, Some(name), scopes, plan); }
             }
@@ -281,7 +281,7 @@ fn collect_body_free_names(body: &[Stmt], out: &mut BTreeSet<RefName>) {
     for stmt in body {
         match stmt {
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
-            Stmt::Let(n, ..) | Stmt::PublicLet(n, ..) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => { local.insert(n.as_str()); },
+            Stmt::Input(_, n, _) | Stmt::Let(n, ..) | Stmt::PublicLet(n, ..) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => { local.insert(n.as_str()); },
             Stmt::Output(_, _, _) => {},
         }
     }
@@ -302,7 +302,7 @@ fn collect_body_references(body: &[Stmt], out: &mut BTreeSet<RefName>) {
         match stmt {
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
             Stmt::Let(_, _, e) | Stmt::PublicLet(_, _, e) | Stmt::Set(_, e) | Stmt::Output(_, _, e) => expr_free_names(e, out),
-            Stmt::Var(_, _) => {},
+            Stmt::Input(..) | Stmt::Var(..) => {},
             Stmt::Call { args, .. } => for (_, arg) in args { expr_free_names(arg, out); },
             Stmt::Scope(_, _, b) => collect_body_free_names(b, out),
         }
@@ -580,8 +580,23 @@ fn lower_scope_tree(
                 assert!(child_bodies.insert(name.clone(), Child::Call(func, args)).is_none(), "scope `{name}` defined twice");
                 order.push((ItemKind::Scope, name.clone()));
             }
-            Stmt::Output(..) => {},
+            Stmt::Input(..) | Stmt::Output(..) => {},
         }
+    }
+
+    // Inputs need nothing lowered before them.
+    let mut names = Vec::new();
+    for stmt in body {
+        let Stmt::Input(label, name, shape) = stmt else { continue };
+        assert!(!s.input_import.contains_key(label), "input `{}` is declared twice", label.label());
+        assert!(!lets.contains_key(name) && !set_names.contains(name.as_str()) && !child_bodies.contains_key(name),
+            "`{name}` names an input, and is defined again in this scope");
+        let r = s.input_ref(label);
+        s.imports.last_mut().unwrap().shape = Some(shape.clone());
+        names.push((name.clone(), r.clone()));
+        let path = PathKey { anchor: address.to_vec(), target: address.to_vec(), field: name.clone() };
+        assert!(s.env.insert(RefName::Plain(name.clone()), r.clone()).is_none(), "two inputs are named `{name}`");
+        s.env.insert(RefName::Path(path), r);
     }
 
     for name in declarations.keys() {
@@ -643,7 +658,6 @@ fn lower_scope_tree(
         }
     }
     drop(deps);
-    let mut names = Vec::new();
     let mut ready: BTreeSet<usize> = (0..pending.len()).filter(|&i| remaining[i] == 0).collect();
     while let Some(pos) = ready.pop_first() {
         for &u in &users[pos] {

@@ -7,16 +7,18 @@ impl Printer<'_> {
         let indent = "    ".repeat(depth);
         for stmt in statements {
             match stmt {
-                Stmt::Func { name, params, inputs, body } => {
+                Stmt::Func { name, params, body } => {
                     let args = if params.is_empty() { String::new() } else { format!("<{}>", params.join(", ")) };
                     writeln!(out, "func {name}{args} {{").unwrap();
                     self.params = Some(params.clone());
-                    for (label, shape) in inputs {
-                        writeln!(out, "    input {label} : {};", self.shape(shape)?).unwrap();
-                    }
                     self.statements(body, depth + 1, out)?;
                     self.params = None;
                     writeln!(out, "}}").unwrap();
+                }
+                Stmt::Input(label, name, shape) => {
+                    let label = label.label();
+                    let bound = if label == *name { String::new() } else { format!(" as {name}") };
+                    writeln!(out, "{indent}input {label}{bound} : {};", self.shape(shape)?).unwrap();
                 }
                 Stmt::Call { name, func, args } => {
                     let args = args.iter().map(|(k,e)| Ok(format!("{k} = {}", self.expression(e)?)))
