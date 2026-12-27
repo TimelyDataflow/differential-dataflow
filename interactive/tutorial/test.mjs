@@ -19,7 +19,7 @@ if (!only.length) {
     ['an enum in another order in an input', swapped, ['keys'], 0],
     ['an enum in another order in an output', swapped, ['same'], 'answers'],
     ['a missing row', answer.replace('= a;', '= a | filter((k, _) -> (k, 1) ne);'), undefined, 1],
-    ['an output the answer does not have', answer, ['keys', 'kees'], 'answers'],
+    ['an output the answer does not have', answer, ['keys', 'kees'], 'page'],
   ]) {
     const r = runDDIR(module, { program, log, width: 1, horizon: [0], still: true, answer: { program: answer, log, names } });
     if ((r.where ?? r.mistakes.length) !== wanted) { failures++; console.log(`the checker, on ${what}: ${r.error ?? JSON.stringify(r.mistakes)}`); }
@@ -28,6 +28,9 @@ if (!only.length) {
   const clash = 'input a : (int, ()); output mine0 = a; output right0 = a; output xmine0 = a; output xxright1 = a;';
   const same = runDDIR(module, { program: clash, log: 'a (1, ())', width: 1, horizon: [0], still: true, answer: { program: clash, log: 'a (1, ())' } });
   if (same.mistakes?.length !== 0) { failures++; console.log(`the checker, on outputs named like its inputs: ${same.error ?? JSON.stringify(same.mistakes)}`); }
+  // An answer that does not run is the page's mistake, and not the reader's.
+  const blamed = runDDIR(module, { program: answer, log, width: 1, horizon: [0], still: true, answer: { program: 'output "same" = a;', log } });
+  if (blamed.where !== 'page') { failures++; console.log(`the checker blames the ${blamed.where} for a mistake in the answer`); }
   // Right at every time shown, and not after: rows that come late, and a loop with no end.
   const base = 'input a : (int, ()); output same = a;', turn = 'var n : (int, ()); set n = a + n | map((k, _) -> ((k, 1) add, ())) ';
   for (const [what, end, wanted] of [

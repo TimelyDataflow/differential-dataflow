@@ -37,6 +37,7 @@ main{padding:clamp(20px,2.6vw,36px) max(2.4vw,16px) 48px;max-width:1240px}
 #text{max-width:72ch}
 #bench{display:grid;grid-auto-flow:dense;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(18px,2.4vw,34px);margin-top:20px;align-items:start}
 .head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 6px}
+#reset-all{margin:18px 0 0 8px}
 .plain{border:0;background:none;color:var(--green);text-decoration:underline;padding:4px 0;font-size:15px}
 .edit{position:relative;display:grid;overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--sheet)}
 .edit:focus-within{border-color:var(--green);box-shadow:0 0 0 1px var(--green)}
@@ -86,7 +87,7 @@ main{padding:clamp(20px,2.6vw,36px) max(2.4vw,16px) 48px;max-width:1240px}
 #words dl{margin:0 0 18px;break-inside:avoid}
 #words dt{font:14px/1.45 var(--mono);margin-top:7px}#words dd{margin:0;font-size:15.5px;line-height:1.4}
 [hidden]{display:none!important}
-@media(max-width:1080px){#page{grid-template-columns:minmax(0,1fr)}nav{padding:12px max(2.4vw,16px)}nav>div{display:none}#pick{display:block}}
+@media(max-width:1080px){#page{grid-template-columns:minmax(0,1fr)}nav{padding:12px max(2.4vw,16px)}nav>div{display:none}#pick{display:block}#reset-all{margin:6px 0 0}}
 @media(max-width:760px){#bench{grid-template-columns:minmax(0,1fr)}#bench>div{grid-column:1}.edit pre,.edit textarea{font-size:13px}.edit textarea{font-size:13px}}
 </style></head><body>
 <header>
@@ -94,7 +95,7 @@ main{padding:clamp(20px,2.6vw,36px) max(2.4vw,16px) 48px;max-width:1240px}
 <p>DDIR is a small language for answers that stay up to date while the data changes. Learn to write programs for data that holds still, then let the data move. DDIR itself runs in this page.</p>
 </header>
 <div id="page">
-<nav aria-label="Lessons"><div id="list"></div><select id="pick" aria-label="Lesson"></select></nav>
+<nav aria-label="Lessons"><div id="list"></div><select id="pick" aria-label="Lesson"></select><button class="plain" id="reset-all">Start every lesson over</button></nav>
 <main>
   <h2 id="title" tabindex="-1"></h2>
   <div id="text"></div>
@@ -147,7 +148,12 @@ main{padding:clamp(20px,2.6vw,36px) max(2.4vw,16px) 48px;max-width:1240px}
 <div class="cols" id="cols"></div>
 <p class="small">The <a href="https://github.com/TimelyDataflow/differential-dataflow/blob/master-next/interactive/LANGUAGE.md">language reference</a> has the rest, and the <a href="https://github.com/TimelyDataflow/differential-dataflow/blob/master-next/interactive/examples/recipes/README.md">recipes</a> show how to make programs fast. This page shows a list of character codes as text when it holds a letter, and as numbers otherwise. The log format on this page belongs to the page. A DDIR server has its own commands.</p>
 </section>
-<script src="engine.js"></script>
-<script src="lessons.js"></script>
-<script src="page.js"></script>
+<script>
+// A file of this site, fetched again if it has changed. A browser may keep an old copy of a script,
+// and old scripts do not work with a new DDIR, so the scripts are fetched this way too.
+const get = path => fetch(path, { cache: 'no-cache' }).then(reply => { if (!reply.ok) throw Error(`${path}: ${reply.status}`); return reply; });
+Promise.all(['engine.js', 'lessons.js', 'page.js'].map(path => get(path).then(reply => reply.text()).then(text => `${text}\n//# sourceURL=${path}`)))
+  .then(texts => { for (const textContent of texts) document.body.append(Object.assign(document.createElement('script'), { textContent })); })
+  .catch(e => { document.getElementById('text').textContent = 'The page did not load. ' + e.message; });
+</script>
 </body></html>
