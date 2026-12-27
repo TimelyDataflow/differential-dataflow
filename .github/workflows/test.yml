@@ -125,6 +125,8 @@ jobs:
         run: interactive/tutorial/build-wasm.sh
       - name: Run every lesson
         run: node interactive/tutorial/test.mjs
+      - name: Run the playground's projects
+        run: node interactive/tutorial/page/playground/test.mjs
 
   # Check for clippy warnings
   clippy:

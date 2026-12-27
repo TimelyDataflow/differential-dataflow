@@ -1,0 +1,11 @@
+-- Light fades with the distance walked.
+
+input distance : ((int, int), int);
+input walls : ((int, int), ());
+
+let light = distance
+    | map((at, d) -> (at, (0, (255, (d, 9) mul) sub) max))
+    | map((at, b) -> (at, (b, ((b, 3) mul, 4) div, (b, 3) div)));
+let stone = walls | map((at, _) -> (at, (70, 80, 95)));
+
+output screen = light + stone;

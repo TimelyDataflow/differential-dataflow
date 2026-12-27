@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DDIR playground</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600;800&family=Space+Grotesk:wght@600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f7f5,#0f1512);--sheet:light-dark(#fbfdfb,#141b17);--ink:light-dark(#16201b,#e2eae5);--soft:light-dark(#55655c,#93a39a);--line:light-dark(#d3ddd6,#28332d);--green:light-dark(#1c6b4c,#6fcf9f);--orange:light-dark(#b8410a,#ff9d57);--wash:light-dark(#e9f0eb,#19221d)}
+:root{--tint:color-mix(in srgb,var(--green) 13%,var(--sheet));--display:"Space Grotesk",Inter,system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:var(--bg);color:var(--ink);font:14.5px/1.5 Inter,system-ui,sans-serif}
+h1{font:600 19px/1 var(--display);margin:0}
+button,select,input{font:inherit;color:inherit}button,select{cursor:pointer}
+:focus-visible{outline:2px solid var(--green);outline-offset:1px}
+[hidden]{display:none!important}
+a,.plain{color:var(--green)}.plain{border:0;background:none;padding:2px 4px;text-decoration:underline}
+.soft{color:var(--soft)}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:9px 16px}
+header{border-bottom:1px solid var(--line)}header .end{margin-left:auto}
+select,input[type=number],.btn{border:1px solid var(--line);border-radius:5px;background:var(--sheet);padding:4px 9px}
+input[type=number]{width:4.4em}.btn:hover{border-color:var(--ink)}
+.btn.main{background:var(--green);border-color:var(--green);color:var(--bg);font-weight:600;width:5.4em}
+#work{display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(320px,5fr) minmax(320px,6fr)}
+#write{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;border-right:1px solid var(--line)}
+#wires{background:var(--wash);border-bottom:1px solid var(--line);padding:9px 16px 11px}
+#wires p{margin:0;font-size:13.5px}
+#tabs{position:relative;display:flex;justify-content:space-between;gap:26px;padding-top:40px}
+#tabs svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+#tabs path{fill:none;stroke:var(--soft);stroke-width:1.2;opacity:.55}#tabs .on path{stroke:var(--green);stroke-width:1.8;opacity:1}
+#tabs text{font:11.5px var(--mono);fill:var(--soft);text-anchor:middle;paint-order:stroke;stroke:var(--wash);stroke-width:4px}#tabs .on text{fill:var(--ink)}
+#tabs div{position:relative;display:flex;flex-direction:column;gap:12px;align-items:center}
+#tabs button{border:1px solid var(--soft);border-radius:6px;background:var(--sheet);padding:4px 11px;font:13px var(--mono);white-space:nowrap}
+#tabs button[data-tab=inputs]{border-style:dashed}
+#tabs button[aria-selected=true]{border-color:var(--green);background:var(--green);color:var(--bg);font-weight:600}
+#tabs .wrong{box-shadow:0 0 0 2px var(--orange)}#tabs .wrong::after{content:" !";font-weight:800}
+.edit{position:relative;display:grid;overflow:auto;background:var(--sheet);align-content:stretch}
+.edit pre,.edit textarea{grid-area:1/1;margin:0;padding:12px 16px 40px;border:0;font:13.5px/1.55 var(--mono);font-variant-ligatures:none;white-space:pre;tab-size:4}
+.edit pre{pointer-events:none;min-width:max-content}
+.edit textarea{resize:none;background:none;color:transparent;caret-color:var(--ink);overflow:hidden;width:100%;height:100%;outline:none}
+.edit b{font-weight:800;color:var(--green)}.edit i{font-style:normal;color:var(--soft)}.edit em{font-style:normal;color:var(--green)}.edit u{text-decoration:none;color:var(--orange)}
+.edit .bad{background:color-mix(in srgb,var(--orange) 22%,transparent);display:inline-block;min-width:100%}
+#error{margin:0;padding:9px 16px;border-top:1px solid var(--line);color:var(--orange);white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto}#error:empty{display:none}
+#about{border-top:1px solid var(--line);padding:9px 16px;background:var(--wash)}
+#about label{display:inline-flex;align-items:center;gap:7px;margin-right:18px;font:13px var(--mono)}#about select{max-width:230px}
+#see{overflow:auto;padding:0 16px 16px}
+#see .bar{padding:9px 0}
+#panes{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:18px;align-items:start}
+.pane .top{display:flex;align-items:baseline;gap:4px 8px;margin-bottom:5px}
+.pane h2{font:600 14px var(--mono);margin:0;white-space:nowrap}.pane h2 button{border:0;background:none;padding:0;font-weight:400;color:var(--soft)}.pane h2 button:hover{color:var(--green);text-decoration:underline}
+.pane .top code{font:12px var(--mono);color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.pane .plain{font-size:13px;flex:none}
+.pane canvas{display:block;width:100%;border:1px solid var(--line);cursor:crosshair;touch-action:none}
+.pane .foot{display:flex;justify-content:space-between;gap:10px;font:12px/1.7 var(--mono);color:var(--soft);min-height:1.7em}
+.pane .foot span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scale{display:inline-block;width:52px;height:8px;margin:0 5px;border:1px solid var(--line);background:linear-gradient(90deg,var(--sheet),var(--orange))}
+.pane ul{list-style:none;margin:0;padding:0;border:1px solid var(--line);background:var(--sheet);height:260px;overflow:auto;font:13px/1.6 var(--mono)}
+.pane li{display:flex;justify-content:space-between;gap:10px;padding:0 8px}.pane li.new{background:var(--tint)}
+footer{border-top:1px solid var(--line);background:var(--wash)}
+#track{position:relative;flex:1 1 300px;height:44px}
+#track canvas{position:absolute;inset:0;width:100%;height:100%}
+#track input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}
+#track:focus-within{outline:2px solid var(--green)}
+#step{font:600 14px var(--mono);min-width:8.5em}
+@media(max-width:820px){body{height:auto}#work{grid-template:none/minmax(0,1fr)}#write{border-right:0;grid-template-rows:auto minmax(320px,auto) auto auto}footer{position:sticky;bottom:0}}
+</style></head><body>
+<header class="bar">
+  <h1>DDIR playground</h1>
+  <label>Project <select id="project"></select></label>
+  <button class="plain" id="reset">Start this project over</button>
+  <a class="end" href="../">Tutorial</a>
+  <a href="https://github.com/TimelyDataflow/differential-dataflow/blob/master-next/interactive/LANGUAGE.md">Language reference</a>
+</header>
+<div id="work">
+  <section id="write" aria-label="Programs">
+    <div id="wires">
+      <p class="soft">Each solid box is a DDIR program. The page tells <code>host</code> what the mouse and keys do, and draws the outputs. The programs do the rest: click one to read it, and change any but <code>host</code>. <button class="plain" id="add">Add a program</button></p>
+      <div id="tabs" role="tablist" aria-label="Programs, and what each reads from the others"></div>
+    </div>
+    <div class="edit"><pre aria-hidden="true"></pre><textarea id="text" aria-label="Program" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea></div>
+    <p id="error" role="status"></p>
+    <div id="about"></div>
+  </section>
+  <section id="see" aria-label="Collections">
+    <div class="bar">
+      <label>Show <input type="number" id="wide" min="1" max="200" aria-label="Squares across"> × <input type="number" id="high" min="1" max="200" aria-label="Squares down"> squares</label>
+      <button class="plain" id="undo" title="Take back what the mouse did in its last press">Undo last press</button>
+    </div>
+    <div id="panes"></div>
+    <p id="more" class="soft"></p>
+  </section>
+</div>
+<footer class="bar">
+  <button class="btn main" id="play">Play</button>
+  <span><button class="btn" id="back" aria-label="One step back">◀</button> <button class="btn" id="next" aria-label="One step on">▶</button></span>
+  <span id="step">Loading…</span>
+  <div id="track"><canvas></canvas><input type="range" id="time" min="0" value="0" aria-label="Step"></div>
+  <label><select id="rate" aria-label="Speed"><option value="2">2</option><option value="4">4</option><option value="8">8</option><option value="15">15</option><option value="30">30</option><option value="60">60</option></select> steps a second</label>
+  <button class="plain" id="rewind" title="Go to step 0, and forget what the mouse and keys did">Rewind</button>
+</footer>
+<script>
+// Fetched again if changed, as in the tutorial: old scripts do not work with a new DDIR.
+const get = path => fetch(path, { cache: 'no-cache' }).then(reply => { if (!reply.ok) throw Error(`${path}: ${reply.status}`); return reply; });
+const read = path => get(path).then(reply => reply.text());
+Promise.all(['../engine.js', '../colors.js', 'session.js', 'playground.js'].map(read)).then(([engine, colors, session, page]) => {
+  window.WORKER = `${engine}\n${session}`;
+  document.body.append(Object.assign(document.createElement('script'), { textContent: `${engine}\n${colors}\n${session}\n${page}\n//# sourceURL=playground.js` }));
+}).catch(e => { document.getElementById('step').textContent = 'The page did not load. ' + e.message; });
+</script>
+</body></html>
