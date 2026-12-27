@@ -91,6 +91,12 @@ impl Server {
         Ok(())
     }
 
+    /// Whether this worker has seen the last of an output's changes. An output that feeds back on
+    /// itself may never finish, even once its inputs have.
+    pub fn finished(&self, trace: &str) -> Result<bool, String> {
+        Ok(self.outputs.get(trace).ok_or_else(|| format!("no trace {trace:?}"))?.probe.done())
+    }
+
     // A conservative target derived from commanded capabilities, never worker-local probes.
     // Imports form a DAG (producers exist before consumers); the set avoids revisiting diamonds.
     pub(super) fn collect_frontier(&self, prog: &str, seen: &mut std::collections::HashSet<String>, frontier: &mut Antichain<HostTime>) {

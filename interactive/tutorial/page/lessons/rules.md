@@ -4,56 +4,67 @@ Longer matches are easier to read as a rule.
 Name the parts of each row, and use the same name twice where values must agree.
 After `|-` comes the row to make.
 
-`?b(…)` keeps a row only if `b` has a match, and `!b(…)` keeps it only if `b` has none.
-`@gt(x, 20)` compares two values, and `@add(x, y, z)` computes `z`.
-An underscore means any value.
+A line that starts with `@` works on values you have already named.
+`@gt(x, 20)` keeps a row if `x` is greater than 20.
+`@add(x, y, z)` adds `x` and `y`, and calls the result `z`.
 
 DDIR turns a rule into the same maps and joins you would write by hand.
 This notation is still an experiment, and may change.
 
 ```program
 type Text = List(int);
-let orders  = input "orders"  : (Text, int);    -- customer -> dollars
-let people  = input "people"  : (Text, Text);   -- customer -> city
-let blocked = input "blocked" : (Text, ());     -- customer
+let orders   = input "orders"   : (Text, int);    -- the customer, and the dollars
+let people   = input "people"   : (Text, Text);   -- the customer, and their city
+let shipping = input "shipping" : (Text, int);    -- the city, and the cost to ship there
 
--- Large orders from customers who are not blocked, by city.
-output "good" = orders(who, dollars) * people(who, city) * !blocked(who, _) * @gt(dollars, 20)
-             |- (city, (who, dollars));
+-- Large orders, by city.
+output "large" = orders(who, dollars)
+               * people(who, city)
+               * @gt(dollars, 20)
+               |- (city, (who, dollars));
 ```
 
 ```rows
-people  ("Ada", "Oslo")
-people  ("Bo", "Lima")
-people  ("Cy", "Lima")
-orders  ("Ada", 40)
-orders  ("Bo", 15)
-orders  ("Bo", 60)
-blocked ("Ada", ())
+people   ("Ada", "Oslo")
+people   ("Bo", "Lima")
+people   ("Cy", "Lima")
+orders   ("Ada", 40)
+orders   ("Bo", 15)
+orders   ("Bo", 60)
+shipping ("Oslo", 5)
+shipping ("Lima", 9)
 ```
 
 ```settings
-check: quiet
+check: to_pay
 ```
 
 ## Task
 
-Add an output `"quiet"` with rows `(who, city)` for the people who have placed no orders.
+Add an output `"to_pay"` with a row `(who, total)` for each order: its dollars, and the cost to ship to that customer's city.
 
 ## Hint
 
-Start from `people(who, city)` and add one test with `!`.
+Match `orders`, then `people` to learn the `city`, then `shipping` to learn its `cost`.
+`@add` gives you the `total`.
 
 ```solution
 type Text = List(int);
-let orders  = input "orders"  : (Text, int);
-let people  = input "people"  : (Text, Text);
-let blocked = input "blocked" : (Text, ());
+let orders   = input "orders"   : (Text, int);    -- the customer, and the dollars
+let people   = input "people"   : (Text, Text);   -- the customer, and their city
+let shipping = input "shipping" : (Text, int);    -- the city, and the cost to ship there
 
-output "good" = orders(who, dollars) * people(who, city) * !blocked(who, _) * @gt(dollars, 20)
-             |- (city, (who, dollars));
+-- Large orders, by city.
+output "large" = orders(who, dollars)
+               * people(who, city)
+               * @gt(dollars, 20)
+               |- (city, (who, dollars));
 
-output "quiet" = people(who, city) * !orders(who, _) |- (who, city);
+output "to_pay" = orders(who, dollars)
+                * people(who, city)
+                * shipping(city, cost)
+                * @add(dollars, cost, total)
+                |- (who, total);
 ```
 
 ```extra
@@ -61,4 +72,6 @@ people ("a", "x")
 people ("b", "y")
 orders ("a", 3)
 orders ("a", 4)
+orders ("b", 5)
+shipping ("x", 1)
 ```

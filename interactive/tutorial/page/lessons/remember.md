@@ -1,6 +1,6 @@
 # What DDIR has to remember
 
-This is the program from "One answer per key".
+These are three summaries from the lessons on aggregation: a total, a count, and a least value.
 When a group changes, DDIR removes the group's old answer and adds the new one.
 Groups that did not change say nothing.
 

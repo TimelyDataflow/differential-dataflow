@@ -1,11 +1,15 @@
 # Write your own program
 
-Everything here runs in your browser, so nothing can break.
-Change the program and the log below as you like.
-The program that is there now combines a rule, a loop, a join and a sum.
-A card is on hold if it was reported stolen or is linked to a card on hold, and we want the spending on held cards at each store.
+This page is yours: name your own inputs, and give their rows any shape you like.
+For example, `let visits = input "visits" : (int, int);` makes an input called `visits`.
+Then the line `0 visits + (1, 3)` in the log gives it a row at time 0.
 
-Choose one or two times, and how far the log should run.
+There is a program here to start from, which you can change, or delete and write your own.
+It finds bank cards to put on hold: those reported stolen, and any linked to a card on hold.
+Then it adds up the spending on those cards at each store.
+You cannot break anything, and your browser remembers what you write.
+
+Choose one or two kinds of time, and how far to run.
 
 ```program
 let purchases = input "purchases" : (int, (int, int));  -- card -> (store, dollars)

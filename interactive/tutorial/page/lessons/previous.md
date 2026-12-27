@@ -51,8 +51,11 @@ set before = price;
 output "before"      = before;
 output "this_change" = price - before;
 
-output "raised" = price(item, now) * before(item, old) * @gt(now, old) * @sub(now, old, up)
-               |- (item, up);
+output "raised" = price(item, now)
+                * before(item, old)
+                * @gt(now, old)
+                * @sub(now, old, up)
+                |- (item, up);
 ```
 
 ```extra

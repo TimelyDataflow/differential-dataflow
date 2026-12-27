@@ -26,7 +26,7 @@ function readLesson(id, part, source) {
   if (!blocks.program || log === undefined) bad('It needs a block for the program and one for its rows or log');
   if (!horizon) bad('A lesson with a log needs the setting "last", the last time to run to');
   const solutionLog = blocks['solution-log'], taskLog = blocks['task-log'];
-  if (sections.Task && !solutionLog && !(blocks.solution && blocks.extra)) bad('A task needs the blocks "solution" and "extra", or "solution-log"');
+  if (sections.Task && !(blocks.solution ? blocks.extra : solutionLog)) bad('A task needs the blocks "solution" and "extra", or "solution-log"');
   return { id, part, title, text: paragraphs(text), program: blocks.program, log, still, horizon, width: horizon.length, at: settings.show?.map(Number),
     task: sections.Task, hint: sections.Hint, solution: blocks.solution, extra: blocks.extra, taskLog, solutionLog,
     check: settings.check, view: settings.view?.[0], free: 'free' in settings };
@@ -42,9 +42,12 @@ async function loadLessons(read) {
   return Promise.all(order.map(async ([id, part]) => readLesson(id, part, await text(`lessons/${id}.md`))));
 }
 
-// What to run to check a reader's work on a lesson's task: their program on two logs, or for a
-// task about the log, their log just once.
+// What to run to check a reader's work on a lesson's task: their program on the
+// lesson's log, and then on other rows if there are any. When the task is to change the log, their own log
+// comes first. If the program changes too, it then also runs on the right log, to tell which one is wrong.
 function checks(l, program, log) {
   const answer = log => ({ program: l.solution ?? l.program, log, names: l.check });
-  return l.solutionLog ? [{ program, log, answer: answer(l.solutionLog) }] : [l.taskLog ?? l.log, l.extra].map(log => ({ program, log, answer: answer(log) }));
+  const on = (log, right = log) => ({ program, log, answer: answer(right) });
+  const logs = l.solutionLog ? l.solution ? [l.solutionLog] : [] : [l.taskLog ?? l.log];
+  return [...l.solutionLog ? [on(log, l.solutionLog)] : [], ...[...logs, ...l.extra ? [l.extra] : []].map(log => on(log))];
 }

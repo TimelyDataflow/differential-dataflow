@@ -22,9 +22,8 @@ var board : ((int, int), ());
 let now = board + place - placed | distinct;
 
 let near = now
-    | flatmap((cell, _) ->
-        (cell, [(-1,-1), (0,-1), (1,-1), (-1,0), (0,0), (1,0), (-1,1), (0,1), (1,1)]) cap_list
-        map (((x, y), (dx, dy)) -> ((x, dx) add, (y, dy) add)))
+    | flatmap((cell, _) -> (cell, [(-1,-1), (0,-1), (1,-1), (-1,0), (0,0), (1,0), (-1,1), (0,1), (1,1)]) cap_list)
+    | map(((x, y), (dx, dy)) -> ((x, dx) add, (y, dy) add))
     | count;
 
 let three = near | filter((_, n) -> (n, 3) eq) | map((cell, _) -> (cell, ()));
@@ -55,7 +54,8 @@ Make the board wrap around, so that it comes back on the other side.
 
 ## Hint
 
-Replace each new coordinate `c` with `((c, 8) add, 8) rem`, so that -1 becomes 7 and 8 becomes 0.
+Add a `map` just before `count`.
+For a coordinate `c`, `((c, 8) add, 8) rem` turns -1 into 7 and 8 into 0.
 
 ```solution
 let place = input "place" : ((int, int), ());   -- a live cell at (x, y)
@@ -67,9 +67,9 @@ var board : ((int, int), ());
 let now = board + place - placed | distinct;
 
 let near = now
-    | flatmap((cell, _) ->
-        (cell, [(-1,-1), (0,-1), (1,-1), (-1,0), (0,0), (1,0), (-1,1), (0,1), (1,1)]) cap_list
-        map (((x, y), (dx, dy)) -> ((((x, dx) add, 8) add, 8) rem, (((y, dy) add, 8) add, 8) rem)))
+    | flatmap((cell, _) -> (cell, [(-1,-1), (0,-1), (1,-1), (-1,0), (0,0), (1,0), (-1,1), (0,1), (1,1)]) cap_list)
+    | map(((x, y), (dx, dy)) -> ((x, dx) add, (y, dy) add))
+    | map((x, y) -> (((x, 8) add, 8) rem, ((y, 8) add, 8) rem))
     | count;
 
 let three = near | filter((_, n) -> (n, 3) eq) | map((cell, _) -> (cell, ()));

@@ -33,7 +33,7 @@ The rest is in named blocks, such as `` ```program ``, which can go anywhere in 
 | `solution` | a program that does the task |
 | `extra` | a second set of rows, used only to check the task |
 | `task-log` | a log for the task, when the lesson's own does not suit it |
-| `solution-log` | in place of `solution`, for a task that changes the log and not the program |
+| `solution-log` | the rows or log that do the task, for a task that changes them; without a `solution`, the program stays as it is |
 
 The other settings are `show`, the time to show first; `check`, the outputs to check, when not all of the solution's; `view: cells`, to draw rows as a grid; and `free: yes`, to let the reader choose the times.
 A time with two parts is written `last: 3, 3`, and makes every time in the lesson have two.
@@ -58,6 +58,14 @@ Name lessons to run only those, as in `test.mjs loops windows`.
 DDIR runs the reader's program and the lesson's answer side by side, each on its own copy of the log.
 A third program has one line for each output, `output "x" = mine - right;`, and it must produce nothing at any time.
 Anything it does produce is the mistake the page reports.
+
+After the last time the input ends, and both programs run on until they have nothing left to do, or for 100 more times.
+Every change they produce in that time counts, however late it is.
+So a program cannot be right only for the times the page shows.
+If the answer finishes and the reader's program does not, the page says so and does not accept it.
+
+When a task changes both the program and its rows, the reader's program also runs on the right rows.
+That tells the page which of the two to correct.
 The page does this on two logs, and `test.mjs` does the same.
 
 ## What is here

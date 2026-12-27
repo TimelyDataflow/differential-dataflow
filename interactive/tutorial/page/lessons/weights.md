@@ -1,26 +1,21 @@
-# Put numbers in the counts
+# Add up several at once
 
-A count can have more than one part.
-`scale` takes a row and a number, and multiplies the number into the row's count.
-Give it several numbers in brackets, and the count has that many parts.
-Rows that then look the same are added together, so DDIR keeps one entry per store and not every sale.
+An average needs two numbers added up: the dollars, and how many sales there were.
+`scale` takes both, if you put them in brackets.
 
-Here each sale has the weight `(1, dollars)`.
-The two parts add up separately, which gives the number of sales and their total together.
-`reduce` then reads the weights back as ordinary values.
-
-Store 2 has three sales.
-Their weights add up to `(3, 91)`.
+Each sale becomes `(store, (dollars, 1))`.
+It adds its dollars to the first sum, and 1 to the second.
+Then `count` gives both sums for each store, side by side.
+Store 2 has three sales, for 91 dollars in all, so its row is `(2, (91, 3))`.
 
 ```program
 -- Rows are (store, dollars).
 let sales = input "sales" : (int, int);
 
-let tallies = sales
-    | map((store, dollars) -> ((store, ()), (1, dollars)))
-    | scale;                                       -- the weight is now (1, dollars)
-
-output "count_and_sum" = tallies | reduce((store, vals) -> vals map ((_, weight) -> (weight, 1)));
+output "sums" = sales
+    | map((store, dollars) -> (store, (dollars, 1)))
+    | scale
+    | count;
 ```
 
 ```rows
@@ -41,18 +36,19 @@ Add an output `"average"` with each store's average sale, rounded down.
 
 ## Hint
 
-Name the output with `let`, then map `(store, (count, total))` to `(store, (total, count) div)`.
+Name the sums with `let`, so that you can use them twice.
+Then map `(store, (total, n))` to `(store, (total, n) div)`.
 
 ```solution
 let sales = input "sales" : (int, int);
 
-let tallies = sales
-    | map((store, dollars) -> ((store, ()), (1, dollars)))
-    | scale;
+let sums = sales
+    | map((store, dollars) -> (store, (dollars, 1)))
+    | scale
+    | count;
 
-let both = tallies | reduce((store, vals) -> vals map ((_, weight) -> (weight, 1)));
-output "count_and_sum" = both;
-output "average" = both | map((store, (count, total)) -> (store, (total, count) div));
+output "sums"    = sums;
+output "average" = sums | map((store, (total, n)) -> (store, (total, n) div));
 ```
 
 ```extra

@@ -1,71 +1,80 @@
 # Name a piece and use it again
 
-A `func` is a piece of program with its own inputs and outputs.
-The names in angle brackets stand for any shape, so one function works for many kinds of rows.
-`call` runs it, and `::` reads one of its outputs.
+A `func` is a piece of program with inputs and outputs of its own.
+`call` runs it on collections you choose, and `::` reads one of its outputs.
+
+The name in angle brackets stands for any shape.
+Here `R` is `(Text, int)`, because that is the shape of the books.
+The next call can use another shape.
 
 DDIR checks a function even if nothing calls it.
-Functions are also an experiment for now.
+Functions are an experiment for now, and may change.
 
 ```program
 type Text = List(int);
 
--- The rows on the left whose key is not on the right.
-func unmatched<K, A, B> {
-    input left  : (K, A);
-    input right : (K, B);
-    let present = right | map((k, _) -> (k, ())) | distinct;
-    output rows = left - (left | join(present, (k, (a, ())) -> (k, a)));
+-- What is left after some rows are taken away.
+func left_over<R> {
+    input had  : R;
+    input gone : R;
+    output rows = had - gone;
 }
 
-let orders = input "orders" : (int, int);    -- customer -> dollars
-let names  = input "names"  : (int, Text);   -- customer -> name
+let books = input "books" : (Text, int);   -- the title, and its shelf
+let lent  = input "lent"  : (Text, int);
+let seats = input "seats" : (int, ());     -- the seat number
+let taken = input "taken" : (int, ());
 
-let nameless = call unmatched { left = orders, right = names };
-output "orders_without_name" = nameless::rows;
+let shelved = call left_over { had = books, gone = lent };
+output "on_the_shelf" = shelved::rows;
 ```
 
 ```rows
-orders (1, 40)
-orders (2, 15)
-names  (1, "Ada")
-names  (3, "Cy")
+books 2 * ("Emma", 1)
+books ("Dune", 4)
+lent  ("Emma", 1)
+lent  ("Dune", 4)
+seats (1, ())
+seats (2, ())
+seats (3, ())
+taken (2, ())
 ```
 
 ```settings
-check: names_without_order
+check: free
 ```
 
 ## Task
 
-Call the same function again to make an output `"names_without_order"`.
+Call the same function for the seats, to make an output `"free"`.
 
 ## Hint
 
-Swap the two arguments, and give the result a new name.
+It is the same two lines again, with another name for the result.
 
 ```solution
 type Text = List(int);
 
-func unmatched<K, A, B> {
-    input left  : (K, A);
-    input right : (K, B);
-    let present = right | map((k, _) -> (k, ())) | distinct;
-    output rows = left - (left | join(present, (k, (a, ())) -> (k, a)));
+func left_over<R> {
+    input had  : R;
+    input gone : R;
+    output rows = had - gone;
 }
 
-let orders = input "orders" : (int, int);
-let names  = input "names"  : (int, Text);
+let books = input "books" : (Text, int);
+let lent  = input "lent"  : (Text, int);
+let seats = input "seats" : (int, ());
+let taken = input "taken" : (int, ());
 
-let nameless = call unmatched { left = orders, right = names };
-output "orders_without_name" = nameless::rows;
+let shelved = call left_over { had = books, gone = lent };
+output "on_the_shelf" = shelved::rows;
 
-let idle = call unmatched { left = names, right = orders };
-output "names_without_order" = idle::rows;
+let empty = call left_over { had = seats, gone = taken };
+output "free" = empty::rows;
 ```
 
 ```extra
-names (1, "a")
-names (2, "b")
-orders (1, 1)
+seats (7, ())
+seats (8, ())
+taken (8, ())
 ```
