@@ -75,8 +75,10 @@ The page does this on two logs, and `test.mjs` does the same.
 | `page/lessons/` | the lessons |
 | `page/lessons.js` | reads the lessons |
 | `page/engine.js` | runs one program on one log, checks it against an answer, and finds the line an error is on |
+| `page/colors.js` | colors programs and logs in the editors |
 | `page/page.js` | editors, the time grid, checking a task, and the word list |
 | `page/index.html` | layout and styles |
+| `page/playground/` | [the playground](page/playground/README.md), a page for writing programs, which shares `engine.js` and `colors.js` |
 | `src/lib.rs` | the in-process DDIR server, behind functions that JavaScript can call |
 | `page/ddir.wasm` | made by `build-wasm.sh`, and not in the repository |
 

@@ -80,6 +80,9 @@ if (!only.length) {
     const r = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
     if (r.line !== line) { failures++; console.log(`a mistake on line ${line} is reported on line ${r.line}: ${r.error}`); }
   }
+  // A string in the log may hold a --.
+  const dashes = runDDIR(module, { program: 'input a : (int, List(int));\noutput b = a;', log: 'a (1, "x -- y") -- note', width: 1, horizon: [0], still: true });
+  if (dashes.changes?.[0].row.text !== '(1, "x -- y")') { failures++; console.log(`a string that holds a --: ${dashes.error ?? JSON.stringify(dashes.changes)}`); }
   // An input's number is not cut to the 32 bits of a WebAssembly `usize`.
   const { error, inputs } = runDDIR(module, { program: 'input 4294967296 as x : (int, int);\noutput a = x;', log: '', width: 1, horizon: [0], still: true });
   if (!error?.includes('too large')) { failures++; console.log(`input 4294967296 is read as ${error ?? inputs[0].name}`); }

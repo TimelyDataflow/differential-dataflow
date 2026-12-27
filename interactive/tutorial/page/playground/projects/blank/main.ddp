@@ -1,0 +1,14 @@
+-- Draw on a picture, and change this program.
+-- An output of ((x, y), ()) shows as squares, ((x, y), n) as a heatmap,
+-- and ((x, y), (red, green, blue)) as a picture. Any other shows its rows.
+
+input drawn : ((int, int), ());       -- what the mouse draws in this step
+input erased : ((int, int), ());      -- and what it erases
+
+-- The ink of the last step, with this step's changes.
+var before : ((int, int), ());
+let filled = before + drawn | distinct;
+output ink = filled(at, _) * !erased(at, _) |- (at, ());
+set before = ink;
+
+output columns = ink | map(((x, _), _) -> x) | count;

@@ -1,0 +1,21 @@
+-- What the browser observes, published for other programs to read.
+-- The page feeds these inputs at every step. Bind an input to one of
+-- the outputs, such as `host::mouse`, to use it in your program.
+-- Squares count from (0, 0), at the upper left of every picture.
+
+input clock as ticks : (int, ());            -- the current step
+input mouse as pointer : ((int, int), ());   -- the square under the mouse, if any
+input buttons as pressed : (int, ());        -- mouse buttons held down: 0 is left, 2 is right
+input keys as held : (List(int), ());        -- keys held down, such as "ArrowLeft"
+
+-- Where the mouse went during this step with a button down, in order: 0, 1, 2, ...
+-- Every press has at least one row, however short, and so does every step it lasts.
+-- A drag that leaves the picture has squares outside it. `shift` is 1 if Shift was down.
+struct Move = { button: int, shift: int, from: (int, int), to: (int, int) };
+input motion as moves : (int, Move);
+
+output clock = ticks;
+output mouse = pointer;
+output buttons = pressed;
+output keys = held;
+output motion = moves;
