@@ -1,0 +1,17 @@
+[package]
+name = "ddir-tutorial"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "DDIR compiled to WebAssembly, for the tutorial page"
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+interactive = { path = "..", default-features = false }
+timely = { workspace = true }

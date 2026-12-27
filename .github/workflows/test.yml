@@ -111,6 +111,21 @@ jobs:
           cargo test --release -p interactive --test bitemporal -- --include-ignored
           cargo test --release -p interactive --test tritemporal -- --include-ignored
 
+  # DDIR in WebAssembly, running the tutorial's lessons. Some calls, such as `Instant::now`,
+  # compile for this target and then panic, so building it is not enough.
+  tutorial:
+    name: DDIR tutorial (wasm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-unknown-unknown
+      - name: Build the page's DDIR
+        run: interactive/tutorial/build-wasm.sh
+      - name: Run every lesson
+        run: node interactive/tutorial/test.mjs
+
   # Check for clippy warnings
   clippy:
     name: Cargo clippy

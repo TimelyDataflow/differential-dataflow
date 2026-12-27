@@ -6,6 +6,7 @@ members = [
     "experiments",
     "interactive",
     "interactive/server",
+    "interactive/tutorial",
     #"tpchlike",
     #"doop",
     "mdbook",
@@ -95,3 +96,11 @@ lto = true
 debug-assertions = false
 # One unit, so that A/B benchmarking is maximally accurate.
 codegen-units = 1
+
+# For the tutorial page, where the size of the module matters more than its speed.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+debug = false
+strip = true
+panic = "abort"
