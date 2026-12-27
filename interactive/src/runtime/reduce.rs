@@ -1318,6 +1318,9 @@ mod tests {
             let reducer = kernel(&lambda, limit, [&shape.0, &shape.1]);
             assert_eq!(reducer.project_values, expected, "{body}, limit={limit:?}");
         }
+        // `count` answers once for each value, which is right only for the unit values it is lowered with.
+        let reducer = kernel(&Sugar::Count.lambda(), None, [&shape.0, &shape.1]);
+        assert!(!reducer.project_values);
     }
 
     /// corgi orders `(Int, List(Int))` rows as Rust orders `(i64, Vec<i64>)`: signed integers, and
