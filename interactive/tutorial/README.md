@@ -39,7 +39,7 @@ The other settings are `show`, the time to show first; `check`, the outputs to c
 A time with two parts is written `last: 3, 3`, and makes every time in the lesson have two.
 
 The page keeps what you type into its editors, and shows that in place of the file.
-If a change to a program does not appear, press "Start this lesson over".
+If a change to a program does not appear, press "Start this lesson over", or "Start every lesson over" under the list of lessons.
 
 ## Test it
 

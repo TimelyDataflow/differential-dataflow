@@ -5,7 +5,8 @@
 //         when still, the log's lines are plain rows with no times, all fed at time 0
 //         answer, if present, is {program, log, names} to check the job against
 // result: {inputs, outputs, fed, beyond, changes, mistakes, endless}, or {error, line, where} with where 'program', 'log',
-//         or 'answers' when the outputs cannot be compared with the answer's
+//         'answers' when the outputs cannot be compared with the answer's, or 'page' when the
+//         answer, or the program that compares the two, is itself at fault
 //         fed, changes and mistakes hold {name, row, time, diff}; a row is {text, sort}
 //         mistakes is what is left of the outputs after subtracting the answer's; to look for them, the
 //         inputs end at the horizon and both programs run on, until they are done or for 100 more times.
@@ -189,13 +190,13 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
   if (bad.error) return bad;
 
   // To check, run the answer too, and have a third program subtract its outputs from these.
-  if (answer) {
+  if (answer) try {
     const wrong = error => ({ error, where: 'answers' }), theirs = language(answer.program), types = [];
     const [takes, gives] = install('answer', answer.program, theirs);
     const { error } = readLog('answer', takes, answer.log, theirs);
-    if (error) return wrong(`The answer's log: ${error}`);
+    if (error) throw Error(`The answer's log: ${error}`);
     const unknown = answer.names?.find(name => !gives.some(o => o.name === name));
-    if (unknown) return wrong(`The answer has no output called “${unknown}”.`);
+    if (unknown) throw Error(`The answer has no output called “${unknown}”.`);
     const wanted = gives.filter(o => answer.names?.includes(o.name) ?? true);
     for (const o of wanted) {
       const found = outputs.find(x => x.name === o.name), shape = theirs.inFull(o.is);
@@ -206,7 +207,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
     while (wanted.some(o => o.name.startsWith(own))) own += 'x';
     const minus = wanted.map((o, i) => { const shape = theirs.declare(o.is, types); return `input ${own}mine${i} : ${shape}; input ${own}right${i} : ${shape}; output ${o.name} = ${own}mine${i} - ${own}right${i};`; });
     install('check', types.join('') + minus.join('\n'), mine, ...wanted.flatMap((o, i) => [`${own}mine${i}=page::${o.name}`, `${own}right${i}=answer::${o.name}`]));
-  }
+  } catch (e) { return { error: tidy(e.message), where: 'page' }; }
   let reply, busy = '';
   try {
     reply = call('run', [horizon.join(','), ...lines].join('\n'));
@@ -215,7 +216,11 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
       busy = more.slice(0, end).split('\t'); reply += more.slice(end);
     }
   }
-  catch (e) { return { error: tidy(e.message), where: 'log' }; }
+  catch (e) {
+    // The reader's program is not to blame if it runs beside a copy of itself.
+    const copy = { program, log }, tried = !answer || answer.program === program && answer.log === log;
+    return { error: tidy(e.message), where: tried || runDDIR(module, { ...copy, width, horizon, still, answer: copy }).error ? 'log' : 'page' };
+  }
   // Add up changes to the same row at the same time.
   const sums = new Map();
   for (const text of reply.split('\n').filter(Boolean)) {

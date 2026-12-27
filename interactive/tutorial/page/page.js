@@ -1,5 +1,3 @@
-// A file of this site, fetched again if it has changed.
-const get = path => fetch(path, { cache: 'no-cache' }).then(reply => { if (!reply.ok) throw Error(`${path}: ${reply.status}`); return reply; });
 loadLessons(path => get(path).then(reply => reply.text())).then(LESSONS => {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -198,6 +196,8 @@ async function check() {
   const tries = checks(l, program, $('log').value);
   const results = await ask(tries.map(t => ({ ...job(t.program, t.log), answer: t.answer })));
   if (['program', 'log'].includes(results[0].where)) return say(false, results[0].where === 'log' && l.taskLog ? `This does not work with the log for this task: ${esc(results[0].error)}` : esc(`The ${results[0].where} has a mistake. ${results[0].line ? `Line ${results[0].line}: ` : ''}${results[0].error}`));
+  const fault = results.find(r => r.where === 'page');
+  if (fault) return say(false, `The page could not check this, and your program may be fine. Try reloading the page. The problem was: ${esc(fault.error)}`);
   for (const [i, r] of results.entries()) {
     const wrong = problem(r);
     if (wrong && !i && l.solutionLog && l.solution && !results.slice(1).some(problem)) return say(false, `Your program is right. Now change the ${l.still ? 'rows' : 'log'} as the task asks. ${esc(wrong)}`);
@@ -250,6 +250,11 @@ $('hint').onclick = () => { $('hint-text').hidden = !$('hint-text').hidden; };
 $('check').onclick = () => { if (module) check(); };
 $('use-log').onclick = () => { fill(undefined, lesson.taskLog); $('log').scrollIntoView({ block: 'center' }); };
 $('reset').onclick = () => { delete saved.edits[lesson.id]; save(); open(lesson.id); };
+$('reset-all').onclick = () => {
+  if (!confirm(`Drop your programs and logs in every lesson? The checkmarks stay, and so does “${LESSONS.find(l => l.free).title}”.`)) return;
+  for (const l of LESSONS) if (!l.free) delete saved.edits[l.id];
+  save(); open(lesson.id);
+};
 $('play').onclick = () => {
   if (playing) return stop();
   if (!result) return;
