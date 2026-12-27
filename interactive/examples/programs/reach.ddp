@@ -2,8 +2,10 @@
 -- input 0: edges ((src, dst), ())
 -- input 1: roots (node, ())
 
-let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));
-let roots = input 1 : (int, ()) | map((n, ()) -> (n, ()));
+input 0 as edges_in : ((int, int), ());
+let edges = edges_in | map(((src, dst), ()) -> (src, dst));
+input 1 as roots_in : (int, ());
+let roots = roots_in | map((n, ()) -> (n, ()));
 
 reach: {
     let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));

@@ -51,7 +51,7 @@ pub enum Ref {
 }
 
 /// A program's input, as a client names it: by its label, a number (`input 0`) or a name
-/// (`input "edges"`). Workers resolve a label against the program installed, so a client's view
+/// (`input edges`). Workers resolve a label against the program installed, so a client's view
 /// of the program cannot misdirect a feed, and a number only ever finds the input written with it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum InputId {

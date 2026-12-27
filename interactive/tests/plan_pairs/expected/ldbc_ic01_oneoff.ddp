@@ -1,14 +1,14 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-let request = input 0 : ((int, int, List(int)), ());
-let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
-let org = input "org" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
-let study = input "study_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
-let work = input "work_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
-let email = input "email_by_person" : (int, List(int)); -- Reuse the bound trace's index.
-let language = input "language_by_person" : (int, List(int)); -- Reuse the bound trace's index.
+input 0 as request : ((int, int, List(int)), ());
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+input friend : (int, (int, int)); -- Reuse the bound trace's index.
+input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
+input org : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
+input study_by_person as study : (int, (int, int)); -- Reuse the bound trace's index.
+input work_by_person as work : (int, (int, int)); -- Reuse the bound trace's index.
+input email_by_person as email : (int, List(int)); -- Reuse the bound trace's index.
+input language_by_person as language : (int, List(int)); -- Reuse the bound trace's index.
 let hop1_map = request | map(((rid, who, name), ()) -> (who, (rid, who, name)));
 let hop1_idx = hop1_map | arrange;
 let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));

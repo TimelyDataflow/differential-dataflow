@@ -3,7 +3,8 @@
 -- (g1+j)(g1+j-1) - g1(g1-1). No scalar let: stage via successive maps.
 -- input 0: (id, c1..c5, bid) charcodes
 
-let stage = input 0 : (int, int, int, int, int, int, int) | map((id, c1, c2, c3, c4, c5, bid) ->
+input 0 as stage_in : (int, int, int, int, int, int, int);
+let stage = stage_in | map((id, c1, c2, c3, c4, c5, bid) ->
     # doubled non-joker pair count
     let n1 = (c1, 74) ne in
     let n2 = (c2, 74) ne in

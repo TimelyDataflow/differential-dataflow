@@ -1,7 +1,7 @@
 -- Connected components by label propagation.
 -- input 0: edges (src, dst), keyed by source.
 
-let raw   = input 0 : (int, int);
+input 0 as raw : (int, int);
 
 -- symmetrize the edge collection; identify nodes
 let edges = raw | map((a, b) -> (b, a)) + raw | distinct;

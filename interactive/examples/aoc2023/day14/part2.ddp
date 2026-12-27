@@ -3,7 +3,8 @@
 -- monotone accumulation, k capped at 141. Rolls are closed-form.
 -- input 0: (row, col, code) 1-indexed; 'O'=79 '#'=35 '.'=46
 
-let cells = input 0 : ((int, int, int), ()) | map(((r, c, code), ()) -> ((r, c), code));
+input 0 as cells_in : ((int, int, int), ());
+let cells = cells_in | map(((r, c, code), ()) -> ((r, c), code));
 let rocks0 = cells | filter((_, code) -> (code, 79) eq) | map(((r, c), _) -> ((0, r, c), ()));
 let cubes  = cells | filter((_, code) -> (code, 35) eq) | map((rc, _) -> (rc, ()));
 

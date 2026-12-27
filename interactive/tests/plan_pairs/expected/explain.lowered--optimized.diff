@@ -2,8 +2,8 @@
 +++ optimized
 @@ -1,123 +1,66 @@
  -- Time lanes: epoch.
- let input0 = input 0 : (int, int);
- let query = input "query" : (int, (int, int));
+ input 0 as input0 : (int, int);
+ input query : (int, (int, int));
 -let item_map = input0 | map(x -> let _call0 = let input = x in let (src, dst) = input in dst in (_call0, ()));
 -let item_map2 = item_map | map((x, ()) -> let _call0 = let input = x in let x = input in (x, ()) in _call0);
 -let item_idx = item_map2 | arrange;

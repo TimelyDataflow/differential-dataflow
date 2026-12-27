@@ -5,12 +5,12 @@
 -- country are a private arrangement (no index is published by country); everything
 -- else is a lookup.
 
-let request = input 0 : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, X, Y, start, days)
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend  = input "friend"  : (int, (int, int));      -- (person, (friend, since))
-let place   = input "place"   : (int, (List(int), List(int), int));
-let by_name = input "place_by_name" : (List(int), int);
+input 0 as request : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, X, Y, start, days)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));      -- (person, (friend, since))
+input place : (int, (List(int), List(int), int));
+input place_by_name as by_name : (List(int), int);
 
 -- The request with X and Y as country ids ("Country" is the place type): (rid, (person, x, y, start, end)).
 let asked = request | map(((rid, who, x, y, start, days), ()) -> (x, (rid, who, y, start, (start, (days, 86400000) mul) add)))

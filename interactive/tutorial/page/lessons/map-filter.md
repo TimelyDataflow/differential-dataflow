@@ -12,7 +12,7 @@ These steps look at one row at a time, and know nothing about the others.
 
 ```program
 -- Rows are order -> (store, dollars).
-let orders = input "orders" : (int, (int, int));
+input orders : (int, (int, int));
 
 let large = orders | filter((order, (store, dollars)) -> (dollars, 30) ge);
 
@@ -40,7 +40,7 @@ A dollar is 100 cents.
 Filter with `(store, 1) eq`, then map to `(order, (dollars, 100) mul)`.
 
 ```solution
-let orders = input "orders" : (int, (int, int));
+input orders : (int, (int, int));
 
 let large = orders | filter((order, (store, dollars)) -> (dollars, 30) ge);
 

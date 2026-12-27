@@ -177,7 +177,7 @@ mod tests {
     fn a_trim_while_the_probe_trails_the_upper_keeps_the_trace_loadable() {
         timely::execute_directly(|worker| {
             let mut server = Server::new();
-            let text = "let x = input 0 : ((int), ()); let y = input 1 : ((int), ()); output \"x\" = x; output \"y\" = y;";
+            let text = "input 0 as x : ((int), ()); input 1 as y : ((int), ()); output \"x\" = x; output \"y\" = y;";
             let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
             crate::passes::optimize(&mut program);
             server.install(worker, "p", &program).unwrap();

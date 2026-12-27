@@ -10,14 +10,14 @@ func reach<K> {
     output vertices = traversal::seen;
 }
 
-let roots = input 0 : (int, ());
-let links = input 1 : (int, int);
+input 0 as roots : (int, ());
+input 1 as links : (int, int);
 let plain = call reach { seeds = roots, edges = links };
 output "reachable" = plain::vertices;
 
 -- Keep the graph ID in each vertex so the traversal cannot cross graphs.
-let starts = input 2 : ((int, int), ());
-let labeled = input 3 : ((int, int), int);
+input 2 as starts : ((int, int), ());
+input 3 as labeled : ((int, int), int);
 let grouped = call reach {
     seeds = starts,
     edges = labeled | map(((graph, src), dst) -> ((graph, src), (graph, dst)))

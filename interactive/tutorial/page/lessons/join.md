@@ -10,8 +10,8 @@ Counts multiply: a row that is there twice on one side and three times on the ot
 
 ```program
 type Text = List(int);
-let orders = input "orders" : (Text, int);    -- customer -> dollars
-let people = input "people" : (Text, Text);   -- customer -> city
+input orders : (Text, int);    -- customer -> dollars
+input people : (Text, Text);   -- customer -> city
 
 output "sales" = orders
     | join(people, (customer, (dollars, city)) -> (city, dollars));
@@ -41,8 +41,8 @@ Name them with `let`, and use the name twice.
 
 ```solution
 type Text = List(int);
-let orders = input "orders" : (Text, int);
-let people = input "people" : (Text, Text);
+input orders : (Text, int);
+input people : (Text, Text);
 
 let sales = orders
     | join(people, (customer, (dollars, city)) -> (city, dollars));

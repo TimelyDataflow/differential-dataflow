@@ -1,2 +1,3 @@
 -- The manifest fixes the pure identity function's input and output contract.
-output "out" = input 0 : (int, ()) | map((k, ()) -> (k call plan_pair_identity, ()));
+input 0 as rows : (int, ());
+output "out" = rows | map((k, ()) -> (k call plan_pair_identity, ()));

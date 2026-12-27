@@ -6,8 +6,8 @@ func pair_up<K, A, B> {
     output counts = pairs | map((k, _) -> k) | count;
 }
 
-let people = input 0 : (int, int);
-let addresses = input 1 : (int, List(int));
+input 0 as people : (int, int);
+input 1 as addresses : (int, List(int));
 let matches = call pair_up { left = people, right = addresses };
 output pairs = matches::pairs;
 output counts = matches::counts;

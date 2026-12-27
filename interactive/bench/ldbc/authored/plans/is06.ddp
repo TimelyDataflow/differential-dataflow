@@ -1,11 +1,11 @@
 -- IS6. The forum holding a message's thread, and the forum's moderator.
 -- A thread's forum is its root post's: message -> root post -> forum -> moderator.
 
-let request = input 0 : ((int, int), ());                    -- (rid, message)
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let forum   = input "forum"   : (int, (List(int), int, int));
-let root_of = input "message_root" : (int, int);
+input 0 as request : ((int, int), ());                    -- (rid, message)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input forum : (int, (List(int), int, int));
+input message_root as root_of : (int, int);
 
 let answer  = request | map(((rid, m), ()) -> (m, rid))
                       | join(root_of, (_, (rid, root)) -> (root, rid))

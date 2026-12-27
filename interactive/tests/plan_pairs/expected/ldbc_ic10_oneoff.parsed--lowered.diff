@@ -3,16 +3,16 @@
 @@ -1,23 +1,65 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- let request = input 0 : ((int, int, int), ());
--let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
--let friend = input "friend" : (int, (int, int));
--let place = input "place" : (int, (List(int), List(int), int));
--let tags_of = input "mtag_by_message" : (int, int);
--let interest = input "interest_by_person" : (int, int);
--let people = input "people" : (int, (List(int), List(int), List(int), List(int), int, int));
--let posts = input "posts" : (int, int);
--let likes = input "likes" : ((int, int), ());
+ input 0 as request : ((int, int, int), ());
+-input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+-input friend : (int, (int, int));
+-input place : (int, (List(int), List(int), int));
+-input mtag_by_message as tags_of : (int, int);
+-input interest_by_person as interest : (int, int);
+-input people : (int, (List(int), List(int), List(int), List(int), int, int));
+-input posts : (int, int);
+-input likes : ((int, int), ());
 -let hop1 = request | map(((rid, who, month), ()) -> (who, (rid, who, month))) | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
 -let hop2 = hop1 | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
 -let twohop = hop1 + hop2 | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | filter((_, d) -> (d, 2) eq);
@@ -21,15 +21,15 @@
 -let liked = wrote | map(((rid, who, node, m), ()) -> (m, (rid, who, node))) | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m))) | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ())) | distinct;
 -let points = (liked | map(((rid, who, node, _), ()) -> ((rid, who, node), 1))) + (wrote + (liked | negate) | map(((rid, who, node, _), ()) -> ((rid, who, node), -1)));
 -let summed = points | scale | count;
-+let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-+let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-+let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-+let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
-+let tags_of = input "mtag_by_message" : (int, int); -- Reuse the bound trace's index.
-+let interest = input "interest_by_person" : (int, int); -- Reuse the bound trace's index.
-+let people = input "people" : (int, (List(int), List(int), List(int), List(int), int, int)); -- Reuse the bound trace's index.
-+let posts = input "posts" : (int, int); -- Reuse the bound trace's index.
-+let likes = input "likes" : ((int, int), ()); -- Reuse the bound trace's index.
++input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
++input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
++input friend : (int, (int, int)); -- Reuse the bound trace's index.
++input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
++input mtag_by_message as tags_of : (int, int); -- Reuse the bound trace's index.
++input interest_by_person as interest : (int, int); -- Reuse the bound trace's index.
++input people : (int, (List(int), List(int), List(int), List(int), int, int)); -- Reuse the bound trace's index.
++input posts : (int, int); -- Reuse the bound trace's index.
++input likes : ((int, int), ()); -- Reuse the bound trace's index.
 +let hop1_map = request | map(((rid, who, month), ()) -> (who, (rid, who, month)));
 +let hop1_idx = hop1_map | arrange;
 +let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));

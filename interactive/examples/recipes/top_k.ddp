@@ -7,7 +7,7 @@
 -- An update then touches one bucket and the 64 * 3 candidates at the root.
 -- Ties order by player, the second field of the value.
 
-let scores = input 0 : (int, int);   -- (player, score)
+input 0 as scores : (int, int);   -- (player, score)
 
 let buckets = scores
     | map((player, score) -> ((player, 64) rem, (score neg, player)))

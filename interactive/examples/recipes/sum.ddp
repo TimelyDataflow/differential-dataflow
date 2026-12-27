@@ -3,7 +3,7 @@
 -- The sum is maintained incrementally, where folding a list of values would rebuild it per change.
 -- A total of zero has no row, like any record whose diffs cancel; it is bounded by `i64`.
 
-let sales = input 0 : (int, int);   -- (store, amount); a refund is a negative amount
+input 0 as sales : (int, int);   -- (store, amount); a refund is a negative amount
 
 output "total" = sales
     | scale     -- the row is `store`, and `amount` multiplies its diff

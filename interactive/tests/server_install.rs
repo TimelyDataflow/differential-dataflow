@@ -16,10 +16,10 @@ fn program(src: &str) -> Program {
 fn a_rejected_install_leaves_no_generated_sources() {
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
-        let valid = program(r#"output "taken" = input 0 : ((int), ());"#);
+        let valid = program(r#"input 0 as rows : ((int), ()); output "taken" = rows;"#);
         server.install(worker, "first", &valid).unwrap();
         assert!(server.install(worker, "first", &valid).is_err());
-        let mut invalid = program(r#"output "x" = input "taken" : ((int), ()) + input "nope" : ((int), ());"#);
+        let mut invalid = program(r#"input taken : ((int), ()); input nope : ((int), ()); output "x" = taken + nope;"#);
         invalid.bind([("taken", "first::taken"), ("nope", "nope")]).unwrap();
         assert!(server.install(worker, "second", &invalid).is_err());
         assert!(server.trace_shape("second::x").is_none());
@@ -33,7 +33,7 @@ fn unread_imports_are_validated_before_passes() {
         let mut server = Server::new();
         for passes in [interactive::passes::Config::default(), interactive::passes::Config::none()] {
             server.set_passes(passes);
-            let mut invalid = lower::lower_tree(parse::pipe::parse(r#"let dead = input "nope" : ((int), ());"#));
+            let mut invalid = lower::lower_tree(parse::pipe::parse(r#"input nope as dead : ((int), ());"#));
             invalid.bind([("nope", "nope")]).unwrap();
             let error = server.install(worker, "invalid", &invalid).unwrap_err();
             assert!(error.contains("to unknown trace \"nope\""), "{error}");
@@ -45,7 +45,7 @@ fn unread_imports_are_validated_before_passes() {
 
 #[test]
 fn emitted_strict_join_keeps_updates_after_a_fresh_servers_as_of() {
-    let text = r#"let a = input 0 : (int, int); let b = input 1 : (int, int);
+    let text = r#"input 0 as a : (int, int); input 1 as b : (int, int);
         output "out" = a | lift | half_join(b, 1, (k, ((v, _), t)) -> (k, (v, t)));"#;
     let path = std::env::temp_dir().join(format!("ddir-as-of-{}.ddp", std::process::id()));
     std::fs::write(&path, text).unwrap();
@@ -95,7 +95,7 @@ fn numbers_find_only_numbered_inputs() {
     use interactive::server::InputId;
     timely::execute_directly(|worker| {
         let mut server = Server::new();
-        server.install(worker, "p", &program(r#"output "out" = input 0 : (int, ()) + input "b" : (int, ());"#)).unwrap();
+        server.install(worker, "p", &program(r#"input 0 as rows : (int, ()); input b : (int, ()); output "out" = rows + b;"#)).unwrap();
         assert_eq!(server.has_input("p", &InputId::Number(0)), Ok(()));
         assert_eq!(server.has_input("p", &InputId::Name("b".into())), Ok(()));
         assert_eq!(server.has_input("p", &InputId::Number(1)), Err("program \"p\" has no input 1".into()));
@@ -108,7 +108,7 @@ fn a_missing_index_is_rejected_before_rewriting_or_installation() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
         let mut p = lower::lower_tree(parse::pipe::parse(r#"
-            let x = input 0 : (int, int);
+            input 0 as x : (int, int);
             let unused = x | min;
             output "rows" = x;
         "#));
@@ -130,8 +130,8 @@ fn a_missing_index_is_rejected_before_rewriting_or_installation() {
 fn standalone_planner_checks_import_widths_before_trimming_zeros() {
     let dir = std::env::temp_dir().join(format!("ddir-width-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    std::fs::write(dir.join("source.ddp"), "output rows = input 0 : (int, int);").unwrap();
-    std::fs::write(dir.join("consumer.ddp"), r#"output out = input "x" : (int, int) | lift;"#).unwrap();
+    std::fs::write(dir.join("source.ddp"), "input 0 as fed : (int, int); output rows = fed;").unwrap();
+    std::fs::write(dir.join("consumer.ddp"), r#"input x : (int, int); output out = x | lift;"#).unwrap();
     let plan = |args: &[&str]| std::process::Command::new(env!("CARGO_BIN_EXE_ddir-plan"))
         .current_dir(&dir).args(["--emit-ddp", "--check-roundtrip"]).args(args).output().unwrap();
     let unit = plan(&["--as-of", "()", "--width", "0", "source.ddp", "--width", "0", "--bind", "x=source::rows", "consumer.ddp"]);

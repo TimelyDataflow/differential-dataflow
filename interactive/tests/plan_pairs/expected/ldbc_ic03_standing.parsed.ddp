@@ -1,7 +1,7 @@
-let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend = input "friend" : (int, (int, int));
-let place = input "place" : (int, (List(int), List(int), int));
-let by_name = input "place_by_name" : (List(int), int);
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));
+input place : (int, (List(int), List(int), int));
+input place_by_name as by_name : (List(int), int);
 let sent_from = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created)));
 output "sent_from" = sent_from | arrange;

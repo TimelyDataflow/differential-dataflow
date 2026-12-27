@@ -4,8 +4,8 @@
 -- date and reads only the messages from that date itself. The per-day totals read
 -- every message, so this plan scans the message arrangement rather than looking up in it.
 
-let request = input 0 : ((int, int), ());                    -- (rid, end time in ms)
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input 0 as request : ((int, int), ());                    -- (rid, end time in ms)
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 
 -- Length categories: under 40, under 80, under 160, longer.

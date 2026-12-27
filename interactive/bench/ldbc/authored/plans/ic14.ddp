@@ -1,9 +1,9 @@
 -- IC14 (v2). The cheapest interaction-weighted path between two people; among equally
 -- cheap paths, the lexicographically smallest list of people.
 
-let request = input 0 : ((int, int, int), ());               -- (rid, from, to)
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let pals    = input "friend_pair" : ((int, int), ());         -- ((person, friend), ())
+input 0 as request : ((int, int, int), ());               -- (rid, from, to)
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend_pair as pals : ((int, int), ());         -- ((person, friend), ())
 
 -- Interaction weights between friends: replies in either direction are counted per
 -- pair (n), and a friendship costs max(round(40 - sqrt(n)), 1), computed exactly as

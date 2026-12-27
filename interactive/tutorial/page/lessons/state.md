@@ -19,7 +19,7 @@ It reads like a list of things to do, but each line is a rule that holds at ever
 Try it: move `set table = now;` up to the top, and see that nothing changes.
 
 ```program
-let puts = input "puts" : (int, int);   -- set this key to this value
+input puts : (int, int);   -- set this key to this value
 
 -- The table, as the last step left it.
 var table : (int, int);
@@ -82,8 +82,8 @@ A row is kept if nobody wrote to its key, and nobody deleted it.
 So `kept` needs one more test.
 
 ```solution
-let puts = input "puts" : (int, int);
-let dels = input "dels" : (int, ());
+input puts : (int, int);
+input dels : (int, ());
 
 var table : (int, int);
 

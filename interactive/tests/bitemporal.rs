@@ -144,12 +144,12 @@ impl Fed {
 /// `(point, export)` checks made on worker 0.
 fn run(steps: Vec<Step>, workers: usize, shared: bool) -> usize {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
-        let text = if shared { PROGRAM.replace("let owners = input 1 : (int, int);", "let owners = (input 1 : (int, int)) + (input \"seed_owners\" : (int, int));") } else { PROGRAM.to_string() };
+        let text = if shared { PROGRAM.replace("input 1 as owners : (int, int);", "input 1 as owners_in : (int, int); input seed_owners : (int, int); let owners = owners_in + seed_owners;") } else { PROGRAM.to_string() };
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(&text), [], 2).unwrap();
         if shared { program.bind([("seed_owners", "seed::seed_owners")]).unwrap(); }
         let mut server = Server::new();
         if shared {
-            let seed = lower::lower_tree(parse::pipe::parse(r#"output "seed_owners" = input 0 : (int, int);"#));
+            let seed = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : (int, int); output "seed_owners" = rows;"#));
             server.install(worker, "seed", &seed).unwrap();
         }
         server.install_at(worker, "bank", &program, at((0, 0))).unwrap();
@@ -218,7 +218,7 @@ fn run(steps: Vec<Step>, workers: usize, shared: bool) -> usize {
         let now = server.input_time("bank", &0.into()).unwrap().clone();
         if lane(&now, 0) >= 2 { assert!(server.snapshot_as_of(worker, "bank::balance", &at((lane(&now, 0) - 2, 0))).is_err()); }
         if shared {
-            let mut narrow = lower::lower_tree(parse::pipe::parse(r#"output "bad" = input "balance" : (int, int);"#));
+            let mut narrow = lower::lower_tree(parse::pipe::parse(r#"input balance : (int, int); output "bad" = balance;"#));
             narrow.bind([("balance", "bank::balance")]).unwrap();
             assert!(server.install(worker, "narrow", &narrow).unwrap_err().contains("width 2 into width 1"));
             assert!(server.trace_width("narrow::bad").is_none());
@@ -455,8 +455,8 @@ fn independent_inputs_and_time_shapes() {
             let mut server = Server::new();
             server.set_passes(interactive::passes::Config::all());
             let program = lower::lower_tree_at_width(parse::pipe::parse(r#"
-                let a = input 0 : (int, int);
-                let b = input 1 : (int, int);
+                input 0 as a : (int, int);
+                input 1 as b : (int, int);
                 s: {
                     let seen = a | delay((_, v) -> (0, 0, (256, v call bit_length) mul)) | lift
                         | map((k, (_, (s, e, i))) -> (k, (s, e, i)));
@@ -508,7 +508,7 @@ fn independent_inputs_and_time_shapes() {
             server.trim("split::left", Some(&at((0, 3)))).unwrap();
             assert!(server.snapshot_as_of(worker, "split::left", &at((0, 2))).is_err());
             assert!(server.trim("split::left", Some(&at((0, 1)))).is_err());
-            let mut import = lower::lower_tree_at_width(parse::pipe::parse(r#"output "wide" = input "left" : (int, int) | lift;"#), [], 3).unwrap();
+            let mut import = lower::lower_tree_at_width(parse::pipe::parse(r#"input left : (int, int); output "wide" = left | lift;"#), [], 3).unwrap();
             import.bind([("left", "split::left")]).unwrap();
             assert!(server.install_at(worker, "wide", &import, at((0, 0))).is_err());
             server.install_at(worker, "wide", &import, at((0, 3))).unwrap();
@@ -520,11 +520,11 @@ fn independent_inputs_and_time_shapes() {
             }
 
             // A consumer advance cannot close points held open by a width-one import.
-            let producer = lower::lower_tree(parse::pipe::parse(r#"output "lagging" = input 0 : (int, int);"#));
+            let producer = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : (int, int); output "lagging" = rows;"#));
             server.install(worker, "producer", &producer).unwrap();
             for width in [1, 2] {
                 let name = format!("consumer{width}");
-                let mut consumer = lower::lower_tree_at_width(parse::pipe::parse(&format!("output \"{name}\" = (input 0 : (int, int)) + (input \"lagging\" : (int, int));")), [], width).unwrap();
+                let mut consumer = lower::lower_tree_at_width(parse::pipe::parse(&format!("input 0 as rows : (int, int); input lagging : (int, int); output \"{name}\" = rows + lagging;")), [], width).unwrap();
                 consumer.bind([("lagging", "producer::lagging")]).unwrap();
                 server.install_at(worker, &name, &consumer, at((0, 0))).unwrap();
                 server.seal(&name, &0.into(), &Antichain::from_elem(at((3, 0)))).unwrap();
@@ -554,7 +554,7 @@ fn independent_inputs_and_time_shapes() {
 #[test]
 fn regions_keep_both_root_coordinates_and_only_loops_add_rounds() {
     let src = r#"
-        let rows = input 0 : (int, int);
+        input 0 as rows : (int, int);
         let bundle = region {
             let raw = rows | lift;
             let traversal = loop {

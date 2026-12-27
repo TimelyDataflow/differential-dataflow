@@ -13,9 +13,9 @@ This notation is still an experiment, and may change.
 
 ```program
 type Text = List(int);
-let orders   = input "orders"   : (Text, int);    -- the customer, and the dollars
-let people   = input "people"   : (Text, Text);   -- the customer, and their city
-let shipping = input "shipping" : (Text, int);    -- the city, and the cost to ship there
+input orders : (Text, int);     -- the customer, and the dollars
+input people : (Text, Text);    -- the customer, and their city
+input shipping : (Text, int);   -- the city, and the cost to ship there
 
 -- Large orders, by city.
 output "large" = orders(who, dollars)
@@ -50,9 +50,9 @@ Match `orders`, then `people` to learn the `city`, then `shipping` to learn its 
 
 ```solution
 type Text = List(int);
-let orders   = input "orders"   : (Text, int);    -- the customer, and the dollars
-let people   = input "people"   : (Text, Text);   -- the customer, and their city
-let shipping = input "shipping" : (Text, int);    -- the city, and the cost to ship there
+input orders : (Text, int);     -- the customer, and the dollars
+input people : (Text, Text);    -- the customer, and their city
+input shipping : (Text, int);   -- the city, and the cost to ship there
 
 -- Large orders, by city.
 output "large" = orders(who, dollars)

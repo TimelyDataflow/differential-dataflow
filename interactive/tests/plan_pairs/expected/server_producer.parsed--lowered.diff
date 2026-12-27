@@ -1,9 +1,9 @@
 --- parsed
 +++ lowered
-@@ -1 +1,5 @@
--output "edges" = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));
+@@ -1,2 +1,5 @@
 +-- Time lanes: epoch.
-+let input0 = input 0 : ((int, int), ());
-+let edges_map = input0 | map(((src, dst), ()) -> (src, dst));
+ input 0 as rows : ((int, int), ());
+-output "edges" = rows | map(((src, dst), ()) -> (src, dst));
++let edges_map = rows | map(((src, dst), ()) -> (src, dst));
 +-- Renderer: build an export arrangement.
 +output "edges" = edges_map;

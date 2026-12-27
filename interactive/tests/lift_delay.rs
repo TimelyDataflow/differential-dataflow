@@ -7,7 +7,8 @@ use interactive::server::Server;
 use interactive::{lower, parse};
 
 const PROGRAM: &str = r#"
-    let pairs = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+    input 0 as pairs_in : ((int, int), ());
+    let pairs = pairs_in | map(((a, b), ()) -> (a, b));
     output "lift" = pairs | lift;
     output "epoch" = pairs | delay((_, b) -> (b)) | lift;
     output "join_function" = pairs | join_function((a, b) -> (((b, a), (0), 2) enlist, ((a, a), (0), -1) enlist) append);
@@ -92,7 +93,8 @@ fn rows_are_as_expected() {
 #[test]
 fn regions_preserve_times() {
     let src = r#"
-        let pairs = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+        input 0 as pairs_in : ((int, int), ());
+        let pairs = pairs_in | map(((a, b), ()) -> (a, b));
         let bundle = region {
             let lifted = pairs | lift;
             let epoch = pairs | delay((_, b) -> (b)) | lift;
@@ -118,7 +120,7 @@ fn regions_preserve_times() {
 #[test]
 fn one_coordinate_times_require_a_tuple() {
     for op in ["delay((_, b) -> b)", "join_function((a, b) -> ((a, b), 0, 1) enlist)"] {
-        let src = format!("output rows = input 0 : (int, int) | {op};");
+        let src = format!("input 0 as fed : (int, int); output rows = fed | {op};");
         let report = interactive::plan::report(&src, &|_| None, &interactive::passes::Config::all()).unwrap();
         for stage in report.stages {
             assert!(stage.problems.iter().any(|e| e.contains("one-coordinate time tuple") && e.contains("`(t)`")), "{op}: {:?}", stage.problems);
@@ -132,9 +134,9 @@ fn one_coordinate_times_require_a_tuple() {
 fn ill_shaped_times_are_refused_at_install() {
     timely::execute_directly(|worker| {
         for (src, says) in [
-            (r#"output "a" = input 0 : ((int, int), ()) | delay((_, _) -> (0, 0));"#, "join_function"),
-            (r#"let i = input 0 : ((int, int), ()); s: { set a = i | delay((_, _) -> (0)); } output "a" = s::a;"#, "join_function"),
-            (r#"output "a" = input 0 : ((int, int), ()) | join_function((k, v) -> ((k, v), (0)) enlist);"#, "join_function"),
+            (r#"input 0 as rows : ((int, int), ()); output "a" = rows | delay((_, _) -> (0, 0));"#, "join_function"),
+            (r#"input 0 as i : ((int, int), ()); s: { set a = i | delay((_, _) -> (0)); } output "a" = s::a;"#, "join_function"),
+            (r#"input 0 as rows : ((int, int), ()); output "a" = rows | join_function((k, v) -> ((k, v), (0)) enlist);"#, "join_function"),
         ] {
             let mut program = lower::lower_tree(parse::pipe::parse(src));
             interactive::passes::optimize(&mut program);
@@ -146,7 +148,7 @@ fn ill_shaped_times_are_refused_at_install() {
 
 #[test]
 fn projection_and_explanation_keep_the_time_tuple() {
-    let src = "output rows = input 0 : (int, int) | delay((_, d) -> (0, d));";
+    let src = "input 0 as fed : (int, int); output rows = fed | delay((_, d) -> (0, d));";
     let mut p = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
     interactive::passes::projection::demand_graph(&p, &|_| None).unwrap();
     interactive::passes::projection::pushdown(&mut p, &|_| None).unwrap();

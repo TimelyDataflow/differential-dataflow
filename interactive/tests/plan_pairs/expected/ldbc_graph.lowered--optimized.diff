@@ -1,8 +1,8 @@
 --- lowered
 +++ optimized
 @@ -17,41 +17,31 @@
- let email = input 15 : ((int, List(int)), ());
- let language = input 16 : ((int, List(int)), ());
+ input 15 as email : ((int, List(int)), ());
+ input 16 as language : ((int, List(int)), ());
  let exists_map = person | map(((id, _, _, _, _, _, _, _, _, _, _, _), ()) -> (id, ()));
 -let exists_map2 = exists_map | map(x -> (x, ()));
 -let exists_idx = exists_map2 | arrange;

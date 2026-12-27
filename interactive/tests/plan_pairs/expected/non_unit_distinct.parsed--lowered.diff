@@ -1,10 +1,10 @@
 --- parsed
 +++ lowered
-@@ -1 +1,8 @@
--output "out" = input 0 : (int, int) | distinct;
+@@ -1,2 +1,8 @@
 +-- Time lanes: epoch.
-+let input0 = input 0 : (int, int);
-+let out_map = input0 | map(x -> (x, ()));
+ input 0 as rows : (int, int);
+-output "out" = rows | distinct;
++let out_map = rows | map(x -> (x, ()));
 +let out_idx = out_map | arrange;
 +let out_reduce = out_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 +let out_map2 = out_reduce | map((x, ()) -> x);

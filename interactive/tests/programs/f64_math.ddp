@@ -4,7 +4,8 @@
 -- Values include negatives, zeros of both signs, infinities and NaN.
 
 -- (key, (x, y)) with x = a / 4 and y = b / 2.
-let xs = input 0 : ((int, int, int), ()) | map(((k, a, b), ()) -> (k, ((a to_float, 4.0) div, (b to_float, 2.0) div)));
+input 0 as xs_in : ((int, int, int), ());
+let xs = xs_in | map(((k, a, b), ()) -> (k, ((a to_float, 4.0) div, (b to_float, 2.0) div)));
 
 let unary = xs
     | map((k, (x, y)) -> (k, (x call fabs, x call fsqrt, y call fexp, x call fln, x call ffloor, x call fceil,
@@ -35,7 +36,8 @@ let big = xs | filter((_, (x, _)) -> (x call fexp, 2.0) call fgt);
 let spread = xs | flatmap((k, (x, y)) -> let l = (x call fabs call fsqrt enlist, y call fexp enlist) append in (k, ((0, l len) range, l) zip) cap_list);
 
 -- A join whose projection runs a row at a time.
-let scale = input 1 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+input 1 as scale_in : ((int, int), ());
+let scale = scale_in | map(((a, b), ()) -> (a, b));
 let scaled = xs | join(scale, (k, ((x, y), n)) -> (k, ((x, n) call fpowi, (y call fabs, n to_float) call fpow call fint)));
 
 output "unary"    = unary | arrange | inspect(total);

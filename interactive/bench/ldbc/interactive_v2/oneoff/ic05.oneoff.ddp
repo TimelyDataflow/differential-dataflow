@@ -1,12 +1,12 @@
-let request = input 0 : ((int, int, int), ());
-let person  = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend  = input "friend" : (int, (int, int));
-let forum   = input "forum" : (int, (List(int), int, int));
-let member  = input "member_by_person" : (int, (int, int));
-let posted = input "posted" : ((int, int), int);
-let first = input "first" : (int, int);
-let lowest = input "lowest" : (int, int);
+input 0 as request : ((int, int, int), ());
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));
+input forum : (int, (List(int), int, int));
+input member_by_person as member : (int, (int, int));
+input posted : ((int, int), int);
+input first : (int, int);
+input lowest : (int, int);
 let hop1   = request | map(((rid, who, date), ()) -> (who, (rid, who, date)))
                      | join(person, (who, (req, _)) -> (who, req))
                      | join(friend, (_, (req, (f, _))) -> (f, req));

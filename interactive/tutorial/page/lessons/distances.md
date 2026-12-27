@@ -10,8 +10,8 @@ There is no `var` line here.
 When the `set` line is enough to work out the shape, you can leave it out.
 
 ```program
-let links  = input "links"  : (int, (int, int));   -- from -> (to, length)
-let starts = input "starts" : (int, ());
+input links : (int, (int, int));   -- from -> (to, length)
+input starts : (int, ());
 
 let search = loop {
     let longer = dist | join(links, (from, (d, (to, length))) -> (to, (d, length) add));
@@ -42,8 +42,8 @@ Count links and not lengths: make `dist` the least number of links from a start.
 Every link should add 1.
 
 ```solution
-let links  = input "links"  : (int, (int, int));
-let starts = input "starts" : (int, ());
+input links : (int, (int, int));
+input starts : (int, ());
 
 let search = loop {
     let longer = dist | join(links, (from, (d, (to, length))) -> (to, (d, 1) add));

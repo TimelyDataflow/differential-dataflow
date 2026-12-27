@@ -49,8 +49,8 @@ def split(plan):
     for a, b in edits:
         text = text.replace(a, b) if plan != 'ic12' else text.replace('join(' + a, 'join(' + b)
     stmts = statements(text)
-    imports = [s for s in stmts if re.match(r'let\s+\w+\s*=\s*input\s+"', s)]
-    request = [s for s in stmts if re.match(r'let\s+request\s*=\s*input', s)]
+    imports = [s for s in stmts if re.match(r'input\s+[a-z_]', s)]
+    request = [s for s in stmts if re.match(r'input\s+\d+\s+as\s+request\b', s)]
     exports = [s for s in stmts if s.startswith('export')]
     body = [s for s in stmts if s not in imports + request + exports]
     standing = [s for s in body if name_of(s) in standing_names or (plan == 'ic12' and name_of(s) in ('selves', 'below'))
@@ -58,7 +58,7 @@ def split(plan):
     oneoff = [s for s in body if s not in standing]
     p = plan[:2] + str(int(plan[2:]))
     st = imports + standing + [f'output "{n}" = {n} | arrange;' for n in standing_names]
-    oo = request + imports + [f'let {n} = input "{n}" : {t};' for n, t in standing_names.items()] + oneoff + exports
+    oo = request + imports + [f'input {n} : {t};' for n, t in standing_names.items()] + oneoff + exports
     return '\n'.join(st) + '\n', '\n'.join(oo) + '\n'
 
 for plan in SPEC:

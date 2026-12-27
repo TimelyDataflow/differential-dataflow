@@ -1,7 +1,8 @@
 -- Strongly Connected Components — pipe syntax
 -- input 0: edges ((src, dst), ())
 
-let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));
+input 0 as edges_in : ((int, int), ());
+let edges = edges_in | map(((src, dst), ()) -> (src, dst));
 let trans = edges | map((src, dst) -> (dst, src));
 
 outer: {

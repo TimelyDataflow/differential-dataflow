@@ -2,8 +2,8 @@
 +++ optimized
 @@ -1,28 +1,22 @@
  -- Time lanes: epoch.
- let rows = input 0 : ((int, int), ());
- let values = input 1 : (int, (int, int));
+ input 0 as rows : ((int, int), ());
+ input 1 as values : (int, (int, int));
 -let counted_map = rows | map((k, ()) -> k);
 -let counted_map2 = counted_map | map(x -> (x, ()));
 -let counted_idx = counted_map2 | arrange;

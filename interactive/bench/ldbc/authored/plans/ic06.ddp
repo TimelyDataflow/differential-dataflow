@@ -3,14 +3,14 @@
 -- Starts from the tag's posts (through the tag-name and message-tag indexes) and keeps
 -- those by people in the circle.
 
-let request = input 0 : ((int, int, List(int)), ());           -- (rid, person, tag name)
-let person  = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend  = input "friend" : (int, (int, int));                -- (person, (friend, since))
-let tag     = input "tag" : (int, (List(int), int));
-let by_name = input "tag_by_name" : (List(int), int);
-let tagged  = input "mtag_by_tag" : (int, int);                  -- (tag, message)
-let tags_of = input "mtag_by_message" : (int, int);              -- (message, tag)
+input 0 as request : ((int, int, List(int)), ());           -- (rid, person, tag name)
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));                -- (person, (friend, since))
+input tag : (int, (List(int), int));
+input tag_by_name as by_name : (List(int), int);
+input mtag_by_tag as tagged : (int, int);        -- (tag, message)
+input mtag_by_message as tags_of : (int, int);   -- (message, tag)
 
 -- The circle: everyone one or two hops from the person, except the person.
 let hop1   = request | map(((rid, who, _), ()) -> (who, (rid, who))) | join(person, (who, (req, _)) -> (who, req))

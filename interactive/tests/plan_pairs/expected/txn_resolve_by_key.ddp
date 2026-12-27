@@ -1,7 +1,7 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-let store = input "store" : (int, (int, int)); -- Reuse the bound trace's index.
-let intents = input 0 : ((int, int, int), int);
+input store : (int, (int, int)); -- Reuse the bound trace's index.
+input 0 as intents : ((int, int, int), int);
 let wid = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((a, _, b), c) -> (a, (b, c)));
 let wid_idx = wid | arrange;
 let read_entries = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((a, _, b), c) -> (b, (1, a, c)));

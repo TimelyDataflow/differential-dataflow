@@ -13,7 +13,7 @@ DDIR works only around the squares that change.
 A part of the board that has gone still takes no more work.
 
 ```program
-let place = input "place" : ((int, int), ());   -- a live cell at (x, y)
+input place : ((int, int), ());   -- a live cell at (x, y)
 
 var placed : ((int, int), ());
 set placed = place;
@@ -58,7 +58,7 @@ Add a `map` just before `count`.
 For a coordinate `c`, `((c, 8) add, 8) rem` turns -1 into 7 and 8 into 0.
 
 ```solution
-let place = input "place" : ((int, int), ());   -- a live cell at (x, y)
+input place : ((int, int), ());   -- a live cell at (x, y)
 
 var placed : ((int, int), ());
 set placed = place;

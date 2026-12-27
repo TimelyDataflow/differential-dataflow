@@ -305,9 +305,11 @@ class Compiler:
             self.inputs.append((args[0],args[1]))
             if self.imports and args[0] != 'request':
                 from .indexes import input_rows
-                code = input_rows(args[0])
+                declaration,code = input_rows(args[0])
+                if declaration not in self.lines: self.lines.append(declaration)
             else:
-                code = f'input {0 if self.imports else len(self.inputs)-1} : ({source_shape(args[1])}, ())'
+                self.lines.append(f'-- {name}: ({", ".join(r.fields)})\ninput {0 if self.imports else len(self.inputs)-1} as {name} : ({source_shape(args[1])}, ());')
+                return name
         elif op == 'select':
             source,pairs = args
             code = f'{self.emit(source)} | map((row, ()) -> ({projection(pairs.values(),positions(source.fields))}, ()))'

@@ -2,7 +2,8 @@
 -- pair. Sum 100*(a-1) for rows + (c-1) for cols.
 -- input 0: (block, row, col, code), 1-indexed
 
-let cells = input 0 : ((int, int, int, int), ()) | map(((b, r, c, s), ()) -> ((b, r, c), s));
+input 0 as cells_in : ((int, int, int, int), ());
+let cells = cells_in | map(((b, r, c, s), ()) -> ((b, r, c), s));
 let cb = cells | map(((b, r, c), s) -> (b, (r, c, s)));      -- (b, (r, c, s))
 
 -- row axes

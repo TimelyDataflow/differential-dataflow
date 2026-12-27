@@ -1,12 +1,12 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-let request = input 0 : ((int, int, int), ());
-let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-let by_author = input "by_author" : (int, (int, int)); -- Reuse the bound trace's index.
-let latest = input "latest" : (int, (int, int)); -- Reuse the bound trace's index.
-let newest = input "newest" : (int, int); -- Reuse the bound trace's index.
+input 0 as request : ((int, int, int), ());
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
+input friend : (int, (int, int)); -- Reuse the bound trace's index.
+input by_author : (int, (int, int)); -- Reuse the bound trace's index.
+input latest : (int, (int, int)); -- Reuse the bound trace's index.
+input newest : (int, int); -- Reuse the bound trace's index.
 let friends_map = request | map(((rid, who, max), ()) -> (who, (rid, max)));
 let friends_idx = friends_map | arrange;
 let friends = friends_idx | join(friend, (_, (req, (f, _))) -> (f, req));

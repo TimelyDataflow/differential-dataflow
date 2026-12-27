@@ -86,7 +86,7 @@ def main():
     diffs = [1, 3, -2, 1]
     with tempfile.TemporaryDirectory() as folder:
         with Server(args.server, Path(folder) / 'server.log', args.workers, 60, 4) as server:
-            program = '\n'.join(f'output "{name}" = input {slot} : ({SHAPE}, ());'
+            program = '\n'.join(f'input {slot} as {name} : ({SHAPE}, ());\noutput "{name}" = {name};'
                                 for slot, name in enumerate(('framed', 'texted', 'shared')))
             times = [1, 0, 1, 0]  # Deliberately out of arrival order.
             frame = encode_frame(shape, ROWS, diffs, times=times)

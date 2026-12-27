@@ -12,7 +12,7 @@ const only = process.argv.slice(2);
 
 // The checker itself, on one small task: the outcome is the mistakes left, or an error.
 if (!only.length) {
-  const answer = 'enum Size = Big | Small int; enum Name = Known Size | Unknown;\nlet a = input "a" : (int, Name); output "same" = a; output "keys" = a | map((k, _) -> (k, ()));';
+  const answer = 'enum Size = Big | Small int; enum Name = Known Size | Unknown;\ninput a : (int, Name); output "same" = a; output "keys" = a | map((k, _) -> (k, ()));';
   const swapped = answer.replace('Big | Small int', 'Small int | Big'), log = 'a (1, Known(Small(3)))\na (2, Unknown)\na (3, Known(Big))';
   for (const [what, program, names, wanted] of [
     ['enums in inputs and outputs', answer, undefined, 0],
@@ -25,7 +25,7 @@ if (!only.length) {
     if ((r.where ?? r.mistakes.length) !== wanted) { failures++; console.log(`the checker, on ${what}: ${r.error ?? JSON.stringify(r.mistakes)}`); }
   }
   // Right at every time shown, and not after: rows that come late, and a loop with no end.
-  const base = 'let a = input "a" : (int, ()); output "same" = a;', turn = 'var n : (int, ()); set n = a + n | map((k, _) -> ((k, 1) add, ())) ';
+  const base = 'input a : (int, ()); output "same" = a;', turn = 'var n : (int, ()); set n = a + n | map((k, _) -> ((k, 1) add, ())) ';
   for (const [what, end, wanted] of [
     ['a program that finishes', '| filter((k, _) -> (k, 9) lt); output "same" = a + (n | filter((k, _) -> (k, 20) eq));', [0, false]],
     ['a row that comes late', '| filter((k, _) -> (k, 9) lt); output "same" = a + (n | filter((k, _) -> (k, 8) eq));', [1, false]],
@@ -44,10 +44,8 @@ if (!only.length) {
     if (r.line !== line) { failures++; console.log(`a mistake on line ${line} is reported on line ${r.line}: ${r.error}`); }
   }
   // An input's number is not cut to the 32 bits of a WebAssembly `usize`.
-  for (const program of ['input 4294967296 as x : (int, int);\noutput a = x;', 'let x = input 4294967296 : (int, int);\noutput a = x;']) {
-    const { error, inputs } = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
-    if (!error?.includes('too large')) { failures++; console.log(`input 4294967296 is read as ${error ?? inputs[0].name}`); }
-  }
+  const { error, inputs } = runDDIR(module, { program: 'input 4294967296 as x : (int, int);\noutput a = x;', log: '', width: 1, horizon: [0], still: true });
+  if (!error?.includes('too large')) { failures++; console.log(`input 4294967296 is read as ${error ?? inputs[0].name}`); }
   const windows = await loadLessons(async file => String(read(file)).replace(/\n/g, '\r\n'));
   if (JSON.stringify(windows) !== JSON.stringify(LESSONS)) { failures++; console.log('Lessons with CRLF line endings read differently'); }
 }

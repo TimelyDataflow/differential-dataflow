@@ -9,7 +9,7 @@ That lets a program talk about change.
 One step later it is empty again.
 
 ```program
-let price = input "price" : (int, int);   -- item -> price
+input price : (int, int);   -- item -> price
 
 var before : (int, int);
 set before = price;
@@ -43,7 +43,7 @@ Match `price(item, now)` with `before(item, old)`.
 Then `@gt(now, old)` tests and `@sub(now, old, up)` computes.
 
 ```solution
-let price = input "price" : (int, int);
+input price : (int, int);
 
 var before : (int, int);
 set before = price;

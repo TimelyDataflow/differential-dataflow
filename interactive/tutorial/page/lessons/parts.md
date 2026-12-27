@@ -14,9 +14,9 @@ Anything after `--` is a comment.
 ```program
 type Text = List(int);                       -- text is a list of characters
 
-let bought   = input "bought"   : (Text, int);   -- the thing, and its price
-let gifts    = input "gifts"    : (Text, int);
-let returned = input "returned" : (Text, int);
+input bought : (Text, int);   -- the thing, and its price
+input gifts : (Text, int);
+input returned : (Text, int);
 
 let owned = bought + gifts;
 
@@ -48,10 +48,10 @@ The new row is `lost ("kite", 12)`, under the program.
 ```solution
 type Text = List(int);
 
-let bought   = input "bought"   : (Text, int);
-let gifts    = input "gifts"    : (Text, int);
-let returned = input "returned" : (Text, int);
-let lost     = input "lost"     : (Text, int);
+input bought : (Text, int);
+input gifts : (Text, int);
+input returned : (Text, int);
+input lost : (Text, int);
 
 let owned = bought + gifts;
 

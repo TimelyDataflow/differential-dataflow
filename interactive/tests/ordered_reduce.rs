@@ -53,8 +53,8 @@ fn ordered_min_collect_and_batched_reconciliation_match_their_definitions() {
     timely::execute_directly(|worker| {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(
             r#"
-            let x = input 0 : ((int, int, List(int)), ())
-                | map(((k, n, xs), ()) -> (k, (n, xs)));
+            input 0 as x_in : ((int, int, List(int)), ());
+            let x = x_in | map(((k, n, xs), ()) -> (k, (n, xs)));
             output "keyed" = x;
             output "minimum" = x | min;
             output "collected" = x | collect;
@@ -117,8 +117,8 @@ fn ordered_min_collect_and_batched_reconciliation_match_their_definitions() {
 fn batched_equality_spans_windows_and_retracts_compound_keys() {
     timely::execute_directly(|worker| {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
-            let x = input 0 : ((int, List(int)), ())
-                | map(((k, xs), ()) -> ((k, (k, 7) mul), xs));
+            input 0 as x_in : ((int, List(int)), ());
+            let x = x_in | map(((k, xs), ()) -> ((k, (k, 7) mul), xs));
             output "keyed" = x;
             output "minimum" = x | min;
             output "collected" = x | collect;
@@ -151,8 +151,8 @@ fn batched_equality_spans_windows_and_retracts_compound_keys() {
 fn lambdas_reading_part_of_their_input_match_their_definitions() {
     timely::execute_directly(|worker| {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
-            let x = input 0 : ((int, int, List(int)), ())
-                | map(((k, n, xs), ()) -> ((k, (k, 3) mul), (n, xs)));
+            input 0 as x_in : ((int, int, List(int)), ());
+            let x = x_in | map(((k, n, xs), ()) -> ((k, (k, 3) mul), (n, xs)));
             output "keyed" = x;
             output "lengths" = x | reduce((_, vals) -> (vals len, 1) enlist);
             output "sums" = x | reduce((_, vals) -> let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter);
@@ -213,8 +213,8 @@ fn lambdas_reading_part_of_their_input_match_their_definitions() {
 fn limited_reduces_see_each_keys_first_values() {
     timely::execute_directly(|worker| {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
-            let x = input 0 : ((int, int, List(int)), ())
-                | map(((k, n, xs), ()) -> (k, (n, xs)));
+            input 0 as x_in : ((int, int, List(int)), ());
+            let x = x_in | map(((k, n, xs), ()) -> (k, (n, xs)));
             output "first_two" = x | reduce(limit 2, (_, vals) -> vals);
             output "how_many" = x | reduce(limit 2, (_, vals) -> (vals len, 1) enlist);
             output "minimum" = x | min;

@@ -3,10 +3,10 @@
 -- with DDIR_DIAGNOSTICS=1; drop it, or install another, like any program. Names are lists of
 -- their bytes. Every view leaves out the diagnostics program itself (program "diag").
 
-let operator = input "operator" : ((int, int), (List(int), List(int), List(int), List(int)));
-let time     = input "time" : ((int, int), ());
-let retired  = input "time_retired" : ((int, List(int), List(int), List(int)), ());
-let records  = input "records" : ((int, int), ());
+input operator : ((int, int), (List(int), List(int), List(int), List(int)));
+input time : ((int, int), ());
+input time_retired as retired : ((int, List(int), List(int), List(int)), ());
+input records : ((int, int), ());
 
 -- (worker, op) -> (program, statement), for the operators of every other program.
 let placed = operator | filter((_, (program, _, _, _)) -> (program, "diag") ne)

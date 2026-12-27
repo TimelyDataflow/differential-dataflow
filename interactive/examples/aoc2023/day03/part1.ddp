@@ -1,7 +1,8 @@
 -- AoC 2023 day 3 part 1: sum of numbers adjacent (8-way) to a symbol.
 -- input 0: (row, col, charcode); '.' = 46, digits 48..57.
 
-let cells    = input 0 : (int, int, int) | filter((_, _, c) -> (c, 46) ne) | map((r, col, c) -> ((r, col), c));
+input 0 as cells_in : (int, int, int);
+let cells    = cells_in | filter((_, _, c) -> (c, 46) ne) | map((r, col, c) -> ((r, col), c));
 let numerals = cells | filter((_, c) -> ((c, 48) ge, (c, 57) le) all) | map((cell, c) -> (cell, (c, 48) sub));
 let symbols  = cells | filter((_, c) -> (((c, 48) ge, (c, 57) le) all, 0) eq);
 

@@ -1,6 +1,6 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-let rows = input "rows" : (int, int); -- Reuse the bound trace's index.
+input rows : (int, int); -- Reuse the bound trace's index.
 let lifted = rows | lift;
 let lifted_filter = lifted | filter((_, (_, (t0))) -> (t0, 0) ne);
 let strict_join = lifted_filter | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));

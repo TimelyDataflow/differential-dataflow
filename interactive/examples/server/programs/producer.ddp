@@ -1,5 +1,6 @@
--- Publishes positional input 0 : ((int, int), ()) (edge pairs) as the named trace "edges",
+-- Publishes input 0 (edge pairs) as the named trace "edges",
 -- keyed by source. A consumer installed later can bind an input to `prod::edges`, when it is installed as `prod`.
 -- input 0: ((src, dst), )
 
-output "edges" = input 0 : ((int, int), ()) | map(((src, dst), ()) -> (src, dst));
+input 0 as rows : ((int, int), ());
+output "edges" = rows | map(((src, dst), ()) -> (src, dst));

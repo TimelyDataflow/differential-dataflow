@@ -3,10 +3,10 @@
 -- friend <- other, and the second hop is restricted to interested people before the
 -- paths are built (meeting in the middle).
 
-let request  = input 0 : ((int, List(int)), ());             -- (rid, tag name)
-let tag_by_name      = input "tag_by_name"      : (List(int), int);   -- (name, tag)
-let interest_by_tag  = input "interest_by_tag"  : (int, int);         -- (tag, person)
-let friend           = input "friend"           : (int, (int, int));  -- (person, (friend, since))
+input 0 as request : ((int, List(int)), ());   -- (rid, tag name)
+input tag_by_name : (List(int), int);          -- (name, tag)
+input interest_by_tag : (int, int);            -- (tag, person)
+input friend : (int, (int, int));              -- (person, (friend, since))
 
 -- People interested in the tag: (rid, person).
 let fans    = request | map(((rid, name), ()) -> (name, rid))

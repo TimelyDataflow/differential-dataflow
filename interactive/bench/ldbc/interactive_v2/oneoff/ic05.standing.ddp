@@ -1,8 +1,8 @@
-let person  = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
-let friend  = input "friend" : (int, (int, int));
-let forum   = input "forum" : (int, (List(int), int, int));
-let member  = input "member_by_person" : (int, (int, int));
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input friend : (int, (int, int));
+input forum : (int, (List(int), int, int));
+input member_by_person as member : (int, (int, int));
 let posted = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq)
                      | map((_, (_, _, who, _, _, _, _, _, f, _, _, _, _)) -> (who, f)) | count;
 let first  = member | map((who, (_, since)) -> (who, since)) | min;

@@ -2,12 +2,12 @@
 +++ optimized
 @@ -2,7 +2,6 @@
  -- Imported histories advance to G = [0].
- let request = input 0 : ((int, int, int), ());
- let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
--let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
- let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
- let forum = input "forum" : (int, (List(int), int, int)); -- Reuse the bound trace's index.
- let member = input "member_by_person" : (int, (int, int)); -- Reuse the bound trace's index.
+ input 0 as request : ((int, int, int), ());
+ input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+-input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
+ input friend : (int, (int, int)); -- Reuse the bound trace's index.
+ input forum : (int, (List(int), int, int)); -- Reuse the bound trace's index.
+ input member_by_person as member : (int, (int, int)); -- Reuse the bound trace's index.
 @@ -17,40 +16,31 @@
  let hop1_idx3 = hop1 | arrange;
  let hop2 = hop1_idx3 | join(friend, (_, (req, (g, _))) -> (g, req));

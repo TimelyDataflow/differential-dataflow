@@ -1,8 +1,8 @@
 enum Access = Owner | Edit | View;
 enum Member = User int | Group int;
-let grants = input 0 : (int, (Member, Access));
-let groups = input 1 : (int, Member);
-let blocks = input 2 : (int, Member);
+input 0 as grants : (int, (Member, Access));
+input 1 as groups : (int, Member);
+input 2 as blocks : (int, Member);
 let members = groups | map((grp, who) -> (grp inject Member::Group, who));
 let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
 let barring = loop {

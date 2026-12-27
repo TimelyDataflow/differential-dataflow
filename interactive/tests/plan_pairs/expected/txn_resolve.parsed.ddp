@@ -1,5 +1,5 @@
-let store = input "store" : (int, (int, int));
-let intents = input 0 : ((int, int, int), int);
+input store : (int, (int, int));
+input 0 as intents : ((int, int, int), int);
 let reads = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));
 let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> ((wid, k), v));
 let wid = wr_all | map(((wid, k), v) -> (wid, (k, v)));

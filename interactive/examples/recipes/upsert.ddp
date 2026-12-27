@@ -5,8 +5,8 @@
 -- one time earlier, and `now` is that table with this time's writes applied.
 -- The client never retracts anything; it only feeds the writes.
 
-let puts = input 0 : (int, int);    -- (key, value): set key to value
-let dels = input 1 : (int, ());     -- key: remove key
+input 0 as puts : (int, int);   -- (key, value): set key to value
+input 1 as dels : (int, ());    -- key: remove key
 
 -- A write counts at its own time only: `lift` pairs each row with its time t, and `delay`
 -- moves a copy to t + 1, where subtracting it retracts the row.

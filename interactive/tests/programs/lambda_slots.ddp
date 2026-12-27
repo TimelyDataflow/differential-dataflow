@@ -8,7 +8,8 @@ enum Size = Small int | Big (int, int);
 enum Inner = A int | B;
 enum Outer = Wrap Inner | Opt Option(int) | Nums List(int);
 
-let pairs = input 0 : ((int, int), ()) | map(((a, b), ()) -> (a, b));
+input 0 as pairs_in : ((int, int), ());
+let pairs = pairs_in | map(((a, b), ()) -> (a, b));
 
 output "value" = pairs | map((a, b) -> (a, ((b, 10) mul, a) add));
 output "filter" = pairs | filter((a, b) -> (a, b) lt);

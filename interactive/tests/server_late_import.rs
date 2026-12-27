@@ -24,15 +24,17 @@ fn bind_to_producer(program: &mut Program) {
 }
 
 const PRODUCER: &str = r#"
-    output "seeds" = input 0 : ((int, int), ());
-    output "edges" = input 1 : ((int, int), ());
+    input 0 as rows : ((int, int), ());
+    output "seeds" = rows;
+    input 1 as rows1 : ((int, int), ());
+    output "edges" = rows1;
 "#;
 
 /// A row `(a, b)` of `x` meets an equal row of `edges` and steps to `(b % 5, b)`: `(5, 5)` steps
 /// to `(0, 5)`, which steps to itself while `edges` holds `(0, 5)`.
 const CONSUMER: &str = r#"
-    let seeds = input "seeds" : ((int, int), ());
-    let edges = input "edges" : ((int, int), ());
+    input seeds : ((int, int), ());
+    input edges : ((int, int), ());
     s: {
         let step = x | join(edges, ((_, b), ((), ())) -> (((b, 5) rem, b), ()));
         set x = (seeds + step) | distinct;
@@ -101,13 +103,15 @@ fn late_importers_converge() {
 /// histories at their stored times and gave `r` rows there, and the loop then joined it with the
 /// imported `weights` where that history holds counts no time had. `w` reduces an import directly.
 const ARRANGED_PRODUCER: &str = r#"
-    output "pairs" = input 0 : ((int, int), ());
-    output "weights" = input 5 : (int, float);
+    input 0 as rows : ((int, int), ());
+    output "pairs" = rows;
+    input 5 as rows5 : (int, float);
+    output "weights" = rows5;
 "#;
 
 const ARRANGED_CONSUMER: &str = r#"
-    let pairs = input "pairs" : ((int, int), ());
-    let weights = input "weights" : (int, float);
+    input pairs : ((int, int), ());
+    input weights : (int, float);
     let r = pairs | join(pairs, ((a, b), ((), _)) -> ((b, (a, b) min) eq, 0)) | distinct;
     s: {
         let step = x | join(weights, (k, (v, _)) -> (k, v));
@@ -165,8 +169,8 @@ fn run_arranged(late: u64) -> (Vec<(String, String, i64)>, Vec<(String, String, 
 /// a stream read as of that time, and the pair meets exactly once only if both paths compare the
 /// same times.
 const DELTA_CONSUMER: &str = r#"
-    let pairs = input "pairs" : ((int, int), ());
-    let weights = input "weights" : (int, float);
+    input pairs : ((int, int), ());
+    input weights : (int, float);
     let r = ((pairs | lift | half_join(pairs, 0, ((a, b), (((), _), t)) -> ((b, (a, b) min) eq, (0, t))))
            + (pairs | lift | half_join(pairs, 1, ((a, b), (((), _), t)) -> ((b, (a, b) min) eq, (0, t)))))
           | delay((_, (_, t)) -> t) | map((k, (v, _)) -> (k, v)) | distinct;
@@ -228,9 +232,12 @@ fn late_arranged_importers_converge() {
 
 /// Three imports, each keyed by an int, whose histories add and retract rows.
 const TRIPLE_PRODUCER: &str = r#"
-    output "a" = input 0 : (int, int);
-    output "b" = input 1 : (int, int);
-    output "c" = input 2 : (int, int);
+    input 0 as rows : (int, int);
+    output "a" = rows;
+    input 1 as rows1 : (int, int);
+    output "b" = rows1;
+    input 2 as rows2 : (int, int);
+    output "c" = rows2;
 "#;
 
 const TRIPLE_FEEDS: &[(u64, usize, &str)] = &[
@@ -249,9 +256,9 @@ const TRIPLE_FEEDS: &[(u64, usize, &str)] = &[
 
 /// The three-way join of the imports, as joins.
 const TRIPLE_JOIN: &str = r#"
-    let a = input "a" : (int, int);
-    let b = input "b" : (int, int);
-    let c = input "c" : (int, int);
+    input a : (int, int);
+    input b : (int, int);
+    input c : (int, int);
     output "r" = a | join(b) | join(c, (k, ((x, y), z)) -> (k, (x, y, z)));
 "#;
 
@@ -259,9 +266,9 @@ const TRIPLE_JOIN: &str = r#"
 /// Read as of a late install, `b`'s and `c`'s paths carry their history at the as-of time to a
 /// strict half join, which meets nothing there, so the install drops it where they are lifted.
 const TRIPLE_DELTA: &str = r#"
-    let a = input "a" : (int, int);
-    let b = input "b" : (int, int);
-    let c = input "c" : (int, int);
+    input a : (int, int);
+    input b : (int, int);
+    input c : (int, int);
     let pa = a | lift | half_join(b, 0) | half_join(c, 0, (k, (((x, y), z), t)) -> (k, ((x, y, z), t)));
     let pb = b | lift | half_join(a, 1, (k, ((y, x), t)) -> (k, ((x, y), t))) | half_join(c, 0, (k, (((x, y), z), t)) -> (k, ((x, y, z), t)));
     let pc = c | lift | half_join(a, 1, (k, ((z, x), t)) -> (k, ((x, z), t))) | half_join(b, 1, (k, (((x, z), y), t)) -> (k, ((x, y, z), t)));

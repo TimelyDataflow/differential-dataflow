@@ -3,7 +3,8 @@
 -- from k successive self-joins (no substring primitive, no string literals).
 -- input 0: (line, pos, charcode)
 
-let chars = input 0 : ((int, int, int), ()) | map(((line, pos, c), _) -> ((line, pos), c));
+input 0 as chars_in : ((int, int, int), ());
+let chars = chars_in | map(((line, pos, c), _) -> ((line, pos), c));
 -- ((line, pos), code)
 
 let s2 = chars | map(((line, p), c0) -> ((line, (p, 1) add), (p, c0)))

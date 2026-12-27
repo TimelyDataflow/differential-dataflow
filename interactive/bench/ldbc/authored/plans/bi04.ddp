@@ -4,18 +4,18 @@
 -- requests (every membership, through each member's city); a request only filters by
 -- creation date and ranks, then looks up the winners' members, posts and threads.
 
-let request   = input 0 : ((int, int), ());                  -- (rid, date)
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
+input 0 as request : ((int, int), ());                  -- (rid, date)
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
-let person  = input "person"  : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
     -- (id, (first, last, gender, birthday, created, ip, browser, city, birth month, birth day, creation month))
-let forum     = input "forum"            : (int, (List(int), int, int));    -- (id, (title, created, moderator))
-let place     = input "place"            : (int, (List(int), List(int), int));  -- (id, (name, type, parent))
-let residents = input "person_by_city"   : (int, int);                      -- (city, person)
-let members   = input "member_by_forum"  : (int, (int, int));               -- (forum, (person, joined))
-let joins     = input "member_by_person" : (int, (int, int));               -- (person, (forum, joined))
-let posts_in  = input "message_by_forum" : (int, int);                      -- (forum, post)
-let thread    = input "message_by_root"  : (int, int);                      -- (root, message)
+input forum : (int, (List(int), int, int));             -- (id, (title, created, moderator))
+input place : (int, (List(int), List(int), int));       -- (id, (name, type, parent))
+input person_by_city as residents : (int, int);         -- (city, person)
+input member_by_forum as members : (int, (int, int));   -- (forum, (person, joined))
+input member_by_person as joins : (int, (int, int));    -- (person, (forum, joined))
+input message_by_forum as posts_in : (int, int);        -- (forum, post)
+input message_by_root as thread : (int, int);           -- (root, message)
 
 -- Each person's country, and each forum's popularity (negated, so min is max).
 let country_of = place | join(residents, (_, ((_, _, country), who)) -> (who, country));

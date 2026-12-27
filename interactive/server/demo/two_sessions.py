@@ -23,7 +23,7 @@ from client import decode  # noqa: E402  (the binary frame decoder)
 PORT = 7981
 
 WORLD = """load world begin
-let claims = input 0 : ((int, int), (int, int));
+input 0 as claims : ((int, int), (int, int));
 output "owner" = claims | map((cell, (id, epoch)) -> (cell, (epoch, id))) | min | map((cell, (_, id)) -> (cell, (id)));
 output "claims" = claims;
 world end-load
@@ -125,7 +125,7 @@ def main():
         )
 
         # The one gate: an oversized program body is swallowed, one error.
-        big = "load big begin\n" + ("let x = input 0; -- pad\n" * 300) + "big end-load\n"
+        big = "load big begin\n" + ("let x = y; -- pad\n" * 300) + "big end-load\n"
         a.send("s1 " + big)
         status, body, _ = a.expect("s1")
         check("oversized program body is rejected", status == "err" and "exceeds" in body, body)

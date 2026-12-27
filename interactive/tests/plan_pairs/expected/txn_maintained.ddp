@@ -1,5 +1,5 @@
 -- Time lanes: epoch.
-let intents = input 0 : ((int, int, int), int);
+input 0 as intents : ((int, int, int), int);
 let reads = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));
 let rk = reads | map(((rid, k), e) -> (k, (rid, e)));
 let rk_idx = rk | arrange;

@@ -16,9 +16,7 @@ impl Printer<'_> {
                     writeln!(out, "}}").unwrap();
                 }
                 Stmt::Input(label, name, shape) => {
-                    let label = label.label();
-                    let bound = if label == *name { String::new() } else { format!(" as {name}") };
-                    writeln!(out, "{indent}input {label}{bound} : {};", self.shape(shape)?).unwrap();
+                    writeln!(out, "{indent}{} : {};", input(&label.label(), name)?, self.shape(shape)?).unwrap();
                 }
                 Stmt::Call { name, func, args } => {
                     let args = args.iter().map(|(k,e)| Ok(format!("{k} = {}", self.expression(e)?)))
@@ -66,16 +64,13 @@ impl Printer<'_> {
     fn atom(&mut self, expr: &Expr) -> Result<String, String> {
         let text = self.expression(expr)?;
         Ok(match expr {
-            Expr::Input(..) | Expr::TypedSource(..) | Expr::Name(_) | Expr::Path(..) => text,
+            Expr::Name(_) | Expr::Path(..) => text,
             _ => format!("({text})"),
         })
     }
 
     fn expression(&mut self, expr: &Expr) -> Result<String, String> {
         Ok(match expr {
-            Expr::Input(crate::scope_ir::InputId::Number(n)) => format!("input {n}"),
-            Expr::Input(crate::scope_ir::InputId::Name(name)) => format!("input {}", quoted(name)?),
-            Expr::TypedSource(source, shape) => format!("{} : {}", self.expression(source)?, self.shape(shape)?),
             Expr::Name(name) => name.clone(),
             Expr::Path(parts, absolute) => format!("{}{}", if *absolute { "::" } else { "" }, parts.join("::")),
             Expr::ResolvedPath { .. } => return Err("parsed view unexpectedly contains a lowered path".into()),

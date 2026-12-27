@@ -17,7 +17,7 @@ So is `collect`, which makes a list of a key's values.
 
 ```program
 -- Rows are (store, dollars).
-let sales = input "sales" : (int, int);
+input sales : (int, int);
 
 -- What `reduce` sees: the whole list, given back as one answer.
 output "seen" = sales
@@ -51,7 +51,7 @@ Add an output `"total"` that uses both halves of the list: each value, times its
 Put a count of 1 beside the answer, and `enlist` it.
 
 ```solution
-let sales = input "sales" : (int, int);
+input sales : (int, int);
 
 -- What `reduce` sees: the whole list, given back as one answer.
 output "seen" = sales

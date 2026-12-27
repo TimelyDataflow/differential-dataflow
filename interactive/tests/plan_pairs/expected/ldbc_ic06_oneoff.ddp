@@ -1,13 +1,13 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-let request = input 0 : ((int, int, List(int)), ());
-let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-let message = input "message" : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-let tag = input "tag" : (int, (List(int), int)); -- Reuse the bound trace's index.
-let by_name = input "tag_by_name" : (List(int), int); -- Reuse the bound trace's index.
-let tagged = input "mtag_by_tag" : (int, int); -- Reuse the bound trace's index.
-let tags_of = input "mtag_by_message" : (int, int); -- Reuse the bound trace's index.
+input 0 as request : ((int, int, List(int)), ());
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
+input friend : (int, (int, int)); -- Reuse the bound trace's index.
+input tag : (int, (List(int), int)); -- Reuse the bound trace's index.
+input tag_by_name as by_name : (List(int), int); -- Reuse the bound trace's index.
+input mtag_by_tag as tagged : (int, int); -- Reuse the bound trace's index.
+input mtag_by_message as tags_of : (int, int); -- Reuse the bound trace's index.
 let hop1_map = request | map(((rid, who, _), ()) -> (who, (rid, who)));
 let hop1_idx = hop1_map | arrange;
 let hop1_join = hop1_idx | join(person, (who, (req, _)) -> (who, req));

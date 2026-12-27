@@ -1,2 +1,2 @@
-let store = input 0 : (int, (int, int));
+input 0 as store : (int, (int, int));
 output "store" = store;

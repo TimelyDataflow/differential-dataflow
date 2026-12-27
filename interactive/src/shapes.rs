@@ -498,9 +498,19 @@ mod tests {
         infer(&p, &|_| None)
     }
 
+    /// Shapes of a program built without its inputs' shapes, as only a program not written as
+    /// text can be.
+    fn undeclared(src: &str) -> (ScopeShapes, Problems) {
+        let mut p = lower::lower_tree(parse::pipe::parse(src));
+        for import in &mut p.root.imports { import.shape = None; }
+        infer(&p, &|_| None)
+    }
+
     const REACH: &str = r#"
-        let edges = input 0 : ((int, int), ()) | map(((src, dst), ()) -> ((src), (dst)));
-        let roots = input 1 : ((int), ()) | map(((n), ()) -> ((n), ()));
+        input 0 as edges_in : ((int, int), ());
+        let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
+        input 1 as roots_in : ((int), ());
+        let roots = roots_in | map(((n), ()) -> ((n), ()));
         reach: {
             let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
             set reach = roots + proposals | distinct;
@@ -515,7 +525,7 @@ mod tests {
                 format!("set v{i} = {};", if i == 0 { "::x".into() } else { format!("v{}", i - 1) })
             }).collect();
             if reverse { bindings.reverse(); }
-            let text = format!("let x = input 0 : (int, int); s: {{ {} }} output \"out\" = s::v127;", bindings.join(" "));
+            let text = format!("input 0 as x : (int, int); s: {{ {} }} output \"out\" = s::v127;", bindings.join(" "));
             let (shapes, problems) = shapes_of(&text);
             assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
             assert_eq!(shapes.exports[0], Some(CollShape::new(Shape::Prod(vec![Shape::Int, Shape::Int]), Level::root(1))));
@@ -524,7 +534,7 @@ mod tests {
 
     #[test]
     fn old_join_pattern_reports_the_new_binder() {
-        let (_, problems) = shapes_of(r#"let a = input 0 : (int, int);
+        let (_, problems) = shapes_of(r#"input 0 as a : (int, int);
             output "out" = a | join(a, (k, l, r) -> (k, r));"#);
         assert!(problems.conflicts.iter().any(|e| e.contains("3 fields") && e.contains("(key, (left, right))")), "{problems:?}");
     }
@@ -540,7 +550,7 @@ mod tests {
 
     #[test]
     fn undeclared_sources_leave_collections_unshaped() {
-        let (_, problems) = shapes_of(&REACH.replace(" : ((int, int), ())", "").replace(" : ((int), ())", ""));
+        let (_, problems) = undeclared(REACH);
         assert!(problems.conflicts.is_empty(), "{problems:?}");
         assert!(problems.unknown.iter().any(|e| e.contains("`0` has no shape")), "{problems:?}");
         assert!(problems.unknown.iter().any(|e| e.contains("variable `reach` has no shape")), "{problems:?}");
@@ -578,7 +588,7 @@ mod tests {
 
     #[test]
     fn a_declared_export_supplies_an_unknown_shape() {
-        let (shapes, problems) = shapes_of(r#"output "out" : ((int), ()) = input 0;"#);
+        let (shapes, problems) = undeclared(r#"input 0 as rows : ((int), ()); output "out" : ((int), ()) = rows;"#);
         assert!(problems.conflicts.is_empty(), "{problems:?}");
         let out = shapes.exports[0].clone().unwrap();
         assert_eq!(out.row, Shape::Prod(vec![Shape::Prod(vec![Shape::Int]), Shape::Unit]));

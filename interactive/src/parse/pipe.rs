@@ -6,13 +6,11 @@
 //!
 //! # Collection language
 //!
-//! Sources: `input N : shape` or `input "name" : shape` (an
-//! input, labelled by a number or by a name that is an identifier), `name` (a `let` or `set` in
-//! this or any enclosing scope), or a scope path such as `a::b::f` or `::a::b::f`.
+//! Sources: `name` (an input, or a `let` or `set` in this or any enclosing scope), or a scope
+//! path such as `a::b::f` or `::a::b::f`.
 //! A label is the input's identity: a client feeds an input by its label, and a load may bind it
 //! to a published trace instead, as `load p from f.ddp edges=graph::edges`. A program does not
-//! name the traces it reads. Writing the same label again reads the same input, and the order
-//! inputs are written in never matters.
+//! name the traces it reads. The order inputs are written in never matters.
 //! A leading `::` reads the rest of the path in the root. Otherwise the first
 //! component names one visible scope: the current scope, an ancestor, or a child
 //! of one of these. Scope names cannot shadow one another, so that scope is unique.
@@ -401,7 +399,7 @@ fn lex(input: &str, from: usize) -> Vec<Token> {
             '>' => { chars.next(); tokens.push(Token::Gt); },
             '=' => { chars.next(); tokens.push(Token::Eq); },
             '"' => {
-                // String literal: the quoted name in `input "..."` / `output "..." = ...`.
+                // String literal: the quoted name in `output "..." = ...`.
                 // Names carry no escapes, so read verbatim up to the closing quote.
                 chars.next();
                 let mut s = String::new();
@@ -845,20 +843,8 @@ impl Parser {
 
     fn parse_atom(&mut self) -> Expr {
         match self.peek().clone() {
-            Token::Input => {
-                self.next();
-                assert!(self.params.is_none(), "a function can only read its declared inputs");
-                let input = match self.next() {
-                    Token::Int(n) => numbered(n),
-                    Token::Str(name) => {
-                        assert!(crate::scope_ir::InputId::is_name(&name), "input name {name:?} must be an identifier");
-                        crate::scope_ir::InputId::Name(name)
-                    }
-                    other => panic!("`input` takes a number or a name, got {other}"),
-                };
-                self.source_shape(Expr::Input(input))
-            },
-            Token::Import => panic!("`import` is gone: write `input \"name\" : shape`, and bind the name to a trace at load, as `name=prog::output`"),
+            Token::Input => panic!("declare the input in its own statement, as `input name : shape;`, and use its name here"),
+            Token::Import => panic!("`import` is gone: write `input name : shape;`, and bind the name to a trace at load, as `name=prog::output`"),
             Token::Ident(_) | Token::ColonColon => {
                 let root = *self.peek() == Token::ColonColon;
                 if root { self.next(); }
@@ -872,13 +858,6 @@ impl Parser {
             },
             Token::LParen => { self.next(); let e = self.parse_pipe_expr(); self.expect(&Token::RParen); e },
             other => panic!("expected a collection, got {other}"),
-        }
-    }
-
-    fn source_shape(&mut self, source: Expr) -> Expr {
-        match self.declared_shape() {
-            Some(shape) => Expr::TypedSource(Box::new(source), shape),
-            None => source,
         }
     }
 
@@ -1110,26 +1089,26 @@ mod tests {
     #[test]
     fn types_resolve_after_uses_and_in_dependency_order() {
         let stmts = parse(r#"
-            output "out" = input 0 : (int, Inner)
-                | map((k, v) -> (k, v inject Outer::Wrap));
+            input 0 as rows : (int, Inner);
+            output "out" = rows | map((k, v) -> (k, v inject Outer::Wrap));
             enum Outer = Wrap Inner | Empty;
             enum Nested = Lane List(Option(Inner));
             enum Inner = Leaf int;
         "#);
-        assert_eq!(stmts.len(), 1);
-        assert!(matches!(&stmts[0], Stmt::Output(name, _, _) if name == "out"));
+        assert_eq!(stmts.len(), 2);
+        assert!(matches!(&stmts[1], Stmt::Output(name, _, _) if name == "out"));
     }
 
     #[test]
     fn a_type_inside_a_scope_is_visible_at_the_root() {
         let stmts = parse(r#"
-            output "out" = input 0 : (int, Member)
-                | map((k, v) -> (k, v inject Group));
+            input 0 as rows : (int, Member);
+            output "out" = rows | map((k, v) -> (k, v inject Group));
             inner: { enum Member = User int; }
             enum Group = Group Member;
         "#);
-        assert_eq!(stmts.len(), 2);
-        assert!(matches!(&stmts[1], Stmt::Scope(_, _, body) if body.is_empty()));
+        assert_eq!(stmts.len(), 3);
+        assert!(matches!(&stmts[2], Stmt::Scope(_, _, body) if body.is_empty()));
     }
 
     #[test]
@@ -1222,11 +1201,12 @@ mod tests {
     fn errors_quote_the_source() {
         for (text, expected) in [
             ("input a;", "input `a` needs a shape"),
+            ("let b = input a : int;", "declare the input in its own statement, as `input name : shape;`, and use its name here"),
             ("input 0 : int;", "input 0 needs a name, as `input 0 as name`"),
             ("input \"a\" : int;", "an input's declaration takes its name without quotes, as `input a`"),
             ("func f { input 0 as a : int; output b = a; }", "expected an input's name, got `0`"),
             ("s: { input a : int; }", "declare inputs at the program or function root"),
-            ("let a = input 0 : (int, int);\nlet b = a\n  | map((k, v) -> (k, (v, 1) add)\n  | count;", "the `(` on line 3 is not closed"),
+            ("input 0 as a : (int, int);\nlet b = a\n  | map((k, v) -> (k, (v, 1) add)\n  | count;", "the `(` on line 3 is not closed"),
             ("r: {\n  let b = a | join(c,\n    (k, x) -> (k, x); }", "the `(` on line 2 does not match the `}` on line 3"),
             ("output \"b\" = a\n  | map((k, v) -> (k, [1, 2));", "the `[` on line 2 does not match the `)` on line 2"),
             ("output \"b\" = a\n  | map((k, v) -> (k, v]));", "the `(` on line 2 does not match the `]` on line 2"),

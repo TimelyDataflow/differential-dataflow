@@ -32,7 +32,7 @@ fn collapse() -> Config { Config { collapse_parent_arranges: true, ..Config::non
 fn siblings_share_and_late_parent_peer_moves_before_children() {
     for peer in ["", "let parent_idx = x | arrange; output \"parent\" = parent_idx;"] {
         let p = rewrite(&format!(r#"
-            let x = input 0 : (int, int);
+            input 0 as x : (int, int);
             left: {{ let idx = ::x | arrange; let rows = ::x + idx; }}
             right: {{ let idx = ::x | arrange; }}
             {peer}
@@ -53,7 +53,7 @@ fn lone_arrangements_move_but_time_and_feedback_stay() {
     for child in [
         "child: { inner: { let idx = ::x | arrange; } let idx = inner::idx; }",
     ] {
-        let text = format!("let x = input 0 : (int, int); {child} output \"out\" = child::idx;");
+        let text = format!("input 0 as x : (int, int); {child} output \"out\" = child::idx;");
         let after = rewrite(&text, hoist(), 0);
         assert!(matches!(after.root.items[0], Item::Op(Node::Arrange(Ref::Import(0)))));
         let Item::Sub(child) = &after.root.items[1] else { panic!() };
@@ -62,7 +62,7 @@ fn lone_arrangements_move_but_time_and_feedback_stay() {
     }
     for op in ["lift", "delay((_, _) -> (0, 1))"] {
         let p = rewrite(&format!(r#"
-            let x = input 0 : (int, int);
+            input 0 as x : (int, int);
             let idx = x | arrange;
             child: {{ let idx = ::x | {op} | arrange; }}
             output "root" = idx;
@@ -72,7 +72,7 @@ fn lone_arrangements_move_but_time_and_feedback_stay() {
         assert_eq!(child.items.len(), 2, "{op}");
     }
     rewrite(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let idx = x | arrange;
         child: { var x : (int, int); let idx = x | arrange; set x = ::x; }
         output "root" = idx;
@@ -85,9 +85,9 @@ fn collapse_follows_arrangements_but_not_collection_boundaries() {
     // A trace or a Reduce supplies an index through both child imports.
     // A writable input needs the first Arrange.
     for (source, removed) in [
-        ("let x = input \"trace\" : (int, ());", 2),
-        ("let x = input 0 : (int, ());", 1),
-        ("let rows = input 0 : (int, ()); let x = rows | min;", 2),
+        ("input trace as x : (int, ());", 2),
+        ("input 0 as x : (int, ());", 1),
+        ("input 0 as rows : (int, ()); let x = rows | min;", 2),
     ] {
         rewrite(&format!(r#"
             {source}
@@ -96,7 +96,7 @@ fn collapse_follows_arrangements_but_not_collection_boundaries() {
         "#), collapse(), removed);
     }
     rewrite(r#"
-        let x = input 0 : (int, ());
+        input 0 as x : (int, ());
         producer: { let idx = ::x | arrange; }
         consumer: { let idx = producer::idx | arrange; }
         output "out" = consumer::idx;
@@ -114,7 +114,7 @@ fn collapse_follows_arrangements_but_not_collection_boundaries() {
 
 #[test]
 fn switches_and_unlabelled_ir() {
-    let text = r#"let x = input 0 : (int, ()); let idx = x | arrange;
+    let text = r#"input 0 as x : (int, ()); let idx = x | arrange;
         child: { let same = ::idx | arrange; let shared = ::x | arrange; }
         output "same" = child::same; output "shared" = child::shared;"#;
     let mut p = program(text);
@@ -140,7 +140,7 @@ fn switches_and_unlabelled_ir() {
 #[test]
 fn inspections_exports_and_feedback_stay() {
     let p = rewrite(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         child: {
             var looped : (int, int);
             let mapped = ::x | map((k, v) -> (v, k));
@@ -161,7 +161,7 @@ fn inspections_exports_and_feedback_stay() {
 #[test]
 fn batched_statements_keep_sibling_names_and_dependencies() {
     let p = rewrite(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         first: {
             let a = ::x | map((k, v) -> (k, (v, 1) add));
             let b = ::x | map((k, v) -> (v, k));
@@ -188,7 +188,7 @@ fn batched_statements_keep_sibling_names_and_dependencies() {
 #[test]
 fn variant_inputs_and_half_joins_stop_motion_before_fusion() {
     let p = rewrite(r#"
-        let rows = input 0 : (int, int);
+        input 0 as rows : (int, int);
         outer: {
             var x : (int, int);
             let variant = x | map((k, v) -> (v, k));
@@ -211,7 +211,7 @@ fn variant_inputs_and_half_joins_stop_motion_before_fusion() {
     let inner = outer.items.iter().find_map(|i| if let Item::Sub(c) = i { Some(c) } else { None }).unwrap();
     assert!(inner.items.is_empty());
     let p = rewrite(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let timed = x | map((k, v) -> (k, (v, (0, 0))));
         child: { let out = ::timed | half_join(::x, 0, (k, ((l, r), t)) -> (k, (l, t))); }
         output "out" = child::out;
@@ -220,7 +220,7 @@ fn variant_inputs_and_half_joins_stop_motion_before_fusion() {
     assert!(matches!(child.items[0], Item::Op(Node::HalfJoin { .. })));
     for (input, removed) in [("::x", 0), ("::x | join(::x, (k, (l, r)) -> (k, l))", 1)] {
         let p = rewrite(&format!(r#"
-            let x = input 0 : (int, int);
+            input 0 as x : (int, int);
             child: {{
                 var again : (int, int);
                 let mapped = {input} | map((k, v) -> (v, k));
@@ -245,8 +245,8 @@ fn regions_share_indexes_with_siblings_and_ancestors() {
          "let b = region { let w = loop { let r = y | join(x); }; };", "l + b::w::r"),
     ] {
         let src = format!(r#"
-            let x = input 0 : (int, int);
-            let y = input 1 : (int, int);
+            input 0 as x : (int, int);
+            input 1 as y : (int, int);
             {left}
             {right}
             output "out" = {outputs};
@@ -262,7 +262,7 @@ fn regions_share_indexes_with_siblings_and_ancestors() {
 #[test]
 fn hoisting_reuses_an_index_exported_by_a_region() {
     let p = rewrite(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let w = region { let c = x | min; };
         let r = loop { let a = w::c | arrange; };
         output "a" = r::a;
@@ -273,7 +273,7 @@ fn hoisting_reuses_an_index_exported_by_a_region() {
 #[test]
 fn invariants_cross_regions_inside_a_loop() {
     let p = rewrite(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let w = loop {
             set previous = x;
             let r = region {
@@ -305,7 +305,7 @@ fn invariants_cross_regions_inside_a_loop() {
 #[test]
 fn siblings_share_indexes_of_several_exports_of_one_child() {
     let p = rewrite(r#"
-        let x = input 0 : (int, int);
+        input 0 as x : (int, int);
         let parts = region {
             let small = x | filter((_, v) -> (v, 10) lt);
             let large = x | filter((_, v) -> (v, 10) ge);

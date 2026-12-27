@@ -1,11 +1,11 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-let request = input 0 : ((int, int, List(int), List(int), int, int), ());
-let person = input "person" : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
-let friend = input "friend" : (int, (int, int)); -- Reuse the bound trace's index.
-let place = input "place" : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
-let by_name = input "place_by_name" : (List(int), int); -- Reuse the bound trace's index.
-let sent_from = input "sent_from" : (int, (int, int)); -- Reuse the bound trace's index.
+input 0 as request : ((int, int, List(int), List(int), int, int), ());
+input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
+input friend : (int, (int, int)); -- Reuse the bound trace's index.
+input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
+input place_by_name as by_name : (List(int), int); -- Reuse the bound trace's index.
+input sent_from : (int, (int, int)); -- Reuse the bound trace's index.
 let asked_map = request | map(((rid, who, x, y, start, days), ()) -> (x, (rid, who, y, start, (start, (days, 86400000) mul) add)));
 let asked_idx = asked_map | arrange;
 let asked_join = asked_idx | join(by_name, (_, (req, x)) -> (x, req));

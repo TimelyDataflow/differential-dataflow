@@ -18,8 +18,8 @@ You can also write it once, as `web 2 * (1, 40)`.
 
 ```program
 -- Rows are (store, dollars).
-let web  = input "web"  : (int, int);
-let shop = input "shop" : (int, int);
+input web : (int, int);
+input shop : (int, int);
 
 output "all" = web;
 ```
@@ -43,8 +43,8 @@ Make `all` hold the rows of both inputs.
 Change the last line to `output "all" = web + shop;`
 
 ```solution
-let web  = input "web"  : (int, int);
-let shop = input "shop" : (int, int);
+input web : (int, int);
+input shop : (int, int);
 
 output "all" = web + shop;
 ```
