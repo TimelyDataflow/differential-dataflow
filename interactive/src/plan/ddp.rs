@@ -314,12 +314,16 @@ impl Printer<'_> {
     }
 
     fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
-        // A name the printed text reads must be of one collection, or it would read the other.
+        // A printed name must be of one thing, or the text would not parse, or would read the other.
+        let clash = |name: &str| Err(format!("`{name}` names two things in scope `{}`", scope.name));
+        let children: BTreeSet<_> = scope.items.iter().filter_map(|i| if let Item::Sub(s) = i { Some(&s.name) } else { None }).collect();
         let vars: Vec<_> = scope.vars.iter().enumerate().map(|(i, v)| (&v.name, Ref::Var(i))).collect();
         let mut bound = BTreeMap::new();
         for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).chain(vars.iter().map(|(n, r)| (*n, r))).chain(scope.exports.iter().map(|e| (&e.name, &e.value))) {
-            if *bound.entry(name).or_insert(r) != r { return Err(format!("`{name}` names two collections in scope `{}`", scope.name)); }
+            if children.contains(name) || *bound.entry(name).or_insert(r) != r { return clash(name); }
         }
+        // An output defines its name, so it cannot have the name even of the variable it publishes.
+        if let Some(e) = scope.exports.iter().find(|e| parent.is_none() && vars.iter().any(|(name, _)| **name == e.name)) { return clash(&e.name); }
         let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
         if scope.kind == crate::scope_ir::ScopeKind::Loop {
@@ -678,13 +682,15 @@ mod tests {
         assert!(report.emit_ddp().is_err());
     }
 
-    /// Only a program not written as text can give one name to two collections. Its plan is
+    /// Only a program not written as text can give one name to two things. Its plan is
     /// refused, unless preparing it dropped one of the two.
     #[test]
-    fn a_name_of_two_collections_is_not_emitted() {
+    fn a_name_of_two_things_is_not_emitted() {
         for (text, name) in [
             ("input a : (int, int); let z = a | negate; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
             ("input a : (int, int); s: { let n = ::a | negate; } let z = s::n; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("input a : (int, int); s: { let n = ::a | negate; } output y = s::n; output w = a;", "s"),
+            ("input a : (int, int); set v = a; output y = v | negate; output w = v;", "v"),
             ("input a : (int, int); s: { let z = ::a | negate; let y = z + z; let w = ::a; } output o = s::y + s::w;", "z"),
             ("input a : (int, int); s: { set v = ::a; let y = v | negate; let w = y + y; } output o = s::y + s::w;", "v"),
         ] {
@@ -697,7 +703,7 @@ mod tests {
                 scope.exports.iter_mut().find(|e| e.name == "w").unwrap().name = name.into();
                 let report = super::super::report_program(program, &|_| None, &config).unwrap();
                 match report.emit_ddp() {
-                    Err(error) => assert!(error.contains("names two collections"), "{error}"),
+                    Err(error) => assert!(error.contains("names two things"), "{error}"),
                     Ok(emitted) => {
                         assert!(config != crate::passes::Config::none(), "{}", emitted.text);
                         assert!(report.compare_final(&plan(&emitted.text)).is_empty(), "{}", emitted.text);
