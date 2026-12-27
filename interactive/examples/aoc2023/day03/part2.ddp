@@ -41,10 +41,10 @@ let gearvals = pairs
     | join(partvals, (_, (gear, v)) -> (gear, v));
 -- (gear, part value)
 
-output "result" = gearvals
+output result = gearvals
     | collect
     | filter((_, vs) -> (vs len, 2) eq)
     | map((_, vs) -> ((), ((0, vs) get, (1, vs) get) mul))
     | map((_, p) -> ((), p)) | collect
     | map((k, ps) -> (k, ps fold_add))
-    | arrange | inspect(part2);
+    | arrange | inspect("part2");

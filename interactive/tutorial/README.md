@@ -56,7 +56,7 @@ Name lessons to run only those, as in `test.mjs loops windows`.
 ## How a task is checked
 
 DDIR runs the reader's program and the lesson's answer side by side, each on its own copy of the log.
-A third program has one line for each output, `output "x" = mine - right;`, and it must produce nothing at any time.
+A third program has one line for each output, `output x = mine - right;`, and it must produce nothing at any time.
 Anything it does produce is the mistake the page reports.
 
 After the last time the input ends, and both programs run on until they have nothing left to do, or for 100 more times.

@@ -1,10 +1,10 @@
 input 0 as rows : ((int, int), ());
-let counted = rows | map((k, ()) -> k) | count;
-output "out" = counted | map(((a, _), n) -> (a, n));
+let counted_rows = rows | map((k, ()) -> k) | count;
+output out = counted_rows | map(((a, _), n) -> (a, n));
 input 1 as values : (int, (int, int));
-output "minimum" = values | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | map((k, (_, v)) -> (k, ((), v)));
-output "unique" = values | distinct | map((k, (_, v)) -> (k, ((), v)));
-output "counted" = values | map((k, _) -> k) | count | map((k, _) -> (k, ()));
-output "collected" = values | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | map((k, _) -> (k, ()));
-let custom = values | reduce((_, vals) -> vals map ((v, d) -> (v, (d, 2) mul)));
-output "custom" = custom | map((k, (_, v)) -> ((k, v), ()));
+output minimum = values | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | map((k, (_, v)) -> (k, ((), v)));
+output unique = values | distinct | map((k, (_, v)) -> (k, ((), v)));
+output counted = values | map((k, _) -> k) | count | map((k, _) -> (k, ()));
+output collected = values | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | map((k, _) -> (k, ()));
+let custom_rows = values | reduce((_, vals) -> vals map ((v, d) -> (v, (d, 2) mul)));
+output custom = custom_rows | map((k, (_, v)) -> ((k, v), ()));

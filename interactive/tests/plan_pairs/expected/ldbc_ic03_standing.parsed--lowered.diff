@@ -1,11 +1,12 @@
 --- parsed
 +++ lowered
-@@ -1,7 +1,11 @@
+@@ -1,6 +1,10 @@
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input friend : (int, (int, int));
 -input place : (int, (List(int), List(int), int));
 -input place_by_name as by_name : (List(int), int);
+-output sent_from = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created))) | arrange;
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
 +input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
@@ -13,8 +14,6 @@
 +input friend : (int, (int, int)); -- Reuse the bound trace's index.
 +input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
 +input place_by_name as by_name : (List(int), int); -- Reuse the bound trace's index.
- let sent_from = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created)));
--output "sent_from" = sent_from | arrange;
-+let sent_from_idx = sent_from | arrange;
++let sent_from_map = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created)));
 +-- Renderer: publish the existing arrangement.
-+output "sent_from" = sent_from_idx;
++output sent_from = sent_from_map | arrange;

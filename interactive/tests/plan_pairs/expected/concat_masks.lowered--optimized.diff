@@ -1,11 +1,10 @@
 --- lowered
 +++ optimized
-@@ -1,7 +1,6 @@
+@@ -1,6 +1,5 @@
  -- Time lanes: epoch.
  input 0 as rows : ((int, int), ());
 -let left = rows | map((row, ()) -> (row, ()));
 -let merged = rows + left;
 +let merged = rows + rows;
- let out_map = merged | map(((a, _), ()) -> (a, ()));
  -- Renderer: build an export arrangement.
- output "out" = out_map;
+ output out = merged | map(((a, _), ()) -> (a, ()));

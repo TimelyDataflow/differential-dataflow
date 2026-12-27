@@ -8,7 +8,7 @@ use interactive::{lower, parse, passes::Config};
 
 type Snapshot = Vec<(String, String, i64)>;
 
-const PRODUCER: &str = r#"input 0 as rows : ((int, int), ()); output "edges" = rows | map(((src, dst), ()) -> (src, dst));"#;
+const PRODUCER: &str = r#"input 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> (src, dst));"#;
 
 /// A consumer of `edges`. Each install of it publishes its outputs under its own program name.
 fn consumer() -> String {
@@ -21,10 +21,10 @@ fn consumer() -> String {
             let step = reach | join(edges, (_, (_, dst)) -> (dst, ()));
             set reach = roots + step | distinct;
         }}
-        output "hop" = roots | join(edges, (n, (_, dst)) -> (dst, n));
-        output "degree" = edges | map((k, _) -> k) | count;
-        output "reach" = r::reach;
-        output "flipped" = edges | map((src, dst) -> (dst, src));
+        output hop = roots | join(edges, (n, (_, dst)) -> (dst, n));
+        output degree = edges | map((k, _) -> k) | count;
+        output reach = r::reach;
+        output flipped = edges | map((src, dst) -> (dst, src));
 
         "#
     )
@@ -141,8 +141,8 @@ fn two_readers_reuse_the_producers_index() {
     let text = r#"
         input edges as x : (int, int);
         s: { let low = x | min; let bag = x | collect; }
-        output "low" = s::low;
-        output "bag" = s::bag;
+        output low = s::low;
+        output bag = s::bag;
     "#;
     for passes in [Config::none(), Config::all()] {
         timely::execute_directly(move |worker| {
@@ -217,8 +217,8 @@ fn row_readers_flatten_each_index_once() {
                 input edges as x : (int, int);
                 let idx = x | arrange;
                 let other = x | arrange;
-                output "a" = idx | map((k,v) -> (v,k));
-                output "b" = other | map((k,v) -> (k,(v,1) add));
+                output a = idx | map((k,v) -> (v,k));
+                output b = other | map((k,v) -> (k,(v,1) add));
             "#));
             p.bind([("edges", "prod::edges")]).unwrap();
             let ops = install_operators(&mut server, worker, &p);
@@ -238,9 +238,9 @@ fn regions_pass_indexes_in_both_directions() {
                 let low = x | min;
             };
         };
-        output "low" = bundle::inner::low;
-        output "bag" = bundle::inner::rows | collect;
-        output "singleton" = bundle::inner::low | collect;
+        output low = bundle::inner::low;
+        output bag = bundle::inner::rows | collect;
+        output singleton = bundle::inner::low | collect;
     "#;
     for passes in [Config::none(), Config::all()] {
         timely::execute_directly(move |worker| {

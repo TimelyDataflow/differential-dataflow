@@ -10,7 +10,7 @@ So you write one path for each input.
 When both sides change at the same time, exactly one path must count the pair: one path looks up rows at *or before* its time (`0`), and the other only rows *strictly before* it (`1`).
 
 This program has a bug.
-`"mistakes"` compares it with an ordinary join, and should always be empty.
+`mistakes` compares it with an ordinary join, and should always be empty.
 
 ```program
 input orders : (int, int);   -- customer -> dollars
@@ -26,8 +26,8 @@ let delta = from_orders + from_people
     | delay((_, (_, t)) -> t)
     | map((c, (match_, _)) -> (c, match_));
 
-output "matches"  = delta;
-output "mistakes" = delta - (orders | join(people));
+output matches  = delta;
+output mistakes = delta - (orders | join(people));
 ```
 
 ```log
@@ -47,7 +47,7 @@ show: 0
 
 ## Task
 
-Fix the program so that `"mistakes"` is always empty.
+Fix the program so that `mistakes` is always empty.
 
 ## Hint
 
@@ -68,8 +68,8 @@ let delta = from_orders + from_people
     | delay((_, (_, t)) -> t)
     | map((c, (match_, _)) -> (c, match_));
 
-output "matches"  = delta;
-output "mistakes" = delta - (orders | join(people));
+output matches  = delta;
+output mistakes = delta - (orders | join(people));
 ```
 
 ```extra

@@ -5,8 +5,7 @@ let answered = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) 
                        | join(message, (_, (who, (_, _, to, _, _, _, _, _, _, _, _, _, _))) -> (who, to))
                        | filter((who, to) -> (who, to) ne);
 let talks    = answered + (answered | map((a, b) -> (b, a)));
-let weighted = talks | count
+output weighted = talks | count
                      | join(pals, (pair, (n, ())) -> (pair, n))
                      | map(((a, b), n) -> (a, (b, (((0, n), (1, 40) range) fold (((acc, n), k) ->
-                           ((acc, ((((k, (k, 1) sub) mul, 1) add, n) gt, 1, 0) select) add, n)) .0, 1) add)));
-output "weighted" = weighted | arrange;
+                           ((acc, ((((k, (k, 1) sub) mul, 1) add, n) gt, 1, 0) select) add, n)) .0, 1) add))) | arrange;

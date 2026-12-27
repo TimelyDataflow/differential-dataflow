@@ -14,8 +14,8 @@ input price : (int, int);   -- item -> price
 var before : (int, int);
 set before = price;
 
-output "before"      = before;
-output "this_change" = price - before;
+output yesterday   = before;
+output this_change = price - before;
 ```
 
 ```log
@@ -35,7 +35,7 @@ check: raised
 
 ## Task
 
-Add an output `"raised"` with rows `(item, increase)`, present only in the step when an item's price went up.
+Add an output `raised` with rows `(item, increase)`, present only in the step when an item's price went up.
 
 ## Hint
 
@@ -48,10 +48,10 @@ input price : (int, int);
 var before : (int, int);
 set before = price;
 
-output "before"      = before;
-output "this_change" = price - before;
+output yesterday   = before;
+output this_change = price - before;
 
-output "raised" = price(item, now)
+output raised = price(item, now)
                 * before(item, old)
                 * @gt(now, old)
                 * @sub(now, old, up)

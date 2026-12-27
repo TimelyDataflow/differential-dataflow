@@ -5,6 +5,6 @@
 
 input 0 as sales : (int, int);   -- (store, amount); a refund is a negative amount
 
-output "total" = sales
+output total = sales
     | scale     -- the row is `store`, and `amount` multiplies its diff
     | count;    -- the sum of each store's diffs

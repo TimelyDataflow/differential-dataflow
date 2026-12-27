@@ -14,10 +14,8 @@ struct Order = { store: int, dollars: int, status: Status };
 
 input orders : (int, Order);
 
-let shipped = orders | filter((id, order : Order) ->
-    order.status match (Placed (_ -> 0), Shipped (_ -> 1), Returned (_ -> 0)));
-
-output "shipped" = shipped | map((id, order : Order) -> (id, order.dollars));
+output shipped = orders | filter((id, order : Order) ->
+    order.status match (Placed (_ -> 0), Shipped (_ -> 1), Returned (_ -> 0))) | map((id, order : Order) -> (id, order.dollars));
 ```
 
 ```rows
@@ -32,7 +30,7 @@ check: on_the_way
 
 ## Task
 
-Add an output `"on_the_way"` with rows `(id, day)`: the day each shipped order was sent, and -1 for an order still `Placed`.
+Add an output `on_the_way` with rows `(id, day)`: the day each shipped order was sent, and -1 for an order still `Placed`.
 Leave out returned orders.
 
 ## Hint
@@ -47,12 +45,10 @@ struct Order = { store: int, dollars: int, status: Status };
 
 input orders : (int, Order);
 
-let shipped = orders | filter((id, order : Order) ->
-    order.status match (Placed (_ -> 0), Shipped (_ -> 1), Returned (_ -> 0)));
+output shipped = orders | filter((id, order : Order) ->
+    order.status match (Placed (_ -> 0), Shipped (_ -> 1), Returned (_ -> 0))) | map((id, order : Order) -> (id, order.dollars));
 
-output "shipped" = shipped | map((id, order : Order) -> (id, order.dollars));
-
-output "on_the_way" = orders
+output on_the_way = orders
     | filter((id, order : Order) ->
         order.status match (Placed (_ -> 1), Shipped (_ -> 1), Returned (_ -> 0)))
     | map((id, order : Order) ->

@@ -8,4 +8,4 @@ input 1 as right_in : ((int, int, int), ());
 let right = right_in | map(((a, b, c), ()) -> ((a, b), c));
 let out = left | join(right, (k, (l, r)) -> (k, (l, r) add));
 
-output "result" = out | arrange | inspect(total);
+output result = out | arrange | inspect("total");

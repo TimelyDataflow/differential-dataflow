@@ -300,9 +300,9 @@ mod schedule_tests {
     #[test]
     fn provider_checks_follow_dead_import_cleanup() {
         for (text, expected_skip) in [
-            (r#"input absent as dead : (int, ()); input 0 as rows : (int, ()); output "out" = rows;"#, false),
-            (r#"input absent : (int, ()); output "out" = absent;"#, true),
-            (r#"input 0 as rows : (int, ()); output "out" : ((), ()) = rows;"#, true),
+            (r#"input absent as dead : (int, ()); input 0 as rows : (int, ()); output out = rows;"#, false),
+            (r#"input absent : (int, ()); output out = absent;"#, true),
+            (r#"input 0 as rows : (int, ()); output out : ((), ()) = rows;"#, true),
         ] {
             let mut program = crate::lower::lower_bound(text);
             let mut optimized = String::new();

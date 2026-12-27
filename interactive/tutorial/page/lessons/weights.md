@@ -12,7 +12,7 @@ Store 2 has three sales, for 91 dollars in all, so its row is `(2, (91, 3))`.
 -- Rows are (store, dollars).
 input sales : (int, int);
 
-output "sums" = sales
+output sums = sales
     | map((store, dollars) -> (store, (dollars, 1)))
     | scale
     | count;
@@ -32,7 +32,7 @@ check: average
 
 ## Task
 
-Add an output `"average"` with each store's average sale, rounded down.
+Add an output `average` with each store's average sale, rounded down.
 
 ## Hint
 
@@ -42,13 +42,12 @@ Then map `(store, (total, n))` to `(store, (total, n) div)`.
 ```solution
 input sales : (int, int);
 
-let sums = sales
+output sums = sales
     | map((store, dollars) -> (store, (dollars, 1)))
     | scale
     | count;
 
-output "sums"    = sums;
-output "average" = sums | map((store, (total, n)) -> (store, (total, n) div));
+output average = sums | map((store, (total, n)) -> (store, (total, n) div));
 ```
 
 ```extra

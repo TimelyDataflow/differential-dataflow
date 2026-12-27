@@ -26,7 +26,7 @@ input seats : (int, ());     -- the seat number
 input taken : (int, ());
 
 let shelved = call left_over { had = books, gone = lent };
-output "on_the_shelf" = shelved::rows;
+output on_the_shelf = shelved::rows;
 ```
 
 ```rows
@@ -46,7 +46,7 @@ check: free
 
 ## Task
 
-Call the same function for the seats, to make an output `"free"`.
+Call the same function for the seats, to make an output `free`.
 
 ## Hint
 
@@ -67,10 +67,10 @@ input seats : (int, ());
 input taken : (int, ());
 
 let shelved = call left_over { had = books, gone = lent };
-output "on_the_shelf" = shelved::rows;
+output on_the_shelf = shelved::rows;
 
 let empty = call left_over { had = seats, gone = taken };
-output "free" = empty::rows;
+output free = empty::rows;
 ```
 
 ```extra

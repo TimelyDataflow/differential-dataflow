@@ -16,7 +16,7 @@ input names : (int, Text);   -- customer -> name
 let matched   = orders(c, dollars) * names(c, name) |- (c, (dollars, name inject Known));
 let unmatched = orders(c, dollars) * !names(c, _)   |- (c, (dollars, () inject Unknown));
 
-output "orders" = matched + unmatched;
+output filled = matched + unmatched;
 ```
 
 ```rows
@@ -32,7 +32,7 @@ check: labels
 
 ## Task
 
-Add an output `"labels"` with rows `(customer, name)`, one per customer with an order.
+Add an output `labels` with rows `(customer, name)`, one per customer with an order.
 Use the text `"guest"` when there is no name.
 
 ## Hint
@@ -50,12 +50,12 @@ input names : (int, Text);
 let matched   = orders(c, dollars) * names(c, name) |- (c, (dollars, name inject Known));
 let unmatched = orders(c, dollars) * !names(c, _)   |- (c, (dollars, () inject Unknown));
 
-output "orders" = matched + unmatched;
+output filled = matched + unmatched;
 
 let buyers  = orders | map((c, _) -> (c, ())) | distinct;
 let named   = buyers(c, _) * names(c, name) |- (c, name);
 let unnamed = buyers(c, _) * !names(c, _)   |- (c, "guest");
-output "labels" = named + unnamed;
+output labels = named + unnamed;
 ```
 
 ```extra

@@ -2,10 +2,10 @@
 
 Who has ordered something?
 A match is not quite the way to ask.
-It gives a row for each pair that matches, so in `"matches"` Ada is there twice, once for each order.
+It gives a row for each pair that matches, so in `matches` Ada is there twice, once for each order.
 
 `?orders(who, _)` only asks whether there is an order, however many there are.
-In `"buyers"` Ada is there once.
+In `buyers` Ada is there once.
 
 `!orders(who, _)` asks the opposite, and keeps a row if there is no order.
 Between them, `?` and `!` put every customer on exactly one side.
@@ -18,8 +18,8 @@ type Text = List(int);
 input people : (Text, Text);   -- the customer, and their city
 input orders : (Text, int);    -- the customer, and the dollars
 
-output "matches" = people(who, city) * orders(who, _)  |- (who, city);
-output "buyers"  = people(who, city) * ?orders(who, _) |- (who, city);
+output matches = people(who, city) * orders(who, _)  |- (who, city);
+output buyers  = people(who, city) * ?orders(who, _) |- (who, city);
 ```
 
 ```rows
@@ -37,20 +37,20 @@ check: quiet
 
 ## Task
 
-Add an output `"quiet"` with the customers who have not ordered, as rows `(who, city)`.
+Add an output `quiet` with the customers who have not ordered, as rows `(who, city)`.
 
 ## Hint
 
-It is the rule for `"buyers"`, with one character changed.
+It is the rule for `buyers`, with one character changed.
 
 ```solution
 type Text = List(int);
 input people : (Text, Text);   -- the customer, and their city
 input orders : (Text, int);    -- the customer, and the dollars
 
-output "matches" = people(who, city) * orders(who, _)  |- (who, city);
-output "buyers"  = people(who, city) * ?orders(who, _) |- (who, city);
-output "quiet"   = people(who, city) * !orders(who, _) |- (who, city);
+output matches = people(who, city) * orders(who, _)  |- (who, city);
+output buyers  = people(who, city) * ?orders(who, _) |- (who, city);
+output quiet   = people(who, city) * !orders(who, _) |- (who, city);
 ```
 
 ```extra

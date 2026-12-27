@@ -934,8 +934,8 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
         ex.bind(dsets[k].clone(), dist.clone());
         // Labels are unique, so the demand outputs are; a bound input is named by its label too.
         let name = match &p.root.imports[k].from {
-            Source::Input(label) => format!("demand:{}", label.label()),
-            Source::Trace(_) => format!("demand:{}", p.root.imports[k].name),
+            Source::Input(label) => format!("demand_{}", label.label()),
+            Source::Trace(_) => format!("demand_{}", p.root.imports[k].name),
             Source::Parent(_) => unreachable!(),
         };
         let j = ex.export(name.clone(), dsets[k].clone());

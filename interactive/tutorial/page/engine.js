@@ -202,7 +202,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
       if (!found) return wrong(`There is no output called “${o.name}” yet.`);
       if (mine.inFull(found.is) !== shape) return wrong(`The rows of “${o.name}” should have the shape ${shape}, and yours have ${mine.inFull(found.is)}.`);
     }
-    const minus = wanted.map((o, i) => { const shape = theirs.declare(o.is, types); return `input mine${i} : ${shape}; input right${i} : ${shape}; output "${o.name}" = mine${i} - right${i};`; });
+    const minus = wanted.map((o, i) => { const shape = theirs.declare(o.is, types); return `input mine${i} : ${shape}; input right${i} : ${shape}; output ${o.name} = mine${i} - right${i};`; });
     install('check', types.join('') + minus.join('\n'), mine, ...wanted.flatMap((o, i) => [`mine${i}=page::${o.name}`, `right${i}=answer::${o.name}`]));
   }
   let reply, busy = '';

@@ -21,7 +21,7 @@ input events : (int, ());   -- a sensor that fired
 let expired = events | lift | delay((_, (_, (t))) -> ((t, 3) add)) | map((sensor, _) -> (sensor, ()));
 
 let recent = events - expired;
-output "last_three_steps" = recent | map((sensor, _) -> sensor) | count;
+output last_three_steps = recent | map((sensor, _) -> sensor) | count;
 ```
 
 ```log
@@ -40,7 +40,7 @@ show: 3
 ## Task
 
 Now watch for something that did *not* happen.
-Replace the program: read `"sent"` and `"paid"`, both `(int, ())` with an invoice number as the key, and output `"overdue"`, the invoices still unpaid two steps after they were sent.
+Replace the program: read `sent` and `paid`, both `(int, ())` with an invoice number as the key, and output `overdue`, the invoices still unpaid two steps after they were sent.
 
 ```task-log
 0 sent + (70, ())
@@ -60,7 +60,7 @@ input sent : (int, ());
 input paid : (int, ());
 
 let due = sent | lift | delay((_, (_, (t))) -> ((t, 2) add)) | map((invoice, _) -> (invoice, ()));
-output "overdue" = due(invoice, _) * !paid(invoice, _) |- (invoice, ());
+output overdue = due(invoice, _) * !paid(invoice, _) |- (invoice, ());
 ```
 
 ```extra

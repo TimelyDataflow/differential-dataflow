@@ -1,6 +1,5 @@
 enum Node = Leaf int | Pair (int, int);
 -- Time lanes: epoch.
 input 0 as fed : (Node, ());
-let out_inspect = fed | inspect(echo);
 -- Renderer: build an export arrangement.
-output "out" = out_inspect;
+output out = fed | inspect("echo");

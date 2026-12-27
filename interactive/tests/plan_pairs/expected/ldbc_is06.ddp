@@ -13,7 +13,6 @@ let answer_join2 = answer_idx2 | join(message, (_, (rid, (_, _, _, _, _, _, _, _
 let answer_idx3 = answer_join2 | arrange;
 let answer_join3 = answer_idx3 | join(forum, (f, (rid, (title, _, moderator))) -> (moderator, (rid, f, title)));
 let answer_idx4 = answer_join3 | arrange;
-let answer = answer_idx4 | join(person, (moderator, ((rid, f, title), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (f, title, moderator, first, last)));
-let answer_idx5 = answer | arrange;
+let answer_join4 = answer_idx4 | join(person, (moderator, ((rid, f, title), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (f, title, moderator, first, last)));
 -- Renderer: publish the existing arrangement.
-output "answer" = answer_idx5;
+output answer = answer_join4 | arrange;

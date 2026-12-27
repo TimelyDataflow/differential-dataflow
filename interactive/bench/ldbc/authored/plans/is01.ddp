@@ -3,8 +3,6 @@
 input 0 as request : ((int, int), ());                    -- (rid, person)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 
-let answer  = request | map(((rid, who), ()) -> (who, rid))
+output answer  = request | map(((rid, who), ()) -> (who, rid))
                       | join(person, (_, (rid, (first, last, gender, birthday, created, ip, browser, city, _, _, _))) ->
-                             ((rid, 0), (first, last, birthday, ip, browser, city, gender, created)));
-
-output "answer" = answer | arrange;
+                             ((rid, 0), (first, last, birthday, ip, browser, city, gender, created))) | arrange;

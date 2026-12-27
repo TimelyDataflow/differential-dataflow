@@ -11,7 +11,7 @@ For the commands that load programs, feed them and read them, see the [server re
 -- Total sales per store, kept current as sales and refunds arrive.
 input 0 as sales : (int, int);    -- (store, amount)
 
-output "total" = sales
+output total = sales
     | scale     -- the row is `store`, and `amount` multiplies its diff
     | count;    -- the sum of each store's diffs
 ```
@@ -107,8 +107,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 |---|---|
 | `input x : shape;` or `input label as x : shape;` | declare an [input](#inputs) and name it `x` |
 | `let x = expr;` or `let x : shape = expr;` | name a collection, optionally specifying the shape of its rows |
-| `output x = expr;` | bind `x` like a `let` and export it from the program or function |
-| `output "x" = expr;` | publish as `PROGRAM::x` without binding a local name |
+| `output x = expr;` | bind `x` like a `let`, and export it from the function or publish it as `PROGRAM::x` |
 | `let name = region { ... };` | group a computation at the enclosing time |
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
 | `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
@@ -132,10 +131,9 @@ A `let` that names a region, a loop or a call takes no shape, because each may h
 
 The words of the operators, such as `count` and `join`, are ordinary names wherever an operator cannot be, so `output count = rows | count;` is fine.
 
-An unquoted output name is available throughout the body, including before its definition.
-At the program root, `output pairs = expr;` means `let pairs = expr;` followed by `output "pairs" = pairs;`.
-A quoted label belongs only to the program’s exports, so `output "top" = top | count;` can use an existing local `top`.
-Each output name must be unique, even when mixing the two forms.
+An output's name is available throughout the body, including before its definition.
+It belongs to the output alone: an input, `let` or loop beside it needs another name, as `input top as rows : shape;` gives an input.
+Declare outputs at the root of a program or function, not inside a region or loop.
 
 ### Inputs
 
@@ -387,7 +385,7 @@ A loop's round is the last coordinate of `lift`'s time.
 | Operator | Result |
 |---|---|
 | `arrange` | the collection indexed by key, reusing an existing index when available |
-| `inspect(label)` | the collection unchanged, with its updates printed to the server's stdout |
+| `inspect("tag")` | the collection unchanged, with its updates printed to the server's stdout |
 
 Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
 Lowering inserts `arrange` wherever the input lacks one.
@@ -474,8 +472,8 @@ let bundle = region {
         let scheduled = low | delay((_, d) -> (0, d)) | lift;
     };
 };
-output "low" = bundle::low;
-output "schedule" = bundle::traversal::scheduled;
+output low = bundle::low;
+output schedule = bundle::traversal::scheduled;
 ```
 
 With a scalar root time, `low` has time `(epoch)` and `scheduled` observes `(epoch, round)`.
@@ -529,7 +527,7 @@ For example, the parent can read a region's output to update a variable that the
 input 0 as x : (int, ());
 let r = region { let next = x + s; };
 set s = r::next;
-output "previous" = s;
+output previous = s;
 ```
 
 Moving `set s` inside `r` while computing its next value in the parent from `r::s` would create a cycle between the parent binding and the region.
@@ -552,5 +550,5 @@ These are deliberate, and differ from what SQL users expect.
 ## Seeing what a program does
 
 `ddir-plan file.ddp` prints a program's plan and its inferred shapes without running it, and exits non-zero when a program has a problem.
-`peek` reads an output at a time, `tail` follows its changes, and `inspect(label)` prints a collection's updates to the server's stdout.
+`peek` reads an output at a time, `tail` follows its changes, and `inspect("tag")` prints a collection's updates to the server's stdout.
 Only outputs can be read, so to see an intermediate collection, publish it as an output.

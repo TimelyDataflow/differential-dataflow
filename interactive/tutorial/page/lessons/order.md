@@ -6,7 +6,7 @@ It passed on a distance of 9 that was soon replaced.
 Give it a time with one part per level, `(0, round)`, and the row waits for that round.
 
 The answer stays the same.
-The output `"steps"` counts the changes the loop made on the way: here every short hop improves on a long one, and each improvement is passed along again.
+The output `steps` counts the changes the loop made on the way: here every short hop improves on a long one, and each improvement is passed along again.
 
 On large graphs this can decide whether a program is usable.
 It can also make some later edits slower.
@@ -21,8 +21,8 @@ let search = loop {
     let changes = dist | lift | map((place, (d, time)) -> (place, d, time)) | distinct;
 };
 
-output "dist"  = search::dist;
-output "steps" = search::changes | map(_ -> "changes in the loop") | count;
+output dist  = search::dist;
+output steps = search::changes | map(_ -> "changes in the loop") | count;
 ```
 
 ```log
@@ -65,8 +65,8 @@ let search = loop {
     let changes = dist | lift | map((place, (d, time)) -> (place, d, time)) | distinct;
 };
 
-output "dist"  = search::dist;
-output "steps" = search::changes | map(_ -> "changes in the loop") | count;
+output dist  = search::dist;
+output steps = search::changes | map(_ -> "changes in the loop") | count;
 ```
 
 ```extra

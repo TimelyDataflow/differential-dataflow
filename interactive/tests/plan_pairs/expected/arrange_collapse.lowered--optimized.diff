@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -1,11 +1,6 @@
+@@ -1,10 +1,5 @@
  -- Time lanes: epoch.
  input 0 as rows : (int, ());
 -let rows_idx = rows | arrange;
@@ -9,9 +9,7 @@
 -let counts_map2 = counts_map | map(x -> (x, ()));
 -let counts_idx = counts_map2 | arrange;
 -let counts_reduce = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
--let counts_idx2 = counts_reduce | arrange;
 +let arranged = rows | arrange;
-+let counts_reduce = arranged | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
  -- Renderer: publish the existing arrangement.
--output "counts" = counts_idx2;
-+output "counts" = counts_reduce;
+-output counts = counts_reduce | arrange;
++output counts = arranged | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));

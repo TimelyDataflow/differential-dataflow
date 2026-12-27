@@ -26,5 +26,4 @@ let side1  = search::search | filter(((_, side, _, _), ()) -> (side, 1) eq) | ma
 let best   = side0 | join(side1, ((rid, _), (d0, d1)) -> (rid, (d0, d1) add)) | min;
 let asked  = request | map(((rid, _, _), ()) -> (rid, ()));
 let never  = asked - (asked | join(best, (rid, ((), _)) -> (rid, ())));
-let answer = (best | map((rid, d) -> ((rid, 0), (d)))) + (never | map((rid, ()) -> ((rid, 0), (-1))));
-output "answer" = answer | arrange;
+output answer = (best | map((rid, d) -> ((rid, 0), (d)))) + (never | map((rid, ()) -> ((rid, 0), (-1)))) | arrange;

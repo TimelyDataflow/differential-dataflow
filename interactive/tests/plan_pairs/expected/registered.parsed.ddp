@@ -1,2 +1,2 @@
 input 0 as rows : (int, ());
-output "out" = rows | map((k, ()) -> (k call plan_pair_identity, ()));
+output out = rows | map((k, ()) -> (k call plan_pair_identity, ()));

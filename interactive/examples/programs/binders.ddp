@@ -10,4 +10,4 @@ let rows = rows_in | map(((a, b), ()) -> (a, (a enlist, b enlist) append inject 
 let summed = rows
     | map((a, n) -> (a, n match (Node (xs -> (100, (xs, xs) cap_list) fold ((_, (ys, x)) -> ((0, ys) get, x) add)))));
 
-output "result" = summed | arrange | inspect(deep);
+output result = summed | arrange | inspect("deep");

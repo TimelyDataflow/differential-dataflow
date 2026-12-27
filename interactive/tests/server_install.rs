@@ -16,10 +16,10 @@ fn program(src: &str) -> Program {
 fn a_rejected_install_leaves_no_generated_sources() {
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
-        let valid = program(r#"input 0 as rows : ((int), ()); output "taken" = rows;"#);
+        let valid = program(r#"input 0 as rows : ((int), ()); output taken = rows;"#);
         server.install(worker, "first", &valid).unwrap();
         assert!(server.install(worker, "first", &valid).is_err());
-        let mut invalid = program(r#"input taken : ((int), ()); input nope : ((int), ()); output "x" = taken + nope;"#);
+        let mut invalid = program(r#"input taken : ((int), ()); input nope : ((int), ()); output x = taken + nope;"#);
         invalid.bind([("taken", "first::taken"), ("nope", "nope")]).unwrap();
         assert!(server.install(worker, "second", &invalid).is_err());
         assert!(server.trace_shape("second::x").is_none());
@@ -46,7 +46,7 @@ fn unread_imports_are_validated_before_passes() {
 #[test]
 fn emitted_strict_join_keeps_updates_after_a_fresh_servers_as_of() {
     let text = r#"input 0 as a : (int, int); input 1 as b : (int, int);
-        output "out" = a | lift | half_join(b, 1, (k, ((v, _), t)) -> (k, (v, t)));"#;
+        output out = a | lift | half_join(b, 1, (k, ((v, _), t)) -> (k, (v, t)));"#;
     let path = std::env::temp_dir().join(format!("ddir-as-of-{}.ddp", std::process::id()));
     std::fs::write(&path, text).unwrap();
     let emit = |args: &[&str]| {
@@ -65,7 +65,7 @@ fn emitted_strict_join_keeps_updates_after_a_fresh_servers_as_of() {
         let mut server = Server::new();
         server.set_passes(interactive::passes::Config::none());
         for (name, text) in [("original", text), ("emitted", emitted.as_str())] {
-            let text = text.replace("\"out\"", &format!("{name:?}"));
+            let text = text.replace("output out", &format!("output {name}"));
             let program = lower::lower_tree(parse::pipe::parse(&text));
             server.install(worker, name, &program).unwrap();
             server.feed(name, &1.into(), "1 val=20", 0).unwrap();
@@ -95,7 +95,7 @@ fn numbers_find_only_numbered_inputs() {
     use interactive::server::InputId;
     timely::execute_directly(|worker| {
         let mut server = Server::new();
-        server.install(worker, "p", &program(r#"input 0 as rows : (int, ()); input b : (int, ()); output "out" = rows + b;"#)).unwrap();
+        server.install(worker, "p", &program(r#"input 0 as rows : (int, ()); input b : (int, ()); output out = rows + b;"#)).unwrap();
         assert_eq!(server.has_input("p", &InputId::Number(0)), Ok(()));
         assert_eq!(server.has_input("p", &InputId::Name("b".into())), Ok(()));
         assert_eq!(server.has_input("p", &InputId::Number(1)), Err("program \"p\" has no input 1".into()));
@@ -110,7 +110,7 @@ fn a_missing_index_is_rejected_before_rewriting_or_installation() {
         let mut p = lower::lower_tree(parse::pipe::parse(r#"
             input 0 as x : (int, int);
             let unused = x | min;
-            output "rows" = x;
+            output rows = x;
         "#));
         // Bypass the index without changing any shapes. Dead code elimination
         // would remove the malformed reader, so check the submitted tree too.

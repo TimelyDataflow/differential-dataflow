@@ -14,8 +14,6 @@ below: {
                       | map((low, higher) -> ((low, higher), ()));
     set below = selves + step | distinct;
 }
-let below_hl = below::below | map(((low, high), ()) -> (high, low));
-let reply   = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq)
-                      | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
-output "below_hl" = below_hl | arrange;
-output "reply" = reply | arrange;
+output below_hl = below::below | map(((low, high), ()) -> (high, low)) | arrange;
+output reply   = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq)
+                      | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent))) | arrange;

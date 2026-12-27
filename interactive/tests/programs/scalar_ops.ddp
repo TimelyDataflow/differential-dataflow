@@ -3,11 +3,8 @@
 
 input 0 as pairs_in : ((int, int, int), ());
 let pairs = pairs_in | map(((k, a, b), ()) -> (k, (a, b)));
-let mapped = pairs
+output mapped = pairs
     | map((k, (a, _)) -> (k, (a neg, ((a, 2) gt, 0) eq)))
-    | filter((_, (n, _)) -> ((n, -5) eq, 0) eq);
+    | filter((_, (n, _)) -> ((n, -5) eq, 0) eq) | arrange | inspect("total");
 
-let lengths = pairs | map((k, (a, _)) -> (k, a)) | collect | map((k, l) -> (k, l len));
-
-output "mapped" = mapped | arrange | inspect(total);
-output "lengths" = lengths | arrange | inspect(total);
+output lengths = pairs | map((k, (a, _)) -> (k, a)) | collect | map((k, l) -> (k, l len)) | arrange | inspect("total");

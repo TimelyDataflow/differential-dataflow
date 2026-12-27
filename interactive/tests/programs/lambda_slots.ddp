@@ -11,22 +11,21 @@ enum Outer = Wrap Inner | Opt Option(int) | Nums List(int);
 input 0 as pairs_in : ((int, int), ());
 let pairs = pairs_in | map(((a, b), ()) -> (a, b));
 
-output "value" = pairs | map((a, b) -> (a, ((b, 10) mul, a) add));
-output "filter" = pairs | filter((a, b) -> (a, b) lt);
-output "flatmap" = pairs | flatmap(row -> let (a, b) = row in let l = (a enlist, b enlist, (a, b) add enlist) append in (row.0, ((0, l len) range, l) zip) cap_list);
+output value = pairs | map((a, b) -> (a, ((b, 10) mul, a) add));
+output filter = pairs | filter((a, b) -> (a, b) lt);
+output flatmap = pairs | flatmap(row -> let (a, b) = row in let l = (a enlist, b enlist, (a, b) add enlist) append in (row.0, ((0, l len) range, l) zip) cap_list);
 stepped: {
     let delayed = pairs | delay((_, b) -> (0, (256, b call bit_length) mul));
     set counted = delayed | map((a, _) -> a) | count;
 }
-output "delay" = stepped::counted;
-output "comment" = pairs | map((a, b) -> (a,
+output delay = stepped::counted;
+output comment = pairs | map((a, b) -> (a,
     -- the key and the value, added
     (a, b) add  -- one Int
 ));
 
-let sized = pairs | map((a, b) -> (a, ((b, 3) gt, (b, a) inject Big, b inject Small) select));
-output "sized" = sized | map((k, s) -> (k, s match (Small (x -> x), Big ((x, y) -> (x, y) mul))));
+output sized = pairs | map((a, b) -> (a, ((b, 3) gt, (b, a) inject Big, b inject Small) select)) | map((k, s) -> (k, s match (Small (x -> x), Big ((x, y) -> (x, y) mul))));
 let maybe = pairs | map((k, b) -> (k, (b, (b, 3) gt) branch Option map_variant None (_ -> ())));
-output "option" = maybe | map((k, m) -> (k, m match (None (_ -> 0), Some (x -> x))));
+output option = maybe | map((k, m) -> (k, m match (None (_ -> 0), Some (x -> x))));
 let outer = pairs | map((k, b) -> (k, b inject A inject Wrap));
-output "nested" = outer | map((k, o) -> (k, o match (Wrap (i -> i match (A (x -> x), B (_ -> 0))), Opt (_ -> -1), Nums (_ -> -1))));
+output nested = outer | map((k, o) -> (k, o match (Wrap (i -> i match (A (x -> x), B (_ -> 0))), Opt (_ -> -1), Nums (_ -> -1))));

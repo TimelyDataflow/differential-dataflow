@@ -11,7 +11,7 @@ let power = maxg
     | join(maxr, (game, (a, b)) -> (game, (a, b) mul))
     | join(maxb, (game, (a, b)) -> (game, (a, b) mul));
 
-output "result" = power
+output result = power
     | map((_, p) -> ((), p)) | collect
     | map((k, ps) -> (k, ps fold_add))
-    | arrange | inspect(part2);
+    | arrange | inspect("part2");

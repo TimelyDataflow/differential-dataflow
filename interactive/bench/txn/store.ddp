@@ -1,4 +1,4 @@
 -- The committed store for the one-off resolver (see resolve.ddp):
 -- ((record key), (writing txn id, value)), one row per key.
-input 0 as store : (int, (int, int));
-output "store" = store;
+input 0 as rows : (int, (int, int));
+output store = rows;

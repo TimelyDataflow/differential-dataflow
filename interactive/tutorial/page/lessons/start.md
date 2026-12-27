@@ -25,7 +25,7 @@ let search = loop {
     set seen = home + next | distinct;
 };
 
-output "reached" = search::seen;
+output reached = search::seen;
 ```
 
 ```log

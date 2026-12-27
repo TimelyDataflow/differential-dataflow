@@ -3,11 +3,9 @@
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 input tag : (int, (List(int), int)); -- Reuse the bound trace's index.
 input mtag_by_tag as mtag : (int, int); -- Reuse the bound trace's index.
-let posts = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((id, (_, created, who, _, _, _, _, _, _, _, _, _, _)) -> (who, (id, created)));
-let tags = mtag | join(tag, (t, (m, (name, _))) -> (m, (t, name)));
-let posts_idx = posts | arrange;
-let tags_idx = tags | arrange;
+let posts_rows = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((id, (_, created, who, _, _, _, _, _, _, _, _, _, _)) -> (who, (id, created)));
 -- Renderer: publish the existing arrangement.
-output "posts" = posts_idx;
+output posts = posts_rows | arrange;
+let tags_join = mtag | join(tag, (t, (m, (name, _))) -> (m, (t, name)));
 -- Renderer: publish the existing arrangement.
-output "tags" = tags_idx;
+output tags = tags_join | arrange;

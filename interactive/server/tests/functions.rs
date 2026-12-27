@@ -118,7 +118,7 @@ v feed prod 0 1 val=3 time=0
 s seal prod 0 []
 q feed why query 1 val=3,42 time=0
 e seal why query []
-f peek why::demand:x as-of 0
+f peek why::demand_x as-of 0
 "#;
     assert_minimum_demand(commands);
 }
@@ -141,7 +141,7 @@ v feed why x 1 val=3 time=[2,1]
 s seal why x []
 q feed why query 1 val=3,42 time=[2,5]
 e seal why query []
-f peek why::demand:x as-of [2,5]
+f peek why::demand_x as-of [2,5]
 "#;
     assert_minimum_demand(commands);
 }
@@ -168,7 +168,7 @@ d feed why x 1,7 val=1 time=[2,1]
 s seal why x []
 q feed why query 1 val=6,42 time=[2,5]
 e seal why query []
-f peek why::demand:x as-of [2,5]
+f peek why::demand_x as-of [2,5]
 "#;
     for passes in ["none", "all"] {
         let out = session(commands, passes);

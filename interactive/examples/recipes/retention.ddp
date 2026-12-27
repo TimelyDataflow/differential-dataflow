@@ -8,6 +8,4 @@
 input 0 as events : (int, ());   -- an event for a key, at the time it is fed
 
 let expired = events | lift | delay((_, (_, (t))) -> ((t, 3) add)) | map((k, _) -> (k, ()));
-let recent = events - expired;
-
-output "recent" = recent | map((k, ()) -> k) | count;
+output recent = events - expired | map((k, ()) -> k) | count;

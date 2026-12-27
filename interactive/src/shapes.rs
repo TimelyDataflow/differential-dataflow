@@ -515,7 +515,7 @@ mod tests {
             let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
             set reach = roots + proposals | distinct;
         }
-        output "result" = reach::reach | map(_ -> ((), ())) | arrange;
+        output result = reach::reach | map(_ -> ((), ())) | arrange;
     "#;
 
     #[test]
@@ -525,7 +525,7 @@ mod tests {
                 format!("set v{i} = {};", if i == 0 { "::x".into() } else { format!("v{}", i - 1) })
             }).collect();
             if reverse { bindings.reverse(); }
-            let text = format!("input 0 as x : (int, int); s: {{ {} }} output \"out\" = s::v127;", bindings.join(" "));
+            let text = format!("input 0 as x : (int, int); s: {{ {} }} output out = s::v127;", bindings.join(" "));
             let (shapes, problems) = shapes_of(&text);
             assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
             assert_eq!(shapes.exports[0], Some(CollShape::new(Shape::Prod(vec![Shape::Int, Shape::Int]), Level::root(1))));
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn old_join_pattern_reports_the_new_binder() {
         let (_, problems) = shapes_of(r#"input 0 as a : (int, int);
-            output "out" = a | join(a, (k, l, r) -> (k, r));"#);
+            output out = a | join(a, (k, l, r) -> (k, r));"#);
         assert!(problems.conflicts.iter().any(|e| e.contains("3 fields") && e.contains("(key, (left, right))")), "{problems:?}");
     }
 
@@ -560,13 +560,13 @@ mod tests {
     fn declared_variables_and_exports_are_checked() {
         let declared = REACH
             .replace("set reach =", "var reach : ((int), ());\n            set reach =")
-            .replace("output \"result\" =", "output \"result\" : ((), ()) =");
+            .replace("output result =", "output result : ((), ()) =");
         let (_, problems) = shapes_of(&declared);
         assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
 
         let (_, problems) = shapes_of(&REACH.replace("set reach =", "var reach : ((int, int), ());\n            set reach ="));
         assert!(problems.conflicts.iter().any(|e| e.contains("variable `reach`")), "{problems:?}");
-        let (_, problems) = shapes_of(&REACH.replace("output \"result\" =", "output \"result\" : ((int), ()) ="));
+        let (_, problems) = shapes_of(&REACH.replace("output result =", "output result : ((int), ()) ="));
         assert!(problems.conflicts.iter().any(|e| e.contains("output `result`")), "{problems:?}");
     }
 
@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn a_declared_export_supplies_an_unknown_shape() {
-        let (shapes, problems) = undeclared(r#"input 0 as rows : ((int), ()); output "out" : ((int), ()) = rows;"#);
+        let (shapes, problems) = undeclared(r#"input 0 as rows : ((int), ()); output out : ((int), ()) = rows;"#);
         assert!(problems.conflicts.is_empty(), "{problems:?}");
         let out = shapes.exports[0].clone().unwrap();
         assert_eq!(out.row, Shape::Prod(vec![Shape::Prod(vec![Shape::Int]), Shape::Unit]));

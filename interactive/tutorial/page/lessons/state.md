@@ -16,23 +16,21 @@ The table keeps the value, so it does not matter when: change `2 puts - (1, 11)`
 Only take back the old value by the time a new one comes, or the smaller of the two wins.
 
 It reads like a list of things to do, but each line is a rule that holds at every time.
-Try it: move `set table = now;` up to the top, and see that nothing changes.
+Try it: move `set before = table;` up to the top, and see that nothing changes.
 
 ```program
 input puts : (int, int);   -- set this key to this value
 
 -- The table, as the last step left it.
-var table : (int, int);
+var before : (int, int);
 
 -- Keep the rows nobody wrote to, and put in the new ones.
 let writes = puts | min;    -- two writes to one key: the smaller wins
-let kept   = table(k, v) * !writes(k, _) |- (k, v);
-let now    = kept + writes;
+let kept   = before(k, v) * !writes(k, _) |- (k, v);
+output table = kept + writes;
 
 -- That is the table the next step starts from.
-set table = now;
-
-output "table" = now;
+set before = table;
 ```
 
 ```log
@@ -55,7 +53,7 @@ show: 0
 
 ## Task
 
-Add an input `"dels" : (int, ())`.
+Add an input `dels : (int, ())`.
 A delete removes the key's row from the table.
 If a put and a delete for one key arrive in the same step, the put wins.
 
@@ -85,14 +83,12 @@ So `kept` needs one more test.
 input puts : (int, int);
 input dels : (int, ());
 
-var table : (int, int);
+var before : (int, int);
 
 let writes = puts | min;
-let kept   = table(k, v) * !writes(k, _) * !dels(k, _) |- (k, v);
-let now    = kept + writes;
-set table = now;
-
-output "table" = now;
+let kept   = before(k, v) * !writes(k, _) * !dels(k, _) |- (k, v);
+output table = kept + writes;
+set before = table;
 ```
 
 ```extra

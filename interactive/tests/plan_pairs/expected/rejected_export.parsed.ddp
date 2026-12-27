@@ -1,2 +1,2 @@
 input 0 as rows : (int, ());
-output "out" : ((), ()) = rows;
+output out : ((), ()) = rows;

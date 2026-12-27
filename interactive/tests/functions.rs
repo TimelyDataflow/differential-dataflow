@@ -38,7 +38,7 @@ fn collection_calls_require_a_contextual_keyword() {
         input 0 as call : (int, ());
         let copy = call;
         let r = call loop { rows = copy };
-        output "out" = r::result;
+        output out = r::result;
     "#;
     roundtrip(src);
 }
@@ -108,7 +108,7 @@ fn composition_rebinds_parameters_and_keeps_the_callers_time() {
             let tagged = call::swapped | lift;
         };
         input 0 as data : (int, List(int));
-        output "out" = answers::tagged;
+        output out = answers::tagged;
     "#;
     let p = plan::report(src, &|_| None, &Config::none()).unwrap();
     assert_eq!(p.exports["out"], Prod(vec![List(Box::new(Int)), Prod(vec![Int, Prod(vec![Int, Int])])]));
@@ -126,7 +126,7 @@ fn arguments_match_the_whole_signature_even_if_unused() {
         let c = call choose {second = b, first = a};
         input 0 as a : ((int, List(float)), Option(int));
         input 1 as b : (int,float);
-        output "answer" = c::result;
+        output answer = c::result;
     "#;
     roundtrip(src);
     reject(&src.replace("Option(int)", "Option(float)"), "parameter `K`");
@@ -185,7 +185,7 @@ fn caller_and_function_names_are_independent() {
     reject(&REACH.replace("output vertices =", "let vertices = edges; output vertices ="), "defined twice");
     reject(
         &REACH.replace("output vertices =", "output traversal =").replace("::vertices", "::traversal"),
-        "both a let and child scope",
+        "both a let or output and a child scope",
     );
 }
 
@@ -204,7 +204,7 @@ fn deep_exports_are_relative_to_the_instance() {
         }
         input 0 as rows : (int,());
         let outer = call deep { x = rows };
-        output "a" = outer::y;
+        output a = outer::y;
     "#,
     );
 }
@@ -242,16 +242,16 @@ fn generic_reductions_follow_updates_and_retractions() {
         }
         input 0 as keys : (int,());
         input 1 as pairs : (int,int);
-        let a = call summarize { x = keys };
-        let b = call summarize { x = pairs };
-        output "a" = a::rows;
-        output "b" = b::rows;
-        output "ac" = a::counts;
-        output "bc" = b::counts;
+        let f = call summarize { x = keys };
+        let g = call summarize { x = pairs };
+        output a = f::rows;
+        output b = g::rows;
+        output ac = f::counts;
+        output bc = g::counts;
     "#;
     roundtrip(src);
     let printed = plan::report(src, &|_| None, &Config::none()).unwrap().emit_ddp().unwrap().text;
-    assert!(printed.contains("let b = region"), "{printed}");
+    assert!(printed.contains("let g = region"), "{printed}");
     let prog = lower::lower_tree(parse::pipe::parse(src));
     timely::execute_directly(move |worker| {
         let mut s = Server::new();
@@ -286,7 +286,7 @@ fn outputs_are_local_in_functions_and_programs() {
         output counts : (int, int) = pairs | map((k, _) -> k) | count;
         let r = region { let copy = ::pairs; };
         output pairs = left | join(right);
-        output "copy" = r::copy;
+        output copy = r::copy;
         input 0 as left : (int,int);
         input 1 as right : (int,int);
     "#;
@@ -294,26 +294,30 @@ fn outputs_are_local_in_functions_and_programs() {
     let report = plan::report(source, &|_| None, &Config::none()).unwrap();
     assert_eq!(report.exports["pairs"], report.exports["copy"]);
     let parsed = report.emit_ddp_at(DdpStage::Parsed).unwrap().text;
-    assert!(parsed.contains("output pairs = ") && parsed.contains("output \"copy\" = "));
+    assert!(parsed.contains("output pairs = ") && parsed.contains("output copy = "));
     assert_eq!(report.emit_ddp().unwrap().text.matches("| join(").count(), 1);
     reject("output a = b; output b = a;", "cycle");
     reject("func f { output a = b; output b = a; }", "cycle");
-    reject("input 0 as rows : (int, ()); output a = rows; output \"a\" = a;", "defined twice");
+    reject("input 0 as rows : (int, ()); output a = rows; output a = rows;", "defined twice");
     reject("let r = region { output a = x; };", "program or function root");
 }
 
 #[test]
-fn quoted_exports_do_not_bind_or_shadow_locals() {
-    let src = r#"
-        input 0 as top : (int,float);
-        output "top" = top | map((k, _) -> k) | count;
-        output "original" = top;
-    "#;
-    roundtrip(src);
-    let p = plan::report(src, &|_| None, &Config::none()).unwrap();
-    assert_eq!(p.exports["top"], Prod(vec![Int, Int]));
-    assert_eq!(p.exports["original"], Prod(vec![Int, Float]));
-    reject(r#"input 0 as rows : (int, ()); output "top" = rows; output y = top;"#, "unresolved name");
+fn outputs_take_names_and_tags_take_quotes() {
+    let input = "input a : (int, int); ";
+    for (text, expected) in [
+        ("output \"b\" = a;", "an output's name takes no quotes, as `output b = …;`"),
+        ("func f { output \"b\" = x; }", "takes no quotes"),
+        ("output b = a | inspect(tag);", "text in quotes, as `inspect(\"tag\")`"),
+        ("output a = a;", "`a`"),
+        ("let b = a; output b = a;", "`b` defined twice"),
+        ("b: { let c = ::a; } output b = b::c;", "`b`"),
+        ("s: { output b = ::a; }", "program or function root"),
+    ] {
+        reject(&format!("{input}{text}"), expected);
+    }
+    // An output that publishes an input or another output, printed and read again.
+    roundtrip(&format!("{input} output b = a; output c = b; output d = a | arrange | inspect(\"any -- text; at all\");"));
 }
 
 /// A call signature disappears at lowering, but the time tuple it checked must survive.
@@ -345,8 +349,8 @@ fn rows_without_a_key_go_in_and_out() {
         input 0 as numbers : int;
         input 1 as triples : (int, int, int);
         let r = call next { xs = numbers, rows = triples };
-        output "out" = r::more | map(x -> (x, ()));
-        output "same" = r::same | map((a, b, c) -> (a, (b, c)));
+        output out = r::more | map(x -> (x, ()));
+        output same = r::same | map((a, b, c) -> (a, (b, c)));
     "#);
 }
 
@@ -360,16 +364,16 @@ fn a_let_may_declare_its_shape() {
         }
         enum Size = Small | Large int;
         input edges : (int, int);
-        input sizes : (int, Size);
+        input sizes as sizes_in : (int, Size);
         let starts : int = edges | map((a, _) -> a);
         let back = call swap { rows = edges };
-        let near = loop {
+        let near_scope = loop {
             var reach : (int, int);
             let next : (int, int) = reach | join(edges, (_, (a, b)) -> (b, a));
             set reach = edges + next | distinct;
         };
-        output "near" = near::next + back::out + (starts | map(k -> (k, k)));
-        output "sizes" = sizes;
+        output near = near_scope::next + back::out + (starts | map(k -> (k, k)));
+        output sizes = sizes_in;
     "#;
     roundtrip(src);
     for (from, to, why) in [
@@ -377,7 +381,7 @@ fn a_let_may_declare_its_shape() {
         ("starts : int", "starts : (int, int)", "`starts` is declared (Int, Int) but is Int"),
         ("next : (int, int)", "next : (int, ())", "`next` is declared (Int, ()) but is (Int, Int)"),
         // A name no one reads is checked too.
-        ("output \"sizes\"", "let unread : int = sizes; output \"sizes\"", "`unread` is declared Int but is (Int, "),
+        ("output sizes", "let unread : int = sizes; output sizes", "`unread` is declared Int but is (Int, "),
     ] {
         reject(&src.replacen(from, to, 1), why);
     }

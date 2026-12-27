@@ -1,12 +1,13 @@
 --- parsed
 +++ lowered
-@@ -1,6 +1,17 @@
+@@ -1,5 +1,16 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  input 0 as request : ((int, int), ());
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input friend : (int, (int, int));
 -let ranked = request | map(((rid, who), ()) -> (who, rid)) | join(friend, (_, (rid, (f, since))) -> (f, (rid, since))) | join(person, (f, ((rid, since), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((since neg, f), (first, last)))) | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list);
+-output answer = ranked | map((rid, (rank, ((neg, f), (first, last)))) -> ((rid, rank), (f, first, last, neg neg))) | arrange;
 +input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
 +input friend : (int, (int, int)); -- Reuse the bound trace's index.
 +let ranked_map = request | map(((rid, who), ()) -> (who, rid));
@@ -17,8 +18,6 @@
 +let ranked_idx3 = ranked_join2 | arrange;
 +let ranked_reduce = ranked_idx3 | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist);
 +let ranked = ranked_reduce | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list);
- let answer = ranked | map((rid, (rank, ((neg, f), (first, last)))) -> ((rid, rank), (f, first, last, neg neg)));
--output "answer" = answer | arrange;
-+let answer_idx = answer | arrange;
++let answer_map = ranked | map((rid, (rank, ((neg, f), (first, last)))) -> ((rid, rank), (f, first, last, neg neg)));
 +-- Renderer: publish the existing arrangement.
-+output "answer" = answer_idx;
++output answer = answer_map | arrange;

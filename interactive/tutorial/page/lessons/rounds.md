@@ -3,7 +3,7 @@
 Time is more than the number in the log.
 Inside a loop every change also has a round.
 This is the program for shortest distances again, with one line more.
-`lift` copies a row's time into its value, so the output `"found"` shows the outside time and the round of every change.
+`lift` copies a row's time into its value, so the output `found` shows the outside time and the round of every change.
 
 Place 3 was first found at distance 9, over the direct link.
 One round later the way through 2 replaced it.
@@ -19,8 +19,8 @@ let search = loop {
     let found = dist | lift;
 };
 
-output "dist"  = search::dist;
-output "found" = search::found;    -- place -> (distance, (time, round))
+output dist  = search::dist;
+output found = search::found;    -- place -> (distance, (time, round))
 ```
 
 ```log
@@ -40,7 +40,7 @@ check: rounds
 
 ## Task
 
-Add an output `"rounds"` with rows `(place, (distance, round))`, without the outside time.
+Add an output `rounds` with rows `(place, (distance, round))`, without the outside time.
 
 ## Hint
 
@@ -57,10 +57,10 @@ let search = loop {
     let found = dist | lift;
 };
 
-output "dist"  = search::dist;
-output "found" = search::found;
+output dist  = search::dist;
+output found = search::found;
 
-output "rounds" = search::found | map((place, (d, (time, round))) -> (place, (d, round)));
+output rounds = search::found | map((place, (d, (time, round))) -> (place, (d, round)));
 ```
 
 ```extra

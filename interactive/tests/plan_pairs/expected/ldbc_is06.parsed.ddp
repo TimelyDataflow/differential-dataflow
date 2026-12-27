@@ -3,5 +3,4 @@ input person : (int, (List(int), List(int), List(int), int, int, List(int), List
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input forum : (int, (List(int), int, int));
 input message_root as root_of : (int, int);
-let answer = request | map(((rid, m), ()) -> (m, rid)) | join(root_of, (_, (rid, root)) -> (root, rid)) | join(message, (_, (rid, (_, _, _, _, _, _, _, _, f, _, _, _, _))) -> (f, rid)) | join(forum, (f, (rid, (title, _, moderator))) -> (moderator, (rid, f, title))) | join(person, (moderator, ((rid, f, title), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (f, title, moderator, first, last)));
-output "answer" = answer | arrange;
+output answer = request | map(((rid, m), ()) -> (m, rid)) | join(root_of, (_, (rid, root)) -> (root, rid)) | join(message, (_, (rid, (_, _, _, _, _, _, _, _, f, _, _, _, _))) -> (f, rid)) | join(forum, (f, (rid, (title, _, moderator))) -> (moderator, (rid, f, title))) | join(person, (moderator, ((rid, f, title), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (f, title, moderator, first, last))) | arrange;

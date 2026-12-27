@@ -20,7 +20,7 @@ let search = loop {
     set seen = starts + next | distinct;
 };
 
-output "reached" = search::seen;
+output reached = search::seen;
 ```
 
 ```log
@@ -63,7 +63,7 @@ let search = loop {
     set seen = starts + next | distinct;
 };
 
-output "reached" = search::seen;
+output reached = search::seen;
 ```
 
 ```extra

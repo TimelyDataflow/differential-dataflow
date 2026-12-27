@@ -39,7 +39,7 @@ flow: {
         + b1 + b2 | arrange;
 }
 
-output "result" = flow::reg | filter(((st, _, _, _, _, _, _, _, _, _), _) -> (st, -1) eq)
+output result = flow::reg | filter(((st, _, _, _, _, _, _, _, _, _), _) -> (st, -1) eq)
     | map(((_, _, xl, xh, ml, mh, al, ah, sl, sh), _) ->
         let wx = ((1, xh) add, xl) sub in
         let wm = ((1, mh) add, ml) sub in
@@ -47,4 +47,4 @@ output "result" = flow::reg | filter(((st, _, _, _, _, _, _, _, _, _), _) -> (st
         let ws = ((1, sh) add, sl) sub in
         ((), (((wx, wm) mul, wa) mul, ws) mul))
     | collect | map((_, vs) -> ((), vs fold_add))
-    | arrange | inspect(part2);
+    | arrange | inspect("part2");

@@ -25,9 +25,9 @@ fn bind_to_producer(program: &mut Program) {
 
 const PRODUCER: &str = r#"
     input 0 as rows : ((int, int), ());
-    output "seeds" = rows;
+    output seeds = rows;
     input 1 as rows1 : ((int, int), ());
-    output "edges" = rows1;
+    output edges = rows1;
 "#;
 
 /// A row `(a, b)` of `x` meets an equal row of `edges` and steps to `(b % 5, b)`: `(5, 5)` steps
@@ -39,7 +39,7 @@ const CONSUMER: &str = r#"
         let step = x | join(edges, ((_, b), ((), ())) -> (((b, 5) rem, b), ()));
         set x = (seeds + step) | distinct;
     }
-    output "result" = s::x;
+    output result = s::x;
 "#;
 
 /// The feeds, per epoch, as `(input, rows)`: `(0, 5)` is added at epoch 2 and retracted at 14, and
@@ -104,9 +104,9 @@ fn late_importers_converge() {
 /// imported `weights` where that history holds counts no time had. `w` reduces an import directly.
 const ARRANGED_PRODUCER: &str = r#"
     input 0 as rows : ((int, int), ());
-    output "pairs" = rows;
+    output pairs = rows;
     input 5 as rows5 : (int, float);
-    output "weights" = rows5;
+    output weights = rows5;
 "#;
 
 const ARRANGED_CONSUMER: &str = r#"
@@ -117,8 +117,8 @@ const ARRANGED_CONSUMER: &str = r#"
         let step = x | join(weights, (k, (v, _)) -> (k, v));
         set x = (r + step) | min;
     }
-    output "result" = s::x;
-    output "least" = weights | min;
+    output result = s::x;
+    output least = weights | min;
 "#;
 
 const ARRANGED_FEEDS: &[(u64, usize, &str)] = &[
@@ -178,8 +178,8 @@ const DELTA_CONSUMER: &str = r#"
         let step = x | join(weights, (k, (v, _)) -> (k, v));
         set x = (r + step) | min;
     }
-    output "result" = s::x;
-    output "least" = weights | min;
+    output result = s::x;
+    output least = weights | min;
 "#;
 
 /// A consumer's exports after the last epoch, installed before epoch `late`, imports arranged.
@@ -233,11 +233,11 @@ fn late_arranged_importers_converge() {
 /// Three imports, each keyed by an int, whose histories add and retract rows.
 const TRIPLE_PRODUCER: &str = r#"
     input 0 as rows : (int, int);
-    output "a" = rows;
+    output a = rows;
     input 1 as rows1 : (int, int);
-    output "b" = rows1;
+    output b = rows1;
     input 2 as rows2 : (int, int);
-    output "c" = rows2;
+    output c = rows2;
 "#;
 
 const TRIPLE_FEEDS: &[(u64, usize, &str)] = &[
@@ -259,7 +259,7 @@ const TRIPLE_JOIN: &str = r#"
     input a : (int, int);
     input b : (int, int);
     input c : (int, int);
-    output "r" = a | join(b) | join(c, (k, ((x, y), z)) -> (k, (x, y, z)));
+    output r = a | join(b) | join(c, (k, ((x, y), z)) -> (k, (x, y, z)));
 "#;
 
 /// The same join as a delta join: one path per import, each strict against the imports before it.
@@ -272,7 +272,7 @@ const TRIPLE_DELTA: &str = r#"
     let pa = a | lift | half_join(b, 0) | half_join(c, 0, (k, (((x, y), z), t)) -> (k, ((x, y, z), t)));
     let pb = b | lift | half_join(a, 1, (k, ((y, x), t)) -> (k, ((x, y), t))) | half_join(c, 0, (k, (((x, y), z), t)) -> (k, ((x, y, z), t)));
     let pc = c | lift | half_join(a, 1, (k, ((z, x), t)) -> (k, ((x, z), t))) | half_join(b, 1, (k, (((x, z), y), t)) -> (k, ((x, y, z), t)));
-    output "r" = (pa + pb + pc) | delay((_, (_, t)) -> t) | map((k, (v, _)) -> (k, v));
+    output r = (pa + pb + pc) | delay((_, (_, t)) -> t) | map((k, (v, _)) -> (k, v));
 "#;
 
 /// The consumer's `r` after the last epoch, installed before epoch `late`.

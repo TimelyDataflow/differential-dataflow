@@ -1,9 +1,7 @@
 --- parsed
 +++ lowered
-@@ -1,2 +1,5 @@
+@@ -1,2 +1,4 @@
 +-- Time lanes: epoch.
  input 0 as rows : (int, ());
--output "out" = rows | map((k, ()) -> (k call plan_pair_identity, ()));
-+let out_map = rows | map((k, ()) -> (k call plan_pair_identity, ()));
 +-- Renderer: build an export arrangement.
-+output "out" = out_map;
+ output out = rows | map((k, ()) -> (k call plan_pair_identity, ()));

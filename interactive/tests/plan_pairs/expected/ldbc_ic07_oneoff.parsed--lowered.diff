@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,13 +1,34 @@
+@@ -1,12 +1,33 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  input 0 as request : ((int, int), ());
@@ -14,6 +14,7 @@
 -let known = rows | join(pals, (pair, (row, ())) -> (pair, row));
 -let marked = (known | map((_, row) -> (row, 0))) + (rows + (known | negate) | map((_, row) -> (row, 1)));
 -let ranked = marked | map(((rid, liker, when, m, body, age), fresh) -> (liker, (rid, when, m, body, age, fresh))) | join(person, (liker, ((rid, when, m, body, age, fresh), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((when neg, liker), (first, last, m, body, (age, 60000) div, fresh)))) | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+-output answer = ranked | map((rid, (rank, ((neg, liker), (first, last, m, body, minutes, fresh)))) -> ((rid, rank), (liker, first, last, neg neg, m, body, minutes, fresh))) | arrange;
 +input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
 +input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 +input message_by_creator as wrote : (int, int); -- Reuse the bound trace's index.
@@ -41,8 +42,6 @@
 +let ranked_join = ranked_idx | join(person, (liker, ((rid, when, m, body, age, fresh), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((when neg, liker), (first, last, m, body, (age, 60000) div, fresh))));
 +let ranked_idx2 = ranked_join | arrange;
 +let ranked = ranked_idx2 | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
- let answer = ranked | map((rid, (rank, ((neg, liker), (first, last, m, body, minutes, fresh)))) -> ((rid, rank), (liker, first, last, neg neg, m, body, minutes, fresh)));
--output "answer" = answer | arrange;
-+let answer_idx = answer | arrange;
++let answer_map = ranked | map((rid, (rank, ((neg, liker), (first, last, m, body, minutes, fresh)))) -> ((rid, rank), (liker, first, last, neg neg, m, body, minutes, fresh)));
 +-- Renderer: publish the existing arrangement.
-+output "answer" = answer_idx;
++output answer = answer_map | arrange;

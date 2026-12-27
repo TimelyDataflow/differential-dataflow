@@ -18,8 +18,8 @@ const PROGRAM: &str = r#"
         let next = seen | join(edges, (_, (_, dst)) -> (dst, ()));
         set seen = nodes + next | distinct;
     }
-    output "reached" = reach::seen;
-    output "low" = edges | lift | half_join(edges, 1, (k, ((_, v), t)) -> (k, (v, t))) | min;
+    output reached = reach::seen;
+    output low = edges | lift | half_join(edges, 1, (k, ((_, v), t)) -> (k, (v, t))) | min;
 "#;
 
 fn lowered(text: &str) -> Program { lower::lower_tree(parse::pipe::parse(text)) }
@@ -119,7 +119,7 @@ fn each_property_is_checked_and_named() {
         // A lambda that cannot be typed at the shape it reads.
         ("conflicting shapes", |p| {
             let Node::Linear { ops, .. } = op(&mut p.root, |n| matches!(n, Node::Linear { .. })) else { unreachable!() };
-            let mut other = lowered(r#"input 0 as rows : (int, int); output "out" = rows | map((k, v) -> (k, v.3));"#);
+            let mut other = lowered(r#"input 0 as rows : (int, int); output out = rows | map((k, v) -> (k, v.3));"#);
             let Node::Linear { ops: wrong, .. } = op(&mut other.root, |_| true) else { unreachable!() };
             *ops = wrong.clone();
         }),

@@ -584,10 +584,10 @@ mod tests {
 
     #[test]
     fn providers_are_required_and_as_of_filters_are_visible() {
-        let provider = report(r#"input 0 as fed : (int, int); output "rows" = fed;"#, &|_| None, &Config::all()).unwrap();
+        let provider = report(r#"input 0 as fed : (int, int); output rows = fed;"#, &|_| None, &Config::all()).unwrap();
         let text = r#"
             input rows : (int, int);
-            output "out" = rows | lift | half_join(rows, 1, (k, ((v, w), t)) -> (k, (v, t)));
+            output out = rows | lift | half_join(rows, 1, (k, ((v, w), t)) -> (k, (v, t)));
         "#;
         let missing = report_bound(text, &[("rows", "rows")], &|_| None, &Config::all()).unwrap();
         assert_eq!(missing.unresolved, ["rows"]);

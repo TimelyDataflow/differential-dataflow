@@ -13,8 +13,8 @@ const DIAG: &str = include_str!("../server/diag.ddp");
 const PAIRS: &str = "
 input 0 as edges : ((int, int), ());
 let forward = edges | map(((a, b), ()) -> (a, b));
-let pairs = forward | join(forward, (_, (x, y)) -> ((x, y), ()));
-output \"NAME\" = pairs | distinct;
+let both = forward | join(forward, (_, (x, y)) -> ((x, y), ()));
+output NAME = both | distinct;
 ";
 
 fn program(src: &str) -> Program {

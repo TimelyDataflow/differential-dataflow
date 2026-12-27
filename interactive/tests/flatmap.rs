@@ -6,18 +6,18 @@ use interactive::{lower, parse, passes, plan, server::Server};
 const PROGRAM: &str = r#"
     enum Member = User int | Group int;
     input 0 as grants : (int, (Member, int));
-    output "users" = grants | flatmap((doc, (member, level)) ->
+    output users = grants | flatmap((doc, (member, level)) ->
         ((doc, level), member) cap_sum match (
             User (((doc, level), u) -> (u call survivor, (doc, level)) enlist),
             Group (_ -> [] : List((int, (int, int))))));
-    output "literal" = grants | flatmap((doc, (_, level)) ->
+    output literal = grants | flatmap((doc, (_, level)) ->
         ((doc, level), (level, 7) eq) branch Option map_variant None (_ -> ())
         match (None (_ -> [] : List((int, int))), Some ((doc, level) -> (level call survivor, doc) enlist)));
-    output "all" = grants | flatmap(row -> row enlist);
-    output "times" = grants | flatmap(row -> row enlist) | lift;
-    output "empty" = grants | flatmap((doc, (_, level)) -> ((doc, level), 0) branch Result
+    output all = grants | flatmap(row -> row enlist);
+    output times = grants | flatmap(row -> row enlist) | lift;
+    output empty = grants | flatmap((doc, (_, level)) -> ((doc, level), 0) branch Result
         match (Ok (_ -> [] : List((int, int))), Err (row -> row enlist)));
-    output "many" = grants | flatmap((doc, (_, level)) -> ((level, doc) enlist, (level, doc) enlist) append);
+    output many = grants | flatmap((doc, (_, level)) -> ((level, doc) enlist, (level, doc) enlist) append);
 "#;
 
 struct Survivor(corgi::Shape);
@@ -89,7 +89,7 @@ fn malformed_rows_are_rejected() {
     timely::execute_directly(|worker| {
         for expr in ["flatmap(row -> row)", "flatmap(_ -> 1 enlist)"] {
             let p = lower::lower_tree(parse::pipe::parse(&format!(
-                "input 0 as rows : (int, ()); output \"x\" = rows | {expr};")));
+                "input 0 as rows : (int, ()); output x = rows | {expr};")));
             assert!(Server::new().install(worker, "p", &p).is_err(), "{expr}");
         }
     });

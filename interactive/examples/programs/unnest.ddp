@@ -12,4 +12,4 @@ let exploded = rows | flatmap((k, l) -> (k, ((0, l len) range, l) zip) cap_list)
 let regrouped = exploded | collect;
 -- (a, [ (0,a), (1,b), (2,a+b) ])  -- value-sorted => position order
 
-output "result" = regrouped | arrange | inspect(nest);
+output result = regrouped | arrange | inspect("nest");

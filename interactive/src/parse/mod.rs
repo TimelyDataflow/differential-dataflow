@@ -68,9 +68,7 @@ pub enum Stmt {
     /// Feedback binding: `set name = expr;`.
     Set(String, Expr),
     Scope(String, crate::scope_ir::ScopeKind, Vec<Stmt>),
-    /// `output name = expr;` binds a local name like a let and exports that binding.
-    PublicLet(String, Option<crate::scope_ir::RowShape>, Expr),
-    /// `output "name" = expr;` — registers a named output in the program, with
-    /// an optional declared shape as for `var`. Only valid at the root scope.
+    /// `output name = expr;` binds a local name like a let and exports that binding, with an
+    /// optional declared shape as for `var`. Only valid at the root of a program or function.
     Output(String, Option<crate::scope_ir::RowShape>, Expr),
 }

@@ -12,8 +12,6 @@ input 0 as scores : (int, int);   -- (player, score)
 let buckets = scores
     | map((player, score) -> ((player, 64) rem, (score neg, player)))
     | reduce(limit 3, (_, vals) -> vals);
-let top = buckets
+output top = buckets
     | map((_, v) -> ((), v))
-    | reduce(limit 3, (_, vals) -> vals);
-
-output "top" = top | map((_, (negated, player)) -> (player, negated neg));
+    | reduce(limit 3, (_, vals) -> vals) | map((_, (negated, player)) -> (player, negated neg));

@@ -3,7 +3,7 @@
 A long-running Timely worker group hosts interpreted DDIR dataflows through a
 load-run-drop lifecycle. Programs share results by name — a load may bind a
 program's inputs to collections that others output, a program installed as `p` publishing its
-`output "x"` as `p::x` — and clients follow along over TCP, WebSocket, or stdin.
+`output x` as `p::x` — and clients follow along over TCP, WebSocket, or stdin.
 
 ## Server command reference
 
@@ -111,8 +111,8 @@ and `seal` advances a single input. `load` also accepts
 an inline pipe-syntax program:
 
     load graph begin
-    input 0 as edges : ((int, int), ());
-    output "edges" = edges;
+    input 0 as rows : ((int, int), ());
+    output edges = rows;
     graph end-load
     feed graph 0 1,2 time=0
     seal graph 0 1
@@ -279,7 +279,7 @@ A command that fails on the workers does not stop the group: each command runs a
 load u begin
 input a : (int, ());
 input b : (int, ());
-output "both" = a + b;
+output both = a + b;
 u end-load
 feed u a 42 time=7
 seal u a 10

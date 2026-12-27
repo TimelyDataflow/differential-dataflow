@@ -18,7 +18,7 @@ input people : (Text, Text);    -- the customer, and their city
 input shipping : (Text, int);   -- the city, and the cost to ship there
 
 -- Large orders, by city.
-output "large" = orders(who, dollars)
+output large = orders(who, dollars)
                * people(who, city)
                * @gt(dollars, 20)
                |- (city, (who, dollars));
@@ -41,7 +41,7 @@ check: to_pay
 
 ## Task
 
-Add an output `"to_pay"` with a row `(who, total)` for each order: its dollars, and the cost to ship to that customer's city.
+Add an output `to_pay` with a row `(who, total)` for each order: its dollars, and the cost to ship to that customer's city.
 
 ## Hint
 
@@ -55,12 +55,12 @@ input people : (Text, Text);    -- the customer, and their city
 input shipping : (Text, int);   -- the city, and the cost to ship there
 
 -- Large orders, by city.
-output "large" = orders(who, dollars)
+output large = orders(who, dollars)
                * people(who, city)
                * @gt(dollars, 20)
                |- (city, (who, dollars));
 
-output "to_pay" = orders(who, dollars)
+output to_pay = orders(who, dollars)
                 * people(who, city)
                 * shipping(city, cost)
                 * @add(dollars, cost, total)

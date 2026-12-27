@@ -5,7 +5,7 @@
  input 0 as person_in : ((int, List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int), ());
  input 1 as message_in : ((int, int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int), ());
  input 2 as forum_in : ((int, List(int), int, int), ());
-@@ -21,82 +22,420 @@
+@@ -21,82 +22,382 @@
  input 20 as del_knows : ((int, int, int), ());
  input 21 as del_member : ((int, int, int), ());
  input 22 as del_likes : ((int, int, int), ());
@@ -24,64 +24,60 @@
 -let gone_knows = del_knows | map(((a, b, _), ()) -> ((a, b), ())) | distinct;
 -let gone_member = del_member | map(((f, p, _), ()) -> ((f, p), ())) | distinct;
 -let gone_likes = del_likes | map(((p, x, _), ()) -> ((p, x), ())) | distinct;
--let person = person_in + (person_in | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
--let message = message_in + (message_in | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (id, (id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))) | join(dead_msg, (_, (r, ())) -> (r, ())) | distinct | negate);
--let forum = forum_in + ((forum_in | map(((id, title, created, moderator), ()) -> (id, (id, title, created, moderator))) | join(dead_f, (_, (r, ())) -> (r, ()))) + (kept | map((id, (title, created, moderator)) -> ((id, title, created, moderator), ()))) | distinct | negate) + (kept | map((id, (title, created, _)) -> ((id, title, created, -1), ())));
--let knows = knows_in + ((knows_in | map(((src, dst, created), ()) -> ((src, dst), (src, dst, created))) | join(gone_knows, (_, (r, ())) -> (r, ()))) + (knows_in | map(((src, dst, created), ()) -> (src, (src, dst, created))) | join(dead_p, (_, (r, ())) -> (r, ()))) + (knows_in | map(((src, dst, created), ()) -> (dst, (src, dst, created))) | join(dead_p, (_, (r, ())) -> (r, ()))) | distinct | negate);
--let member = member_in + ((member_in | map(((forum, person, created), ()) -> ((forum, person), (forum, person, created))) | join(gone_member, (_, (r, ())) -> (r, ()))) + (member_in | map(((forum, person, created), ()) -> (forum, (forum, person, created))) | join(dead_f, (_, (r, ())) -> (r, ()))) + (member_in | map(((forum, person, created), ()) -> (person, (forum, person, created))) | join(dead_p, (_, (r, ())) -> (r, ()))) | distinct | negate);
- let tag = tag_in;
- let tagclass = tagclass_in;
- let place = place_in;
- let org = org_in;
--let interest = interest_in + (interest_in | map(((person, tag), ()) -> (person, (person, tag))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
--let mtag = mtag_in + (mtag_in | map(((message, tag), ()) -> (message, (message, tag))) | join(dead_msg, (_, (r, ())) -> (r, ())) | distinct | negate);
--let ftag = ftag_in + (ftag_in | map(((forum, tag), ()) -> (forum, (forum, tag))) | join(dead_f, (_, (r, ())) -> (r, ())) | distinct | negate);
--let likes = likes_in + ((likes_in | map(((person, message, created), ()) -> ((person, message), (person, message, created))) | join(gone_likes, (_, (r, ())) -> (r, ()))) + (likes_in | map(((person, message, created), ()) -> (person, (person, message, created))) | join(dead_p, (_, (r, ())) -> (r, ()))) + (likes_in | map(((person, message, created), ()) -> (message, (person, message, created))) | join(dead_msg, (_, (r, ())) -> (r, ()))) | distinct | negate);
--let study = study_in + (study_in | map(((person, org, year), ()) -> (person, (person, org, year))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
--let work = work_in + (work_in | map(((person, org, year), ()) -> (person, (person, org, year))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
--let email = email_in + (email_in | map(((person, value), ()) -> (person, (person, value))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
--let language = language_in + (language_in | map(((person, value), ()) -> (person, (person, value))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
--output "person" = person | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth))) | arrange;
--output "person.by_city" = person | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (city, id)) | arrange;
--output "message" = message | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))) | arrange;
--output "message.by_creator" = message | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (creator, id)) | arrange;
--output "message.by_parent" = message | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (parent, id)) | arrange;
--output "message.by_forum" = message | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (forum, id)) | arrange;
--output "forum" = forum | map(((id, title, created, moderator), ()) -> (id, (title, created, moderator))) | arrange;
--output "forum.by_moderator" = forum | map(((id, title, created, moderator), ()) -> (moderator, id)) | arrange;
--output "knows.by_src" = knows | map(((src, dst, created), ()) -> (src, (dst, created))) | arrange;
--output "member.by_forum" = member | map(((forum, person, created), ()) -> (forum, (person, created))) | arrange;
--output "member.by_person" = member | map(((forum, person, created), ()) -> (person, (forum, created))) | arrange;
--output "tag" = tag | map(((id, name, class), ()) -> (id, (name, class))) | arrange;
--output "tag.by_name" = tag | map(((id, name, class), ()) -> (name, id)) | arrange;
--output "tag.by_class" = tag | map(((id, name, class), ()) -> (class, id)) | arrange;
--output "tagclass" = tagclass | map(((id, name, parent), ()) -> (id, (name, parent))) | arrange;
--output "tagclass.by_name" = tagclass | map(((id, name, parent), ()) -> (name, id)) | arrange;
--output "tagclass.by_parent" = tagclass | map(((id, name, parent), ()) -> (parent, id)) | arrange;
--output "place" = place | map(((id, name, typ, parent), ()) -> (id, (name, typ, parent))) | arrange;
--output "place.by_name" = place | map(((id, name, typ, parent), ()) -> (name, id)) | arrange;
--output "place.by_parent" = place | map(((id, name, typ, parent), ()) -> (parent, id)) | arrange;
--output "org" = org | map(((id, name, typ, place), ()) -> (id, (name, typ, place))) | arrange;
--output "org.by_name" = org | map(((id, name, typ, place), ()) -> (name, id)) | arrange;
--output "interest.by_person" = interest | map(((person, tag), ()) -> (person, tag)) | arrange;
--output "interest.by_tag" = interest | map(((person, tag), ()) -> (tag, person)) | arrange;
--output "mtag.by_message" = mtag | map(((message, tag), ()) -> (message, tag)) | arrange;
--output "mtag.by_tag" = mtag | map(((message, tag), ()) -> (tag, message)) | arrange;
--output "ftag.by_forum" = ftag | map(((forum, tag), ()) -> (forum, tag)) | arrange;
--output "likes.by_person" = likes | map(((person, message, created), ()) -> (person, (message, created))) | arrange;
--output "likes.by_message" = likes | map(((person, message, created), ()) -> (message, (person, created))) | arrange;
--output "study.by_person" = study | map(((person, org, year), ()) -> (person, (org, year))) | arrange;
--output "work.by_person" = work | map(((person, org, year), ()) -> (person, (org, year))) | arrange;
--output "work.by_org" = work | map(((person, org, year), ()) -> (org, (person, year))) | arrange;
--output "email.by_person" = email | map(((person, value), ()) -> (person, value)) | arrange;
--output "language.by_person" = language | map(((person, value), ()) -> (person, value)) | arrange;
--let exists = person | map(((id, _, _, _, _, _, _, _, _, _, _, _), ()) -> (id, ())) | distinct;
--let either = (knows | map(((a, b, t), ()) -> (a, (b, t)))) + (knows | map(((a, b, t), ()) -> (b, (a, t))));
+-let person_rows = person_in + (person_in | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
+-let message_rows = message_in + (message_in | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (id, (id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))) | join(dead_msg, (_, (r, ())) -> (r, ())) | distinct | negate);
+-let forum_rows = forum_in + ((forum_in | map(((id, title, created, moderator), ()) -> (id, (id, title, created, moderator))) | join(dead_f, (_, (r, ())) -> (r, ()))) + (kept | map((id, (title, created, moderator)) -> ((id, title, created, moderator), ()))) | distinct | negate) + (kept | map((id, (title, created, _)) -> ((id, title, created, -1), ())));
+-let knows_rows = knows_in + ((knows_in | map(((src, dst, created), ()) -> ((src, dst), (src, dst, created))) | join(gone_knows, (_, (r, ())) -> (r, ()))) + (knows_in | map(((src, dst, created), ()) -> (src, (src, dst, created))) | join(dead_p, (_, (r, ())) -> (r, ()))) + (knows_in | map(((src, dst, created), ()) -> (dst, (src, dst, created))) | join(dead_p, (_, (r, ())) -> (r, ()))) | distinct | negate);
+-let member_rows = member_in + ((member_in | map(((forum, person, created), ()) -> ((forum, person), (forum, person, created))) | join(gone_member, (_, (r, ())) -> (r, ()))) + (member_in | map(((forum, person, created), ()) -> (forum, (forum, person, created))) | join(dead_f, (_, (r, ())) -> (r, ()))) + (member_in | map(((forum, person, created), ()) -> (person, (forum, person, created))) | join(dead_p, (_, (r, ())) -> (r, ()))) | distinct | negate);
+ let tag_rows = tag_in;
+ let tagclass_rows = tagclass_in;
+ let place_rows = place_in;
+ let org_rows = org_in;
+-let interest_rows = interest_in + (interest_in | map(((person, tag), ()) -> (person, (person, tag))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
+-let mtag_rows = mtag_in + (mtag_in | map(((message, tag), ()) -> (message, (message, tag))) | join(dead_msg, (_, (r, ())) -> (r, ())) | distinct | negate);
+-let ftag_rows = ftag_in + (ftag_in | map(((forum, tag), ()) -> (forum, (forum, tag))) | join(dead_f, (_, (r, ())) -> (r, ())) | distinct | negate);
+-let likes_rows = likes_in + ((likes_in | map(((person, message, created), ()) -> ((person, message), (person, message, created))) | join(gone_likes, (_, (r, ())) -> (r, ()))) + (likes_in | map(((person, message, created), ()) -> (person, (person, message, created))) | join(dead_p, (_, (r, ())) -> (r, ()))) + (likes_in | map(((person, message, created), ()) -> (message, (person, message, created))) | join(dead_msg, (_, (r, ())) -> (r, ()))) | distinct | negate);
+-let study_rows = study_in + (study_in | map(((person, org, year), ()) -> (person, (person, org, year))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
+-let work_rows = work_in + (work_in | map(((person, org, year), ()) -> (person, (person, org, year))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
+-let email_rows = email_in + (email_in | map(((person, value), ()) -> (person, (person, value))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
+-let language_rows = language_in + (language_in | map(((person, value), ()) -> (person, (person, value))) | join(dead_p, (_, (r, ())) -> (r, ())) | distinct | negate);
+-output person = person_rows | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth))) | arrange;
+-output person_by_city = person_rows | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (city, id)) | arrange;
+-output message = message_rows | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))) | arrange;
+-output message_by_creator = message_rows | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (creator, id)) | arrange;
+-output message_by_parent = message_rows | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (parent, id)) | arrange;
+-output message_by_forum = message_rows | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (forum, id)) | arrange;
+-output forum = forum_rows | map(((id, title, created, moderator), ()) -> (id, (title, created, moderator))) | arrange;
+-output forum_by_moderator = forum_rows | map(((id, title, created, moderator), ()) -> (moderator, id)) | arrange;
+-output knows_by_src = knows_rows | map(((src, dst, created), ()) -> (src, (dst, created))) | arrange;
+-output member_by_forum = member_rows | map(((forum, person, created), ()) -> (forum, (person, created))) | arrange;
+-output member_by_person = member_rows | map(((forum, person, created), ()) -> (person, (forum, created))) | arrange;
+-output tag = tag_rows | map(((id, name, class), ()) -> (id, (name, class))) | arrange;
+-output tag_by_name = tag_rows | map(((id, name, class), ()) -> (name, id)) | arrange;
+-output tag_by_class = tag_rows | map(((id, name, class), ()) -> (class, id)) | arrange;
+-output tagclass = tagclass_rows | map(((id, name, parent), ()) -> (id, (name, parent))) | arrange;
+-output tagclass_by_name = tagclass_rows | map(((id, name, parent), ()) -> (name, id)) | arrange;
+-output tagclass_by_parent = tagclass_rows | map(((id, name, parent), ()) -> (parent, id)) | arrange;
+-output place = place_rows | map(((id, name, typ, parent), ()) -> (id, (name, typ, parent))) | arrange;
+-output place_by_name = place_rows | map(((id, name, typ, parent), ()) -> (name, id)) | arrange;
+-output place_by_parent = place_rows | map(((id, name, typ, parent), ()) -> (parent, id)) | arrange;
+-output org = org_rows | map(((id, name, typ, place), ()) -> (id, (name, typ, place))) | arrange;
+-output org_by_name = org_rows | map(((id, name, typ, place), ()) -> (name, id)) | arrange;
+-output interest_by_person = interest_rows | map(((person, tag), ()) -> (person, tag)) | arrange;
+-output interest_by_tag = interest_rows | map(((person, tag), ()) -> (tag, person)) | arrange;
+-output mtag_by_message = mtag_rows | map(((message, tag), ()) -> (message, tag)) | arrange;
+-output mtag_by_tag = mtag_rows | map(((message, tag), ()) -> (tag, message)) | arrange;
+-output ftag_by_forum = ftag_rows | map(((forum, tag), ()) -> (forum, tag)) | arrange;
+-output likes_by_person = likes_rows | map(((person, message, created), ()) -> (person, (message, created))) | arrange;
+-output likes_by_message = likes_rows | map(((person, message, created), ()) -> (message, (person, created))) | arrange;
+-output study_by_person = study_rows | map(((person, org, year), ()) -> (person, (org, year))) | arrange;
+-output work_by_person = work_rows | map(((person, org, year), ()) -> (person, (org, year))) | arrange;
+-output work_by_org = work_rows | map(((person, org, year), ()) -> (org, (person, year))) | arrange;
+-output email_by_person = email_rows | map(((person, value), ()) -> (person, value)) | arrange;
+-output language_by_person = language_rows | map(((person, value), ()) -> (person, value)) | arrange;
+-let exists = person_rows | map(((id, _, _, _, _, _, _, _, _, _, _, _), ()) -> (id, ())) | distinct;
+-let either = (knows_rows | map(((a, b, t), ()) -> (a, (b, t)))) + (knows_rows | map(((a, b, t), ()) -> (b, (a, t))));
 -let friends = either | join(exists, (a, ((b, t), ())) -> (b, (a, t))) | join(exists, (b, ((a, t), ())) -> ((a, b, t), ())) | distinct | map(((a, b, t), ()) -> (a, (b, t)));
--output "friend" = friends | arrange;
--output "friend.pair" = friends | map((a, (b, _)) -> ((a, b), ())) | arrange;
--let posts = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq) | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
--let replies = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq) | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
 +let dead_p_map = del_person | map(((id, _), ()) -> (id, ()));
 +let dead_p_map2 = dead_p_map | map(x -> (x, ()));
 +let dead_p_idx = dead_p_map2 | arrange;
@@ -147,173 +143,275 @@
 +let gone_likes_idx = gone_likes_map2 | arrange;
 +let gone_likes_reduce = gone_likes_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 +let gone_likes = gone_likes_reduce | map((x, ()) -> x);
-+let person_map = person_in | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth)));
-+let person_idx = person_map | arrange;
++let person_rows_map = person_in | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth)));
++let person_rows_idx = person_rows_map | arrange;
 +let dead_p_idx4 = dead_p | arrange;
-+let person_join = person_idx | join(dead_p_idx4, (_, (r, ())) -> (r, ()));
-+let person_map2 = person_join | map(x -> (x, ()));
-+let person_idx2 = person_map2 | arrange;
-+let person_reduce = person_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let person_map3 = person_reduce | map((x, ()) -> x);
-+let person_neg = person_map3 | negate;
-+let person = person_in + person_neg;
-+let message_map = message_in | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (id, (id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day)));
-+let message_idx = message_map | arrange;
++let person_rows_join = person_rows_idx | join(dead_p_idx4, (_, (r, ())) -> (r, ()));
++let person_rows_map2 = person_rows_join | map(x -> (x, ()));
++let person_rows_idx2 = person_rows_map2 | arrange;
++let person_rows_reduce = person_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let person_rows_map3 = person_rows_reduce | map((x, ()) -> x);
++let person_rows_neg = person_rows_map3 | negate;
++let person_rows = person_in + person_rows_neg;
++let message_rows_map = message_in | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (id, (id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day)));
++let message_rows_idx = message_rows_map | arrange;
 +let dead_msg_idx = dead_msg | arrange;
-+let message_join = message_idx | join(dead_msg_idx, (_, (r, ())) -> (r, ()));
-+let message_map2 = message_join | map(x -> (x, ()));
-+let message_idx2 = message_map2 | arrange;
-+let message_reduce = message_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let message_map3 = message_reduce | map((x, ()) -> x);
-+let message_neg = message_map3 | negate;
-+let message = message_in + message_neg;
-+let forum_map = forum_in | map(((id, title, created, moderator), ()) -> (id, (id, title, created, moderator)));
-+let forum_idx = forum_map | arrange;
++let message_rows_join = message_rows_idx | join(dead_msg_idx, (_, (r, ())) -> (r, ()));
++let message_rows_map2 = message_rows_join | map(x -> (x, ()));
++let message_rows_idx2 = message_rows_map2 | arrange;
++let message_rows_reduce = message_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let message_rows_map3 = message_rows_reduce | map((x, ()) -> x);
++let message_rows_neg = message_rows_map3 | negate;
++let message_rows = message_in + message_rows_neg;
++let forum_rows_map = forum_in | map(((id, title, created, moderator), ()) -> (id, (id, title, created, moderator)));
++let forum_rows_idx = forum_rows_map | arrange;
 +let dead_f_idx4 = dead_f | arrange;
-+let forum_join = forum_idx | join(dead_f_idx4, (_, (r, ())) -> (r, ()));
-+let forum_map2 = kept | map((id, (title, created, moderator)) -> ((id, title, created, moderator), ()));
-+let forum_rows = forum_join + forum_map2;
-+let forum_map3 = forum_rows | map(x -> (x, ()));
-+let forum_idx2 = forum_map3 | arrange;
-+let forum_reduce = forum_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let forum_map4 = forum_reduce | map((x, ()) -> x);
-+let forum_neg = forum_map4 | negate;
-+let forum_map5 = kept | map((id, (title, created, _)) -> ((id, title, created, -1), ()));
-+let forum = forum_in + forum_neg + forum_map5;
-+let knows_map = knows_in | map(((src, dst, created), ()) -> ((src, dst), (src, dst, created)));
-+let knows_idx = knows_map | arrange;
++let forum_rows_join = forum_rows_idx | join(dead_f_idx4, (_, (r, ())) -> (r, ()));
++let forum_rows_map2 = kept | map((id, (title, created, moderator)) -> ((id, title, created, moderator), ()));
++let forum_rows_rows = forum_rows_join + forum_rows_map2;
++let forum_rows_map3 = forum_rows_rows | map(x -> (x, ()));
++let forum_rows_idx2 = forum_rows_map3 | arrange;
++let forum_rows_reduce = forum_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let forum_rows_map4 = forum_rows_reduce | map((x, ()) -> x);
++let forum_rows_neg = forum_rows_map4 | negate;
++let forum_rows_map5 = kept | map((id, (title, created, _)) -> ((id, title, created, -1), ()));
++let forum_rows = forum_in + forum_rows_neg + forum_rows_map5;
++let knows_rows_map = knows_in | map(((src, dst, created), ()) -> ((src, dst), (src, dst, created)));
++let knows_rows_idx = knows_rows_map | arrange;
 +let gone_knows_idx2 = gone_knows | arrange;
-+let knows_join = knows_idx | join(gone_knows_idx2, (_, (r, ())) -> (r, ()));
-+let knows_map2 = knows_in | map(((src, dst, created), ()) -> (src, (src, dst, created)));
-+let knows_idx2 = knows_map2 | arrange;
++let knows_rows_join = knows_rows_idx | join(gone_knows_idx2, (_, (r, ())) -> (r, ()));
++let knows_rows_map2 = knows_in | map(((src, dst, created), ()) -> (src, (src, dst, created)));
++let knows_rows_idx2 = knows_rows_map2 | arrange;
 +let dead_p_idx5 = dead_p | arrange;
-+let knows_join2 = knows_idx2 | join(dead_p_idx5, (_, (r, ())) -> (r, ()));
-+let knows_map3 = knows_in | map(((src, dst, created), ()) -> (dst, (src, dst, created)));
-+let knows_idx3 = knows_map3 | arrange;
++let knows_rows_join2 = knows_rows_idx2 | join(dead_p_idx5, (_, (r, ())) -> (r, ()));
++let knows_rows_map3 = knows_in | map(((src, dst, created), ()) -> (dst, (src, dst, created)));
++let knows_rows_idx3 = knows_rows_map3 | arrange;
 +let dead_p_idx6 = dead_p | arrange;
-+let knows_join3 = knows_idx3 | join(dead_p_idx6, (_, (r, ())) -> (r, ()));
-+let knows_rows = knows_join + knows_join2 + knows_join3;
-+let knows_map4 = knows_rows | map(x -> (x, ()));
-+let knows_idx4 = knows_map4 | arrange;
-+let knows_reduce = knows_idx4 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let knows_map5 = knows_reduce | map((x, ()) -> x);
-+let knows_neg = knows_map5 | negate;
-+let knows = knows_in + knows_neg;
-+let member_map = member_in | map(((forum, person, created), ()) -> ((forum, person), (forum, person, created)));
-+let member_idx = member_map | arrange;
++let knows_rows_join3 = knows_rows_idx3 | join(dead_p_idx6, (_, (r, ())) -> (r, ()));
++let knows_rows_rows = knows_rows_join + knows_rows_join2 + knows_rows_join3;
++let knows_rows_map4 = knows_rows_rows | map(x -> (x, ()));
++let knows_rows_idx4 = knows_rows_map4 | arrange;
++let knows_rows_reduce = knows_rows_idx4 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let knows_rows_map5 = knows_rows_reduce | map((x, ()) -> x);
++let knows_rows_neg = knows_rows_map5 | negate;
++let knows_rows = knows_in + knows_rows_neg;
++let member_rows_map = member_in | map(((forum, person, created), ()) -> ((forum, person), (forum, person, created)));
++let member_rows_idx = member_rows_map | arrange;
 +let gone_member_idx2 = gone_member | arrange;
-+let member_join = member_idx | join(gone_member_idx2, (_, (r, ())) -> (r, ()));
-+let member_map2 = member_in | map(((forum, person, created), ()) -> (forum, (forum, person, created)));
-+let member_idx2 = member_map2 | arrange;
++let member_rows_join = member_rows_idx | join(gone_member_idx2, (_, (r, ())) -> (r, ()));
++let member_rows_map2 = member_in | map(((forum, person, created), ()) -> (forum, (forum, person, created)));
++let member_rows_idx2 = member_rows_map2 | arrange;
 +let dead_f_idx5 = dead_f | arrange;
-+let member_join2 = member_idx2 | join(dead_f_idx5, (_, (r, ())) -> (r, ()));
-+let member_map3 = member_in | map(((forum, person, created), ()) -> (person, (forum, person, created)));
-+let member_idx3 = member_map3 | arrange;
++let member_rows_join2 = member_rows_idx2 | join(dead_f_idx5, (_, (r, ())) -> (r, ()));
++let member_rows_map3 = member_in | map(((forum, person, created), ()) -> (person, (forum, person, created)));
++let member_rows_idx3 = member_rows_map3 | arrange;
 +let dead_p_idx7 = dead_p | arrange;
-+let member_join3 = member_idx3 | join(dead_p_idx7, (_, (r, ())) -> (r, ()));
-+let member_rows = member_join + member_join2 + member_join3;
-+let member_map4 = member_rows | map(x -> (x, ()));
-+let member_idx4 = member_map4 | arrange;
-+let member_reduce = member_idx4 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let member_map5 = member_reduce | map((x, ()) -> x);
-+let member_neg = member_map5 | negate;
-+let member = member_in + member_neg;
-+let interest_map = interest_in | map(((person, tag), ()) -> (person, (person, tag)));
-+let interest_idx = interest_map | arrange;
++let member_rows_join3 = member_rows_idx3 | join(dead_p_idx7, (_, (r, ())) -> (r, ()));
++let member_rows_rows = member_rows_join + member_rows_join2 + member_rows_join3;
++let member_rows_map4 = member_rows_rows | map(x -> (x, ()));
++let member_rows_idx4 = member_rows_map4 | arrange;
++let member_rows_reduce = member_rows_idx4 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let member_rows_map5 = member_rows_reduce | map((x, ()) -> x);
++let member_rows_neg = member_rows_map5 | negate;
++let member_rows = member_in + member_rows_neg;
++let interest_rows_map = interest_in | map(((person, tag), ()) -> (person, (person, tag)));
++let interest_rows_idx = interest_rows_map | arrange;
 +let dead_p_idx8 = dead_p | arrange;
-+let interest_join = interest_idx | join(dead_p_idx8, (_, (r, ())) -> (r, ()));
-+let interest_map2 = interest_join | map(x -> (x, ()));
-+let interest_idx2 = interest_map2 | arrange;
-+let interest_reduce = interest_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let interest_map3 = interest_reduce | map((x, ()) -> x);
-+let interest_neg = interest_map3 | negate;
-+let interest = interest_in + interest_neg;
-+let mtag_map = mtag_in | map(((message, tag), ()) -> (message, (message, tag)));
-+let mtag_idx = mtag_map | arrange;
++let interest_rows_join = interest_rows_idx | join(dead_p_idx8, (_, (r, ())) -> (r, ()));
++let interest_rows_map2 = interest_rows_join | map(x -> (x, ()));
++let interest_rows_idx2 = interest_rows_map2 | arrange;
++let interest_rows_reduce = interest_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let interest_rows_map3 = interest_rows_reduce | map((x, ()) -> x);
++let interest_rows_neg = interest_rows_map3 | negate;
++let interest_rows = interest_in + interest_rows_neg;
++let mtag_rows_map = mtag_in | map(((message, tag), ()) -> (message, (message, tag)));
++let mtag_rows_idx = mtag_rows_map | arrange;
 +let dead_msg_idx2 = dead_msg | arrange;
-+let mtag_join = mtag_idx | join(dead_msg_idx2, (_, (r, ())) -> (r, ()));
-+let mtag_map2 = mtag_join | map(x -> (x, ()));
-+let mtag_idx2 = mtag_map2 | arrange;
-+let mtag_reduce = mtag_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let mtag_map3 = mtag_reduce | map((x, ()) -> x);
-+let mtag_neg = mtag_map3 | negate;
-+let mtag = mtag_in + mtag_neg;
-+let ftag_map = ftag_in | map(((forum, tag), ()) -> (forum, (forum, tag)));
-+let ftag_idx = ftag_map | arrange;
++let mtag_rows_join = mtag_rows_idx | join(dead_msg_idx2, (_, (r, ())) -> (r, ()));
++let mtag_rows_map2 = mtag_rows_join | map(x -> (x, ()));
++let mtag_rows_idx2 = mtag_rows_map2 | arrange;
++let mtag_rows_reduce = mtag_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let mtag_rows_map3 = mtag_rows_reduce | map((x, ()) -> x);
++let mtag_rows_neg = mtag_rows_map3 | negate;
++let mtag_rows = mtag_in + mtag_rows_neg;
++let ftag_rows_map = ftag_in | map(((forum, tag), ()) -> (forum, (forum, tag)));
++let ftag_rows_idx = ftag_rows_map | arrange;
 +let dead_f_idx6 = dead_f | arrange;
-+let ftag_join = ftag_idx | join(dead_f_idx6, (_, (r, ())) -> (r, ()));
-+let ftag_map2 = ftag_join | map(x -> (x, ()));
-+let ftag_idx2 = ftag_map2 | arrange;
-+let ftag_reduce = ftag_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let ftag_map3 = ftag_reduce | map((x, ()) -> x);
-+let ftag_neg = ftag_map3 | negate;
-+let ftag = ftag_in + ftag_neg;
-+let likes_map = likes_in | map(((person, message, created), ()) -> ((person, message), (person, message, created)));
-+let likes_idx = likes_map | arrange;
++let ftag_rows_join = ftag_rows_idx | join(dead_f_idx6, (_, (r, ())) -> (r, ()));
++let ftag_rows_map2 = ftag_rows_join | map(x -> (x, ()));
++let ftag_rows_idx2 = ftag_rows_map2 | arrange;
++let ftag_rows_reduce = ftag_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let ftag_rows_map3 = ftag_rows_reduce | map((x, ()) -> x);
++let ftag_rows_neg = ftag_rows_map3 | negate;
++let ftag_rows = ftag_in + ftag_rows_neg;
++let likes_rows_map = likes_in | map(((person, message, created), ()) -> ((person, message), (person, message, created)));
++let likes_rows_idx = likes_rows_map | arrange;
 +let gone_likes_idx2 = gone_likes | arrange;
-+let likes_join = likes_idx | join(gone_likes_idx2, (_, (r, ())) -> (r, ()));
-+let likes_map2 = likes_in | map(((person, message, created), ()) -> (person, (person, message, created)));
-+let likes_idx2 = likes_map2 | arrange;
++let likes_rows_join = likes_rows_idx | join(gone_likes_idx2, (_, (r, ())) -> (r, ()));
++let likes_rows_map2 = likes_in | map(((person, message, created), ()) -> (person, (person, message, created)));
++let likes_rows_idx2 = likes_rows_map2 | arrange;
 +let dead_p_idx9 = dead_p | arrange;
-+let likes_join2 = likes_idx2 | join(dead_p_idx9, (_, (r, ())) -> (r, ()));
-+let likes_map3 = likes_in | map(((person, message, created), ()) -> (message, (person, message, created)));
-+let likes_idx3 = likes_map3 | arrange;
++let likes_rows_join2 = likes_rows_idx2 | join(dead_p_idx9, (_, (r, ())) -> (r, ()));
++let likes_rows_map3 = likes_in | map(((person, message, created), ()) -> (message, (person, message, created)));
++let likes_rows_idx3 = likes_rows_map3 | arrange;
 +let dead_msg_idx3 = dead_msg | arrange;
-+let likes_join3 = likes_idx3 | join(dead_msg_idx3, (_, (r, ())) -> (r, ()));
-+let likes_rows = likes_join + likes_join2 + likes_join3;
-+let likes_map4 = likes_rows | map(x -> (x, ()));
-+let likes_idx4 = likes_map4 | arrange;
-+let likes_reduce = likes_idx4 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let likes_map5 = likes_reduce | map((x, ()) -> x);
-+let likes_neg = likes_map5 | negate;
-+let likes = likes_in + likes_neg;
-+let study_map = study_in | map(((person, org, year), ()) -> (person, (person, org, year)));
-+let study_idx = study_map | arrange;
++let likes_rows_join3 = likes_rows_idx3 | join(dead_msg_idx3, (_, (r, ())) -> (r, ()));
++let likes_rows_rows = likes_rows_join + likes_rows_join2 + likes_rows_join3;
++let likes_rows_map4 = likes_rows_rows | map(x -> (x, ()));
++let likes_rows_idx4 = likes_rows_map4 | arrange;
++let likes_rows_reduce = likes_rows_idx4 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let likes_rows_map5 = likes_rows_reduce | map((x, ()) -> x);
++let likes_rows_neg = likes_rows_map5 | negate;
++let likes_rows = likes_in + likes_rows_neg;
++let study_rows_map = study_in | map(((person, org, year), ()) -> (person, (person, org, year)));
++let study_rows_idx = study_rows_map | arrange;
 +let dead_p_idx10 = dead_p | arrange;
-+let study_join = study_idx | join(dead_p_idx10, (_, (r, ())) -> (r, ()));
-+let study_map2 = study_join | map(x -> (x, ()));
-+let study_idx2 = study_map2 | arrange;
-+let study_reduce = study_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let study_map3 = study_reduce | map((x, ()) -> x);
-+let study_neg = study_map3 | negate;
-+let study = study_in + study_neg;
-+let work_map = work_in | map(((person, org, year), ()) -> (person, (person, org, year)));
-+let work_idx = work_map | arrange;
++let study_rows_join = study_rows_idx | join(dead_p_idx10, (_, (r, ())) -> (r, ()));
++let study_rows_map2 = study_rows_join | map(x -> (x, ()));
++let study_rows_idx2 = study_rows_map2 | arrange;
++let study_rows_reduce = study_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let study_rows_map3 = study_rows_reduce | map((x, ()) -> x);
++let study_rows_neg = study_rows_map3 | negate;
++let study_rows = study_in + study_rows_neg;
++let work_rows_map = work_in | map(((person, org, year), ()) -> (person, (person, org, year)));
++let work_rows_idx = work_rows_map | arrange;
 +let dead_p_idx11 = dead_p | arrange;
-+let work_join = work_idx | join(dead_p_idx11, (_, (r, ())) -> (r, ()));
-+let work_map2 = work_join | map(x -> (x, ()));
-+let work_idx2 = work_map2 | arrange;
-+let work_reduce = work_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let work_map3 = work_reduce | map((x, ()) -> x);
-+let work_neg = work_map3 | negate;
-+let work = work_in + work_neg;
-+let email_map = email_in | map(((person, value), ()) -> (person, (person, value)));
-+let email_idx = email_map | arrange;
++let work_rows_join = work_rows_idx | join(dead_p_idx11, (_, (r, ())) -> (r, ()));
++let work_rows_map2 = work_rows_join | map(x -> (x, ()));
++let work_rows_idx2 = work_rows_map2 | arrange;
++let work_rows_reduce = work_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let work_rows_map3 = work_rows_reduce | map((x, ()) -> x);
++let work_rows_neg = work_rows_map3 | negate;
++let work_rows = work_in + work_rows_neg;
++let email_rows_map = email_in | map(((person, value), ()) -> (person, (person, value)));
++let email_rows_idx = email_rows_map | arrange;
 +let dead_p_idx12 = dead_p | arrange;
-+let email_join = email_idx | join(dead_p_idx12, (_, (r, ())) -> (r, ()));
-+let email_map2 = email_join | map(x -> (x, ()));
-+let email_idx2 = email_map2 | arrange;
-+let email_reduce = email_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let email_map3 = email_reduce | map((x, ()) -> x);
-+let email_neg = email_map3 | negate;
-+let email = email_in + email_neg;
-+let language_map = language_in | map(((person, value), ()) -> (person, (person, value)));
-+let language_idx = language_map | arrange;
++let email_rows_join = email_rows_idx | join(dead_p_idx12, (_, (r, ())) -> (r, ()));
++let email_rows_map2 = email_rows_join | map(x -> (x, ()));
++let email_rows_idx2 = email_rows_map2 | arrange;
++let email_rows_reduce = email_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let email_rows_map3 = email_rows_reduce | map((x, ()) -> x);
++let email_rows_neg = email_rows_map3 | negate;
++let email_rows = email_in + email_rows_neg;
++let language_rows_map = language_in | map(((person, value), ()) -> (person, (person, value)));
++let language_rows_idx = language_rows_map | arrange;
 +let dead_p_idx13 = dead_p | arrange;
-+let language_join = language_idx | join(dead_p_idx13, (_, (r, ())) -> (r, ()));
-+let language_map2 = language_join | map(x -> (x, ()));
-+let language_idx2 = language_map2 | arrange;
-+let language_reduce = language_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let language_map3 = language_reduce | map((x, ()) -> x);
-+let language_neg = language_map3 | negate;
-+let language = language_in + language_neg;
-+let exists_map = person | map(((id, _, _, _, _, _, _, _, _, _, _, _), ()) -> (id, ()));
++let language_rows_join = language_rows_idx | join(dead_p_idx13, (_, (r, ())) -> (r, ()));
++let language_rows_map2 = language_rows_join | map(x -> (x, ()));
++let language_rows_idx2 = language_rows_map2 | arrange;
++let language_rows_reduce = language_rows_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
++let language_rows_map3 = language_rows_reduce | map((x, ()) -> x);
++let language_rows_neg = language_rows_map3 | negate;
++let language_rows = language_in + language_rows_neg;
++let person_map = person_rows | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth)));
++-- Renderer: publish the existing arrangement.
++output person = person_map | arrange;
++let person_by_city_map = person_rows | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (city, id));
++-- Renderer: publish the existing arrangement.
++output person_by_city = person_by_city_map | arrange;
++let message_map = message_rows | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day)));
++-- Renderer: publish the existing arrangement.
++output message = message_map | arrange;
++let message_by_creator_map = message_rows | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (creator, id));
++-- Renderer: publish the existing arrangement.
++output message_by_creator = message_by_creator_map | arrange;
++let message_by_parent_map = message_rows | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (parent, id));
++-- Renderer: publish the existing arrangement.
++output message_by_parent = message_by_parent_map | arrange;
++let message_by_forum_map = message_rows | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (forum, id));
++-- Renderer: publish the existing arrangement.
++output message_by_forum = message_by_forum_map | arrange;
++let forum_map = forum_rows | map(((id, title, created, moderator), ()) -> (id, (title, created, moderator)));
++-- Renderer: publish the existing arrangement.
++output forum = forum_map | arrange;
++let forum_by_moderator_map = forum_rows | map(((id, title, created, moderator), ()) -> (moderator, id));
++-- Renderer: publish the existing arrangement.
++output forum_by_moderator = forum_by_moderator_map | arrange;
++let knows_by_src_map = knows_rows | map(((src, dst, created), ()) -> (src, (dst, created)));
++-- Renderer: publish the existing arrangement.
++output knows_by_src = knows_by_src_map | arrange;
++let member_by_forum_map = member_rows | map(((forum, person, created), ()) -> (forum, (person, created)));
++-- Renderer: publish the existing arrangement.
++output member_by_forum = member_by_forum_map | arrange;
++let member_by_person_map = member_rows | map(((forum, person, created), ()) -> (person, (forum, created)));
++-- Renderer: publish the existing arrangement.
++output member_by_person = member_by_person_map | arrange;
++let tag_map = tag_in | map(((id, name, class), ()) -> (id, (name, class)));
++-- Renderer: publish the existing arrangement.
++output tag = tag_map | arrange;
++let tag_by_name_map = tag_in | map(((id, name, class), ()) -> (name, id));
++-- Renderer: publish the existing arrangement.
++output tag_by_name = tag_by_name_map | arrange;
++let tag_by_class_map = tag_in | map(((id, name, class), ()) -> (class, id));
++-- Renderer: publish the existing arrangement.
++output tag_by_class = tag_by_class_map | arrange;
++let tagclass_map = tagclass_in | map(((id, name, parent), ()) -> (id, (name, parent)));
++-- Renderer: publish the existing arrangement.
++output tagclass = tagclass_map | arrange;
++let tagclass_by_name_map = tagclass_in | map(((id, name, parent), ()) -> (name, id));
++-- Renderer: publish the existing arrangement.
++output tagclass_by_name = tagclass_by_name_map | arrange;
++let tagclass_by_parent_map = tagclass_in | map(((id, name, parent), ()) -> (parent, id));
++-- Renderer: publish the existing arrangement.
++output tagclass_by_parent = tagclass_by_parent_map | arrange;
++let place_map = place_in | map(((id, name, typ, parent), ()) -> (id, (name, typ, parent)));
++-- Renderer: publish the existing arrangement.
++output place = place_map | arrange;
++let place_by_name_map = place_in | map(((id, name, typ, parent), ()) -> (name, id));
++-- Renderer: publish the existing arrangement.
++output place_by_name = place_by_name_map | arrange;
++let place_by_parent_map = place_in | map(((id, name, typ, parent), ()) -> (parent, id));
++-- Renderer: publish the existing arrangement.
++output place_by_parent = place_by_parent_map | arrange;
++let org_map = org_in | map(((id, name, typ, place), ()) -> (id, (name, typ, place)));
++-- Renderer: publish the existing arrangement.
++output org = org_map | arrange;
++let org_by_name_map = org_in | map(((id, name, typ, place), ()) -> (name, id));
++-- Renderer: publish the existing arrangement.
++output org_by_name = org_by_name_map | arrange;
++let interest_by_person_map = interest_rows | map(((person, tag), ()) -> (person, tag));
++-- Renderer: publish the existing arrangement.
++output interest_by_person = interest_by_person_map | arrange;
++let interest_by_tag_map = interest_rows | map(((person, tag), ()) -> (tag, person));
++-- Renderer: publish the existing arrangement.
++output interest_by_tag = interest_by_tag_map | arrange;
++let mtag_by_message_map = mtag_rows | map(((message, tag), ()) -> (message, tag));
++-- Renderer: publish the existing arrangement.
++output mtag_by_message = mtag_by_message_map | arrange;
++let mtag_by_tag_map = mtag_rows | map(((message, tag), ()) -> (tag, message));
++-- Renderer: publish the existing arrangement.
++output mtag_by_tag = mtag_by_tag_map | arrange;
++let ftag_by_forum_map = ftag_rows | map(((forum, tag), ()) -> (forum, tag));
++-- Renderer: publish the existing arrangement.
++output ftag_by_forum = ftag_by_forum_map | arrange;
++let likes_by_person_map = likes_rows | map(((person, message, created), ()) -> (person, (message, created)));
++-- Renderer: publish the existing arrangement.
++output likes_by_person = likes_by_person_map | arrange;
++let likes_by_message_map = likes_rows | map(((person, message, created), ()) -> (message, (person, created)));
++-- Renderer: publish the existing arrangement.
++output likes_by_message = likes_by_message_map | arrange;
++let study_by_person_map = study_rows | map(((person, org, year), ()) -> (person, (org, year)));
++-- Renderer: publish the existing arrangement.
++output study_by_person = study_by_person_map | arrange;
++let work_by_person_map = work_rows | map(((person, org, year), ()) -> (person, (org, year)));
++-- Renderer: publish the existing arrangement.
++output work_by_person = work_by_person_map | arrange;
++let work_by_org_map = work_rows | map(((person, org, year), ()) -> (org, (person, year)));
++-- Renderer: publish the existing arrangement.
++output work_by_org = work_by_org_map | arrange;
++let email_by_person_map = email_rows | map(((person, value), ()) -> (person, value));
++-- Renderer: publish the existing arrangement.
++output email_by_person = email_by_person_map | arrange;
++let language_by_person_map = language_rows | map(((person, value), ()) -> (person, value));
++-- Renderer: publish the existing arrangement.
++output language_by_person = language_by_person_map | arrange;
++let exists_map = person_rows | map(((id, _, _, _, _, _, _, _, _, _, _, _), ()) -> (id, ()));
 +let exists_map2 = exists_map | map(x -> (x, ()));
 +let exists_idx = exists_map2 | arrange;
 +let exists_reduce = exists_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 +let exists = exists_reduce | map((x, ()) -> x);
-+let either_map = knows | map(((a, b, t), ()) -> (a, (b, t)));
-+let either_map2 = knows | map(((a, b, t), ()) -> (b, (a, t)));
++let either_map = knows_rows | map(((a, b, t), ()) -> (a, (b, t)));
++let either_map2 = knows_rows | map(((a, b, t), ()) -> (b, (a, t)));
 +let either = either_map + either_map2;
 +let either_idx = either | arrange;
 +let exists_idx2 = exists | arrange;
@@ -326,9 +424,17 @@
 +let friends_reduce = friends_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 +let friends_map2 = friends_reduce | map((x, ()) -> x);
 +let friends = friends_map2 | map(((a, b, t), ()) -> (a, (b, t)));
-+let posts_filter = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq);
++-- Renderer: publish the existing arrangement.
+ output friend = friends | arrange;
+-output friend_pair = friends | map((a, (b, _)) -> ((a, b), ())) | arrange;
+-let posts = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq) | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
+-let replies = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq) | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
++let friend_pair_map = friends | map((a, (b, _)) -> ((a, b), ()));
++-- Renderer: publish the existing arrangement.
++output friend_pair = friend_pair_map | arrange;
++let posts_filter = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq);
 +let posts = posts_filter | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
-+let replies_filter = message | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq);
++let replies_filter = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq);
 +let replies = replies_filter | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
  let thread = loop {
 -    let below = thread | map(((mid, root), ()) -> (mid, root)) | join(replies, (_, (root, child)) -> ((child, root), ()));
@@ -346,156 +452,11 @@
 +    let thread_map2 = thread_reduce | map((x, ()) -> x);
 +    set thread = thread_map2;
  };
--output "message.root" = thread::thread | map(((mid, root), ()) -> (mid, root)) | arrange;
--output "message.by_root" = thread::thread | map(((mid, root), ()) -> (root, mid)) | arrange;
-+let person_map4 = person | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth)));
-+let person_idx3 = person_map4 | arrange;
-+let person_by_city_map = person | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (city, id));
-+let person_by_city_idx = person_by_city_map | arrange;
-+let message_map4 = message | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day)));
-+let message_idx3 = message_map4 | arrange;
-+let message_by_creator_map = message | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (creator, id));
-+let message_by_creator_idx = message_by_creator_map | arrange;
-+let message_by_parent_map = message | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (parent, id));
-+let message_by_parent_idx = message_by_parent_map | arrange;
-+let message_by_forum_map = message | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (forum, id));
-+let message_by_forum_idx = message_by_forum_map | arrange;
-+let forum_map6 = forum | map(((id, title, created, moderator), ()) -> (id, (title, created, moderator)));
-+let forum_idx3 = forum_map6 | arrange;
-+let forum_by_moderator_map = forum | map(((id, title, created, moderator), ()) -> (moderator, id));
-+let forum_by_moderator_idx = forum_by_moderator_map | arrange;
-+let knows_by_src_map = knows | map(((src, dst, created), ()) -> (src, (dst, created)));
-+let knows_by_src_idx = knows_by_src_map | arrange;
-+let member_by_forum_map = member | map(((forum, person, created), ()) -> (forum, (person, created)));
-+let member_by_forum_idx = member_by_forum_map | arrange;
-+let member_by_person_map = member | map(((forum, person, created), ()) -> (person, (forum, created)));
-+let member_by_person_idx = member_by_person_map | arrange;
-+let tag_map = tag_in | map(((id, name, class), ()) -> (id, (name, class)));
-+let tag_idx = tag_map | arrange;
-+let tag_by_name_map = tag_in | map(((id, name, class), ()) -> (name, id));
-+let tag_by_name_idx = tag_by_name_map | arrange;
-+let tag_by_class_map = tag_in | map(((id, name, class), ()) -> (class, id));
-+let tag_by_class_idx = tag_by_class_map | arrange;
-+let tagclass_map = tagclass_in | map(((id, name, parent), ()) -> (id, (name, parent)));
-+let tagclass_idx = tagclass_map | arrange;
-+let tagclass_by_name_map = tagclass_in | map(((id, name, parent), ()) -> (name, id));
-+let tagclass_by_name_idx = tagclass_by_name_map | arrange;
-+let tagclass_by_parent_map = tagclass_in | map(((id, name, parent), ()) -> (parent, id));
-+let tagclass_by_parent_idx = tagclass_by_parent_map | arrange;
-+let place_map = place_in | map(((id, name, typ, parent), ()) -> (id, (name, typ, parent)));
-+let place_idx = place_map | arrange;
-+let place_by_name_map = place_in | map(((id, name, typ, parent), ()) -> (name, id));
-+let place_by_name_idx = place_by_name_map | arrange;
-+let place_by_parent_map = place_in | map(((id, name, typ, parent), ()) -> (parent, id));
-+let place_by_parent_idx = place_by_parent_map | arrange;
-+let org_map = org_in | map(((id, name, typ, place), ()) -> (id, (name, typ, place)));
-+let org_idx = org_map | arrange;
-+let org_by_name_map = org_in | map(((id, name, typ, place), ()) -> (name, id));
-+let org_by_name_idx = org_by_name_map | arrange;
-+let interest_by_person_map = interest | map(((person, tag), ()) -> (person, tag));
-+let interest_by_person_idx = interest_by_person_map | arrange;
-+let interest_by_tag_map = interest | map(((person, tag), ()) -> (tag, person));
-+let interest_by_tag_idx = interest_by_tag_map | arrange;
-+let mtag_by_message_map = mtag | map(((message, tag), ()) -> (message, tag));
-+let mtag_by_message_idx = mtag_by_message_map | arrange;
-+let mtag_by_tag_map = mtag | map(((message, tag), ()) -> (tag, message));
-+let mtag_by_tag_idx = mtag_by_tag_map | arrange;
-+let ftag_by_forum_map = ftag | map(((forum, tag), ()) -> (forum, tag));
-+let ftag_by_forum_idx = ftag_by_forum_map | arrange;
-+let likes_by_person_map = likes | map(((person, message, created), ()) -> (person, (message, created)));
-+let likes_by_person_idx = likes_by_person_map | arrange;
-+let likes_by_message_map = likes | map(((person, message, created), ()) -> (message, (person, created)));
-+let likes_by_message_idx = likes_by_message_map | arrange;
-+let study_by_person_map = study | map(((person, org, year), ()) -> (person, (org, year)));
-+let study_by_person_idx = study_by_person_map | arrange;
-+let work_by_person_map = work | map(((person, org, year), ()) -> (person, (org, year)));
-+let work_by_person_idx = work_by_person_map | arrange;
-+let work_by_org_map = work | map(((person, org, year), ()) -> (org, (person, year)));
-+let work_by_org_idx = work_by_org_map | arrange;
-+let email_by_person_map = email | map(((person, value), ()) -> (person, value));
-+let email_by_person_idx = email_by_person_map | arrange;
-+let language_by_person_map = language | map(((person, value), ()) -> (person, value));
-+let language_by_person_idx = language_by_person_map | arrange;
-+let friends_idx3 = friends | arrange;
-+let friend_pair_map = friends | map((a, (b, _)) -> ((a, b), ()));
-+let friend_pair_idx = friend_pair_map | arrange;
+-output message_root = thread::thread | map(((mid, root), ()) -> (mid, root)) | arrange;
+-output message_by_root = thread::thread | map(((mid, root), ()) -> (root, mid)) | arrange;
 +let message_root_map = thread::thread | map(((mid, root), ()) -> (mid, root));
-+let message_root_idx = message_root_map | arrange;
++-- Renderer: publish the existing arrangement.
++output message_root = message_root_map | arrange;
 +let message_by_root_map = thread::thread | map(((mid, root), ()) -> (root, mid));
-+let message_by_root_idx = message_by_root_map | arrange;
 +-- Renderer: publish the existing arrangement.
-+output "person" = person_idx3;
-+-- Renderer: publish the existing arrangement.
-+output "person.by_city" = person_by_city_idx;
-+-- Renderer: publish the existing arrangement.
-+output "message" = message_idx3;
-+-- Renderer: publish the existing arrangement.
-+output "message.by_creator" = message_by_creator_idx;
-+-- Renderer: publish the existing arrangement.
-+output "message.by_parent" = message_by_parent_idx;
-+-- Renderer: publish the existing arrangement.
-+output "message.by_forum" = message_by_forum_idx;
-+-- Renderer: publish the existing arrangement.
-+output "forum" = forum_idx3;
-+-- Renderer: publish the existing arrangement.
-+output "forum.by_moderator" = forum_by_moderator_idx;
-+-- Renderer: publish the existing arrangement.
-+output "knows.by_src" = knows_by_src_idx;
-+-- Renderer: publish the existing arrangement.
-+output "member.by_forum" = member_by_forum_idx;
-+-- Renderer: publish the existing arrangement.
-+output "member.by_person" = member_by_person_idx;
-+-- Renderer: publish the existing arrangement.
-+output "tag" = tag_idx;
-+-- Renderer: publish the existing arrangement.
-+output "tag.by_name" = tag_by_name_idx;
-+-- Renderer: publish the existing arrangement.
-+output "tag.by_class" = tag_by_class_idx;
-+-- Renderer: publish the existing arrangement.
-+output "tagclass" = tagclass_idx;
-+-- Renderer: publish the existing arrangement.
-+output "tagclass.by_name" = tagclass_by_name_idx;
-+-- Renderer: publish the existing arrangement.
-+output "tagclass.by_parent" = tagclass_by_parent_idx;
-+-- Renderer: publish the existing arrangement.
-+output "place" = place_idx;
-+-- Renderer: publish the existing arrangement.
-+output "place.by_name" = place_by_name_idx;
-+-- Renderer: publish the existing arrangement.
-+output "place.by_parent" = place_by_parent_idx;
-+-- Renderer: publish the existing arrangement.
-+output "org" = org_idx;
-+-- Renderer: publish the existing arrangement.
-+output "org.by_name" = org_by_name_idx;
-+-- Renderer: publish the existing arrangement.
-+output "interest.by_person" = interest_by_person_idx;
-+-- Renderer: publish the existing arrangement.
-+output "interest.by_tag" = interest_by_tag_idx;
-+-- Renderer: publish the existing arrangement.
-+output "mtag.by_message" = mtag_by_message_idx;
-+-- Renderer: publish the existing arrangement.
-+output "mtag.by_tag" = mtag_by_tag_idx;
-+-- Renderer: publish the existing arrangement.
-+output "ftag.by_forum" = ftag_by_forum_idx;
-+-- Renderer: publish the existing arrangement.
-+output "likes.by_person" = likes_by_person_idx;
-+-- Renderer: publish the existing arrangement.
-+output "likes.by_message" = likes_by_message_idx;
-+-- Renderer: publish the existing arrangement.
-+output "study.by_person" = study_by_person_idx;
-+-- Renderer: publish the existing arrangement.
-+output "work.by_person" = work_by_person_idx;
-+-- Renderer: publish the existing arrangement.
-+output "work.by_org" = work_by_org_idx;
-+-- Renderer: publish the existing arrangement.
-+output "email.by_person" = email_by_person_idx;
-+-- Renderer: publish the existing arrangement.
-+output "language.by_person" = language_by_person_idx;
-+-- Renderer: publish the existing arrangement.
-+output "friend" = friends_idx3;
-+-- Renderer: publish the existing arrangement.
-+output "friend.pair" = friend_pair_idx;
-+-- Renderer: publish the existing arrangement.
-+output "message.root" = message_root_idx;
-+-- Renderer: publish the existing arrangement.
-+output "message.by_root" = message_by_root_idx;
++output message_by_root = message_by_root_map | arrange;

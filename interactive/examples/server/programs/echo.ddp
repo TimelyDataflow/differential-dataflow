@@ -3,4 +3,4 @@
 -- values of a declared sum type.
 enum Node = Leaf int | Pair (int, int);
 input 0 as fed : (Node, ());
-output "out" = fed | inspect(echo);
+output out = fed | inspect("echo");

@@ -32,10 +32,9 @@ impl Printer<'_> {
                     let shape = self.declaration(shape.as_ref())?;
                     writeln!(out, "{indent}var {name}{shape};").unwrap();
                 }
-                Stmt::PublicLet(name, shape, expr) | Stmt::Output(name, shape, expr) => {
+                Stmt::Output(name, shape, expr) => {
                     let shape = self.declaration(shape.as_ref())?;
-                    let label = if matches!(stmt, Stmt::PublicLet(..)) { name.clone() } else { quoted(name)? };
-                    writeln!(out, "{indent}output {label}{shape} = {};", self.expression(expr)?).unwrap();
+                    writeln!(out, "{indent}output {name}{shape} = {};", self.expression(expr)?).unwrap();
                 }
                 Stmt::Scope(name, kind, body) => {
                     writeln!(out, "{indent}let {name} = {} {{", kind.keyword()).unwrap();
@@ -93,7 +92,7 @@ impl Printer<'_> {
                 let word = match expr { Expr::Negate(_) => "negate", Expr::Scale(_) => "scale", Expr::Lift(_) => "lift", _ => "arrange" };
                 format!("{} | {word}", self.expression(input)?)
             }
-            Expr::Inspect(input, label) => format!("{} | inspect({label})", self.expression(input)?),
+            Expr::Inspect(input, label) => format!("{} | inspect({})", self.expression(input)?, quoted(label)?),
             Expr::Concat(parts) => parts.iter().map(|part| self.atom(part)).collect::<Result<Vec<_>, _>>()?.join(" + "),
         })
     }

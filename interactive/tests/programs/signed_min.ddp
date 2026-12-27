@@ -3,4 +3,4 @@
 input 0 as pairs_in : ((int, int), ());
 let pairs = pairs_in | map(((a, b), ()) -> (a, b));
 
-output "minimum" = pairs | min;
+output minimum = pairs | min;

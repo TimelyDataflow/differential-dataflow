@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,24 +1,73 @@
+@@ -1,23 +1,72 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  input 0 as request : ((int, int, int), ());
@@ -77,15 +77,13 @@
 +    let walk_rows = ::first + step;
 +    set walk = walk_rows;
  };
--let answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path)) | join(targets, ((rid, node), (path, ())) -> ((rid, node), path)) | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
--output "answer" = answer | arrange;
+-output answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path)) | join(targets, ((rid, node), (path, ())) -> ((rid, node), path)) | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost))) | arrange;
 +let answer_map = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path));
 +let answer_idx = answer_map | arrange;
 +let targets_idx2 = targets | arrange;
 +let answer_join = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path));
 +let answer_idx2 = answer_join | arrange;
 +let best_idx3 = best | arrange;
-+let answer = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-+let answer_idx3 = answer | arrange;
++let answer_join2 = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
 +-- Renderer: publish the existing arrangement.
-+output "answer" = answer_idx3;
++output answer = answer_join2 | arrange;

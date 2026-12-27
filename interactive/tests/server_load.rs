@@ -27,7 +27,7 @@ fn load_on(workers: usize, body: &str) -> (Vec<Result<u64, String>>, Vec<String>
 
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let mut program = lower::lower_tree(parse::pipe::parse(
-            "input 0 as rows : ((int), ()); output \"rows\" = rows;",
+            "input 0 as rows_in : ((int), ()); output rows = rows_in;",
         ));
         interactive::passes::optimize(&mut program);
         let mut server = Server::new();
@@ -76,7 +76,7 @@ fn a_well_formed_file_is_fed_exactly_once_across_workers() {
 fn load_trace_on(workers: usize) -> Vec<(String, i64)> {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let install = |server: &mut Server, worker: &mut _, name: &str| {
-            let text = format!("input 0 as rows : ((int), ()); output \"rows\" = rows;");
+            let text = format!("input 0 as rows_in : ((int), ()); output rows = rows_in;");
             let mut program = lower::lower_tree(parse::pipe::parse(&text));
             interactive::passes::optimize(&mut program);
             server.install(worker, name, &program).unwrap();

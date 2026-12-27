@@ -1,5 +1,4 @@
 -- Time lanes: epoch.
 input 0 as rows : ((int, int), ());
-let edges_map = rows | map(((src, dst), ()) -> (src, dst));
 -- Renderer: build an export arrangement.
-output "edges" = edges_map;
+output edges = rows | map(((src, dst), ()) -> (src, dst));

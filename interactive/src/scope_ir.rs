@@ -526,7 +526,7 @@ fn dump_scope_body(s: &Scope, indent: usize) {
                     Node::Join { left, right, .. } => format!("join({}, {})", fmt_ref(left), fmt_ref(right)),
                     Node::HalfJoin { stream, arrangement, strict, .. } => format!("{} | half_join({}, {})", fmt_ref(stream), fmt_ref(arrangement), *strict as u8),
                     Node::Reduce { input, reducer, limit } => format!("{} | {:?} limit={limit:?}", fmt_ref(input), reducer),
-                    Node::Inspect { input, label } => format!("{} | inspect({})", fmt_ref(input), label),
+                    Node::Inspect { input, label } => format!("{} | inspect(\"{}\")", fmt_ref(input), label),
                 };
                 println!("{}n{} = {};", pad2, i, desc);
             }

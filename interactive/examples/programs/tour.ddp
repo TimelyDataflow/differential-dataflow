@@ -11,9 +11,9 @@ input 1 as roots_in : (int, ());
 let roots = roots_in | map((n, ()) -> (n, ()));
 
 -- Scalars: arithmetic, (signed) compares, unaries, `hash`, `select`.
-let scored = edges
+output scored = edges
     | map((a, b) -> (a, ((b, 2) mul, b neg, ((b, 2) gt, 1, 0) select, (a hash shr_b64 1, 97) rem)))
-    | filter((_, (_, n, _, _)) -> ((n, -99) eq, 0) eq);
+    | filter((_, (_, n, _, _)) -> ((n, -99) eq, 0) eq) | arrange | inspect("total");
 
 -- Floats: explicit `to_float`, IEEE arithmetic and math, IEEE compares, `fint` (truncating) back.
 let floated = edges
@@ -26,28 +26,23 @@ let tagged = edges
     | map((a, s) -> (a, ((a, s) cap_sum match (Fwd ((a, x) -> (x, a) add), Bwd (_ -> -1)), s match (Fwd (_ -> 0), Bwd (_ -> 1)))));
 
 -- Lists: intro (`enlist`, `append`), `fold`, `len`; `flatmap`/`collect` round trip.
-let folded = edges
+output folded = edges
     | map((a, b) -> (a, (a enlist, b enlist, 7 enlist) append))
-    | map((k, l) -> (k, ((0, l) fold ((acc, x) -> (acc, x) add), l len)));
-let nested = edges | flatmap(row -> let (a, b) = row in let l = (b enlist, a enlist) append in (row.0, ((0, l len) range, l) zip) cap_list) | collect;
+    | map((k, l) -> (k, ((0, l) fold ((acc, x) -> (acc, x) add), l len))) | arrange | inspect("total");
+output nested = edges | flatmap(row -> let (a, b) = row in let l = (b enlist, a enlist) append in (row.0, ((0, l len) range, l) zip) cap_list) | collect | arrange | inspect("nest");
 
 -- Reducers.
 let counted = edges | map((a, _) -> a) | count;
-let least   = edges | min;
-let uniq    = edges | map((a, _) -> (a, ())) | distinct;
+output least   = edges | min | arrange | inspect("total");
+output uniq    = edges | map((a, _) -> (a, ())) | distinct | arrange | inspect("total");
 
 -- Iteration: reach, with concat (+) and distinct.
-reach: {
+search: {
     let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
     set reach = roots + proposals | distinct;
 }
 
-output "scored" = scored | arrange | inspect(total);
-output "floats" = floated | arrange | inspect(total);
-output "sums"   = tagged | arrange | inspect(total);
-output "folded" = folded | arrange | inspect(total);
-output "nested" = nested | arrange | inspect(nest);
-output "counts" = counted | arrange | inspect(total);
-output "least"  = least | arrange | inspect(total);
-output "uniq"   = uniq | arrange | inspect(total);
-output "reach"  = reach::reach | map(_ -> ((), ())) | arrange | inspect(total);
+output floats = floated | arrange | inspect("total");
+output sums   = tagged | arrange | inspect("total");
+output counts = counted | arrange | inspect("total");
+output reach  = search::reach | map(_ -> ((), ())) | arrange | inspect("total");

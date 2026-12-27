@@ -38,4 +38,4 @@ let sharing = loop {
     set allowed = allowed_reduce;
 };
 -- Renderer: build an export arrangement.
-output "access" = sharing::allowed;
+output access = sharing::allowed;

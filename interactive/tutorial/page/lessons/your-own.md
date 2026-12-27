@@ -27,8 +27,8 @@ let spread = loop {
 let risky = purchases
     | join(spread::held, (_card, ((store, dollars), ())) -> (store, dollars));
 
-output "held"    = spread::held;
-output "at_risk" = risky | scale | count;
+output held    = spread::held;
+output at_risk = risky | scale | count;
 ```
 
 ```log

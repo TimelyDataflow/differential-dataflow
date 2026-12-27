@@ -20,5 +20,4 @@ let walk = loop {
     let step = walk | map(((rid, node, path), ()) -> ((rid, node), path)) | join(next, ((rid, _), (path, v)) -> ((rid, v, (path, v enlist) append), ()));
     set walk = first + step;
 };
-let answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path)) | join(targets, ((rid, node), (path, ())) -> ((rid, node), path)) | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-output "answer" = answer | arrange;
+output answer = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path)) | join(targets, ((rid, node), (path, ())) -> ((rid, node), path)) | join(best, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost))) | arrange;

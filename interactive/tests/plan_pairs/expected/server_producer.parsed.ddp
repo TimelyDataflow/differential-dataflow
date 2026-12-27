@@ -1,2 +1,2 @@
 input 0 as rows : ((int, int), ());
-output "edges" = rows | map(((src, dst), ()) -> (src, dst));
+output edges = rows | map(((src, dst), ()) -> (src, dst));

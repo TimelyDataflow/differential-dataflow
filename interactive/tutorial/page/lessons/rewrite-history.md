@@ -18,10 +18,8 @@ set earlier = deliveries;
 let today = deliveries - earlier;       -- only what arrives on this day
 
 var overnight : (int, int);
-let stock = overnight + today | scale | count;
+output stock = overnight + today | scale | count;
 set overnight = stock | map((fruit, boxes) -> (fruit, (boxes, 2) div));
-
-output "stock" = stock;
 ```
 
 ```log
@@ -57,10 +55,8 @@ set earlier = deliveries;
 let today = deliveries - earlier;
 
 var overnight : (int, int);
-let stock = overnight + today | scale | count;
+output stock = overnight + today | scale | count;
 set overnight = stock | map((fruit, boxes) -> (fruit, (((boxes, 5) sub, 0) max, 2) div));
-
-output "stock" = stock;
 ```
 
 ```extra

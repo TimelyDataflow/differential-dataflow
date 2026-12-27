@@ -12,7 +12,7 @@ const only = process.argv.slice(2);
 
 // The checker itself, on one small task: the outcome is the mistakes left, or an error.
 if (!only.length) {
-  const answer = 'enum Size = Big | Small int; enum Name = Known Size | Unknown;\ninput a : (int, Name); output "same" = a; output "keys" = a | map((k, _) -> (k, ()));';
+  const answer = 'enum Size = Big | Small int; enum Name = Known Size | Unknown;\ninput a : (int, Name); output same = a; output keys = a | map((k, _) -> (k, ()));';
   const swapped = answer.replace('Big | Small int', 'Small int | Big'), log = 'a (1, Known(Small(3)))\na (2, Unknown)\na (3, Known(Big))';
   for (const [what, program, names, wanted] of [
     ['enums in inputs and outputs', answer, undefined, 0],
@@ -25,12 +25,12 @@ if (!only.length) {
     if ((r.where ?? r.mistakes.length) !== wanted) { failures++; console.log(`the checker, on ${what}: ${r.error ?? JSON.stringify(r.mistakes)}`); }
   }
   // Right at every time shown, and not after: rows that come late, and a loop with no end.
-  const base = 'input a : (int, ()); output "same" = a;', turn = 'var n : (int, ()); set n = a + n | map((k, _) -> ((k, 1) add, ())) ';
+  const base = 'input a : (int, ()); output same = a;', turn = 'var n : (int, ()); set n = a + n | map((k, _) -> ((k, 1) add, ())) ';
   for (const [what, end, wanted] of [
-    ['a program that finishes', '| filter((k, _) -> (k, 9) lt); output "same" = a + (n | filter((k, _) -> (k, 20) eq));', [0, false]],
-    ['a row that comes late', '| filter((k, _) -> (k, 9) lt); output "same" = a + (n | filter((k, _) -> (k, 8) eq));', [1, false]],
-    ['a row that comes much later', '; output "same" = a + (a | lift | delay((_, (_, (t))) -> ((t, 500) add)) | map((k, _) -> (k, ())));', [1, false]],
-    ['a program that never finishes', '; output "same" = a + (n | filter((k, _) -> (k, 0) lt));', [0, true]],
+    ['a program that finishes', '| filter((k, _) -> (k, 9) lt); output same = a + (n | filter((k, _) -> (k, 20) eq));', [0, false]],
+    ['a row that comes late', '| filter((k, _) -> (k, 9) lt); output same = a + (n | filter((k, _) -> (k, 8) eq));', [1, false]],
+    ['a row that comes much later', '; output same = a + (a | lift | delay((_, (_, (t))) -> ((t, 500) add)) | map((k, _) -> (k, ())));', [1, false]],
+    ['a program that never finishes', '; output same = a + (n | filter((k, _) -> (k, 0) lt));', [0, true]],
   ]) {
     const log = '0 a + (1, ())\n1 a - (1, ())', r = runDDIR(module, { program: base.replace(/output.*/, turn) + end, log, width: 1, horizon: [5], answer: { program: base, log } });
     if (r.error || Math.min(r.mistakes.length, 1) !== wanted[0] || r.endless !== wanted[1]) { failures++; console.log(`the checker, on ${what}: ${r.error ?? JSON.stringify([r.mistakes, r.endless])}`); }

@@ -18,11 +18,11 @@ mod manifest;
 type Catalog = BTreeMap<String, RowShape>;
 
 /// The bindings a driver gives `text`: each named input whose label is the name of a provider
-/// output, with `.` written `_`, reads that output. Other inputs are fed.
+/// output reads that output. Other inputs are fed.
 fn bindings(text: &str, catalog: &Catalog) -> Vec<(String, String)> {
     let Ok(program) = std::panic::catch_unwind(|| interactive::lower::lower_tree(interactive::parse::pipe::parse(text))) else { return Vec::new() };
     program.root.imports.iter().filter(|i| matches!(i.from, Source::Input(_))).filter_map(|input| {
-        let found: Vec<&String> = catalog.keys().filter(|trace| trace.rsplit("::").next().unwrap().replace('.', "_") == input.name).collect();
+        let found: Vec<&String> = catalog.keys().filter(|trace| trace.rsplit("::").next().unwrap() == input.name).collect();
         assert!(found.len() <= 1, "input {:?} matches several traces: {found:?}", input.name);
         found.first().map(|trace| (input.name.clone(), trace.to_string()))
     }).collect()

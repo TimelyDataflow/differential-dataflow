@@ -51,13 +51,12 @@
  let walk = loop {
      -- Loop depth 1. The new coordinate starts at zero.
      var walk;
-@@ -66,8 +58,7 @@
+@@ -66,7 +58,6 @@
  let targets_idx2 = targets | arrange;
  let answer_join = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path));
  let answer_idx2 = answer_join | arrange;
 -let best_idx3 = best | arrange;
--let answer = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-+let answer = answer_idx2 | join(best_idx, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
- let answer_idx3 = answer | arrange;
+-let answer_join2 = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
++let answer_join2 = answer_idx2 | join(best_idx, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
  -- Renderer: publish the existing arrangement.
- output "answer" = answer_idx3;
+ output answer = answer_join2 | arrange;

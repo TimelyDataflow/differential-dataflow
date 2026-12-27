@@ -9,8 +9,7 @@ fn program(src: &str) -> Program { lower::lower_tree(parse::pipe::parse(src)) }
 fn alpha_renamed_maps_keep_the_first_text_and_label() {
     let mut p = program(r#"
         input 0 as x : (int, int);
-        let a = x | map((k, v) -> (v, k)); let b = x | map((p, q) -> (q, p));
-        output "a" = a; output "b" = b;
+        output a = x | map((k, v) -> (v, k)); output b = x | map((p, q) -> (q, p));
     "#);
     let Item::Op(Node::Linear { ops, .. }) = &p.root.items[0] else { panic!() };
     let original = format!("{ops:?}");
@@ -27,7 +26,7 @@ fn nested_recursive_scopes_share_only_with_the_same_inputs() {
     let mut src = "input 0 as x : (int, int); input 1 as y : (int, int);\n".to_string();
     for (name, input) in [("a", "x"), ("b", "x"), ("c", "y")] {
         src += &format!(r#"
-            {name}: {{
+            scope_{name}: {{
                 let seed_{name} = {input} | map((k_{name}, v_{name}) -> (k_{name}, ()));
                 inner_{name}: {{
                     let step_{name} = reach_{name} | join({input}, (k_{name}, (v_{name}, w_{name})) -> (w_{name}, ()));
@@ -36,12 +35,12 @@ fn nested_recursive_scopes_share_only_with_the_same_inputs() {
                 let out_{name} = inner_{name}::reach_{name};
                 let raw_{name} = {input} | map((k_{name}, v_{name}) -> (v_{name}, k_{name}));
             }}
-            output "{name}" = {name}::out_{name};
-            output "raw_{name}" = {name}::raw_{name};
+            output {name} = scope_{name}::out_{name};
+            output raw_{name} = scope_{name}::raw_{name};
         "#);
     }
     // A later child imports exports redirected from the duplicate child.
-    src += r#"reader: { let both = a::out_a + b::out_b; } output "both" = reader::both;"#;
+    src += r#"reader: { let both = scope_a::out_a + scope_b::out_b; } output both = reader::both;"#;
     let original = program(&src);
     let mut optimized = original.clone();
     interactive::passes::optimize(&mut optimized);

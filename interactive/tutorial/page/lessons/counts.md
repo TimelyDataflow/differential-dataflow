@@ -3,7 +3,7 @@
 `count` gives each different row once, with the number of times it is there.
 A row `x` that is there twice becomes `(x, 2)`.
 
-It looks at the whole row, so `"repeats"` counts equal sales: the same store and the same dollars.
+It looks at the whole row, so `repeats` counts equal sales: the same store and the same dollars.
 To count something else, `map` to it first.
 For the number of sales at each store, keep only the store.
 
@@ -14,8 +14,8 @@ Store 3 sold nothing, so it gets no answer, not even a zero.
 -- Rows are (store, dollars).
 input sales : (int, int);
 
-output "repeats" = sales | count;
-output "orders"  = sales | map((store, _) -> store) | count;
+output repeats = sales | count;
+output orders  = sales | map((store, _) -> store) | count;
 ```
 
 ```rows
@@ -32,7 +32,7 @@ check: stores
 ## Task
 
 `distinct` also gives each different row once, but without the number.
-Add an output `"stores"` with one row `(store, ())` for each store that sold something.
+Add an output `stores` with one row `(store, ())` for each store that sold something.
 
 ## Hint
 
@@ -42,10 +42,10 @@ Map each sale to `(store, ())` first, and then remove the repeats.
 ```solution
 input sales : (int, int);
 
-output "repeats" = sales | count;
-output "orders"  = sales | map((store, _) -> store) | count;
+output repeats = sales | count;
+output orders  = sales | map((store, _) -> store) | count;
 
-output "stores" = sales | map((store, _) -> (store, ())) | distinct;
+output stores = sales | map((store, _) -> (store, ())) | distinct;
 ```
 
 ```extra

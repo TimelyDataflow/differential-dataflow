@@ -20,7 +20,7 @@ Starting from the top helps when you do not know yet which pieces you will need.
 type Text = List(int);
 
 -- What should we order?
-output "to_order" = wanted - on_hand;
+output to_order = wanted - on_hand;
 
 -- What customers asked for, and what we want to show in the window.
 let wanted = asked + window;
@@ -52,7 +52,7 @@ check: to_order
 ## Task
 
 Some broken things get repaired, and then we have them again.
-Add an input `"repaired"`, and take it into account.
+Add an input `repaired`, and take it into account.
 Then repair the lamp, and see that we order one less.
 
 ## Hint
@@ -64,7 +64,7 @@ The new row is `repaired ("lamp", ())`.
 type Text = List(int);
 
 -- What should we order?
-output "to_order" = wanted - on_hand;
+output to_order = wanted - on_hand;
 
 -- What customers asked for, and what we want to show in the window.
 let wanted = asked + window;

@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,7 +1,19 @@
+@@ -1,7 +1,18 @@
 +-- Time lanes: epoch.
  input edges : (int, int);
  input roots : (int, ());
@@ -19,7 +19,5 @@
 +    let reach_map2 = reach_reduce | map((x, ()) -> x);
 +    set reach = reach_map2;
  };
--output "result" = reach::reach | inspect(reach);
-+let result_inspect = reach::reach | inspect(reach);
 +-- Renderer: build an export arrangement.
-+output "result" = result_inspect;
+ output result = reach::reach | inspect("reach");

@@ -66,19 +66,15 @@
  let rb_idx = rb | arrange;
  let wbad = wid_idx | join(rb_idx, (wid, (kv, ())) -> (wid, kv));
  let committed_neg = wbad | negate;
-@@ -50,12 +40,11 @@
- let current_idx = current_map | arrange;
+@@ -51,9 +41,8 @@
  let current = current_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
- let state_map = current | map((k, (_, v)) -> (k, v));
+ -- Renderer: build an export arrangement.
+ output state = current | map((k, (_, v)) -> (k, v));
 -let retire_map = current | map((k, (nw, v)) -> ((nw neg, 0, k), v));
 -let retire_neg = retire_map | negate;
--let retire_rows = intents + retire_neg;
 +let retire_rows = current | map((k, (nw, v)) -> ((nw neg, 0, k), v)) | negate;
-+let retire_rows2 = intents + retire_rows;
  -- Renderer: build an export arrangement.
- output "rollback" = rb;
+-output retire = intents + retire_neg;
++output retire = intents + retire_rows;
  -- Renderer: build an export arrangement.
- output "state" = state_map;
- -- Renderer: build an export arrangement.
--output "retire" = retire_rows;
-+output "retire" = retire_rows2;
+ output rollback = res::rollback;
