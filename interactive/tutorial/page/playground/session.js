@@ -10,18 +10,17 @@ class Session {
     this.names = namesOf(connect(module));
     this.collections = []; // {name, program, input: is it fed, is, shape}
     this.languages = {};
-    const present = new Set(programs.map(p => p.name));
     for (let left = programs; left.length;) {
       const ready = left.filter(p => !left.some(q => sources(this.names, p).some(([, from]) => from.split('::')[0] === q.name)));
       if (!ready.length) throw { program: left[0].name, message: `These programs read each other in a circle: ${left.map(p => p.name).join(', ')}` };
-      for (const p of ready) this.install(p, present);
+      for (const p of ready) this.install(p);
       left = left.filter(p => !ready.includes(p));
     }
   }
 
-  install(p, present) {
+  install(p) {
     const mine = this.languages[p.name] = language(this.names, p.text);
-    const bound = sources(this.names, p).filter(([, from]) => present.has(from.split('::')[0]));
+    const bound = sources(this.names, p);
     for (const [label, from] of bound) if (!this.collections.some(c => !c.input && c.name === from)) throw { program: p.name, message: `The input ${label} reads ${from}, and there is no such output` };
     let reply;
     try { reply = this.call('load', [p.name, ...bound.map(b => b.join('='))].join('\t') + '\n' + p.text, 1); }
@@ -61,7 +60,8 @@ class Session {
 
 // The labels of a program's inputs, but not of its functions', and the bindings of those that have one.
 function labels(names, text) {
-  const bare = text.replace(/--.*/g, ''), found = []; let depth = 0;
+  // Strings and comments may hold brackets, and in a lambda # starts a comment too.
+  const bare = text.replace(/"[^"]*"|--.*|#.*/g, ' '), found = []; let depth = 0;
   for (const m of bare.matchAll(/([{}])|(?<![^\s;{}])input\s+(\d*)/g)) {
     if (m[1]) depth += m[1] === '{' ? 1 : -1;
     else if (!depth) found.push(m[2] || names.nameIn(bare.slice(m.index + m[0].length))[0]);
@@ -74,7 +74,7 @@ const sources = (names, p) => { const read = labels(names, p.text); return Objec
 function readLog(names, log) {
   const events = [], notes = [];
   for (const [i, line] of log.split('\n').entries()) {
-    const clean = line.replace(/--.*/, '').trim(), m = clean.match(/^(\d+)\s+([^\s.()+-]+)\.([^\s.()+-]+)\s*([+-])\s*(?:(\d+)\s*\*\s*)?(.+)$/);
+    const clean = uncomment(line).trim(), m = clean.match(/^(\d+)\s+([^\s.()+-]+)\.([^\s.()+-]+)\s*([+-])\s*(?:(\d+)\s*\*\s*)?(.+)$/);
     if (m) events.push({ t: Number(m[1]), name: `${names.spelled(m[2])}.${names.spelled(m[3])}`, diff: Number(m[4] + (m[5] ?? 1)), text: m[6], line: i + 1 });
     else if (clean) notes.push({ line: i + 1, message: 'Write a line as: 0 program.input + (key, value)' });
   }

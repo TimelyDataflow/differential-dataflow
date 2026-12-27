@@ -392,8 +392,12 @@ function about() {
 }
 $('about').onchange = e => { const { input } = e.target.dataset; if (input) { program().bindings[input] = e.target.value; save(); tabs(); build(); } };
 $('about').onclick = e => {
-  if (e.target.id !== 'remove' || !confirm(`Remove the program ${tab}?`)) return;
-  project.programs = project.programs.filter(p => p.name !== tab);
+  if (e.target.id !== 'remove') return;
+  // The inputs that read it are fed from the inputs tab instead, so say so first.
+  const rest = project.programs.filter(p => p.name !== tab), cut = rest.flatMap(p => sources(names, p).filter(([, from]) => from.split('::')[0] === tab).map(([label]) => [p, label]));
+  if (!confirm(`Remove the program ${tab}?${cut.length ? ` These inputs read it, and would take their rows from the inputs tab instead: ${cut.map(([p, label]) => `${p.name}.${label}`).join(', ')}.` : ''}`)) return;
+  for (const p of rest) for (const [label, from] of Object.entries(p.bindings)) if (from.split('::')[0] === tab) delete p.bindings[label];
+  project.programs = rest;
   save(); open(project.programs[0].name); build();
 };
 

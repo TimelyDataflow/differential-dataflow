@@ -49,6 +49,8 @@ for (const [dx, dy] of [[9, 4], [-9, 4], [4, -9], [-4, -9], [7, 7], [0, 5], [-6,
   assert.deepEqual([points[0], points.at(-1)], [[15, 10], [15 + dx, 10 + dy]]);
   points.slice(1).forEach((p, i) => assert(Math.max(Math.abs(p[0] - points[i][0]), Math.abs(p[1] - points[i][1])) === 1));
 }
+// Going back over a line erases all of it, on the board or off it.
+for (let x = -4; x < 36; x += 3) for (let y = -3; y < 23; y += 2) assert.deepEqual(run('blank', 1, { 0: drag(0, [6, 5], [x, y]), 1: drag(2, [x, y], [6, 5]) })('main::ink', 1), [], `(6, 5) to (${x}, ${y})`);
 const off = run('glider', 0, { 0: drag(0, [2, 5], [-3, 5]) });
 assert.deepEqual(off('brush::drawn', 0), cells([0, 5], [1, 5], [2, 5]));
 
@@ -82,10 +84,14 @@ assert.deepEqual(lit('lantern::stone', 5), [...walls, ...cells([2, 2], [4, 2])].
 const { notes, changes } = new Session(module, [{ name: 'p', text: 'input a : (int, int); output b = a;' }]).more([...readLog(names, '0 p.a + (1, 2)\n0 p.gone + (1, 2)\n0 p.a + ("x", 2)').events], 0);
 assert.deepEqual([notes.map(n => n.line), at(changes, 'p::b', 0)], [[2, 3], ['(1, 2)']]);
 assert.deepEqual(readLog(names, 'nonsense\n\n3 p.a - 2 * (1, 2) -- why').notes.map(n => n.line), [1]);
+// A string may hold what would otherwise be a bracket or a comment.
+assert.deepEqual(labels(names, 'input a : (int, int);\noutput b = a | inspect("{"); -- } input x\ninput c : (int, int);\nlet d = c | inspect("-- }") | map((k, v) -> # {\n (k, v));\ninput e : (int, int);'), ['a', 'c', 'e']);
+assert.deepEqual(readLog(names, '0 p.a + (1, "x -- y") -- note "z"').events.map(e => e.text), ['(1, "x -- y")']);
 const fails = programs => { try { new Session(module, programs); } catch (e) { return e; } assert.fail('should not install'); };
 const a = { name: 'a', text: 'input x : (int, ());\noutput y = x;', bindings: { x: 'b::y' } }, b = { ...a, name: 'b', bindings: { x: 'a::y' } };
 assert.match(fails([a, b]).message, /circle/);
 assert.match(fails([{ ...a, bindings: { x: 'b::z' } }, { ...b, bindings: {} }]).message, /no such output/);
+assert.match(fails([a]).message, /no such output/); // also when its whole program is gone
 assert.equal(fails([{ name: 'c', text: 'input x : (int, ());\n\noutput y = z;' }]).line, 3);
 
 // Names may be in any script, and `é` typed as one character or as two is one name.

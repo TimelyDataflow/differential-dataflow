@@ -11,11 +11,14 @@ function namesOf(call) {
   return { nameIn, spelled };
 }
 
+// Text without its comments. A string may hold a `--`, and stays as it is.
+const uncomment = text => text.replace(/("[^"]*")|--.*/g, '$1');
+
 // --- Values. DDP writes (1, "a"); DDIR's feeds and reads write tuple(1,list(97)).
 // Each program has its own enums, and the order of an enum's variants is part of a value.
 function language({ nameIn, spelled }, program) {
   const enums = []; // [[variant name, has a payload], ...] for each enum declared in the program
-  const bare = program.replace(/--.*/g, '');
+  const bare = uncomment(program);
   for (const [, name, body] of bare.matchAll(/(?<![^\s;{}])(?:enum|type)\s+([^\s=]+)\s*=([^;]*);/g)) {
     const parts = []; let depth = 0, at = 0;
     for (let i = 0; i < body.length; i++) {
@@ -191,7 +194,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
   function readLog(name, inputs, log, { read, feed, row, fits }) {
     const fed = []; let beyond = 0;
     for (const [i, text] of log.split('\n').entries()) {
-      const clean = text.replace(/--.*/, '').trim();
+      const clean = uncomment(text).trim();
       if (!clean) continue;
       try {
         const [first, rest] = still ? nameIn(clean) : [];
