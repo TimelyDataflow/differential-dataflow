@@ -367,6 +367,9 @@ class Server:
         """Collect the installed plan’s fed inputs and named outputs for seals and trims, and bind
         each named input to the output of that name, `.` written `_`, of one of `providers`."""
         source = re.sub(r'--[^\n]*', '', program)
+        # A function's inputs are given by its callers, so read only what is outside all braces.
+        nested = 1
+        while nested: source, nested = re.subn(r'\{[^{}]*\}', '', source)
         inputs = sorted({int(number) for number in re.findall(r'\binput\s+(\d+)', source)})
         bindings = []
         for label in sorted(set(re.findall(r'\binput\s+([A-Za-z_]\w*)(?:\s+as\s+\w+)?\s*:', source))):

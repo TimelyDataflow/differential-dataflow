@@ -659,6 +659,17 @@ mod tests {
         assert!(report.emit_ddp().is_err());
     }
 
+    /// Only a program not written as text can have such a label, and its plan would not parse.
+    #[test]
+    fn labels_that_are_not_names_are_not_emitted() {
+        let mut report = plan(r#"input edges : (int, int); output "out" = edges;"#);
+        assert!(report.emit_ddp().is_ok());
+        for label in ["let", "input", "a b"] {
+            for stage in &mut report.stages { stage.program.root.imports[0].name = label.into(); }
+            assert!(report.emit_ddp().is_err(), "{label}");
+        }
+    }
+
     #[test]
     fn parsed_view_preserves_grouping_paths_and_all_statements() {
         let source = r#"

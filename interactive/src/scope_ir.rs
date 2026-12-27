@@ -75,15 +75,17 @@ impl InputId {
     /// The label as a client writes it, and as an input's import is named.
     pub fn label(&self) -> String { match self { InputId::Number(n) => n.to_string(), InputId::Name(name) => name.clone() } }
 
-    /// Whether `text` may name an input: an identifier, so that it never reads as a number.
+    /// Whether `text` may name an input: an identifier, so that it never reads as a number, and
+    /// not a keyword.
     pub fn is_name(text: &str) -> bool {
         let mut chars = text.chars();
         chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !crate::ir::KEYWORDS.contains(&text)
     }
 }
 
-/// As the label is written in a program: `0`, or `"edges"`.
+/// As messages quote the label: `0`, or `"edges"`.
 impl std::fmt::Display for InputId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self { InputId::Number(n) => write!(f, "{n}"), InputId::Name(name) => write!(f, "{name:?}") }

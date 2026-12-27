@@ -560,14 +560,14 @@ fn lower_scope_tree(
 
     // Inputs need nothing lowered before them.
     let mut names = Vec::new();
+    let mut input_labels = HashSet::new();
     for stmt in body {
         let Stmt::Input(label, name, shape) = stmt else { continue };
-        let from = st::Source::Input(label.clone());
-        assert!(s.imports.iter().all(|i| i.from != from), "input `{}` is declared twice", label.label());
+        assert!(input_labels.insert(label), "input `{}` is declared twice", label.label());
         assert!(!lets.contains_key(name) && !set_names.contains(name.as_str()) && !child_bodies.contains_key(name),
             "`{name}` names an input, and is defined again in this scope");
         let r = st::Ref::Import(s.imports.len());
-        s.imports.push(st::Import { name: label.label(), from, shape: Some(shape.clone()) });
+        s.imports.push(st::Import { name: label.label(), from: st::Source::Input(label.clone()), shape: Some(shape.clone()) });
         names.push((name.clone(), r.clone()));
         let path = PathKey { anchor: address.to_vec(), target: address.to_vec(), field: name.clone() };
         assert!(s.env.insert(RefName::Plain(name.clone()), r.clone()).is_none(), "two inputs are named `{name}`");

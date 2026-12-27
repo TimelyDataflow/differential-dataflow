@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import measure
+from client import Server
 from snapshot import csv_rows
 from snb import data
 import workload
@@ -50,6 +51,18 @@ class HarnessTests(unittest.TestCase):
                          [{'id': '1', 'name': ''}, {'id': '2', 'name': ''}])
         with self.assertRaisesRegex(ValueError, 'field count'):
             list(csv_rows(io.StringIO('id|name\n1|extra|field\n')))
+
+    def test_a_load_binds_only_the_inputs_of_the_program(self):
+        server = Server.__new__(Server)
+        server.interfaces = {'graph': ([], ['person.by_city'])}
+        command = server.load('q', '''
+            func swap<K> { input xs : (K, K); let r = region { let a = xs; }; output ys = r::a; }
+            input 3 as request : (int, int);
+            input person_by_city as people : (int, int);
+            let s = call swap { xs = people };
+            output "answer" = s::ys + request;''')
+        self.assertTrue(command.startswith('load q person_by_city=graph::person.by_city begin\n'))
+        self.assertEqual(server.interfaces['q'], ([3], ['answer']))
 
     def test_phase_metrics_remain_separate(self):
         class FakeServer:
