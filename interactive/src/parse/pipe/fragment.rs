@@ -352,7 +352,7 @@ impl Parser {
                 }
             }
             Token::Int(n) => Pattern::Literal(n.to_string()),
-            Token::Minus => match self.next() { Token::Int(n) => Pattern::Literal(format!("-{n}")), t => panic!("expected integer after -, got {t:?}") },
+            Token::Minus => match self.next() { Token::Int(n) => Pattern::Literal(format!("-{n}")), t => panic!("expected integer after -, got {t}") },
             Token::Str(s) => Pattern::Literal(format!("[{}]", s.bytes().map(|b| b.to_string()).collect::<Vec<_>>().join(", "))),
             Token::LBracket => {
                 let mut xs = Vec::new();
@@ -368,7 +368,7 @@ impl Parser {
                 self.expect(&Token::RBracket);
                 Pattern::Literal(format!("[{}]", xs.join(", ")))
             }
-            t => panic!("expected fragment pattern, got {t:?}"),
+            t => panic!("expected fragment pattern, got {t}"),
         }
     }
 

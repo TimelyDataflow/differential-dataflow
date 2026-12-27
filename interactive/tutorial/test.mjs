@@ -38,6 +38,9 @@ if (!only.length) {
   // A task that changes the program and the rows, with the rows right and the program wrong.
   const parts = LESSONS.find(l => l.id === 'parts'), tries = checks(parts, parts.solution.replace(' - returned', ''), parts.solutionLog);
   if (!runDDIR(module, { width: parts.width, horizon: parts.horizon, still: true, ...tries[1] }).mistakes?.length) { failures++; console.log('the checker blames the rows for a mistake in the program'); }
+  // The page takes the line of an unclosed parenthesis from the message, not from where the statement starts.
+  const open = runDDIR(module, { program: 'let a = input "a" : (int, int);\nlet b = a\n  | map((k, v) -> (k, (v, 1) add);', log: '', width: 1, horizon: [0], still: true });
+  if (open.line !== 3) { failures++; console.log(`an unclosed parenthesis on line 3 is reported on line ${open.line}: ${open.error}`); }
   const windows = await loadLessons(async file => String(read(file)).replace(/\n/g, '\r\n'));
   if (JSON.stringify(windows) !== JSON.stringify(LESSONS)) { failures++; console.log('Lessons with CRLF line endings read differently'); }
 }

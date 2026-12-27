@@ -142,8 +142,8 @@ fn key_restrictions_and_arity() {
         let src=format!("let a = input 0 : (int,int); let b = a; output \"out\" = a(x,y) * {atom} |- (x,y);");
         rejects(&src, error);
     }
-    for (bad, error) in [("a(x)", "Expected Comma, got RParen"),
-        ("a(x,y,z)", "Expected RParen, got Comma"), ("a(x,[y])", "a list pattern is a literal")] {
+    for (bad, error) in [("a(x)", "expected `,`, got `)`"),
+        ("a(x,y,z)", "expected `)`, got `,`"), ("a(x,[y])", "a list pattern is a literal")] {
         rejects(&format!("let a=input 0 : (int,int); output \"out\"={bad} |- ((),());"), error);
     }
 }
@@ -584,7 +584,7 @@ fn malformed_heads_explain_the_error() {
         ("|- (x);", "a fragment head must be a tuple"),
         ("|- (x,y,());", "a fragment head must be a tuple"),
         ("|- x;", "a fragment head must be a tuple"),
-        ("|- (x,y;", "unclosed fragment head"),
+        ("|- (x,y;", "the `(` on line 1 is not closed"),
         ("| - (x,y);", "end the fragment with `|- (key, value)`"),
     ] {
         rejects(&format!("{prefix} {tail}"), expected);
@@ -831,7 +831,7 @@ fn computed_relation_errors_name_arguments_and_modes() {
         ("a(x,y) * @filter(x,y)", "unknown computed relation `@filter`"),
         ("a(x,y) * @eq(x)", "expects 2 arguments, got 1"),
         ("a(x,y) * @eq", "expected arguments for relation `@eq`"),
-        ("a(x,y) * @eq(x,y", "unclosed computed relation arguments"),
+        ("a(x,y) * @eq(x,y", "the `(` on line 1 is not closed"),
         ("a(x,y) * @eq(x,_)", "a computed relation cannot use a wildcard"),
         ("a(x,y) * @eq(x,(1,2) add)", "computed relation argument must be a variable or literal"),
         ("a(x,y) * @eq(x,z)", "unbound argument 2 `z`. Supported modes are test"),

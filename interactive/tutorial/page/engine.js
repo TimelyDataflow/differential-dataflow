@@ -113,6 +113,8 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
 
   // --- Where in the program an error is, as a line number from 1, or undefined.
   function locate(message) {
+    const said = message.match(/ on line (\d+) /);
+    if (said) return Number(said[1]);
     const line = at => at >= 0 ? program.slice(0, at).split('\n').length : undefined;
     const first = at => { for (let m; (m = program.slice(at).match(/^(\s+|--.*)/));) at += m[0].length; return line(at); };
     // The ends of the top-level statements.
