@@ -16,8 +16,8 @@ const PROGRAM: &str = r#"
     -- before it, so every pair meets once, at the later of its two times.
     let ab = a | lift | half_join(b, 0);
     let ba = b | lift | half_join(a, 1, (k, ((y, x), t)) -> (k, ((x, y), t)));
-    output "delta" = (ab + ba) | delay((_, (_, t)) -> t) | map((k, (xy, _)) -> (k, xy));
-    output "join" = a | join(b);
+    output delta = (ab + ba) | delay((_, (_, t)) -> t) | map((k, (xy, _)) -> (k, xy));
+    output join = a | join(b);
 
     -- Reachability from `a`'s keys along `b`'s edges, joining by each method.
     let roots = a | map((k, _) -> (k, ()));
@@ -31,8 +31,8 @@ const PROGRAM: &str = r#"
         let step = (fwd + rev) | delay((_, (_, t)) -> t) | map((n, _) -> (n, ()));
         set reach = roots + step | distinct;
     }
-    output "reach_join" = joined::reach;
-    output "reach_delta" = halved::reach;
+    output reach_join = joined::reach;
+    output reach_delta = halved::reach;
 "#;
 
 const TICKS: u64 = 24;
@@ -129,9 +129,9 @@ fn delta_joins_of_hot_keys_are_joins() {
 
 const HOT_PRODUCER: &str = r#"
     input 0 as rows : (int, int);
-    output "a" = rows;
+    output a = rows;
     input 1 as rows1 : (int, int);
-    output "b" = rows1;
+    output b = rows1;
 "#;
 
 /// The delta join and the join of two imports, each half join reading an imported arrangement.
@@ -140,8 +140,8 @@ const HOT_CONSUMER: &str = r#"
     input b : (int, int);
     let ab = a | lift | half_join(b, 0);
     let ba = b | lift | half_join(a, 1, (k, ((y, x), t)) -> (k, ((x, y), t)));
-    output "delta" = (ab + ba) | delay((_, (_, t)) -> t) | map((k, (xy, _)) -> (k, xy));
-    output "join" = a | join(b);
+    output delta = (ab + ba) | delay((_, (_, t)) -> t) | map((k, (xy, _)) -> (k, xy));
+    output join = a | join(b);
 "#;
 
 /// A consumer installed late reads its imports as of its install: the history before it, with
@@ -193,12 +193,12 @@ fn projection_sees_joined_data_time_at_the_stream_timestamp() {
             input 1 as b : (int, int);
             let stream = a | lift;
             let match_row = stream | half_join(b, 1);
-            output "bare" = match_row;
-            output "identity" = stream | half_join(b, 1, row -> row);
-            output "mapped" = match_row | map((k, ((l, r), (_, y))) -> (y, (k, (r, l))));
-            output "projected" = stream | half_join(b, 1, (k, ((l, r), (_, y))) -> (y, (k, (r, l))));
-            output "changed" = stream | half_join(b, 1, (k, ((l, _), (x, y))) -> (k, (l, (y, x))));
-            output "dropped" = stream | half_join(b, 1, (_, ((l, r), _)) -> (r, l));
+            output bare = match_row;
+            output identity = stream | half_join(b, 1, row -> row);
+            output mapped = match_row | map((k, ((l, r), (_, y))) -> (y, (k, (r, l))));
+            output projected = stream | half_join(b, 1, (k, ((l, r), (_, y))) -> (y, (k, (r, l))));
+            output changed = stream | half_join(b, 1, (k, ((l, _), (x, y))) -> (k, (l, (y, x))));
+            output dropped = stream | half_join(b, 1, (_, ((l, r), _)) -> (r, l));
         "#;
         let point = |x, y| interactive::server::host_point([x, y]).unwrap();
         let mut server = Server::new();

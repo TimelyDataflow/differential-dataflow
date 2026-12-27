@@ -19,4 +19,4 @@ sssp: {
     set dist = (roots | map((n, ()) -> (n, 0))) + proposals | min;
 }
 
-output "dist" = sssp::dist;
+output dist = sssp::dist;

@@ -21,7 +21,7 @@ You can also write it once, as `web 2 * (1, 40)`.
 input web : (int, int);
 input shop : (int, int);
 
-output "all" = web;
+output all = web;
 ```
 
 ```rows
@@ -40,13 +40,13 @@ Make `all` hold the rows of both inputs.
 
 ## Hint
 
-Change the last line to `output "all" = web + shop;`
+Change the last line to `output all = web + shop;`
 
 ```solution
 input web : (int, int);
 input shop : (int, int);
 
-output "all" = web + shop;
+output all = web + shop;
 ```
 
 ```extra

@@ -438,9 +438,9 @@ class Compiler:
     def compile_many(self, roots):
         exports=[]
         for export,root in roots.items():
-            if not export.replace('_','').replace('.','').isalnum(): raise ValueError('invalid export name')
+            if not export.replace('_','').isalnum(): raise ValueError('invalid export name')
             name = self.emit(root)
             refs = {n:f'row.{i}' for i,n in enumerate(root.fields)}
             values = [refs[n] for n in root.fields if n not in ('rid','rank')]
-            exports.append(f'output "{export}" = {name} | map((row, ()) -> (({refs["rid"]}, {refs["rank"]}), {product(values)})) | arrange;')
+            exports.append(f'output {export} = {name} | map((row, ()) -> (({refs["rid"]}, {refs["rank"]}), {product(values)})) | arrange;')
         return '\n\n'.join([*self.lines,*exports])+'\n'

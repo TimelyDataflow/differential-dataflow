@@ -18,7 +18,7 @@ let search = loop {
     set dist = (starts | map((place, _) -> (place, 0))) + longer | min;
 };
 
-output "dist" = search::dist;
+output dist = search::dist;
 ```
 
 ```rows
@@ -50,7 +50,7 @@ let search = loop {
     set dist = (starts | map((place, _) -> (place, 0))) + longer | min;
 };
 
-output "dist" = search::dist;
+output dist = search::dist;
 ```
 
 ```extra

@@ -30,7 +30,7 @@ let three = near | filter((_, n) -> (n, 3) eq) | map((cell, _) -> (cell, ()));
 let four  = near | filter((_, n) -> (n, 4) eq) | join(now, (cell, _) -> (cell, ()));
 set board = three + four;
 
-output "cells" = now;
+output cells = now;
 ```
 
 ```log
@@ -76,7 +76,7 @@ let three = near | filter((_, n) -> (n, 3) eq) | map((cell, _) -> (cell, ()));
 let four  = near | filter((_, n) -> (n, 4) eq) | join(now, (cell, _) -> (cell, ()));
 set board = three + four;
 
-output "cells" = now;
+output cells = now;
 ```
 
 ```extra

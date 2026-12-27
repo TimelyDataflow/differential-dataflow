@@ -9,4 +9,4 @@ input 1 as right_in : ((int, int), ());
 let right = right_in | map(((a, b), ()) -> (a, b));
 let out = left | join(right, (k, (l, r)) -> (k, ((l, r) add inject L match (L (s -> s)), r)));
 
-output "result" = out | arrange | inspect(total);
+output result = out | arrange | inspect("total");

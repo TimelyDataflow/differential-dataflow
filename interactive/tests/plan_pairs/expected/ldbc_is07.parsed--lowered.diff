@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,11 +1,39 @@
+@@ -1,10 +1,38 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  input 0 as request : ((int, int), ());
@@ -12,6 +12,7 @@
 -let known = reply | map(((who, op), row) -> (who, (op, row))) | join(friend, (who, ((op, row), (f, _))) -> ((f, op) eq, ((who, op), row))) | filter((same, _) -> same) | map((_, (pair, row)) -> (pair, row)) | distinct;
 -let marked = (known | map(((who, _), row) -> (who, (row, 1)))) + (reply + (known | negate) | map(((who, _), row) -> (who, (row, 0))));
 -let ranked = marked | join(person, (who, (((rid, id, text, created), k), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((created neg, who), (id, text, first, last, k)))) | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list);
+-output answer = ranked | map((rid, (rank, ((neg, who), (id, text, first, last, k)))) -> ((rid, rank), (id, text, neg neg, who, first, last, k))) | arrange;
 +input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
 +input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 +input message_by_parent as by_parent : (int, int); -- Reuse the bound trace's index.
@@ -44,8 +45,6 @@
 +let ranked_idx = ranked_join | arrange;
 +let ranked_reduce = ranked_idx | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist);
 +let ranked = ranked_reduce | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list);
- let answer = ranked | map((rid, (rank, ((neg, who), (id, text, first, last, k)))) -> ((rid, rank), (id, text, neg neg, who, first, last, k)));
--output "answer" = answer | arrange;
-+let answer_idx = answer | arrange;
++let answer_map = ranked | map((rid, (rank, ((neg, who), (id, text, first, last, k)))) -> ((rid, rank), (id, text, neg neg, who, first, last, k)));
 +-- Renderer: publish the existing arrangement.
-+output "answer" = answer_idx;
++output answer = answer_map | arrange;

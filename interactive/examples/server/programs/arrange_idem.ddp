@@ -52,4 +52,4 @@ eqsat: {
     set eq = elems + prop | min;
 }
 
-output "classes" = eqsat::eq | map((n, c) -> (n, c)) | arrange | inspect(classes);
+output classes = eqsat::eq | map((n, c) -> (n, c)) | arrange | inspect("classes");

@@ -41,6 +41,16 @@ SPEC = {
     'ic06': ({}, []), 'ic07': ({}, []), 'ic08': ({}, []), 'ic11': ({}, []),
 }
 
+def publish(standing, names):
+    """Make each of `names` an arranged output. Statements that read it keep reading its rows."""
+    for n in names:
+        at = [name_of(s) for s in standing].index(n)
+        if any(re.search(rf'\b{n}\b', s) for s in standing[:at] + standing[at+1:]):
+            standing = [re.sub(rf'\b{n}\b', f'{n}_rows', s) for s in standing] + [f'output {n} = {n}_rows | arrange;']
+        else:
+            standing[at] = re.sub('^let', 'output', standing[at][:-1]) + ' | arrange;'
+    return standing
+
 def split(plan):
     text = (PLANS / f'{plan}.ddp').read_text()
     standing_names, edits = SPEC[plan]
@@ -57,7 +67,7 @@ def split(plan):
                 or (plan in ('ic14',) and name_of(s) in ('answered', 'talks'))]
     oneoff = [s for s in body if s not in standing]
     p = plan[:2] + str(int(plan[2:]))
-    st = imports + standing + [f'output "{n}" = {n} | arrange;' for n in standing_names]
+    st = imports + publish(standing, standing_names)
     oo = request + imports + [f'input {n} : {t};' for n, t in standing_names.items()] + oneoff + exports
     return '\n'.join(st) + '\n', '\n'.join(oo) + '\n'
 

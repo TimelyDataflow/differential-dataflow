@@ -16,7 +16,7 @@ A correction is a row like any other.
 ```program
 input payments : (int, int);   -- account -> dollars
 
-output "balance" = payments | scale | count;
+output balance = payments | scale | count;
 ```
 
 ```log
@@ -38,7 +38,7 @@ check: corrections
 
 ## Task
 
-Add an output `"corrections"` with rows `(account, dollars)` for every row that came in after report 0.
+Add an output `corrections` with rows `(account, dollars)` for every row that came in after report 0.
 
 ## Hint
 
@@ -48,9 +48,9 @@ Filter on the report, then drop the time.
 ```solution
 input payments : (int, int);
 
-output "balance" = payments | scale | count;
+output balance = payments | scale | count;
 
-output "corrections" = payments | lift
+output corrections = payments | lift
     | filter((_, (_, (report, day))) -> (report, 0) gt)
     | map((account, (dollars, _)) -> (account, dollars));
 ```

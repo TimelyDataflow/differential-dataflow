@@ -12,8 +12,7 @@ let weighted_map = talks | map(x -> (x, ()));
 let weighted_idx = weighted_map | arrange;
 let weighted_reduce = weighted_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 let weighted_join = weighted_reduce | join(pals, (pair, (n, ())) -> (pair, n));
-let weighted = weighted_join | map(((a, b), n) -> (a, (b, (((0, n), (1, 40) range) fold (((acc, n), k) ->
+let weighted_map2 = weighted_join | map(((a, b), n) -> (a, (b, (((0, n), (1, 40) range) fold (((acc, n), k) ->
                            ((acc, ((((k, (k, 1) sub) mul, 1) add, n) gt, 1, 0) select) add, n)) .0, 1) add)));
-let weighted_idx2 = weighted | arrange;
 -- Renderer: publish the existing arrangement.
-output "weighted" = weighted_idx2;
+output weighted = weighted_map2 | arrange;

@@ -21,7 +21,7 @@ let search = loop {
     set seen = starts + next | distinct;
 };
 
-output "reached" = search::seen;
+output reached = search::seen;
 ```
 
 ```log
@@ -43,7 +43,7 @@ check: cut_off
 
 ## Task
 
-Add an output `"cut_off"` with a row `(place, ())` for each place that has a link going out but cannot be reached.
+Add an output `cut_off` with a row `(place, ())` for each place that has a link going out but cannot be reached.
 
 ## Hint
 
@@ -60,11 +60,11 @@ let search = loop {
     set seen = starts + next | distinct;
 };
 
-output "reached" = search::seen;
+output reached = search::seen;
 
 let seen   = search::seen;
 let places = links | map((from, _) -> (from, ())) | distinct;
-output "cut_off" = places(p, _) * !seen(p, _) |- (p, ());
+output cut_off = places(p, _) * !seen(p, _) |- (p, ());
 ```
 
 ```extra

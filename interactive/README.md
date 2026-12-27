@@ -155,7 +155,7 @@ You get to choose!
 
 ```
 -- Access spreads from `grants` through `groups`, except where `barred`.
-output "access" = sharing::allowed;
+output access = sharing::allowed;
 sharing: {
    var allowed : ((Member, int), Access);  -- (member, doc) -> strongest
    set allowed = offered
@@ -318,7 +318,7 @@ The implementation has four parts.
 
 ### Where arrangements enter the program
 
-Consider `output "pairs" = x | join(y);` with two declared inputs.
+Consider `output pairs = x | join(y);` with two declared inputs.
 If the client feeds both inputs, lowering inserts an `arrange` on each side.
 If the load binds `y` to another program's output, the join uses that trace directly.
 The same rule applies when a loop or region reads an index from its parent.

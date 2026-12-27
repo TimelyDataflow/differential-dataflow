@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,28 +1,63 @@
+@@ -1,28 +1,62 @@
 -input store : (int, (int, int));
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
@@ -74,10 +74,10 @@
 +let latest = latest_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
  let new_rows = latest | map((k, (nw, v)) -> (k, (nw neg, v)));
  let old_rows = latest | join(store, (k, (_, (sw, sv))) -> (k, (sw, sv)));
+-output rollback = rb;
+-output delta = new_rows + (old_rows | negate);
 +let delta_neg = old_rows | negate;
-+let delta_rows = new_rows + delta_neg;
 +-- Renderer: build an export arrangement.
- output "rollback" = rb;
--output "delta" = new_rows + (old_rows | negate);
++output delta = new_rows + delta_neg;
 +-- Renderer: build an export arrangement.
-+output "delta" = delta_rows;
++output rollback = res::rollback;

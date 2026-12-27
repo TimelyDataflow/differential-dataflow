@@ -34,7 +34,6 @@ let p3 = down | map(((b, c), ()) -> (b, c)) | lift
     | half_join(pairs, 1, ((a, c), ((b, ()), t)) -> (a, ((b, c), t)));
 
 -- Each found triangle carries the time of the change that found it; `delay` puts it there.
-let triangles = (p1 + p2 + p3) | delay((_, (_, t)) -> t) | map((a, (bc, _)) -> (a, bc));
+output triangles = (p1 + p2 + p3) | delay((_, (_, t)) -> t) | map((a, (bc, _)) -> (a, bc));
 
-output "triangles" = triangles;
-output "total" = triangles | map(_ -> ()) | count;
+output total = triangles | map(_ -> ()) | count;

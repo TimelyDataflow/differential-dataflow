@@ -14,7 +14,7 @@ Store 1 has two sales, and gets one answer.
 -- Rows are (store, dollars).
 input sales : (int, int);
 
-output "cheapest" = sales | min;
+output cheapest = sales | min;
 ```
 
 ```rows
@@ -31,7 +31,7 @@ check: largest
 ## Task
 
 There is no `max`.
-Add an output `"largest"` with each store's largest sale.
+Add an output `largest` with each store's largest sale.
 
 ## Hint
 
@@ -41,9 +41,9 @@ The largest value is the least one after you flip the signs.
 ```solution
 input sales : (int, int);
 
-output "cheapest" = sales | min;
+output cheapest = sales | min;
 
-output "largest" = sales
+output largest = sales
     | map((store, dollars) -> (store, dollars neg))
     | min
     | map((store, flipped) -> (store, flipped neg));

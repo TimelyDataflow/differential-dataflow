@@ -15,24 +15,19 @@ refine: {
     let kids = cells | flatmap((n, ()) -> n call grow map ((kid, _) -> (kid, ())));
     set cells = seeds + kids | distinct;
 }
-let cells = refine::cells;
+let cell_rows = refine::cells;
 
 -- A float from a pair, a nested shape, and a filter on a registered result.
-let blended = cells | map((n, ()) -> (n, (n, (n, 1) add) call blend));
-let described = cells | map((n, ()) -> (n, n call describe));
-let big = described | filter((_, ((m), _)) -> (m, 40) gt);
+output blended = cell_rows | map((n, ()) -> (n, (n, (n, 1) add) call blend)) | arrange | inspect("total");
+let descriptions = cell_rows | map((n, ()) -> (n, n call describe));
+output big = descriptions | filter((_, ((m), _)) -> (m, 40) gt) | arrange | inspect("total");
 
 -- A call with no arguments, and one with a columnar kernel.
-let sevens = cells | map((n, ()) -> (n, (() call seven, n) add));
-let doubled = cells | map((n, ()) -> (n, n call double));
+output sevens = cell_rows | map((n, ()) -> (n, (() call seven, n) add)) | arrange | inspect("total");
+output doubled = cell_rows | map((n, ()) -> (n, n call double)) | arrange | inspect("total");
 
 -- A join whose projection calls a registered function on both sides.
-let joined = cells | join(described, (n, ((), ((m), _))) -> (n, (n, m) call blend));
+output joined = cell_rows | join(descriptions, (n, ((), ((m), _))) -> (n, (n, m) call blend)) | arrange | inspect("total");
 
-output "cells" = cells | arrange | inspect(total);
-output "blended" = blended | arrange | inspect(total);
-output "described" = described | arrange | inspect(total);
-output "big" = big | arrange | inspect(total);
-output "joined" = joined | arrange | inspect(total);
-output "sevens" = sevens | arrange | inspect(total);
-output "doubled" = doubled | arrange | inspect(total);
+output cells = cell_rows | arrange | inspect("total");
+output described = descriptions | arrange | inspect("total");

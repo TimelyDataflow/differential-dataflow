@@ -34,7 +34,7 @@ let trimming = loop {
     set dropped = back::turned - links;
 };
 
-output "on_a_circle" = trimming::kept;
+output on_a_circle = trimming::kept;
 ```
 
 ```rows
@@ -52,7 +52,7 @@ check: one_way
 
 ## Task
 
-Add an output `"one_way"` with the links that are on no circle.
+Add an output `one_way` with the links that are on no circle.
 
 ## Hint
 
@@ -81,9 +81,9 @@ let trimming = loop {
     set dropped = back::turned - links;
 };
 
-output "on_a_circle" = trimming::kept;
+output on_a_circle = trimming::kept;
 
-output "one_way" = links - trimming::kept;
+output one_way = links - trimming::kept;
 ```
 
 ```extra

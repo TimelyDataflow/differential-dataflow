@@ -40,7 +40,7 @@ let active_runs = labels::label
 let part_numbers = maximal | map((r, s, _, v) -> ((r, s), v)) | join(active_runs, (run, (v, _)) -> (run, v));
 -- ((row, start), value)
 
-output "result" = part_numbers
+output result = part_numbers
     | map((_, v) -> ((), v)) | collect
     | map((k, vs) -> (k, vs fold_add))
-    | arrange | inspect(part1);
+    | arrange | inspect("part1");

@@ -20,5 +20,5 @@ chain: {
     set active = seeds + mapped + unmapped | distinct;
 }
 
-output "result" = chain::active | filter(((stage, _), _) -> (stage, 7) eq)
-    | map(((_, idx), _) -> ((), idx)) | min | arrange | inspect(part1);
+output result = chain::active | filter(((stage, _), _) -> (stage, 7) eq)
+    | map(((_, idx), _) -> ((), idx)) | min | arrange | inspect("part1");

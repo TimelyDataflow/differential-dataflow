@@ -33,6 +33,4 @@ let triangles = by_second | join(by_first, ((rid, b), (a, c)) -> ((rid, a, c), b
 let counted = triangles | count;
 let none    = request | map(((rid, _, _, _), ()) -> (rid, ()));
 let zero    = none - (none | join(counted, (rid, ((), _)) -> (rid, ())));
-let answer  = (counted | map((rid, n) -> ((rid, 0), (n)))) + (zero | map((rid, ()) -> ((rid, 0), (0))));
-
-output "answer" = answer | arrange;
+output answer  = (counted | map((rid, n) -> ((rid, 0), (n)))) + (zero | map((rid, ()) -> ((rid, 0), (0)))) | arrange;

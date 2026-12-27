@@ -8,7 +8,7 @@ let points = dups
     | map(((card, value), _) -> (card, value)) | collect
     | map((card, values) -> (card, (0, values) fold ((acc, _) -> ((acc, 0) eq, 1, (acc, 2) mul) select)));
 
-output "result" = points
+output result = points
     | map((_, p) -> ((), p)) | collect
     | map((k, ps) -> (k, ps fold_add))
-    | arrange | inspect(part1);
+    | arrange | inspect("part1");

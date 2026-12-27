@@ -14,9 +14,9 @@ fn tapped_changes_sum_to_the_export_and_are_taken_once() {
             enum Three = A int | B int | C int;
             input 0 as pairs_in : ((int, int), ());
             let pairs = pairs_in | map(((a, b), ()) -> (a, b));
-            output "plain" = pairs;
-            output "lists" = pairs | collect;
-            output "tagged" = pairs | map((a, b) -> (a, b inject C));
+            output plain = pairs;
+            output lists = pairs | collect;
+            output tagged = pairs | map((a, b) -> (a, b inject C));
 
         "#));
         interactive::passes::optimize(&mut program);

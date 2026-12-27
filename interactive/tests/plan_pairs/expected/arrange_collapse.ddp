@@ -1,6 +1,5 @@
 -- Time lanes: epoch.
 input 0 as rows : (int, ());
 let arranged = rows | arrange;
-let counts_reduce = arranged | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 -- Renderer: publish the existing arrangement.
-output "counts" = counts_reduce;
+output counts = arranged | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));

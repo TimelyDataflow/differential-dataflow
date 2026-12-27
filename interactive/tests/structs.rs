@@ -43,21 +43,21 @@ const DECLARED: &str = r#"
 /// the tuple of its fields' shapes; a struct pattern or construction is a tuple ascribed that tuple.
 const PAIRS: &[(&str, &str)] = &[
     // a field read through an ascribed parameter, and through a field declared as a struct
-    ("input 0 as rows : (int, Post); output \"out\" = rows | map((k, m : Post) -> (m.author.city, m.likes));",
-     "input 0 as rows : (int, ((int, int), Kind, int)); output \"out\" = rows | map((k, m : ((int, int), Kind, int)) -> (m.0.1, m.2));"),
+    ("input 0 as rows : (int, Post); output out = rows | map((k, m : Post) -> (m.author.city, m.likes));",
+     "input 0 as rows : (int, ((int, int), Kind, int)); output out = rows | map((k, m : ((int, int), Kind, int)) -> (m.0.1, m.2));"),
     // struct patterns, nested, with `..`
-    ("input 0 as rows : (int, Post); output \"out\" = rows | map((k, Post { author = Person { city, .. }, likes, .. }) -> (city, likes));",
-     "input 0 as rows : (int, ((int, int), Kind, int)); output \"out\" = rows | map((k, ((_, city) : (int, int), _, likes) : ((int, int), Kind, int)) -> (city, likes));"),
+    ("input 0 as rows : (int, Post); output out = rows | map((k, Post { author = Person { city, .. }, likes, .. }) -> (city, likes));",
+     "input 0 as rows : (int, ((int, int), Kind, int)); output out = rows | map((k, ((_, city) : (int, int), _, likes) : ((int, int), Kind, int)) -> (city, likes));"),
     // a construction
-    ("input 0 as rows : (int, Person); output \"out\" = rows | map((k, p : Person) -> (k, Post { likes = 0, author = p, kind = () inject Click }));",
-     "input 0 as rows : (int, (int, int)); output \"out\" = rows | map((k, p : (int, int)) -> (k, (p, () inject Click, 0) : ((int, int), Kind, int)));"),
+    ("input 0 as rows : (int, Person); output out = rows | map((k, p : Person) -> (k, Post { likes = 0, author = p, kind = () inject Click }));",
+     "input 0 as rows : (int, (int, int)); output out = rows | map((k, p : (int, int)) -> (k, (p, () inject Click, 0) : ((int, int), Kind, int)));"),
     // fragments: struct patterns erase to tuples, `_` for what `..` skips
     ("input 0 as people : (int, Person);
       input 1 as posts : (int, Post);
-      output \"out\" = posts(p, Post { author = Person { id = a, .. }, kind = View(n), likes }) * people(a, Person { city, .. }) |- (city, (p, n, likes));",
+      output out = posts(p, Post { author = Person { id = a, .. }, kind = View(n), likes }) * people(a, Person { city, .. }) |- (city, (p, n, likes));",
      "input 0 as people : (int, (int, int));
       input 1 as posts : (int, ((int, int), Kind, int));
-      output \"out\" = posts(p, ((a, _), View(n), likes)) * people(a, (_, city)) |- (city, (p, n, likes));"),
+      output out = posts(p, ((a, _), View(n), likes)) * people(a, (_, city)) |- (city, (p, n, likes));"),
 ];
 
 /// What `ddir-plan` prints by default: every stage, from lowering to the as-of drop.
@@ -104,10 +104,10 @@ fn struct_errors_say_what_is_wrong() {
         ("struct P = { a: int }; enum P = One;", "type `P` declared twice"),
         ("struct P = { a: Q }; struct Q = { b: P };", "recursive types: P -> Q -> P"),
         ("struct P = { a: Missing };", "unknown type `Missing`"),
-        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output \"out\" = x(k, P { a }) |- (k, a);", "`P { … }` does not name `b`"),
-        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output \"out\" = x(k, P { a, c, .. }) |- (k, a);", "struct `P` has no field `c`"),
-        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output \"out\" = x(k, P { a, a = z, .. }) |- (k, a);", "`P { … }` names `a` twice"),
-        ("input 0 as x : (int, int); output \"out\" = x(k, Q { a, .. }) |- (k, a);", "unknown struct `Q`"),
+        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output out = x(k, P { a }) |- (k, a);", "`P { … }` does not name `b`"),
+        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output out = x(k, P { a, c, .. }) |- (k, a);", "struct `P` has no field `c`"),
+        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output out = x(k, P { a, a = z, .. }) |- (k, a);", "`P { … }` names `a` twice"),
+        ("input 0 as x : (int, int); output out = x(k, Q { a, .. }) |- (k, a);", "unknown struct `Q`"),
     ] {
         rejects(src, expected);
     }

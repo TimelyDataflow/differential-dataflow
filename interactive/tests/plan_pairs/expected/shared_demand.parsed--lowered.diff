@@ -1,20 +1,15 @@
 --- parsed
 +++ lowered
-@@ -1,5 +1,14 @@
+@@ -1,5 +1,11 @@
 +-- Time lanes: epoch.
  input 0 as rows_in : (int, (int, int));
  let rows = rows_in | map((k, v) -> (k, v));
--output "first" = rows | map((k, (a, _)) -> (k, a));
--output "second" = rows | map((k, (_, b)) -> (k, b));
--output "counts" = rows | count;
-+let first_map = rows | map((k, (a, _)) -> (k, a));
-+let second_map = rows | map((k, (_, b)) -> (k, b));
++-- Renderer: build an export arrangement.
+ output first = rows | map((k, (a, _)) -> (k, a));
++-- Renderer: build an export arrangement.
+ output second = rows | map((k, (_, b)) -> (k, b));
+-output counts = rows | count;
 +let counts_map = rows | map(x -> (x, ()));
 +let counts_idx = counts_map | arrange;
-+let counts_reduce = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
-+-- Renderer: build an export arrangement.
-+output "first" = first_map;
-+-- Renderer: build an export arrangement.
-+output "second" = second_map;
 +-- Renderer: publish the existing arrangement.
-+output "counts" = counts_reduce;
++output counts = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));

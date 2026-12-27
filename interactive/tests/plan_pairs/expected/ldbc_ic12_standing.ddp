@@ -15,11 +15,9 @@ let below = loop {
     let below_reduce = below_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
     set below = below_reduce;
 };
-let below_hl = below::below | map(((low, high), ()) -> (high, low));
-let reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
-let below_hl_idx = below_hl | arrange;
-let reply_idx = reply | arrange;
+let below_hl_map = below::below | map(((low, high), ()) -> (high, low));
 -- Renderer: publish the existing arrangement.
-output "below_hl" = below_hl_idx;
+output below_hl = below_hl_map | arrange;
+let reply_rows = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
 -- Renderer: publish the existing arrangement.
-output "reply" = reply_idx;
+output reply = reply_rows | arrange;

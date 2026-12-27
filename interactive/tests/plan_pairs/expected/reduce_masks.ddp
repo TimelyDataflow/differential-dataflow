@@ -2,29 +2,23 @@
 input 0 as rows : ((int, int), ());
 input 1 as values : (int, (int, int));
 let rows_idx = rows | arrange;
-let counted = rows_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+let counted_rows = rows_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+-- Renderer: build an export arrangement.
+output out = counted_rows | map(((a, _), n) -> (a, n));
 let values_idx = values | arrange;
-let custom = values_idx | reduce((_, a) -> a map ((a, b) -> (((), a.1), (b, 2) mul)));
-let out_map = counted | map(((a, _), n) -> (a, n));
-let minimum_reduce = values_idx | reduce(limit 1, (_, a) -> (((), a head.0.1), 1) enlist);
+-- Renderer: publish the existing arrangement.
+output minimum = values_idx | reduce(limit 1, (_, a) -> (((), a head.0.1), 1) enlist);
 let unique_map = values | map(x -> (x, ()));
 let unique_idx = unique_map | arrange;
 let unique_reduce = unique_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-let unique_map2 = unique_reduce | map(((a, (_, b)), _) -> (a, ((), b)));
+-- Renderer: build an export arrangement.
+output unique = unique_reduce | map(((a, (_, b)), _) -> (a, ((), b)));
 let counted_map = values | map((a, _) -> (a, ()));
 let counted_idx = counted_map | arrange;
-let counted_reduce = counted_idx | reduce((_, a) -> a map (_ -> ((), 1)));
-let collected_reduce = values_idx | reduce(_ -> ((), 1) enlist);
-let custom_map = custom | map((k, (_, v)) -> ((k, v), ()));
--- Renderer: build an export arrangement.
-output "out" = out_map;
 -- Renderer: publish the existing arrangement.
-output "minimum" = minimum_reduce;
--- Renderer: build an export arrangement.
-output "unique" = unique_map2;
+output counted = counted_idx | reduce((_, a) -> a map (_ -> ((), 1)));
 -- Renderer: publish the existing arrangement.
-output "counted" = counted_reduce;
--- Renderer: publish the existing arrangement.
-output "collected" = collected_reduce;
+output collected = values_idx | reduce(_ -> ((), 1) enlist);
+let custom_rows = values_idx | reduce((_, a) -> a map ((a, b) -> (((), a.1), (b, 2) mul)));
 -- Renderer: build an export arrangement.
-output "custom" = custom_map;
+output custom = custom_rows | map((k, (_, v)) -> ((k, v), ()));

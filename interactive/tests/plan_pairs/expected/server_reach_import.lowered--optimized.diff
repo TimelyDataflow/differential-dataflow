@@ -21,5 +21,5 @@
 -    set reach = reach_map2;
 +    set reach = reach_reduce;
  };
- let result_inspect = reach::reach | inspect(reach);
  -- Renderer: build an export arrangement.
+ output result = reach::reach | inspect("reach");

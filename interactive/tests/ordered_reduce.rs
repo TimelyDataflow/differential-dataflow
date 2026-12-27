@@ -55,11 +55,11 @@ fn ordered_min_collect_and_batched_reconciliation_match_their_definitions() {
             r#"
             input 0 as x_in : ((int, int, List(int)), ());
             let x = x_in | map(((k, n, xs), ()) -> (k, (n, xs)));
-            output "keyed" = x;
-            output "minimum" = x | min;
-            output "collected" = x | collect;
-            output "counted" = x | map((k, _) -> k) | count;
-            output "distinct" = x | distinct;
+            output keyed = x;
+            output minimum = x | min;
+            output collected = x | collect;
+            output counted = x | map((k, _) -> k) | count;
+            output distinct = x | distinct;
         "#,
         ));
         interactive::passes::optimize(&mut program);
@@ -119,10 +119,10 @@ fn batched_equality_spans_windows_and_retracts_compound_keys() {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
             input 0 as x_in : ((int, List(int)), ());
             let x = x_in | map(((k, xs), ()) -> ((k, (k, 7) mul), xs));
-            output "keyed" = x;
-            output "minimum" = x | min;
-            output "collected" = x | collect;
-            output "counted" = x | map((k, _) -> k) | count;
+            output keyed = x;
+            output minimum = x | min;
+            output collected = x | collect;
+            output counted = x | map((k, _) -> k) | count;
         "#));
         interactive::passes::optimize(&mut program);
         let mut col = Server::new();
@@ -153,11 +153,11 @@ fn lambdas_reading_part_of_their_input_match_their_definitions() {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
             input 0 as x_in : ((int, int, List(int)), ());
             let x = x_in | map(((k, n, xs), ()) -> ((k, (k, 3) mul), (n, xs)));
-            output "keyed" = x;
-            output "lengths" = x | reduce((_, vals) -> (vals len, 1) enlist);
-            output "sums" = x | reduce((_, vals) -> let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter);
-            output "firsts" = x | reduce((_, vals) -> vals map (((n, _), d) -> (n, d)));
-            output "sizes" = x | reduce((k, vals) -> (vals map (((_, xs), d) -> (xs len, d)), (k.1, 1) enlist) append);
+            output keyed = x;
+            output lengths = x | reduce((_, vals) -> (vals len, 1) enlist);
+            output sums = x | reduce((_, vals) -> let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter);
+            output firsts = x | reduce((_, vals) -> vals map (((n, _), d) -> (n, d)));
+            output sizes = x | reduce((k, vals) -> (vals map (((_, xs), d) -> (xs len, d)), (k.1, 1) enlist) append);
         "#));
         interactive::passes::optimize(&mut program);
         let mut col = Server::new();
@@ -215,9 +215,9 @@ fn limited_reduces_see_each_keys_first_values() {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
             input 0 as x_in : ((int, int, List(int)), ());
             let x = x_in | map(((k, n, xs), ()) -> (k, (n, xs)));
-            output "first_two" = x | reduce(limit 2, (_, vals) -> vals);
-            output "how_many" = x | reduce(limit 2, (_, vals) -> (vals len, 1) enlist);
-            output "minimum" = x | min;
+            output first_two = x | reduce(limit 2, (_, vals) -> vals);
+            output how_many = x | reduce(limit 2, (_, vals) -> (vals len, 1) enlist);
+            output minimum = x | min;
         "#));
         interactive::passes::optimize(&mut program);
         let mut col = Server::new();

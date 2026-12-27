@@ -45,7 +45,7 @@
 //! - `| filter((k, v) -> mask)` — keep rows where the lambda gives a nonzero `Int`.
 //! - `| flatmap((k, v) -> list)` — any number of rows, of any shape.
 //!   For positions, write `((0, l len) range, l) zip`; keys are chosen by the lambda.
-//! - `| negate` · `| arrange` · `| inspect(label)`.
+//! - `| negate` · `| arrange` · `| inspect("tag")`.
 //! - `| scale` — take `(x, factor)` to `x`, a row of any shape, multiplying the diff by the factor. One operand must be an integer, the other an integer or nested product of integers. Reduce product diffs before publication.
 //! - `| lift` — pair each value with its whole time, `(key, (val, time))`, the time a tuple
 //!   of the root coordinates and every enclosing loop coordinate.
@@ -98,12 +98,12 @@
 //! Tests run at the first checkpoint that has their arguments. Use `!@name(args)` to negate a test.
 //! Even the parsed view shows the expansion.
 //!
-//! Statements include `let x = …;`, `set x = …;` and root-only `output "name" = …;`.
+//! Statements include `let x = …;`, `set x = …;` and root-only `output name = …;`.
 //! At a program or function root, `input edges : shape;` declares the input labelled `edges` and
 //! binds it to that name. `input edges as links : shape;` binds only `links`, and leaves the name
 //! `edges` free; clients, loads and calls still use the label. A program's numbered input needs a
 //! name, as `input 0 as links : shape;`. A label is declared once.
-//! At a program or function root, `output name = …;` also binds `name` as a local let.
+//! An `output` also binds its name, as a `let` does, so no other binding in the root may have it.
 //! Both `let name = region { … };` and `let name = loop { … };` nest scopes.
 //! Only a loop adds a coordinate. The spelling `name: { … }` also means loop.
 //! Feedback advances the last coordinate by one. Inside a loop this is the
@@ -162,6 +162,7 @@
 
 use super::*;
 use crate::ir::Lambda;
+use crate::plan::ddp::identifier;
 
 mod fragment;
 
@@ -399,8 +400,8 @@ fn lex(input: &str, from: usize) -> Vec<Token> {
             '>' => { chars.next(); tokens.push(Token::Gt); },
             '=' => { chars.next(); tokens.push(Token::Eq); },
             '"' => {
-                // String literal: the quoted name in `output "..." = ...`.
-                // Names carry no escapes, so read verbatim up to the closing quote.
+                // String literal: the tag in `inspect("...")`.
+                // Tags carry no escapes, so read verbatim up to the closing quote.
                 chars.next();
                 let mut s = String::new();
                 let mut closed = false;
@@ -674,7 +675,7 @@ impl Parser {
         self.expect(&Token::LBrace);
         let body = self.parse_program();
         self.expect(&Token::RBrace);
-        assert!(!body.iter().any(|s| matches!(s, Stmt::PublicLet(..))),
+        assert!(!body.iter().any(|s| matches!(s, Stmt::Output(..))),
             "declare outputs at the program or function root");
         assert!(!body.iter().any(|s| matches!(s, Stmt::Input(..))),
             "declare inputs at the program or function root");
@@ -728,7 +729,7 @@ impl Parser {
         let label = match self.next() {
             Token::Ident(name) => InputId::Name(name),
             Token::Int(n) if self.params.is_none() => numbered(n),
-            Token::Str(name) => panic!("an input's declaration takes its name without quotes, as `input {name}`"),
+            Token::Str(name) => panic!("an input's declaration takes its name without quotes, as `input {}`", identifier(&name)),
             other => panic!("expected an input's name, got {other}"),
         };
         let name = match (&label, self.peek()) {
@@ -787,17 +788,16 @@ impl Parser {
             Token::Set => { self.next(); let n = self.parse_ident(); self.expect(&Token::Eq); let e = self.parse_pipe_expr(); self.expect(&Token::Semi); Stmt::Set(n, e) },
             Token::Output => {
                 self.next();
-                let (name, public) = match self.next() {
-                    Token::Ident(s) => (s, true),
-                    Token::Str(s) if self.params.is_none() => (s, false),
-                    o if self.params.is_some() => panic!("expected a function output name, got {o}"),
-                    o => panic!("expected an identifier or quoted label after `output`, got {o}"),
+                let name = match self.next() {
+                    Token::Ident(name) => name,
+                    Token::Str(name) => panic!("an output's name takes no quotes, as `output {} = …;`", identifier(&name)),
+                    other => panic!("expected an output's name, got {other}"),
                 };
                 let shape = self.declared_shape();
                 self.expect(&Token::Eq);
                 let e = self.parse_pipe_expr();
                 self.expect(&Token::Semi);
-                if public { Stmt::PublicLet(name, shape, e) } else { Stmt::Output(name, shape, e) }
+                Stmt::Output(name, shape, e)
             },
             Token::Ident(word) if word == "func" && matches!(self.tokens[self.pos + 1], Token::Ident(_)) => {
                 assert!(self.params.is_none(), "nested function declarations are not supported");
@@ -945,7 +945,16 @@ impl Parser {
                 let time = self.slot();
                 Expr::JoinFunction(Box::new(lhs), Lambda::compose("(k, v)", &[(&time, "(k, v)".into())], |r| format!("((k, v), {}, 1) enlist", r[0])))
             },
-            Token::Ident(name) if name == "inspect" => { self.next(); self.expect(&Token::LParen); let l = self.parse_ident(); self.expect(&Token::RParen); Expr::Inspect(Box::new(lhs), l) },
+            Token::Ident(name) if name == "inspect" => {
+                self.next(); self.expect(&Token::LParen);
+                let tag = match self.next() {
+                    Token::Str(tag) => tag,
+                    Token::Ident(tag) => panic!("an `inspect` tag is text in quotes, as `inspect(\"{tag}\")`"),
+                    other => panic!("expected an `inspect` tag in quotes, got {other}"),
+                };
+                self.expect(&Token::RParen);
+                Expr::Inspect(Box::new(lhs), tag)
+            },
             other => panic!("expected a step after `|`, got {other}"),
         }
     }
@@ -1090,7 +1099,7 @@ mod tests {
     fn types_resolve_after_uses_and_in_dependency_order() {
         let stmts = parse(r#"
             input 0 as rows : (int, Inner);
-            output "out" = rows | map((k, v) -> (k, v inject Outer::Wrap));
+            output out = rows | map((k, v) -> (k, v inject Outer::Wrap));
             enum Outer = Wrap Inner | Empty;
             enum Nested = Lane List(Option(Inner));
             enum Inner = Leaf int;
@@ -1103,7 +1112,7 @@ mod tests {
     fn a_type_inside_a_scope_is_visible_at_the_root() {
         let stmts = parse(r#"
             input 0 as rows : (int, Member);
-            output "out" = rows | map((k, v) -> (k, v inject Group));
+            output out = rows | map((k, v) -> (k, v inject Group));
             inner: { enum Member = User int; }
             enum Group = Group Member;
         "#);
@@ -1192,7 +1201,7 @@ mod tests {
             let text = format!("input {word} : (int, int);
                 let a = {word} | distinct + {word}(k, v) * {word}(v, w) |- (k, w);
                 {word}: {{ set {word} = {word}; }}
-                output {word} = a | join({word}::{word}) | inspect({word});");
+                output {word} = a | join({word}::{word}) | inspect(\"{word}\");");
             assert_eq!(parse(&text).len(), 4, "{word}");
         }
     }
@@ -1208,15 +1217,15 @@ mod tests {
             ("s: { input a : int; }", "declare inputs at the program or function root"),
             ("input 0 as a : (int, int);\nlet b = a\n  | map((k, v) -> (k, (v, 1) add)\n  | count;", "the `(` on line 3 is not closed"),
             ("r: {\n  let b = a | join(c,\n    (k, x) -> (k, x); }", "the `(` on line 2 does not match the `}` on line 3"),
-            ("output \"b\" = a\n  | map((k, v) -> (k, [1, 2));", "the `[` on line 2 does not match the `)` on line 2"),
-            ("output \"b\" = a\n  | map((k, v) -> (k, v]));", "the `(` on line 2 does not match the `]` on line 2"),
+            ("output b = a\n  | map((k, v) -> (k, [1, 2));", "the `[` on line 2 does not match the `)` on line 2"),
+            ("output b = a\n  | map((k, v) -> (k, v]));", "the `(` on line 2 does not match the `]` on line 2"),
             ("let b = a\n  | map((k, v) -> (k, \"x));\noutput b = b;", "the `\"` on line 2 is not closed on that line"),
-            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput \"b\" = b;", "the `\"` on line 2 is not closed on that line"),
-            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput \"b)]\" = b | map((k, v) -> (k, \"y\"));", "the `\"` on line 2 is not closed on that line"),
-            ("let b = a\noutput \"b\" = b;", "expected `;`, got `output`"),
-            ("output \"b\" = a | map((k, v) -> (k, v)));", "expected `;`, got `)`"),
-            ("output \"b\" = a | mpa((k, v) -> (k, v));", "expected a step after `|`, got `mpa`"),
-            ("output \"b\" = a", "expected `;`, got the end of the program"),
+            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput c = b | inspect(\"b\");", "the `\"` on line 2 is not closed on that line"),
+            ("let b = a\n  | map((k, v) -> (k, \"x));\noutput c = b | inspect(\"b)]\") | map((k, v) -> (k, \"y\"));", "the `\"` on line 2 is not closed on that line"),
+            ("let b = a\noutput c = b;", "expected `;`, got `output`"),
+            ("output b = a | map((k, v) -> (k, v)));", "expected `;`, got `)`"),
+            ("output b = a | mpa((k, v) -> (k, v));", "expected a step after `|`, got `mpa`"),
+            ("output b = a", "expected `;`, got the end of the program"),
         ] {
             let message = panic_text(text);
             assert_eq!(message, expected, "{text}");

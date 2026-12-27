@@ -1,2 +1,2 @@
 input rows : (int, int);
-output "out" = rows | lift | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
+output out = rows | lift | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));

@@ -35,4 +35,4 @@ outer: {
     set trim = trim_bwd - edges;
 }
 
-output "result" = outer::scc | map(_ -> ((), ())) | arrange | inspect(total);
+output result = outer::scc | map(_ -> ((), ())) | arrange | inspect("total");

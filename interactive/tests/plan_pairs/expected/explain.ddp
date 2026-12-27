@@ -63,4 +63,4 @@ let explain = loop {
     set demand_set_0 = item_map16;
 };
 -- Renderer: build an export arrangement.
-output "demand:0" = explain::demand_0;
+output demand_0 = explain::demand_0;

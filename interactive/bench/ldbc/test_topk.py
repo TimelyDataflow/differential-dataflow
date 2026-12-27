@@ -37,16 +37,15 @@ def program():
              for name,(order,limit,keys) in COMPILED.items()}
     for name, ranked in plans.items():
         name = 'compiled_'+name
-        exports.append(f'output "{name}" = {compiler.emit(ranked)} | arrange;')
+        exports.append(f'output {name} = {compiler.emit(ranked)} | arrange;')
     lines = [*compiler.lines, *exports, f'let values = {initial} '
              '| map((row, ()) -> (row.0, (row.1, row.2, row)));',
-             'let baseline = values | collect | flatmap((k, vals) -> (k, ((0, vals len) range, vals) zip) cap_list) '
-             '| filter((_, (rank, _)) -> (rank, 20) lt);',
-             'output "baseline" = baseline | map((key, value) -> ((key, value.0), value.1)) | arrange;']
+             'output baseline = values | collect | flatmap((k, vals) -> (k, ((0, vals len) range, vals) zip) cap_list) '
+             '| filter((_, (rank, _)) -> (rank, 20) lt) | map((key, value) -> ((key, value.0), value.1)) | arrange;']
     for name, (buckets, hash_key) in VARIANTS.items():
         stages, last = pipeline('values', name, buckets, hash_key)
         lines.extend(stages)
-        lines.append(f'output "{name}" = {last} '
+        lines.append(f'output {name} = {last} '
                      '| map((key, value) -> ((key, value.0), value.1)) | arrange;')
     return '\n'.join(lines)
 

@@ -7,7 +7,6 @@ let answer_map = request | map(((rid, m), ()) -> (m, rid));
 let answer_idx = answer_map | arrange;
 let answer_join = answer_idx | join(message, (_, (rid, (_, _, who, _, _, _, _, _, _, _, _, _, _))) -> (who, rid));
 let answer_idx2 = answer_join | arrange;
-let answer = answer_idx2 | join(person, (who, (rid, (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (who, first, last)));
-let answer_idx3 = answer | arrange;
+let answer_join2 = answer_idx2 | join(person, (who, (rid, (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (who, first, last)));
 -- Renderer: publish the existing arrangement.
-output "answer" = answer_idx3;
+output answer = answer_join2 | arrange;

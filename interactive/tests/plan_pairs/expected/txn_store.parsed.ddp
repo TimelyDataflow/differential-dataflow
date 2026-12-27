@@ -1,2 +1,2 @@
-input 0 as store : (int, (int, int));
-output "store" = store;
+input 0 as rows : (int, (int, int));
+output store = rows;

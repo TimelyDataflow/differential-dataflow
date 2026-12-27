@@ -13,4 +13,4 @@ matching: {
     set removals = removals + by_a - props | arrange;
 }
 
-output "result" = matching::props | map(_ -> ((), ())) | arrange | inspect(total);
+output result = matching::props | map(_ -> ((), ())) | arrange | inspect("total");

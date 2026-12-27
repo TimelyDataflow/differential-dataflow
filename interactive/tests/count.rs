@@ -9,10 +9,10 @@ const PROGRAM: &str = r#"
     let pairs = pairs_in | map(((a, b), ()) -> ((a), (b)));
     let shifted = pairs | map((a, (b)) -> (a, ((b, 1) add)));
 
-    output "positive" = pairs | map((k, _) -> k) | count;
-    output "negative" = pairs | negate | map((k, _) -> k) | count;
-    output "mixed" = (pairs + pairs - shifted - shifted - shifted) | map((k, _) -> k) | count;
-    output "cancel" = (pairs - shifted) | map((k, _) -> k) | count;
+    output positive = pairs | map((k, _) -> k) | count;
+    output negative = pairs | negate | map((k, _) -> k) | count;
+    output mixed = (pairs + pairs - shifted - shifted - shifted) | map((k, _) -> k) | count;
+    output cancel = (pairs - shifted) | map((k, _) -> k) | count;
 "#;
 
 #[test]

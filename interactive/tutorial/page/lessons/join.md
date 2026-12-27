@@ -13,7 +13,7 @@ type Text = List(int);
 input orders : (Text, int);    -- customer -> dollars
 input people : (Text, Text);   -- customer -> city
 
-output "sales" = orders
+output sales = orders
     | join(people, (customer, (dollars, city)) -> (city, dollars));
 ```
 
@@ -32,7 +32,7 @@ check: by_city
 
 ## Task
 
-Add an output `"by_city"` with the total dollars for each city.
+Add an output `by_city` with the total dollars for each city.
 
 ## Hint
 
@@ -44,11 +44,10 @@ type Text = List(int);
 input orders : (Text, int);
 input people : (Text, Text);
 
-let sales = orders
+output sales = orders
     | join(people, (customer, (dollars, city)) -> (city, dollars));
 
-output "sales" = sales;
-output "by_city" = sales | scale | count;
+output by_city = sales | scale | count;
 ```
 
 ```extra

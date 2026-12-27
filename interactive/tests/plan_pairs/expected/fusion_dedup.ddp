@@ -3,6 +3,5 @@ input 0 as rows : (int, int);
 let left_map = rows | map((k, v) -> (k, (v, 1) add));
 let left = left_map | filter((k, _) -> (k, 0) gt);
 let right = left_map | filter((k, _) -> (k, 10) lt);
-let out_rows = left + right + left;
 -- Renderer: build an export arrangement.
-output "out" = out_rows;
+output out = left + right + left;

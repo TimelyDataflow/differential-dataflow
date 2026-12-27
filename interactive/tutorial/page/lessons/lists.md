@@ -11,7 +11,7 @@ A word alone does not say which note it came from, so `cap_list` pairs every wor
 type Text = List(int);
 input notes : (int, Text);
 
-output "words" = notes
+output words = notes
     | flatmap((id, text) -> (id, text split " ") cap_list)
     | map((id, word) -> (word, id));
 ```
@@ -27,7 +27,7 @@ check: lengths
 
 ## Task
 
-Add an output `"lengths"` with a row `(word, length)` for each word in each note.
+Add an output `lengths` with a row `(word, length)` for each word in each note.
 `len` gives the length of a list.
 
 ## Hint
@@ -38,11 +38,11 @@ You do not need the id, so there is nothing to pair up: `flatmap((id, text) -> t
 type Text = List(int);
 input notes : (int, Text);
 
-output "words" = notes
+output words = notes
     | flatmap((id, text) -> (id, text split " ") cap_list)
     | map((id, word) -> (word, id));
 
-output "lengths" = notes
+output lengths = notes
     | flatmap((id, text) -> text split " ")
     | map(word -> (word, word len));
 ```

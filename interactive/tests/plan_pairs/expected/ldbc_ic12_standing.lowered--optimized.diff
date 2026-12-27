@@ -14,7 +14,7 @@
  let selves = tagclass | map((id, _) -> ((id, id), ()));
  let below = loop {
      -- Loop depth 1. The new coordinate starts at zero.
-@@ -15,18 +9,14 @@
+@@ -15,19 +9,15 @@
      let step_map = below | map(((low, high), ()) -> (high, low));
      let step_idx = step_map | arrange;
      let step_join = step_idx | join(::tagclass, (_, (low, (_, parent))) -> (low, parent));
@@ -30,10 +30,12 @@
 -    set below = below_map2;
 +    set below = below_reduce;
  };
- let below_hl = below::below | map(((low, high), ()) -> (high, low));
--let reply_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);
--let reply = reply_filter | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
-+let reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
- let below_hl_idx = below_hl | arrange;
- let reply_idx = reply | arrange;
+ let below_hl_map = below::below | map(((low, high), ()) -> (high, low));
  -- Renderer: publish the existing arrangement.
+ output below_hl = below_hl_map | arrange;
+-let reply_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);
+-let reply_map = reply_filter | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
++let reply_rows = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
+ -- Renderer: publish the existing arrangement.
+-output reply = reply_map | arrange;
++output reply = reply_rows | arrange;

@@ -117,8 +117,9 @@ struct Printer<'a> {
     counts: LambdaCounts,
 }
 
-fn identifier(text: &str) -> String {
-    let mut name: String = text.trim_start_matches("output ").chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+/// `text`, changed as little as makes it a name.
+pub(crate) fn identifier(text: &str) -> String {
+    let mut name: String = text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
     if name.is_empty() { name.push('x'); }
     // The label of a numbered input is its digits; its local name is `input<N>`.
     if crate::scope_ir::InputId::is_number(&name) { name.insert_str(0, "input"); }
@@ -134,8 +135,8 @@ fn fresh(base: &str, used: &mut BTreeSet<String>, next: &mut BTreeMap<String, us
     name
 }
 
-// IR producers can use export names such as "demand:0". Nested exports
-// need local DDP bindings; only root trace names can remain quoted strings.
+// IR producers can use export names that are not identifiers. Nested exports
+// need local DDP bindings; a root export needs its own name, or the plan is not printed.
 fn export_names(scope: &Scope) -> Vec<String> {
     let mut used: BTreeSet<_> = scope.names.iter().map(|(name, _)| name.clone())
         .chain(scope.vars.iter().map(|v| v.name.clone()))
@@ -168,7 +169,9 @@ impl Names {
         used.extend(export_names(scope));
         let mut next = BTreeMap::new();
         let mut aliases = HashMap::new();
-        for (name, r) in &scope.names { aliases.entry(r.clone()).or_insert_with(|| name.clone()); }
+        // An output's name is its own, so an input that it publishes needs another.
+        let outputs: BTreeSet<_> = scope.exports.iter().filter(|_| parent.is_none()).map(|e| &e.name).collect();
+        for (name, r) in scope.names.iter().filter(|(n, r)| !matches!(r, Ref::Import(_)) || !outputs.contains(n)) { aliases.entry(r.clone()).or_insert_with(|| name.clone()); }
         let authored = |r: &Ref| aliases.get(r).cloned();
         let imports: Vec<String> = scope.imports.iter().enumerate().map(|(i, import)| match &import.from {
             Source::Parent(r) => {
@@ -311,6 +314,16 @@ impl Printer<'_> {
     }
 
     fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
+        // A printed name must be of one thing, or the text would not parse, or would read the other.
+        let clash = |name: &str| Err(format!("`{name}` names two things in scope `{}`", scope.name));
+        let children: BTreeSet<_> = scope.items.iter().filter_map(|i| if let Item::Sub(s) = i { Some(&s.name) } else { None }).collect();
+        let vars: Vec<_> = scope.vars.iter().enumerate().map(|(i, v)| (&v.name, Ref::Var(i))).collect();
+        let mut bound = BTreeMap::new();
+        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).chain(vars.iter().map(|(n, r)| (*n, r))).chain(scope.exports.iter().map(|e| (&e.name, &e.value))) {
+            if children.contains(name) || *bound.entry(name).or_insert(r) != r { return clash(name); }
+        }
+        // An output defines its name, so it cannot have the name even of the variable it publishes.
+        if let Some(e) = scope.exports.iter().find(|e| parent.is_none() && matches!(e.value, Ref::Var(i) if scope.vars[i].name == e.name)) { return clash(&e.name); }
         let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
         if scope.kind == crate::scope_ir::ScopeKind::Loop {
@@ -350,7 +363,24 @@ impl Printer<'_> {
             .filter(|(_, name)| !names.root && !name.contains("::"))
             .map(|(export, name)| (name, &export.value));
         let unread = unread_imports(scope, &names);
-        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).chain(exports).chain(unread.iter().map(|(n, r)| (n, r))) {
+        // An output that names an item is printed as that item's definition.
+        let mut heads: Vec<Option<String>> = vec![None; scope.items.len()];
+        let mut outputs = BTreeMap::new();
+        for export in scope.exports.iter().filter(|_| names.root) {
+            if !crate::scope_ir::InputId::is_name(&export.name) { return Err(format!("output {:?} is not a DDP identifier", export.name)); }
+            let storage = if crate::scope_ir::indexed(&scope.items, &imports, &export.value) {
+                "publish the existing arrangement"
+            } else {
+                "build an export arrangement"
+            };
+            let shape = export.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
+            let head = format!("-- Renderer: {storage}.\n{indent}output {}{shape}", export.name);
+            match &export.value {
+                Ref::Local(i) if names.items[*i] == export.name => heads[*i] = Some(head),
+                value => { outputs.insert(&export.name, format!("{head} = {};", names.raw(value))); }
+            }
+        }
+        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).filter(|(n, _)| !outputs.contains_key(n)).chain(exports).chain(unread.iter().map(|(n, r)| (n, r))) {
             let at = match r { Ref::Local(i) | Ref::ChildExport(i, _) => i + 1, _ => 0 };
             aliases_at[at].push((name, r));
         }
@@ -365,7 +395,8 @@ impl Printer<'_> {
                 }
                 Item::Op(node) => {
                     let name = names.items[i].clone();
-                    self.node(node, &name, &names, shapes, level, &indent, out)?;
+                    let head = heads[i].take().unwrap_or_else(|| format!("let {name}"));
+                    self.node(node, &head, &names, shapes, level, &indent, out)?;
                     defined.insert(name);
                 }
             }
@@ -377,14 +408,7 @@ impl Printer<'_> {
         for (export, local) in scope.exports.iter().zip(local_exports) {
             let value = names.of(&export.value);
             if depth == 0 {
-                let storage = if crate::scope_ir::indexed(&scope.items, &imports, &export.value) {
-                    "publish the existing arrangement"
-                } else {
-                    "build an export arrangement"
-                };
-                writeln!(out, "{indent}-- Renderer: {storage}.").unwrap();
-                let shape = export.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
-                writeln!(out, "{indent}output {}{shape} = {value};", quoted(&export.name)?).unwrap();
+                if let Some(output) = outputs.get(&export.name) { writeln!(out, "{indent}{output}").unwrap(); }
             } else if !local.contains("::") && !defined.contains(&local) {
                 writeln!(out, "{indent}let {local} = {value};").unwrap();
                 defined.insert(local);
@@ -393,7 +417,7 @@ impl Printer<'_> {
         Ok(())
     }
 
-    fn node(&mut self, node: &Node, name: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
+    fn node(&mut self, node: &Node, head: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
         let expr = match node {
             Node::Linear { input, ops } => {
                 let mut row = shapes.of(input).map(|s| s.row);
@@ -434,11 +458,10 @@ impl Printer<'_> {
                 format!("{} | {word}", names.of(input))
             }
             Node::Inspect { input, label } => {
-                if identifier(label) != *label { return Err(format!("inspect label {label:?} is not a DDP identifier")); }
-                format!("{} | inspect({label})", names.of(input))
+                format!("{} | inspect({})", names.of(input), quoted(label)?)
             }
         };
-        writeln!(out, "{indent}let {name} = {expr};").unwrap();
+        writeln!(out, "{indent}{head} = {expr};").unwrap();
         Ok(())
     }
 }
@@ -462,7 +485,7 @@ fn input(label: &str, name: &str) -> Result<String, String> {
 }
 
 fn quoted(text: &str) -> Result<String, String> {
-    if text.contains('"') { return Err("DDP quoted names cannot contain a quote".into()); }
+    if text.contains('"') { return Err("DDP text cannot contain a quote".into()); }
     Ok(format!("\"{text}\""))
 }
 
@@ -520,8 +543,8 @@ mod tests {
     fn binding_a_trace_supplies_its_index() {
         let text = r#"
             input x : (int, int);
-            output "relay" = x;
-            output "min" = x | min;
+            output relay = x;
+            output min = x | min;
         "#;
         let report = super::super::report_bound(text, &[("x", "p::x")],
             &|_| Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Int])), &crate::passes::Config::all()).unwrap();
@@ -544,7 +567,7 @@ mod tests {
                 let step = seen | join(index, (_, ((), dst)) -> (dst, ()));
                 set seen = seed + step | distinct;
             }
-            output "seen" = s::seen;
+            output seen = s::seen;
         "#);
         // Reapplying the optimizer would hide an extra Arrange added by lowering.
         let text = before.emit_ddp().unwrap().text;
@@ -560,7 +583,7 @@ mod tests {
             input first as a : ((int), ());
             input 0 as b : ((int), ());
             input third as c : ((int), ());
-            output "out" = c + b + a;
+            output out = c + b + a;
         "#;
         let inputs = |report: &Report| {
             let mut inputs: Vec<_> = report.stages.last().unwrap().program.root.imports.iter()
@@ -586,7 +609,7 @@ mod tests {
             }
             let answer = outer::result;
             let alias = answer;
-            output "out" = alias;
+            output out = alias;
         "#);
     }
 
@@ -602,7 +625,7 @@ mod tests {
         ] {
             let left = if operator == "half_join" { "a | lift" } else { "a" };
             let text = format!(r#"input 0 as a : (int, int); input 1 as b : (int, int);
-                output "out" = {left} | {operator}({args});"#);
+                output out = {left} | {operator}({args});"#);
             let report = plan(&text);
             for stage in DdpStage::ALL {
                 let printed = report.emit_ddp_at(stage).unwrap().text;
@@ -634,7 +657,7 @@ mod tests {
             let result_idx = x | map((k, v) -> (v, k));
             let intermediate = x | filter((k, _) -> (k, 0) gt);
             let result = intermediate | map((k, v) -> (k, v)) | join(result_idx);
-            output "out" = result;
+            output out = result;
         "#);
         assert!(output.contains("let result_idx ="));
         assert!(output.contains("| filter((k, _) -> (k, 0) gt)"));
@@ -644,25 +667,56 @@ mod tests {
     #[test]
     fn comparison_checks_edges_sharing_graphs_and_export_names() {
         let source = r#"input 0 as a : (int, int); input 1 as b : (int, int);
-            let x = a | map((k, v) -> (k, (v, 1) add)); output "out" = x + b;"#;
+            let x = a | map((k, v) -> (k, (v, 1) add)); output out = x + b;"#;
         let a = plan(source);
         let renamed = plan(&source.replace("input 0 as a", "input 0 as renamed").replace("= a |", "= renamed |"));
         assert!(a.compare_final(&renamed).is_empty());
-        for different in [source.replace("(v, 1) add", "(v, 2) add"), source.replace("x + b", "b + x"), source.replace("\"out\"", "\"other\"")] {
+        for different in [source.replace("(v, 1) add", "(v, 2) add"), source.replace("x + b", "b + x"), source.replace("output out", "output other")] {
             assert!(!a.compare_final(&plan(&different)).is_empty());
         }
     }
 
     #[test]
     fn incomplete_plans_are_not_emitted_as_executable_ddp() {
-        let report = super::super::report_bound(r#"input missing : (int, ()); output "out" = missing;"#, &[("missing", "absent::missing")], &|_| None, &crate::passes::Config::all()).unwrap();
+        let report = super::super::report_bound(r#"input missing : (int, ()); output out = missing;"#, &[("missing", "absent::missing")], &|_| None, &crate::passes::Config::all()).unwrap();
         assert!(report.emit_ddp().is_err());
+    }
+
+    /// Only a program not written as text can give one name to two things. Its plan is
+    /// refused, unless preparing it dropped one of the two.
+    #[test]
+    fn a_name_of_two_things_is_not_emitted() {
+        for (text, name) in [
+            ("input a : (int, int); let z = a | negate; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("input a : (int, int); s: { let n = ::a | negate; } let z = s::n; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("input a : (int, int); s: { let n = ::a | negate; } output y = s::n; output w = a;", "s"),
+            ("input a : (int, int); set v = a; output y = v | negate; output w = v;", "v"),
+            ("input a : (int, int); s: { let z = ::a | negate; let y = z + z; let w = ::a; } output o = s::y + s::w;", "z"),
+            ("input a : (int, int); s: { set v = ::a; let y = v | negate; let w = y + y; } output o = s::y + s::w;", "v"),
+        ] {
+            for config in [crate::passes::Config::none(), crate::passes::Config::all()] {
+                let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
+                let root = &mut program.root;
+                let scope = if text.contains("output w") { root } else {
+                    root.items.iter_mut().find_map(|i| if let Item::Sub(s) = i { Some(s) } else { None }).unwrap()
+                };
+                scope.exports.iter_mut().find(|e| e.name == "w").unwrap().name = name.into();
+                let report = super::super::report_program(program, &|_| None, &config).unwrap();
+                match report.emit_ddp() {
+                    Err(error) => assert!(error.contains("names two things"), "{error}"),
+                    Ok(emitted) => {
+                        assert!(config != crate::passes::Config::none(), "{}", emitted.text);
+                        assert!(report.compare_final(&plan(&emitted.text)).is_empty(), "{}", emitted.text);
+                    }
+                }
+            }
+        }
     }
 
     /// Only a program not written as text can have such a label, and its plan would not parse.
     #[test]
     fn labels_that_are_not_names_are_not_emitted() {
-        let mut report = plan(r#"input edges : (int, int); output "out" = edges;"#);
+        let mut report = plan(r#"input edges : (int, int); output out = edges;"#);
         assert!(report.emit_ddp().is_ok());
         for label in ["let", "input", "a b"] {
             for stage in &mut report.stages { stage.program.root.imports[0].name = label.into(); }
@@ -679,8 +733,8 @@ mod tests {
             empty: {}
             nested: { let both = (a + b) + (a | negate); }
             let x = nested::both + (b | map((k, v) -> (v, k)));
-            output "all" = x | map((k, v) -> (v, k));
-            output "other" = a | map((k, v) -> (k, (v, 1) add));
+            output all = x | map((k, v) -> (v, k));
+            output other = a | map((k, v) -> (k, (v, 1) add));
         "#;
         let before = plan(source);
         let parsed = before.emit_ddp_at(DdpStage::Parsed).unwrap();
@@ -694,7 +748,7 @@ mod tests {
 
     #[test]
     fn graph_wins_over_stale_source_and_uses_declared_sums() {
-        let report = plan("enum Member = User int | Group int; input 0 as x : (int, Member); output \"out\" = x | map((k, v) -> (k inject Group, v));");
+        let report = plan("enum Member = User int | Group int; input 0 as x : (int, Member); output out = x | map((k, v) -> (k inject Group, v));");
         let mut printer = Printer { params: None, as_of: &report.as_of, context: &report.context, types: report.context.types.clone(), counts: LambdaCounts::default() };
         let mut lambda = Lambda::new("let (k, v) = input in (k inject Group, v)".into(), &report.context.scope);
         lambda.src = "let (k, v) = input in (k, v)".into();
@@ -712,7 +766,7 @@ mod tests {
         assert!(before.compare_final(&plan(&output.text)).is_empty());
         assert_eq!(output.text, plan(&output.text).emit_ddp().unwrap().text);
         let before = plan(r#"input 0 as a : (int, ()); input 1 as b : (int, ());
-            output "out" = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#);
+            output out = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#);
         let output = before.emit_ddp().unwrap().text;
         assert!(output.contains("| lift | filter("), "{output}");
         assert!(!output.contains("Added by"));
@@ -723,20 +777,19 @@ mod tests {
     fn hoisted_names_placement_and_aliases_are_stable() {
         let text = r#"input 0 as rows : (int, int);
             let reads = rows | filter((k, _) -> (k, 0) ge);
-            let occupied = rows | negate;
-            let tail = rows | filter((k, _) -> (k, 4) ge);
+            output occupied = rows | negate;
+            output tail = rows | filter((k, _) -> (k, 4) ge);
             child: {
                 let rk = ::reads | map((k, v) -> (v, k));
                 let occupied = ::reads | map((k, v) -> (k, (v, 1) add));
                 let both = rk + occupied;
             }
-            output "out" = child::both;
-            output "tail" = tail;
-            output "occupied" = occupied;"#;
+            output out = child::both;
+            "#;
         let output = roundtrip(text);
         assert!(output.contains("let rk = reads | map("), "{output}");
         assert!(output.contains("let reads_map = reads | map("), "{output}");
-        assert!(output.find("let rk =").unwrap() < output.find("let occupied =").unwrap(), "{output}");
+        assert!(output.find("let rk =").unwrap() < output.find("output occupied =").unwrap(), "{output}");
         let child = output.split("let child = loop {").nth(1).unwrap().split('}').next().unwrap();
         assert!(!child.contains("let rk") && !child.contains("let occupied"), "{output}");
     }
@@ -747,13 +800,13 @@ mod tests {
         let text = r#"input 0 as rows : (int, int);
             let early = rows | map((k, v) -> (v, k));
             let late = rows | filter((k, v) -> (k, v) lt);
-            let between = rows | map((k, v) -> (k, v neg));
+            output between = rows | map((k, v) -> (k, v neg));
             child: { let pair = ::early | join(::late); }
-            output "out" = child::pair;
-            output "between" = between;"#;
+            output out = child::pair;
+            "#;
         let printed = roundtrip(text);
         assert!(printed.find("let late =").unwrap() < printed.find("let pair =").unwrap(), "{printed}");
-        assert!(printed.find("let pair =").unwrap() < printed.find("let between =").unwrap(), "{printed}");
+        assert!(printed.find("let pair =").unwrap() < printed.find("output between =").unwrap(), "{printed}");
         assert!(printed.contains("let pair = ::pair;"), "{printed}");
     }
 

@@ -19,4 +19,4 @@ cc: {
     set labels = seeds + proposals | min;
 }
 
-output "labels" = cc::labels;
+output labels = cc::labels;

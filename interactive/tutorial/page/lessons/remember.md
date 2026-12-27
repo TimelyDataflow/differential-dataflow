@@ -16,9 +16,9 @@ The two uses of `count` here read rows that hold only the store, so they need on
 -- Rows are (store, dollars).
 input sales : (int, int);
 
-output "total"    = sales | scale | count;
-output "orders"   = sales | map((store, _) -> store) | count;
-output "cheapest" = sales | min;
+output total    = sales | scale | count;
+output orders   = sales | map((store, _) -> store) | count;
+output cheapest = sales | min;
 ```
 
 ```log

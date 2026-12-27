@@ -1,16 +1,12 @@
 --- parsed
 +++ lowered
-@@ -1,4 +1,10 @@
+@@ -1,4 +1,8 @@
 -input rows : (int, int);
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
 +input rows : (int, int); -- Reuse the bound trace's index.
  let lifted = rows | lift;
--output "strict" = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
--output "inclusive" = lifted | half_join(rows, 0, (k, ((v, _), t)) -> (k, (v, t)));
-+let strict_join = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
-+let inclusive_join = lifted | half_join(rows, 0, (k, ((v, _), t)) -> (k, (v, t)));
 +-- Renderer: build an export arrangement.
-+output "strict" = strict_join;
+ output strict = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
 +-- Renderer: build an export arrangement.
-+output "inclusive" = inclusive_join;
+ output inclusive = lifted | half_join(rows, 0, (k, ((v, _), t)) -> (k, (v, t)));

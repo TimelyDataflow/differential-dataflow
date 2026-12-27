@@ -20,4 +20,4 @@ let outer = loop {
     set again = again_filter;
 };
 -- Renderer: build an export arrangement.
-output "out" = ::outer::inner::reached;
+output out = ::outer::inner::reached;

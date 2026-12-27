@@ -1,8 +1,8 @@
 -- Upsert: a table keyed by `int`, where a put replaces the key's value and a delete removes it.
 --
 -- Inputs are multisets, so feeding `5 val=2` after `5 val=1` leaves both rows.
--- Here the table is instead a root feedback variable: at each time it holds what `now` held
--- one time earlier, and `now` is that table with this time's writes applied.
+-- Here the table is instead a root feedback variable: at each time `before` holds what `table` held
+-- one time earlier, and `table` is that with this time's writes applied.
 -- The client never retracts anything; it only feeds the writes.
 
 input 0 as puts : (int, int);   -- (key, value): set key to value
@@ -17,9 +17,7 @@ let del_now = dels - (dels | lift | delay((_, (_, (t))) -> ((t, 1) add)) | map((
 let written = put_now | min;
 let touched = (written | map((k, _) -> (k, ()))) + del_now | distinct;
 
-var table : (int, int);
-let kept = table - (table | join(touched, (k, (v, ())) -> (k, v)));
-let now = kept + written;
-set table = now;
-
-output "table" = now;
+var before : (int, int);
+let kept = before - (before | join(touched, (k, (v, ())) -> (k, v)));
+output table = kept + written;
+set before = table;

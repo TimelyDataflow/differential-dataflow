@@ -7,7 +7,7 @@ const REPROS: [(&str, &str); 8] = [
     ("F1",
     r#"input 0 as rows : (int, ());
         s: { set x = rows; }
-        output "out" = rows;
+        output out = rows;
         let unused = s::x;"#),
     ("F2",
     r#"input 0 as rows : (int, int);
@@ -16,16 +16,16 @@ const REPROS: [(&str, &str); 8] = [
             set x = (rows + step) | min;
         }
         let dead = rows | map((k,v) -> (v,k));
-        output "out" = rows;"#),
+        output out = rows;"#),
     ("F3",
     r#"input 0 as rows : (int, int);
         let dead = rows | map((k,v) -> ((k,v),v)) | distinct;
-        output "out" = rows;"#),
+        output out = rows;"#),
     ("F4",
     r#"input 0 as rows : (int, int);
         let alias = rows | map((k,v) -> (k,v));
         s: { let both = rows + alias; }
-        output "out" = s::both;"#),
+        output out = s::both;"#),
     ("hoisted statements, exported aliases, and nested feedback",
     r#"input 0 as rows : (int, int);
         outer: {
@@ -37,27 +37,27 @@ const REPROS: [(&str, &str); 8] = [
             }
             set x = inner::reduced;
         }
-        output "out" = outer::x;
-        output "invariant" = ::outer::inner::reduced;"#),
+        output out = outer::x;
+        output invariant = ::outer::inner::reduced;"#),
     ("local arrangements survive ancestor reuse without structural cleanup (seed 20864)",
     r#"input 0 as rows : (int, int);
         let twice = rows | arrange | arrange;
         let joined = rows | join(twice, (k, (l, r)) -> (k, l));
-        child: { let idx = ::rows | arrange; var x : (int, int); set x = idx; }
-        output "root" = joined;
-        output "child" = child::x;"#),
+        child_scope: { let idx = ::rows | arrange; var x : (int, int); set x = idx; }
+        output root = joined;
+        output child = child_scope::x;"#),
     ("F3 after structural cleanup (seed 16619)",
     r#"input 0 as rows : ((int, int), ());
         let both = rows + rows;
         let reduced = both | min;
         let dead = reduced + reduced;
-        output "out" = rows;"#),
+        output out = rows;"#),
     ("reductions masked to the same spelling merge before printing",
     r#"input 0 as rows : ((int, int), ());
         let sum = rows | reduce((_, vals) -> ((0, vals) fold ((acc, (_, d)) -> (acc, d) add), 1) enlist) | map((k, _) -> (k, ()));
         let all = rows | collect | map((k, _) -> (k, ()));
-        output "a" = sum;
-        output "b" = all;"#),
+        output a = sum;
+        output b = all;"#),
 ];
 
 fn roundtrip(first: plan::Report, config: Config, context: &str) {
@@ -80,7 +80,7 @@ fn minimized_findings_roundtrip_with_every_pass_subset() {
             let report = plan::report(text, &|_| None, &config).unwrap();
             roundtrip(report, config, &format!("{finding}: {names}"));
         }
-        let text = r#"input 0 as rows : (int,int); output "out" = rows | arrange;"#;
+        let text = r#"input 0 as rows : (int,int); output out = rows | arrange;"#;
         let program = lower::lower_tree(parse::pipe::parse(text));
         let report = plan::report_program(explain::explain(&program), &|_| None, &config).unwrap();
         roundtrip(report, config, &format!("F4 explanation: {names}"));
@@ -92,7 +92,7 @@ fn variable_declarations_remain_distinct_from_inferred_shapes() {
     for declaration in ["", "var x : (int, int);"] {
         let text = format!(r#"input 0 as rows : (int, int);
             s: {{ {declaration} set x = rows | map((k,v) -> (k,v)); }}
-            output "out" = rows;"#);
+            output out = rows;"#);
         let config = Config::parse("none,projection").unwrap();
         let report = plan::report(&text, &|_| None, &config).unwrap();
         let printed = report.emit_ddp().unwrap().text;
@@ -110,8 +110,8 @@ fn loop_and_region_remain_distinct_without_feedback() {
         let loop = region;
         let timed = loop { let x = loop | lift; };
         let plain = region { let x = loop | lift; };
-        output "one" = plain::x;
-        output "two" = timed::x;
+        output one = plain::x;
+        output two = timed::x;
     "#;
     for config in [Config::none(), Config::all()] {
         let plan = plan::report(src, &|_| None, &config).unwrap();
@@ -129,7 +129,7 @@ fn region_participates_in_dependency_ordering_as_a_unit() {
         input 0 as rows : (int, ());
         let bundle = region { let a = rows; let b = c | negate; };
         let c = bundle::a | negate;
-        output "out" = bundle::b;
+        output out = bundle::b;
     "#;
     let error = plan::report(src, &|_| None, &Config::none()).err().unwrap();
     assert!(error.contains("cycle between scopes or lets") && error.contains("bundle"), "{error}");
@@ -141,13 +141,13 @@ fn feedback_breaks_cycles_in_its_own_scope() {
         input 0 as x : (int, ());
         let r = region { let next = x + s; };
         set s = r::next;
-        output "previous" = s;
+        output previous = s;
     "#;
     let nested = r#"
         input 0 as x : (int, ());
         let r = region { set s = next; };
         let next = x + r::s;
-        output "previous" = r::s;
+        output previous = r::s;
     "#;
     roundtrip(plan::report(parent, &|_| None, &Config::none()).unwrap(), Config::none(), "parent feedback");
     let error = plan::report(nested, &|_| None, &Config::none()).err().unwrap();

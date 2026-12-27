@@ -54,8 +54,8 @@ const PROGRAM: &str = r#"
             | map((dst, (src, _, _)) -> (dst, src));
         set trim = trim_bwd - edges;
     }
-    output "scc" = outer::scc;
-    output "degrees" = outer::degrees;
+    output scc = outer::scc;
+    output degrees = outer::degrees;
 "#;
 
 const EXPORTS: [&str; 2] = ["graph::scc", "graph::degrees"];
@@ -157,7 +157,7 @@ struct Checks {
 fn run(steps: Vec<Step>, workers: usize) -> Checks {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
-        let allow = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : (int, ()); output "allowed" = rows;"#));
+        let allow = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : (int, ()); output allowed = rows;"#));
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(PROGRAM), [], 3).unwrap();
         program.bind([("allowed", "allow::allowed")]).unwrap();
         server.install(worker, "allow", &allow).unwrap();

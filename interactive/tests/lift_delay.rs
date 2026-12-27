@@ -9,15 +9,15 @@ use interactive::{lower, parse};
 const PROGRAM: &str = r#"
     input 0 as pairs_in : ((int, int), ());
     let pairs = pairs_in | map(((a, b), ()) -> (a, b));
-    output "lift" = pairs | lift;
-    output "epoch" = pairs | delay((_, b) -> (b)) | lift;
-    output "join_function" = pairs | join_function((a, b) -> (((b, a), (0), 2) enlist, ((a, a), (0), -1) enlist) append);
+    output lift = pairs | lift;
+    output epoch = pairs | delay((_, b) -> (b)) | lift;
+    output join_function = pairs | join_function((a, b) -> (((b, a), (0), 2) enlist, ((a, a), (0), -1) enlist) append);
     stepped: {
         set at = pairs | delay((_, b) -> (0, b)) | lift;
         set below = pairs | delay((_, b) -> (0, (0, b) sub)) | lift;
     }
-    output "delay" = stepped::at;
-    output "negative" = stepped::below;
+    output delay = stepped::at;
+    output negative = stepped::below;
 "#;
 
 const NAMES: [&str; 5] = ["lift", "epoch", "join_function", "delay", "negative"];
@@ -105,11 +105,11 @@ fn regions_preserve_times() {
                 };
             };
         };
-        output "lift" = bundle::lifted;
-        output "epoch" = bundle::epoch;
-        output "join_function" = pairs | join_function((a, b) -> (((b, a), (0), 2) enlist, ((a, a), (0), -1) enlist) append);
-        output "delay" = bundle::stepped::work::at;
-        output "negative" = bundle::stepped::work::below;
+        output lift = bundle::lifted;
+        output epoch = bundle::epoch;
+        output join_function = pairs | join_function((a, b) -> (((b, a), (0), 2) enlist, ((a, a), (0), -1) enlist) append);
+        output delay = bundle::stepped::work::at;
+        output negative = bundle::stepped::work::below;
     "#;
     for workers in [1, 3] {
         assert_eq!(run(src, workers), expected());
@@ -134,9 +134,9 @@ fn one_coordinate_times_require_a_tuple() {
 fn ill_shaped_times_are_refused_at_install() {
     timely::execute_directly(|worker| {
         for (src, says) in [
-            (r#"input 0 as rows : ((int, int), ()); output "a" = rows | delay((_, _) -> (0, 0));"#, "join_function"),
-            (r#"input 0 as i : ((int, int), ()); s: { set a = i | delay((_, _) -> (0)); } output "a" = s::a;"#, "join_function"),
-            (r#"input 0 as rows : ((int, int), ()); output "a" = rows | join_function((k, v) -> ((k, v), (0)) enlist);"#, "join_function"),
+            (r#"input 0 as rows : ((int, int), ()); output a = rows | delay((_, _) -> (0, 0));"#, "join_function"),
+            (r#"input 0 as i : ((int, int), ()); s: { set a = i | delay((_, _) -> (0)); } output a = s::a;"#, "join_function"),
+            (r#"input 0 as rows : ((int, int), ()); output a = rows | join_function((k, v) -> ((k, v), (0)) enlist);"#, "join_function"),
         ] {
             let mut program = lower::lower_tree(parse::pipe::parse(src));
             interactive::passes::optimize(&mut program);

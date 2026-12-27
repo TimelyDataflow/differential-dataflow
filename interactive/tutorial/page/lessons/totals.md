@@ -7,14 +7,14 @@ To add up another number, put `scale` in front of it.
 Then `count` adds up those numbers instead of ones.
 A sale of 40 at store 1 adds 40 to store 1.
 
-The two outputs differ only in what each sale adds: 1 for `"orders"`, and its dollars for `"total"`.
+The two outputs differ only in what each sale adds: 1 for `orders`, and its dollars for `total`.
 
 ```program
 -- Rows are (store, dollars).
 input sales : (int, int);
 
-output "orders" = sales | map((store, _) -> store) | count;
-output "total"  = sales | scale | count;
+output orders = sales | map((store, _) -> store) | count;
+output total  = sales | scale | count;
 ```
 
 ```rows
@@ -30,7 +30,7 @@ check: overall
 
 ## Task
 
-Add an output `"overall"` with one row, `((), total)`, for all the stores together.
+Add an output `overall` with one row, `((), total)`, for all the stores together.
 
 ## Hint
 
@@ -40,10 +40,10 @@ Give every sale the same one: map it to `((), dollars)` first.
 ```solution
 input sales : (int, int);
 
-output "orders" = sales | map((store, _) -> store) | count;
-output "total"  = sales | scale | count;
+output orders = sales | map((store, _) -> store) | count;
+output total  = sales | scale | count;
 
-output "overall" = sales | map((_, dollars) -> ((), dollars)) | scale | count;
+output overall = sales | map((_, dollars) -> ((), dollars)) | scale | count;
 ```
 
 ```extra

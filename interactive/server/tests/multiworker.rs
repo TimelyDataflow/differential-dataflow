@@ -195,7 +195,7 @@ fn assert_commands_replay() {
         &mut writer,
         &mut reader,
         "r0",
-        "r0 load world begin\ninput 0 as rows : ((int), (int));\noutput \"rows\" = rows;\noutput \"minimum\" = rows | min;\nr0 end-load\n",
+        "r0 load world begin\ninput 0 as fed : ((int), (int));\noutput rows = fed;\noutput minimum = fed | min;\nr0 end-load\n",
     );
     request(
         &mut writer,
@@ -254,7 +254,7 @@ fn assert_commands_replay() {
         &mut writer,
         &mut reader,
         "r10",
-        "r10 load counted begin\ninput 0 as rows : ((int), ());\noutput \"counted\" = rows;\nr10 end-load\n",
+        "r10 load counted begin\ninput 0 as rows : ((int), ());\noutput counted = rows;\nr10 end-load\n",
     );
     request(&mut writer, &mut reader, "r11", "r11 feed counted 0 time=0 begin\n0\n1\n2\n3\n4\nr11 end-feed\n");
     request(&mut writer, &mut reader, "r12", "r12 seal counted 0 1\n");
@@ -281,7 +281,7 @@ fn peek_rows_feed_another_program() {
     let (server, mut writer, mut reader) = start_server(4);
     let declaration = "input 0 as rows : ((Option(int), List(Option(int))), Option(int));";
     for (id, program, export) in [("a", "first", "original"), ("b", "second", "copied")] {
-        request(&mut writer, &mut reader, id, &format!("{id} load {program} begin\n{declaration}\noutput \"{export}\" = rows;\n{id} end-load\n"));
+        request(&mut writer, &mut reader, id, &format!("{id} load {program} begin\n{declaration}\noutput {export} = rows;\n{id} end-load\n"));
     }
     request(&mut writer, &mut reader, "f", "f feed first 0 time=0 begin\ntuple(inject(0,tuple()),list(inject(1,3))) val=inject(1,8)\ntuple(inject(1,-2),list()) val=inject(0,tuple())\nf end-feed\n");
     request(&mut writer, &mut reader, "t", "t seal first 0 1\n");
@@ -300,7 +300,7 @@ fn peek_rows_feed_another_program() {
 #[test]
 fn text_tail_rows_keep_epochs_and_retractions() {
     let (server, mut writer, mut reader) = start_server(1);
-    request(&mut writer, &mut reader, "l", "l load source begin\ninput 0 as rows : ((int), ());\noutput \"changes\" = rows;\nl end-load\n");
+    request(&mut writer, &mut reader, "l", "l load source begin\ninput 0 as rows : ((int), ());\noutput changes = rows;\nl end-load\n");
     request(&mut writer, &mut reader, "w", "w tail source::changes\n");
     request(&mut writer, &mut reader, "c", "c tail source::changes as columns\n");
     request(&mut writer, &mut reader, "f", "f feed source 0 time=0 tuple(7)\n");
@@ -329,19 +329,19 @@ fn text_tail_rows_keep_epochs_and_retractions() {
 
 fn assert_typed_sources() {
     let (server, mut writer, mut reader) = start_server(4);
-    request(&mut writer, &mut reader, "g", "g load graph begin\ninput 0 as rows : ((int, List(int), Option(List(int))), ());\noutput \"typed.rows\" = rows | arrange;\ng end-load\n");
-    request(&mut writer, &mut reader, "q", "q load copy rows=graph::typed.rows begin\ninput rows : ((int, List(int), Option(List(int))), ());\noutput \"typed.copy\" = rows;\nq end-load\n");
+    request(&mut writer, &mut reader, "g", "g load graph begin\ninput 0 as rows : ((int, List(int), Option(List(int))), ());\noutput typed_rows = rows | arrange;\ng end-load\n");
+    request(&mut writer, &mut reader, "q", "q load copy rows=graph::typed_rows begin\ninput rows : ((int, List(int), Option(List(int))), ());\noutput typed_copy = rows;\nq end-load\n");
     // Neither a first empty list nor a never-populated sum lane can supply
     // its encoding by example. Both the producer and imported trace use the
     // declared shape, without sentinel rows or altered data.
     request(&mut writer, &mut reader, "f", "f feed graph 0 time=0 tuple(1,list(),inject(0,tuple()))\n");
     request(&mut writer, &mut reader, "t", "t seal graph 0 1\n");
-    assert_eq!(request(&mut writer, &mut reader, "p", "p peek copy::typed.copy as corgi\n"),
+    assert_eq!(request(&mut writer, &mut reader, "p", "p peek copy::typed_copy as corgi\n"),
         vec!["diff=1 key=tuple(1,list(),inject(0,tuple())) val=tuple()"]);
     request(&mut writer, &mut reader, "f2", "f2 feed graph 0 time=1 tuple(2,list(97),inject(1,list()))\n");
     request(&mut writer, &mut reader, "f3", "f3 feed graph 0 time=1 tuple(1,list(),inject(0,tuple())) diff=-1\n");
     request(&mut writer, &mut reader, "t2", "t2 seal graph 0 2\n");
-    assert_eq!(request(&mut writer, &mut reader, "p2", "p2 peek copy::typed.copy as corgi\n"),
+    assert_eq!(request(&mut writer, &mut reader, "p2", "p2 peek copy::typed_copy as corgi\n"),
         vec!["diff=1 key=tuple(2,list(97),inject(1,list())) val=tuple()"]);
     drop(reader);
     drop(writer);
@@ -361,7 +361,7 @@ fn assert_shared_import_requests(workers: usize) {
         &mut writer,
         &mut reader,
         "g",
-        "g load graph begin\ninput 0 as e : ((int), (int));\noutput \"edges\" = e | arrange;\ng end-load\n",
+        "g load graph begin\ninput 0 as e : ((int), (int));\noutput edges = e | arrange;\ng end-load\n",
     );
     for name in ["a", "b"] {
         request(
@@ -369,7 +369,7 @@ fn assert_shared_import_requests(workers: usize) {
             &mut reader,
             name,
             &format!(
-                "{name} load {name} e=graph::edges begin\ninput 0 as q : ((int, int), ());\ninput e : ((int), (int));\noutput \"answer\" = (q | map(((rid, n), ()) -> ((n), (rid)))) | join(e, (_, ((rid), (node))) -> ((rid), (node)));
+                "{name} load {name} e=graph::edges begin\ninput 0 as q : ((int, int), ());\ninput e : ((int), (int));\noutput answer = (q | map(((rid, n), ()) -> ((n), (rid)))) | join(e, (_, ((rid), (node))) -> ((rid), (node)));
 \n{name} end-load\n"
             ),
         );
@@ -489,7 +489,7 @@ fn assert_tail_frames_sum_to_peeks(workers: usize) {
     use interactive::runtime::frame;
     use std::collections::BTreeMap;
     let (server, mut writer, mut reader) = start_server(workers);
-    request(&mut writer, &mut reader, "g", "g load graph begin\ninput 0 as rows : ((int, List(int)), Option(int));\noutput \"rows\" = rows | arrange;\ng end-load\n");
+    request(&mut writer, &mut reader, "g", "g load graph begin\ninput 0 as fed : ((int, List(int)), Option(int));\noutput rows = fed | arrange;\ng end-load\n");
     request(&mut writer, &mut reader, "f", "f feed graph 0 time=0 begin\ntuple(1,list(2,3)) val=inject(1,7)\ntuple(2,list()) val=inject(0,tuple())\nf end-feed\n");
     request(&mut writer, &mut reader, "t", "t seal graph 0 1\n");
     let mut frames = Vec::new();
@@ -555,7 +555,7 @@ fn framed(writer: &mut TcpStream, reader: &mut BufReader<TcpStream>, reqid: &str
 
 /// The shapes an input declares as `declaration`, say `((int), ())`.
 fn declared(declaration: &str) -> interactive::server::ColumnShapes {
-    let program = interactive::lower::lower_tree(interactive::parse::pipe::parse(&format!("input 0 as rows : {declaration}; output \"x\" = rows;")));
+    let program = interactive::lower::lower_tree(interactive::parse::pipe::parse(&format!("input 0 as rows : {declaration}; output x = rows;")));
     interactive::shapes::columns(program.root.imports[0].shape.as_ref().expect("a declared input"))
 }
 
@@ -590,7 +590,7 @@ fn answers(writer: &mut TcpStream, reader: &mut BufReader<TcpStream>, wire: &str
 /// are, and answers once, on the reqid of its `open`. A refused group runs none of its commands.
 fn assert_groups(workers: usize) {
     let (server, mut writer, mut reader) = start_server(workers);
-    request(&mut writer, &mut reader, "r0", "r0 load world begin\ninput rows : (int, ());\ninput more : (int, ());\noutput \"both\" = rows + more;\nr0 end-load\n");
+    request(&mut writer, &mut reader, "r0", "r0 load world begin\ninput rows : (int, ());\ninput more : (int, ());\noutput both = rows + more;\nr0 end-load\n");
     let group = "g1 open\nm1 feed world rows time=0 begin\n0\n1\n2\n3\n4\nm1 end-feed\nm2 feed world more 9 time=0\nm3 seal world rows 1\nm4 seal world more 1\nm5 spin\ng1 shut\n";
     assert_eq!(answers(&mut writer, &mut reader, group), vec!["g1 ok ran 5 commands"]);
     let both = request(&mut writer, &mut reader, "r1", "r1 peek world::both as-of 0\n");
@@ -622,7 +622,7 @@ fn groups_on_three_workers() {
 /// on past each.
 fn assert_framed_feeds(workers: usize) {
     let (server, mut writer, mut reader) = start_server(workers);
-    request(&mut writer, &mut reader, "r0", "r0 load fed begin\ninput 0 as rows : ((int, List(int)), (int));\noutput \"fed\" = rows;\nr0 end-load\n");
+    request(&mut writer, &mut reader, "r0", "r0 load fed begin\ninput 0 as rows : ((int, List(int)), (int));\noutput fed = rows;\nr0 end-load\n");
     let shape = declared("((int, List(int)), (int))");
     let rows: Vec<(String, Option<String>, i64)> = (0..10).map(|i| (format!("tuple({i},list({}))", "7,".repeat(i as usize).trim_end_matches(',')), Some(format!("tuple({})", 300 * i - 1000)), i + 1)).collect();
     let rows: Vec<(&str, Option<&str>, i64)> = rows.iter().map(|(k, v, d)| (k.as_str(), v.as_deref(), *d)).collect();
@@ -631,7 +631,7 @@ fn assert_framed_feeds(workers: usize) {
     request(&mut writer, &mut reader, "r2", "r2 seal fed 0 1\n");
     let fed = request(&mut writer, &mut reader, "r3", "r3 peek fed::fed as corgi\n");
     // The same rows fed as text, to another program, are the reference.
-    request(&mut writer, &mut reader, "r4", "r4 load text begin\ninput 0 as rows : ((int, List(int)), (int));\noutput \"text\" = rows;\nr4 end-load\n");
+    request(&mut writer, &mut reader, "r4", "r4 load text begin\ninput 0 as rows : ((int, List(int)), (int));\noutput text = rows;\nr4 end-load\n");
     let body: String = rows.iter().map(|(k, v, d)| format!("{k} val={} diff={d}\n", v.unwrap())).collect();
     request(&mut writer, &mut reader, "r5", &format!("r5 feed text 0 time=0 begin\n{body}r5 end-feed\n"));
     request(&mut writer, &mut reader, "r6", "r6 seal text 0 1\n");
@@ -672,11 +672,11 @@ fn framed_feeds_on_three_workers() {
 #[test]
 fn planning_reads_live_exports_without_installing() {
     let (server, mut writer, mut reader) = start_server(2);
-    request(&mut writer, &mut reader, "r0", "r0 load provider begin\ninput 0 as fed : (int, int); output \"rows\" = fed;\nr0 end-load\n");
+    request(&mut writer, &mut reader, "r0", "r0 load provider begin\ninput 0 as fed : (int, int); output rows = fed;\nr0 end-load\n");
     request(&mut writer, &mut reader, "s", "s seal provider 0 8\n");
     request(&mut writer, &mut reader, "t", "t trim provider::rows 7\n");
     let before = request(&mut writer, &mut reader, "before", "before list\n");
-    let command = "p plan preview rows=provider::rows begin\ninput rows : (int, int); output \"out\" = rows | distinct;\np end-plan\n";
+    let command = "p plan preview rows=provider::rows begin\ninput rows : (int, int); output out = rows | distinct;\np end-plan\n";
     let plan = request(&mut writer, &mut reader, "p", command);
     assert!(plan.iter().any(|line| line.contains("Imported histories advance to G = [7]")));
     assert!(plan.iter().any(|line| line.contains("reduce(")));
@@ -697,7 +697,7 @@ fn diagnostics_plan_uses_source_shapes_and_reports_the_legacy_knob() {
         .env("DDIR_PROJECTION", "1").env_remove("DDIR_PASSES")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().unwrap();
-    child.stdin.take().unwrap().write_all(b"p plan preview time=diag.time begin\ninput time : ((int, int), ()); output \"out\" = time;\np end-plan\nexit\n").unwrap();
+    child.stdin.take().unwrap().write_all(b"p plan preview time=diag.time begin\ninput time : ((int, int), ()); output out = time;\np end-plan\nexit\n").unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let warning = String::from_utf8(output.stderr).unwrap();
@@ -715,7 +715,7 @@ fn diagnostics_plan_uses_source_shapes_and_reports_the_legacy_knob() {
 #[test]
 fn refused_loads_do_not_redirect_named_inputs() {
     let (server, mut writer, mut reader) = start_server(2);
-    let program = |first: &str, second: &str| format!("input {first} as first : ((int), ());\ninput {second} as second : ((int), ());\noutput \"a\" = first;\noutput \"b\" = second;");
+    let program = |first: &str, second: &str| format!("input {first} as first : ((int), ());\ninput {second} as second : ((int), ());\noutput a = first;\noutput b = second;");
     request(&mut writer, &mut reader, "l1", &format!("l1 load g begin\n{}\nl1 end-load\n", program("a", "b")));
     let refused = framed(&mut writer, &mut reader, "l2", &format!("l2 load g begin\n{}\nl2 end-load\n", program("b", "a")), &[]);
     assert!(matches!(&refused, Err(e) if e.contains("already installed")), "{refused:?}");
@@ -736,8 +736,8 @@ fn refused_loads_do_not_redirect_named_inputs() {
 #[test]
 fn loads_bind_inputs_to_published_outputs() {
     let (server, mut writer, mut reader) = start_server(2);
-    request(&mut writer, &mut reader, "g", "g load g begin\ninput e : ((int), (int));\noutput \"edges\" = e | arrange;\ng end-load\n");
-    request(&mut writer, &mut reader, "q", "q load q edges=g::edges begin\ninput edges : ((int), (int));\ninput roots : ((int), ());\noutput \"hop\" = roots | join(edges, (_, ((), d)) -> ((d), ()));\nq end-load\n");
+    request(&mut writer, &mut reader, "g", "g load g begin\ninput e : ((int), (int));\noutput edges = e | arrange;\ng end-load\n");
+    request(&mut writer, &mut reader, "q", "q load q edges=g::edges begin\ninput edges : ((int), (int));\ninput roots : ((int), ());\noutput hop = roots | join(edges, (_, ((), d)) -> ((d), ()));\nq end-load\n");
     let refused = framed(&mut writer, &mut reader, "d", "d drop g\n", &[]);
     assert!(matches!(&refused, Err(e) if e.contains("live importer")), "{refused:?}");
     request(&mut writer, &mut reader, "f", "f feed g e time=0 begin\n1 val=2\n1 val=3\n4 val=5\nf end-feed\n");
@@ -777,7 +777,7 @@ fn heard(frames: &mut Vec<(String, Vec<u8>)>) -> (Vec<String>, Option<u64>) {
 /// and `progress` as the least of the inputs' times moves; a peek reads what is complete.
 fn assert_timed_feeds(workers: usize) {
     let (server, mut writer, mut reader) = start_server(workers);
-    let loaded = framed(&mut writer, &mut reader, "l", "l load p begin\ninput a : ((int), (int));\ninput b : ((int), (int));\noutput \"both\" = a + b;\nl end-load\n", &[]);
+    let loaded = framed(&mut writer, &mut reader, "l", "l load p begin\ninput a : ((int), (int));\ninput b : ((int), (int));\noutput both = a + b;\nl end-load\n", &[]);
     assert_eq!(loaded, Ok(()));
     let shape = declared("((int), (int))");
     let mut frames = Vec::new();
@@ -841,7 +841,7 @@ fn timed_batches_feed_inputs_that_move_alone_on_three_workers() {
 fn assert_tail_frames_feed_on(workers: usize) {
     let (server, mut writer, mut reader) = start_server(workers);
     for name in ["p", "q"] {
-        request(&mut writer, &mut reader, "l", &format!("l load {name} begin\ninput 0 as fed : ((int, List(int)), Option(int)); output \"rows\" = fed;\nl end-load\n"));
+        request(&mut writer, &mut reader, "l", &format!("l load {name} begin\ninput 0 as fed : ((int, List(int)), Option(int)); output rows = fed;\nl end-load\n"));
     }
     let shape = declared("((int, List(int)), Option(int))");
     let first = timed_frame(&shape, &[("tuple(1,list(2,3))", Some("inject(1,7)"), 1, 0), ("tuple(2,list())", Some("inject(0,tuple())"), 2, 0), ("tuple(3,list(4))", Some("inject(1,-1)"), 1, 2)]);
@@ -917,7 +917,7 @@ fn tail_frames_feed_another_program_on_three_workers() {
 #[test]
 fn a_bound_consumer_follows_its_producer() {
     let (server, mut writer, mut reader) = start_server(2);
-    request(&mut writer, &mut reader, "l", "l load p begin\ninput 0 as fed : ((int), (int)); output \"rows\" = fed;\nl end-load\n");
+    request(&mut writer, &mut reader, "l", "l load p begin\ninput 0 as fed : ((int), (int)); output rows = fed;\nl end-load\n");
     let shape = declared("((int), (int))");
     let first = timed_frame(&shape, &[("1", Some("10"), 1, 0), ("2", Some("20"), 1, 1), ("3", Some("30"), 1, 5)]);
     framed(&mut writer, &mut reader, "f", &format!("f feed p 0 frame {}\n", first.len()), &first).unwrap();
@@ -925,7 +925,7 @@ fn a_bound_consumer_follows_its_producer() {
 
     request(&mut writer, &mut reader, "t", "t trim p::rows 2\n");
     let mut answer = Vec::new();
-    request_observing(&mut writer, &mut reader, "c", "c load c rows=p::rows begin\ninput rows : ((int), (int));\noutput \"tens\" = rows | map((k, (v)) -> (k, ((v, 10) mul)));\nc end-load\n", |line, _| answer.push(line.to_string()));
+    request_observing(&mut writer, &mut reader, "c", "c load c rows=p::rows begin\ninput rows : ((int), (int));\noutput tens = rows | map((k, (v)) -> (k, ((v, 10) mul)));\nc end-load\n", |line, _| answer.push(line.to_string()));
     assert!(answer.iter().any(|line| line.starts_with("c ok installed \"c\"")), "{answer:?}");
     assert_eq!(request(&mut writer, &mut reader, "p", "p peek c::tens\n"), ["tuple(1) val=tuple(100)", "tuple(2) val=tuple(200)"]);
 
@@ -959,7 +959,7 @@ fn feed_from_trace_requires_a_readable_snapshot() {
         let (server, mut writer, mut reader) = start_server(workers);
         let (w, r) = (&mut writer, &mut reader);
         for name in ["src", "dst"] {
-            request(w, r, "l", &format!("l load {name} begin\ninput 0 as fed : (int, ()); output \"rows\" = fed;\nl end-load\n"));
+            request(w, r, "l", &format!("l load {name} begin\ninput 0 as fed : (int, ()); output rows = fed;\nl end-load\n"));
         }
         no_snapshot(w, r);
         request(w, r, "s", "s seal src 0 1\n");
@@ -1025,10 +1025,10 @@ fn trim_releases_answered_requests_past_a_scalar_import() {
     for workers in [1, 3] {
         let (server, mut writer, mut reader) = start_server(workers);
         let (w, r) = (&mut writer, &mut reader);
-        run(w, r, "load base begin\ninput rows as rows_in : (int, int); output \"rows\" = rows_in;\nr end-load");
+        run(w, r, "load base begin\ninput rows as rows_in : (int, int); output rows = rows_in;\nr end-load");
         run(w, r, "feed base rows 1 val=4 time=0");
         run(w, r, "seal base rows 1");
-        run(w, r, "load lookup width=2 rows=base::rows begin\ninput rows : (int, int);\ninput ask : (int, int);\noutput \"answers\" = ask(seq, key) * rows(key, value) |- (seq, value);\nr end-load");
+        run(w, r, "load lookup width=2 rows=base::rows begin\ninput rows : (int, int);\ninput ask : (int, int);\noutput answers = ask(seq, key) * rows(key, value) |- (seq, value);\nr end-load");
         assert_eq!(ask(w, r, 0, 1), ["1 val=4"]);
         run(w, r, "open\nfeed base rows 1 val=4 diff=-1 time=1\nfeed base rows 1 val=5 time=1\nseal base rows 2\nr shut");
         assert_eq!(ask(w, r, 1, 2), ["2 val=5"]);
@@ -1044,7 +1044,7 @@ fn trim_releases_answered_requests_past_a_scalar_import() {
         assert_eq!(ask(w, r, 2, 6), ["6 val=6"]);
 
         // A program loaded now starts at the floor and replays the retained answers.
-        run(w, r, "load later width=2 answers=lookup::answers begin\ninput answers : (int, int); output \"seen\" = answers;\nr end-load");
+        run(w, r, "load later width=2 answers=lookup::answers begin\ninput answers : (int, int); output seen = answers;\nr end-load");
         for point in ["[0,4]", "[1,4]", "[0,5]", "[2,6]"] {
             let answers = run(w, r, &format!("peek lookup::answers as-of {point}"));
             assert_eq!(run(w, r, &format!("peek later::seen as-of {point}")), answers, "at {point} on {workers} workers");
@@ -1058,7 +1058,7 @@ fn trim_releases_answered_requests_past_a_scalar_import() {
 fn end_of_stdin_stops_the_server() {
     for workers in [1, 3] {
         let (server, mut writer, mut reader) = start_server(workers);
-        request(&mut writer, &mut reader, "l", "l load p begin\ninput 0 as rows : (int, ()); output \"o\" = rows;\nl end-load\n");
+        request(&mut writer, &mut reader, "l", "l load p begin\ninput 0 as rows : (int, ()); output o = rows;\nl end-load\n");
         server.close_stdin();
     }
 }
@@ -1067,9 +1067,9 @@ fn end_of_stdin_stops_the_server() {
 #[test]
 fn duplicate_output_names_are_refused() {
     let (server, mut writer, mut reader) = start_server(3);
-    let error = framed(&mut writer, &mut reader, "d", "d load p begin\ninput 0 as rows : (int, ()); output \"a\" = rows;\ninput 1 as rows1 : (int, ()); output \"a\" = rows1;\nd end-load\n", &[]).unwrap_err();
-    assert!(error.contains("output `a` defined twice"), "{error}");
-    request(&mut writer, &mut reader, "l", "l load p begin\ninput 0 as rows : (int, ()); output \"a\" = rows;\nl end-load\n");
+    let error = framed(&mut writer, &mut reader, "d", "d load p begin\ninput 0 as rows : (int, ()); output a = rows;\ninput 1 as rows1 : (int, ()); output a = rows1;\nd end-load\n", &[]).unwrap_err();
+    assert!(error.contains("`a` defined twice"), "{error}");
+    request(&mut writer, &mut reader, "l", "l load p begin\ninput 0 as rows : (int, ()); output a = rows;\nl end-load\n");
     request(&mut writer, &mut reader, "f", "f feed p 0 7 time=0\n");
     request(&mut writer, &mut reader, "s", "s seal p 0 1\n");
     assert_eq!(request(&mut writer, &mut reader, "p", "p peek p::a\n"), ["7"]);
@@ -1081,7 +1081,7 @@ fn duplicate_output_names_are_refused() {
 #[test]
 fn union_waits_only_for_commanded_progress() {
     let (server, mut writer, mut reader) = start_server(3);
-    request(&mut writer, &mut reader, "l", "l load u begin\ninput a : (int, ());\ninput b : (int, ());\noutput \"both\" = a + b;\nl end-load\n");
+    request(&mut writer, &mut reader, "l", "l load u begin\ninput a : (int, ());\ninput b : (int, ());\noutput both = a + b;\nl end-load\n");
     request_observing(&mut writer, &mut reader, "f", "f feed u a 42 time=7\n", |line, _| {
         if line.starts_with("f ok") { assert!(line.ends_with("at t=7"), "{line}"); }
     });
@@ -1094,12 +1094,12 @@ fn union_waits_only_for_commanded_progress() {
         if line.starts_with("p ok") { assert_eq!(line, "p ok as-of=4"); }
     }).is_empty());
     assert!(request(&mut writer, &mut reader, "p", "p peek u::both as-of 4\n").is_empty());
-    request(&mut writer, &mut reader, "l", "l load copy begin\ninput 0 as fed : (int, ()); output \"rows\" = fed;\nl end-load\n");
+    request(&mut writer, &mut reader, "l", "l load copy begin\ninput 0 as fed : (int, ()); output rows = fed;\nl end-load\n");
     // A late importer starts at the producer's read floor, with its new input still open.
-    request(&mut writer, &mut reader, "l", "l load src begin\ninput 0 as fed : (int, ()); output \"rows\" = fed;\nl end-load\n");
+    request(&mut writer, &mut reader, "l", "l load src begin\ninput 0 as fed : (int, ()); output rows = fed;\nl end-load\n");
     request(&mut writer, &mut reader, "s", "s seal src 0 5\n");
     request(&mut writer, &mut reader, "t", "t trim src::rows 4\n");
-    request(&mut writer, &mut reader, "l", "l load late rows=src::rows begin\ninput rows as rows_in : (int, ()); input 0 as fed : (int, ()); output \"rows\" = rows_in + fed;\nl end-load\n");
+    request(&mut writer, &mut reader, "l", "l load late rows=src::rows begin\ninput rows as rows_in : (int, ()); input 0 as fed : (int, ()); output rows = rows_in + fed;\nl end-load\n");
     assert!(framed(&mut writer, &mut reader, "p", "p peek late::rows\n", &[]).unwrap_err().contains("no closed time"));
     request(&mut writer, &mut reader, "s", "s seal late 0 5\n");
     assert!(request_observing(&mut writer, &mut reader, "p", "p peek late::rows\n", |line, _| {
@@ -1148,7 +1148,7 @@ fn union_waits_only_for_commanded_progress() {
 fn keyed_peek_matches_the_snapshot_at_product_times() {
     let (server, mut writer, mut reader) = start_server(3);
     let mut run = |command: &str| request(&mut writer, &mut reader, "r", &format!("r {command}\n"));
-    run("load p width=2 begin\ninput 0 as fed : (int, int); output \"rows\" = fed;\nr end-load");
+    run("load p width=2 begin\ninput 0 as fed : (int, int); output rows = fed;\nr end-load");
     run("feed p 0 begin\n7 val=10 diff=2 time=[1,0]\n7 val=11 time=[1,0]\n7 val=10 diff=-2 time=[1,1]\n7 val=20 diff=-1 time=[0,1]\n8 val=30 time=[0,0]\nend-feed");
     run("seal p 0 [[2,0],[0,2]]");
     for point in ["[1,0]", "[0,1]", "[1,1]"] {
@@ -1168,7 +1168,7 @@ fn keyed_peek_matches_the_snapshot_at_product_times() {
 #[test]
 fn mixed_time_frame_under_an_antichain() {
     let (server, mut writer, mut reader) = start_server(3);
-    request(&mut writer, &mut reader, "l", "l load p width=2 begin\ninput 0 as fed : ((int), (int)); output \"rows\" = fed;\nl end-load\n");
+    request(&mut writer, &mut reader, "l", "l load p width=2 begin\ninput 0 as fed : ((int), (int)); output rows = fed;\nl end-load\n");
     request(&mut writer, &mut reader, "s", "s seal p 0 [[2,0],[0,2]]\n");
     assert!(framed(&mut writer, &mut reader, "n", "n feed p 0 time=now 1 val=9\n", &[]).is_err());
     assert!(framed(&mut writer, &mut reader, "s", "s seal p 0 [[3,0],[1,1]]\n", &[]).is_err());
@@ -1207,14 +1207,14 @@ fn source_loads_stamp_the_destination_independently_of_the_source_cut() {
     let (server, mut writer, mut reader) = start_server(3);
     let file = std::env::temp_dir().join(format!("ddir-source-time-{}.txt", std::process::id()));
     std::fs::write(&file, "41\n42\n").unwrap();
-    request(&mut writer, &mut reader, "L", "L load src begin\ninput 0 as fed : (int, ()); output \"rows\" = fed;\nL end-load\n");
+    request(&mut writer, &mut reader, "L", "L load src begin\ninput 0 as fed : (int, ()); output rows = fed;\nL end-load\n");
     request(&mut writer, &mut reader, "F", &format!("F feed src 0 time=8 from {}\n", file.display()));
     request(&mut writer, &mut reader, "F", "F feed src 0 time=12 43\n");
     request(&mut writer, &mut reader, "S", "S seal src 0 9\n");
     assert!(request(&mut writer, &mut reader, "P", "P peek src::rows as-of 7\n").is_empty());
     assert_eq!(request(&mut writer, &mut reader, "P", "P peek src::rows as-of 8\n"), ["41", "42"]);
 
-    request(&mut writer, &mut reader, "L", "L load dst width=2 begin\ninput 0 as fed : (int, ()); output \"rows\" = fed;\nL end-load\n");
+    request(&mut writer, &mut reader, "L", "L load dst width=2 begin\ninput 0 as fed : (int, ()); output rows = fed;\nL end-load\n");
     request(&mut writer, &mut reader, "S", "S seal dst 0 [[2,0],[0,2]]\n");
     assert!(framed(&mut writer, &mut reader, "bad", "bad feed dst 0 time=[1,1] from src::rows\n", &[]).is_err());
     assert!(framed(&mut writer, &mut reader, "now", "now feed dst 0 time=now from src::rows\n", &[]).is_err());
@@ -1330,12 +1330,12 @@ fn pipelined(workers: usize, last: &str, wire: &str) -> Vec<String> {
 #[test]
 fn a_reduction_loads_over_an_import_that_is_still_merging() {
     let wire = |spin: &str| format!("\
-l load m begin\ninput a : (int, int); output \"o\" = a | distinct;\nl end-load
+l load m begin\ninput a : (int, int); output o = a | distinct;\nl end-load
 f feed m a time=0 begin\n0 val=3\n1 val=3\n2 val=3\n3 val=3\nend-feed
 s seal m a 5
-l load old a=m::o begin\ninput a : (int, int);\ninput b : (int, int);\noutput \"o\" = a | join(b);\nl end-load
+l load old a=m::o begin\ninput a : (int, int);\ninput b : (int, int);\noutput o = a | join(b);\nl end-load
 s spin\nf feed m a 9 val=4 time=5\ns seal m a 6\ns spin\ns seal m a 9\n{spin}\
-l load new a=m::o begin\ninput a : (int, int); output \"o\" = a | min;\nl end-load
+l load new a=m::o begin\ninput a : (int, int); output o = a | min;\nl end-load
 s spin\np peek new::o as-of 8\n");
     for _ in 0..5 {
         for (workers, spin) in [(1, "s spin\n"), (4, "")] {
@@ -1349,8 +1349,8 @@ s spin\np peek new::o as-of 8\n");
 #[test]
 fn a_trace_feeds_on_while_its_next_batch_settles() {
     let wire = "\
-l load p begin\ninput a : (int, int);\ninput b : (int, int);\noutput \"m\" = a;\noutput \"n\" = b;\nl end-load
-l load q begin\ninput a : (int, int); output \"o\" = a;\nl end-load
+l load p begin\ninput a : (int, int);\ninput b : (int, int);\noutput m = a;\noutput n = b;\nl end-load
+l load q begin\ninput a : (int, int); output o = a;\nl end-load
 s seal p b 2\ns seal p a 7\nf feed p a 1 val=3 time=7\ns seal p a 8\ns spin
 f feed q a time=0 from p::m\ns seal q a 1\np peek q::o as-of 0\n";
     for _ in 0..5 {
@@ -1364,11 +1364,11 @@ f feed q a time=0 from p::m\ns seal q a 1\np peek q::o as-of 0\n";
 fn a_trace_feed_scales_signed_multiplicities() {
     let wire = r#"l load p begin
 input a : (int, int);
-output "o" = a;
+output o = a;
 l end-load
 l load q begin
 input a : (int, int);
-output "o" = a;
+output o = a;
 l end-load
 f feed p a 1 val=7 time=0 diff=-3
 s seal p a 1
@@ -1385,8 +1385,8 @@ p peek q::o as-of 0
 #[test]
 fn a_feed_sent_behind_a_refused_load_reads_the_installed_program() {
     let (server, mut writer, mut reader) = start_server(1);
-    request(&mut writer, &mut reader, "l", "l load p begin\ninput a : (int, int); output \"o\" = a;\nl end-load\n");
-    let lines = answers(&mut writer, &mut reader, "l load p begin\ninput other : (int, int); output \"z\" = other;\nl end-load\nf feed p a 1 val=1 time=0\n");
+    request(&mut writer, &mut reader, "l", "l load p begin\ninput a : (int, int); output o = a;\nl end-load\n");
+    let lines = answers(&mut writer, &mut reader, "l load p begin\ninput other : (int, int); output z = other;\nl end-load\nf feed p a 1 val=1 time=0\n");
     assert!(lines.iter().any(|line| line.starts_with("l err")), "{lines:?}");
     assert!(lines.iter().any(|line| line.starts_with("f ok")), "{lines:?}");
     server.stop();
@@ -1399,11 +1399,11 @@ fn a_feed_behind_a_corrected_load_uses_the_installed_inputs() {
         let (server, mut writer, mut reader) = start_server(workers);
         let lines = answers(&mut writer, &mut reader, r#"x load p other=missing::trace begin
 input other : (int, int);
-output "o" = other;
+output o = other;
 x end-load
 l load p begin
 input a : (int, int);
-output "o" = a;
+output o = a;
 l end-load
 f feed p a 1 val=7 time=0
 s seal p a 1

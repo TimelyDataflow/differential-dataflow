@@ -7,43 +7,35 @@
 input 0 as xs_in : ((int, int, int), ());
 let xs = xs_in | map(((k, a, b), ()) -> (k, ((a to_float, 4.0) div, (b to_float, 2.0) div)));
 
-let unary = xs
+output unary = xs
     | map((k, (x, y)) -> (k, (x call fabs, x call fsqrt, y call fexp, x call fln, x call ffloor, x call fceil,
-               x call fround, x call fsin, x call fcos, x call ftan, x call fint, (x, 1000.0) mul call fint)));
+               x call fround, x call fsin, x call fcos, x call ftan, x call fint, (x, 1000.0) mul call fint))) | arrange | inspect("total");
 
 -- Negative bases with fractional exponents are NaN; `fpowi` is repeated multiplication.
-let binary = xs
+output binary = xs
     | map((k, (x, y)) -> (k, ((x, y) call fpow, (x call fabs, (1.0, 4.0) div) call fpow, (x, (1.0, 3.0) div) call fpow,
-               (x, 3) call fpowi, (x, -2) call fpowi, (x, y) call fmin, (x, y) call fmax)));
+               (x, 3) call fpowi, (x, -2) call fpowi, (x, y) call fmin, (x, y) call fmax))) | arrange | inspect("total");
 
 -- IEEE compares beside the generic (total-order) ones: they agree on these finite values,
 -- negatives included.
-let compares = xs
+output compares = xs
     | map((k, (x, y)) -> (k, ((x, y) call feq, (x, y) call fne, (x, y) call flt, (x, y) call fle,
-               (x, y) call fgt, (x, y) call fge, (x, y) lt, (x, y) ge)));
+               (x, y) call fgt, (x, y) call fge, (x, y) lt, (x, y) ge))) | arrange | inspect("total");
 
 -- The special values: -0.0, +inf, NaN (0/0), and a NaN from fln/fsqrt of a negative.
-let specials = xs
+output specials = xs
     | map((k, (x, _)) -> (k, (0.0 neg, (1.0, 0.0) div, (0.0, 0.0) div, x)))
     | map((k, (z, inf, nan, x)) -> (k, ((z, 0.0) call feq, (z, 0.0) eq, (0.0, z) call fle, (0.0, z) le,
                (nan, x) call flt, (nan, x) call fgt, (nan, nan) call fne, (nan, nan) call feq,
                (nan, x) call fmin, (x, nan) call fmax, (z, 0.0) call fmin, (0.0, z) call fmax,
                0.0 call fln, 1.0 neg call fln, 1.0 neg call fsqrt, inf call fexp, inf neg call fexp,
-               inf call fint, inf neg call fint, nan call fint, nan neg call fabs, z call fabs, (x, inf) call flt)));
+               inf call fint, inf neg call fint, nan call fint, nan neg call fabs, z call fabs, (x, inf) call flt))) | arrange | inspect("total");
 
 -- A row-at-a-time filter and flatmap.
-let big = xs | filter((_, (x, _)) -> (x call fexp, 2.0) call fgt);
-let spread = xs | flatmap((k, (x, y)) -> let l = (x call fabs call fsqrt enlist, y call fexp enlist) append in (k, ((0, l len) range, l) zip) cap_list);
+output big = xs | filter((_, (x, _)) -> (x call fexp, 2.0) call fgt) | arrange | inspect("total");
+output spread = xs | flatmap((k, (x, y)) -> let l = (x call fabs call fsqrt enlist, y call fexp enlist) append in (k, ((0, l len) range, l) zip) cap_list) | arrange | inspect("total");
 
 -- A join whose projection runs a row at a time.
 input 1 as scale_in : ((int, int), ());
 let scale = scale_in | map(((a, b), ()) -> (a, b));
-let scaled = xs | join(scale, (k, ((x, y), n)) -> (k, ((x, n) call fpowi, (y call fabs, n to_float) call fpow call fint)));
-
-output "unary"    = unary | arrange | inspect(total);
-output "binary"   = binary | arrange | inspect(total);
-output "compares" = compares | arrange | inspect(total);
-output "specials" = specials | arrange | inspect(total);
-output "big"      = big | arrange | inspect(total);
-output "spread"   = spread | arrange | inspect(total);
-output "scaled"   = scaled | arrange | inspect(total);
+output scaled = xs | join(scale, (k, ((x, y), n)) -> (k, ((x, n) call fpowi, (y call fabs, n to_float) call fpow call fint))) | arrange | inspect("total");

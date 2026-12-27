@@ -18,7 +18,7 @@ fn unread_operators_and_recursive_scopes_are_removed() {
             let unread = step | arrange;
             set r = (::x + step) | distinct;
         }
-        output "out" = used;
+        output out = used;
     "#);
     let mut optimized = original.clone();
     interactive::passes::optimize(&mut optimized);
@@ -45,7 +45,7 @@ fn inspect_keeps_its_input_and_enclosing_scopes() {
         }
         let unread = values::dead | arrange;
         observer: {
-            inner: { let seen = values::used | inspect(seen); }
+            inner: { let seen = values::used | inspect("seen"); }
         }
     "#);
     interactive::passes::optimize(&mut p);
@@ -86,7 +86,7 @@ fn dead_code_switch_controls_pruning_before_fusion() {
         let prefix = x | map((k, v) -> (k, (v, 1) add));
         let dead = prefix | filter((_, v) -> (v, 0) gt);
         lost: { let dead = ::absent | map((k, v) -> (v, k)); }
-        output "out" = prefix | map((k, v) -> (v, k));
+        output out = prefix | map((k, v) -> (v, k));
     "#);
     original.bind([("absent", "absent")]).unwrap();
     let off = Config::parse("none,structural").unwrap();

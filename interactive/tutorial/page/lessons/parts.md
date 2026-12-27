@@ -20,7 +20,7 @@ input returned : (Text, int);
 
 let owned = bought + gifts;
 
-output "have" = owned - returned;
+output have = owned - returned;
 ```
 
 ```rows
@@ -37,7 +37,7 @@ check: have
 ## Task
 
 Some things get lost, too.
-Read them from a new input, `"lost"`, and take them out of `"have"`.
+Read them from a new input, `lost`, and take them out of `have`.
 Then lose the kite.
 
 ## Hint
@@ -55,7 +55,7 @@ input lost : (Text, int);
 
 let owned = bought + gifts;
 
-output "have" = owned - returned - lost;
+output have = owned - returned - lost;
 ```
 
 ```solution-log

@@ -20,7 +20,7 @@ fn bound(src: &str, bindings: &[(&str, &str)]) -> Program {
 
 fn ints(n: usize) -> Shape { Shape::Prod(vec![Shape::Int; n]) }
 
-const PRODUCER: &str = r#"input 0 as rows : ((int, int), ()); output "edges" = rows | map(((src, dst), ()) -> ((src), (dst)));"#;
+const PRODUCER: &str = r#"input 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> ((src), (dst)));"#;
 
 #[test]
 fn aliases_erase_in_collection_shapes_and_enum_payloads() {
@@ -29,7 +29,7 @@ fn aliases_erase_in_collection_shapes_and_enum_payloads() {
         let src = r#"
             input 0 as rows : (Key, Named);
             s: { var v : (Key, Named); set v = rows; }
-            output "out" : (Key, Named) = s::v;
+            output out : (Key, Named) = s::v;
             type Named = Entry;
             enum Entry = Value Payload | Empty;
             type Payload = (Scalar, float, (), List(Scalar), Option(Scalar), Result(Scalar, float));
@@ -48,7 +48,7 @@ fn aliases_erase_in_collection_shapes_and_enum_payloads() {
             enum Same = Other Payload | Nothing;
             type Named = Same;
             input out as out_in : (Key, Named);
-            output "out" = out_in;
+            output out = out_in;
         "#;
         server.install(worker, "consumer", &bound(consumer, &[("out", "aliases::out")])).unwrap();
         assert_eq!(server.trace_shape("consumer::out"), Some(expected));
@@ -60,7 +60,7 @@ fn later_types_are_available_to_shapes_and_qualified_variants() {
     timely::execute_directly(|worker| {
         let src = r#"
             input 0 as rows : (int, Inner);
-            output "out" = rows | map((k, v) -> (k, v inject Outer::Wrap));
+            output out = rows | map((k, v) -> (k, v inject Outer::Wrap));
             enum Outer = Wrap Inner;
             enum Other = Wrap int;
             enum Inner = Leaf int;
@@ -77,10 +77,10 @@ fn exports_publish_their_shapes() {
         server.install(worker, "producer", &program(PRODUCER)).unwrap();
         assert_eq!(server.trace_shape("producer::edges"), Some((ints(1), ints(1))));
         // A bound input declares its shape too.
-        let flipped = r#"input edges : ((int), (int)); output "flipped" = edges | map(((src), (dst)) -> ((dst), (src, 0)));"#;
+        let flipped = r#"input edges : ((int), (int)); output flipped = edges | map(((src), (dst)) -> ((dst), (src, 0)));"#;
         server.install(worker, "consumer", &bound(flipped, &[("edges", "producer::edges")])).unwrap();
         assert_eq!(server.trace_shape("consumer::flipped"), Some((ints(1), ints(2))));
-        let mut loose = lower::lower_tree(parse::pipe::parse(r#"input edges : (int, int); output "loose" = edges | distinct;"#));
+        let mut loose = lower::lower_tree(parse::pipe::parse(r#"input edges : (int, int); output loose = edges | distinct;"#));
         loose.root.imports[0].shape = None;
         assert_eq!(loose.bind([("edges", "producer::edges")]).unwrap_err(), "input \"edges\" declares no shape");
         // An input must declare its shape.
@@ -98,8 +98,8 @@ fn a_bound_input_must_match_its_trace() {
         let mut server = Server::new();
         server.install(worker, "producer", &program(PRODUCER)).unwrap();
         let edges = [("edges", "producer::edges")];
-        server.install(worker, "agrees", &bound(r#"input edges : ((int), (int)); output "a" = edges;"#, &edges)).unwrap();
-        let err = server.install(worker, "disagrees", &bound(r#"input edges : ((int, int), ()); output "b" = edges;"#, &edges)).unwrap_err();
+        server.install(worker, "agrees", &bound(r#"input edges : ((int), (int)); output a = edges;"#, &edges)).unwrap();
+        let err = server.install(worker, "disagrees", &bound(r#"input edges : ((int, int), ()); output b = edges;"#, &edges)).unwrap_err();
         assert!(err.contains("published as"), "{err}");
         assert!(server.snapshot(worker, "disagrees::b").is_err(), "a rejected program publishes nothing");
     });
@@ -110,12 +110,12 @@ fn conflicting_shapes_reject_the_install() {
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
         // Join keys of different shapes.
-        let join = r#"input 0 as a : ((int), ()); input 1 as b : ((int, int), ()); output "j" = a | join(b, (k, (_, _)) -> (k, ()));"#;
+        let join = r#"input 0 as a : ((int), ()); input 1 as b : ((int, int), ()); output j = a | join(b, (k, (_, _)) -> (k, ()));"#;
         let err = server.install(worker, "join", &program(join)).unwrap_err();
         assert!(err.contains("join keys"), "{err}");
         // A field of an integer, through a bound input.
         server.install(worker, "producer", &program(PRODUCER)).unwrap();
-        let err = server.install(worker, "proj", &bound(r#"input edges : ((int), (int)); output "p" = edges | map(((src), _) -> ((src .1), ()));"#,
+        let err = server.install(worker, "proj", &bound(r#"input edges : ((int), (int)); output p = edges | map(((src), _) -> ((src .1), ()));"#,
             &[("edges", "producer::edges")])).unwrap_err();
         assert!(err.contains("conflicting shapes"), "{err}");
         assert!(server.snapshot(worker, "proj::p").is_err());
@@ -127,10 +127,10 @@ fn declared_exports_publish_their_shapes() {
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
         // An export may declare the shape it is inferred to have.
-        server.install(worker, "declared", &program(r#"input 0 as rows : ((int), ()); output "d" : ((int), ()) = rows;"#)).unwrap();
+        server.install(worker, "declared", &program(r#"input 0 as rows : ((int), ()); output d : ((int), ()) = rows;"#)).unwrap();
         assert_eq!(server.trace_shape("declared::d"), Some((ints(1), Shape::Unit)));
         // A declaration that disagrees with the inferred shape rejects the install.
-        let err = server.install(worker, "wrong", &program(&PRODUCER.replace("output \"edges\" =", "output \"w\" : ((int), ()) ="))).unwrap_err();
+        let err = server.install(worker, "wrong", &program(&PRODUCER.replace("output edges =", "output w : ((int), ()) ="))).unwrap_err();
         assert!(err.contains("output `w`"), "{err}");
     });
 }
@@ -141,7 +141,7 @@ fn declared_exports_publish_their_shapes() {
 fn collections_without_a_shape_reject_the_install() {
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
-        let alone = r#"s: { set v = v | distinct; } output "out" = s::v;"#;
+        let alone = r#"s: { set v = v | distinct; } output out = s::v;"#;
         let err = server.install(worker, "alone", &program(alone)).unwrap_err();
         assert!(err.contains("variable `v` has no shape"), "{err}");
         let declared = alone.replace("set v =", "var v : ((int), ());\nset v =");
@@ -193,7 +193,7 @@ fn dead_bound_inputs_release_provider_dependencies_but_exports_keep_them() {
         server.feed("unused", &7.into(), "1", 0).unwrap();
         server.drop_program(worker, "producer").unwrap();
         server.install(worker, "producer", &program(PRODUCER)).unwrap();
-        server.install(worker, "contract", &bound(r#"input edges : ((int), (int)); output "contract" = edges;"#, &[("edges", "producer::edges")])).unwrap();
+        server.install(worker, "contract", &bound(r#"input edges : ((int), (int)); output contract = edges;"#, &[("edges", "producer::edges")])).unwrap();
         assert!(server.drop_program(worker, "producer").unwrap_err().contains("live importer"));
         server.drop_program(worker, "contract").unwrap();
         server.drop_program(worker, "producer").unwrap();

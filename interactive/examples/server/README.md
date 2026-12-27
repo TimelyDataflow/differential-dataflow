@@ -58,7 +58,7 @@ Every response line starts with the request's id (`_7 ok …`, `_7 data …`,
 | `tail <trace>` / `stop <reqid>` | follow timestamped changes as the contributing inputs advance |
 | `list` | show programs, traces (+ importer counts) |
 
-A program installed as `<name>` publishes each `output "x"` as the trace `<name>::x`, so two programs may name their outputs alike, and one file may be loaded several times under different names.
+A program installed as `<name>` publishes each `output x` as the trace `<name>::x`, so two programs may name their outputs alike, and one file may be loaded several times under different names.
 
 An input `<in>` is its label, the number or the name after `input`, as `0` in `input 0 as roots : …` or `edges` in `input edges : …`, and `<prog> <in>` may be written `<prog>::<in>`.
 
@@ -91,15 +91,15 @@ serves the small inputs (roots, queries).
 
 `load … explain` applies the explanation rewrite before
 optimization. The rewritten program has one more input, labelled `query` and fed as
-`(key, (val, q))`, and outputs one `demand:<label>` trace per input, which
-you `peek` as `<name>::demand:<label>`, as `<name>::demand:0` for `input 0`. `explain=debug` also taps every demand collection with an inspect.
+`(key, (val, q))`, and outputs one `demand_<label>` trace per input, which
+you `peek` as `<name>::demand_<label>`, as `<name>::demand_0` for `input 0`. `explain=debug` also taps every demand collection with an inspect.
 
 ## The programs
 
 - **`producer.ddp`** — republishes input 0 as the output `edges`
   (keyed by source), published as `prod::edges` when it is installed as `prod`. A producer whose arrangement others import.
 - **`reach_import.ddp`** — input `edges`, bound at load as `edges=prod::edges`, and input `roots`; computes
-  reachability in an iterative scope, `output "result"`. A consumer of a shared
+  reachability in an iterative scope, `output result`. A consumer of a shared
   trace.
 - **`echo.ddp`** — passes input straight to output via `inspect`; used to show
   values flowing in.

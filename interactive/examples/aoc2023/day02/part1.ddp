@@ -8,7 +8,7 @@ let bad   = sets
     | map(((game, _, _, _, _), _) -> (game, ())) | distinct;
 let good = games - bad;
 
-output "result" = good
+output result = good
     | map((game, _) -> ((), game)) | collect
     | map((k, gs) -> (k, gs fold_add))
-    | arrange | inspect(part1);
+    | arrange | inspect("part1");

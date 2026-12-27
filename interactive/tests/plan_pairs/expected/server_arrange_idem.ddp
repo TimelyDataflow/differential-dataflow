@@ -39,6 +39,5 @@ let eqsat = loop {
     set eq = eq_reduce;
 };
 let classes_idx = eqsat::eq | arrange;
-let classes_inspect = classes_idx | inspect(classes);
 -- Renderer: build an export arrangement.
-output "classes" = classes_inspect;
+output classes = classes_idx | inspect("classes");

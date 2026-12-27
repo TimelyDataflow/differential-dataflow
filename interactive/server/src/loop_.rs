@@ -794,7 +794,7 @@ mod tests {
                 let (resp, replies) = channel();
                 if worker.index() == 0 {
                     for (name, program) in [
-                        ("tiny", r#"input 0 as rows : (int, ()); output "out" = rows;"#),
+                        ("tiny", r#"input 0 as rows : (int, ()); output out = rows;"#),
                         ("scc", include_str!("../../examples/programs/scc.ddp")),
                     ] {
                         let load = Cmd::Load {
@@ -842,7 +842,7 @@ mod tests {
 
     #[test]
     fn timed_batch_distributes_rows_and_replicates_its_bounds() {
-        let program = interactive::parse::pipe::parse(r#"input 0 as rows : (int, ()); output "x" = rows;"#);
+        let program = interactive::parse::pipe::parse(r#"input 0 as rows : (int, ()); output x = rows;"#);
         let shape = interactive::lower::lower_tree(program).root.imports[0].shape.as_ref().map(interactive::shapes::columns).unwrap();
         let mut decoder = FeedDecoder::new(&shape.0, &shape.1);
         for key in ["0", "1", "2", "3"] { decoder.push(key, None, 1).unwrap(); }

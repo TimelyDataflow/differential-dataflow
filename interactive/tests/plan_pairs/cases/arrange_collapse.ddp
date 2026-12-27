@@ -1,4 +1,4 @@
 -- Repeated arrangements, including one after a reducer.
 input 0 as rows : (int, ());
 let arranged = rows | arrange | arrange;
-output "counts" = arranged | map((k, ()) -> k) | count | arrange;
+output counts = arranged | map((k, ()) -> k) | count | arrange;

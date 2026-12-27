@@ -16,7 +16,7 @@ input orders : (int, (int, int));
 
 let large = orders | filter((order, (store, dollars)) -> (dollars, 30) ge);
 
-output "by_store" = large | map((order, (store, dollars)) -> (store, dollars));
+output by_store = large | map((order, (store, dollars)) -> (store, dollars));
 ```
 
 ```rows
@@ -32,7 +32,7 @@ check: cents
 
 ## Task
 
-Add an output `"cents"` with rows `(order, cents)`, for the orders of store 1 only.
+Add an output `cents` with rows `(order, cents)`, for the orders of store 1 only.
 A dollar is 100 cents.
 
 ## Hint
@@ -44,9 +44,9 @@ input orders : (int, (int, int));
 
 let large = orders | filter((order, (store, dollars)) -> (dollars, 30) ge);
 
-output "by_store" = large | map((order, (store, dollars)) -> (store, dollars));
+output by_store = large | map((order, (store, dollars)) -> (store, dollars));
 
-output "cents" = orders
+output cents = orders
     | filter((order, (store, dollars)) -> (store, 1) eq)
     | map((order, (store, dollars)) -> (order, (dollars, 100) mul));
 ```

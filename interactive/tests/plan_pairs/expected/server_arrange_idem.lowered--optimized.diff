@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -1,58 +1,44 @@
+@@ -1,57 +1,43 @@
  -- Time lanes: epoch.
  input 0 as node_in : (int, (int, List(int)));
 -let node = node_in | map((id, v) -> (id, v));
@@ -76,6 +76,5 @@
 -let classes_map = eqsat::eq | map((n, c) -> (n, c));
 -let classes_idx = classes_map | arrange;
 +let classes_idx = eqsat::eq | arrange;
- let classes_inspect = classes_idx | inspect(classes);
  -- Renderer: build an export arrangement.
- output "classes" = classes_inspect;
+ output classes = classes_idx | inspect("classes");

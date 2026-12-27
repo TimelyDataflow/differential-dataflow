@@ -1,17 +1,14 @@
 --- parsed
 +++ lowered
-@@ -1,11 +1,28 @@
+@@ -1,8 +1,25 @@
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input friend : (int, (int, int));
 -input forum : (int, (List(int), int, int));
 -input member_by_person as member : (int, (int, int));
--let posted = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((_, (_, _, who, _, _, _, _, _, f, _, _, _, _)) -> (who, f)) | count;
--let first = member | map((who, (_, since)) -> (who, since)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
--let lowest = member | map((who, (f, _)) -> (who, f)) | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 40) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 40) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 40) min in let before = (end, count) sub in let keep = (((40, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten) | map((who, (_, f)) -> (who, f));
--output "posted" = posted | arrange;
--output "first" = first | arrange;
--output "lowest" = lowest | arrange;
+-output posted = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((_, (_, _, who, _, _, _, _, _, f, _, _, _, _)) -> (who, f)) | count | arrange;
+-output first = member | map((who, (_, since)) -> (who, since)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | arrange;
+-output lowest = member | map((who, (f, _)) -> (who, f)) | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 40) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 40) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 40) min in let before = (end, count) sub in let keep = (((40, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten) | map((who, (_, f)) -> (who, f)) | arrange;
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
 +input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
@@ -23,20 +20,17 @@
 +let posted_map = posted_filter | map((_, (_, _, who, _, _, _, _, _, f, _, _, _, _)) -> (who, f));
 +let posted_map2 = posted_map | map(x -> (x, ()));
 +let posted_idx = posted_map2 | arrange;
-+let posted = posted_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
++let posted_reduce = posted_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
++-- Renderer: publish the existing arrangement.
++output posted = posted_reduce | arrange;
 +let first_map = member | map((who, (_, since)) -> (who, since));
 +let first_idx = first_map | arrange;
-+let first = first_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
++let first_reduce = first_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
++-- Renderer: publish the existing arrangement.
++output first = first_reduce | arrange;
 +let lowest_map = member | map((who, (f, _)) -> (who, f));
 +let lowest_idx = lowest_map | arrange;
 +let lowest_reduce = lowest_idx | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 40) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 40) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 40) min in let before = (end, count) sub in let keep = (((40, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
-+let lowest = lowest_reduce | map((who, (_, f)) -> (who, f));
-+let posted_idx2 = posted | arrange;
-+let first_idx2 = first | arrange;
-+let lowest_idx2 = lowest | arrange;
++let lowest_map2 = lowest_reduce | map((who, (_, f)) -> (who, f));
 +-- Renderer: publish the existing arrangement.
-+output "posted" = posted_idx2;
-+-- Renderer: publish the existing arrangement.
-+output "first" = first_idx2;
-+-- Renderer: publish the existing arrangement.
-+output "lowest" = lowest_idx2;
++output lowest = lowest_map2 | arrange;

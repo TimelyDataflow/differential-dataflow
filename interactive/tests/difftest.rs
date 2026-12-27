@@ -192,7 +192,7 @@ impl Case {
     }
     fn exports(&self) -> Vec<String> {
         if let Some(raw) = &self.raw {
-            return raw.lines().filter_map(|l| l.trim().strip_prefix("output \"")?.split_once('"').map(|(n, _)| n.to_string())).collect();
+            return raw.lines().filter_map(|l| l.trim().strip_prefix("output ")?.split_once(' ').map(|(n, _)| n.to_string())).collect();
         }
         self.stmts.iter().filter_map(|s| match s { Stmt::Export { name, .. } => Some(name.clone()), _ => None }).collect()
     }
@@ -239,7 +239,7 @@ fn render_stmts(stmts: &[Stmt], delta: bool, indent: &str, out: &mut String) {
                 render_stmts(body, delta, &format!("{indent}    "), out);
                 writeln!(out, "{indent}}}").unwrap();
             }
-            Stmt::Export { name, value } => writeln!(out, "{indent}output \"{name}\" = {value};").unwrap(),
+            Stmt::Export { name, value } => writeln!(out, "{indent}output {name} = {value};").unwrap(),
         }
     }
 }
@@ -1090,7 +1090,7 @@ fn split(case: &Case) -> Option<(String, String, usize)> {
     render_stmts(before, false, "", &mut producer);
     let mut consumer = format!("{SUM_DECL}\n");
     for (name, key, val) in &named {
-        writeln!(producer, "output \"shared_{name}\" = {name};").unwrap();
+        writeln!(producer, "output shared_{name} = {name};").unwrap();
         writeln!(consumer, "input shared_{name} as {name} : ({}, {});", key.text(), val.text()).unwrap();
     }
     render_stmts(after, false, "", &mut consumer);
@@ -1109,7 +1109,7 @@ fn asof_programs(case: &Case, optimize: bool) -> Result<Vec<(String, Program, us
             }
             Stmt::Input { name, key, val, .. } => {
                 render_stmts(std::slice::from_ref(stmt), false, "", &mut producer);
-                writeln!(producer, "output \"shared_{name}\" = {name};").unwrap();
+                writeln!(producer, "output shared_{name} = {name};").unwrap();
                 writeln!(consumer, "input shared_{name} as {name} : ({}, {});", key.text(), val.text()).unwrap();
             }
             _ => render_stmts(std::slice::from_ref(stmt), true, "", &mut consumer),
@@ -1299,7 +1299,7 @@ fn explain_check(case: &Case, opt: &Program, base: &[Exports]) -> Result<(), Str
         let mut restricted: Vec<Vec<String>> = Vec::new();
         for (i, rows) in acc.iter().enumerate() {
             if !used.contains(&i) { restricted.push(Vec::new()); continue; }
-            let demand = out.get(&format!("demand:{i}")).map(|u| u.clone().rows()).unwrap_or_default();
+            let demand = out.get(&format!("demand_{i}")).map(|u| u.clone().rows()).unwrap_or_default();
             let wanted: std::collections::BTreeSet<String> = demand.iter().map(|(dk, dv, _)| row_text(dk, dv, inputs.iter().find(|(n, _, _)| *n == i).expect("a demanded input is declared"))).collect();
             restricted.push(rows.iter().filter(|(r, d)| **d != 0 && wanted.contains(*r)).map(|(r, d)| format!("{r} diff={d}")).collect());
         }
@@ -1534,34 +1534,34 @@ fn passes_are_optional() {
 #[test]
 fn shared_arrangements_across_scopes() {
     let text = r#"
-input 0 as edges : (int, int);
-input 1 as roots : (int, ());
+input 0 as edges_in : (int, int);
+input 1 as roots_in : (int, ());
 left: {
     var reached : (int, ());
-    let edges_idx = ::edges | arrange;
+    let edges_idx = ::edges_in | arrange;
     let step = reached | join(edges_idx, (_, ((), dst)) -> (dst, ()));
-    set reached = (::roots + step) | distinct;
-    let rows = ::edges + edges_idx;
+    set reached = (::roots_in + step) | distinct;
+    let rows = ::edges_in + edges_idx;
 }
 outer: {
     var again : (int, ());
-    let starts = ::roots + again;
+    let starts = ::roots_in + again;
     right: {
         var reached : (int, ());
-        let edges_idx = ::edges | arrange;
+        let edges_idx = ::edges_in | arrange;
         let step = reached | join(edges_idx, (_, ((), dst)) -> (dst, ()));
         set reached = (outer::starts + step) | distinct;
     }
     set again = right::reached | filter((_, ()) -> 0);
 }
-let edges_idx = edges | arrange;
-let reduced = roots | distinct;
+let edges_idx = edges_in | arrange;
+let reduced = roots_in | distinct;
 reader: { let reduced_idx = ::reduced | arrange; }
-output "result" = left::reached;
-output "nested" = ::outer::right::reached;
-output "rows" = left::rows;
-output "edges" = edges_idx;
-output "roots" = reader::reduced_idx;
+output result = left::reached;
+output nested = ::outer::right::reached;
+output rows = left::rows;
+output edges = edges_idx;
+output roots = reader::reduced_idx;
 -- epoch 0, input 0: 1 val=2 diff=1 | 2 val=3 diff=1 | 3 val=4 diff=1
 -- epoch 0, input 1: 1 diff=1
 -- epoch 1, input 0: 2 val=3 diff=-1 | 2 val=5 diff=1
@@ -1597,8 +1597,8 @@ outer: {
     }
     set again = inner::reached | filter((_, ()) -> 0);
 }
-output "result" = ::outer::inner::reached;
-output "invariant" = ::outer::inner::reduced;
+output result = ::outer::inner::reached;
+output invariant = ::outer::inner::reduced;
 -- epoch 0, input 0: 1 val=2 diff=1 | 2 val=3 diff=1 | 3 val=4 diff=1
 -- epoch 0, input 1: 1 diff=1
 -- epoch 1, input 0: 2 val=3 diff=-1 | 2 val=5 diff=1
