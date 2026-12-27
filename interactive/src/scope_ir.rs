@@ -60,12 +60,12 @@ pub enum InputId {
 }
 
 impl InputId {
-    /// Digits are a number, and anything else a name.
+    /// Digits are a number, and anything else a name, in the spelling names are kept in.
     pub fn parse(text: &str) -> Self {
         let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
         match text.parse() {
             Ok(number) if digits => InputId::Number(number),
-            _ => InputId::Name(text.to_string()),
+            _ => InputId::Name(crate::names::canonical(text)),
         }
     }
 
@@ -75,13 +75,10 @@ impl InputId {
     /// The label as a client writes it, and as an input's import is named.
     pub fn label(&self) -> String { match self { InputId::Number(n) => n.to_string(), InputId::Name(name) => name.clone() } }
 
-    /// Whether `text` may name an input: an identifier, so that it never reads as a number, and
-    /// not a keyword.
+    /// Whether `text` may name an input: a name as programs keep it, in NFC, so that it never reads
+    /// as a number, and not a keyword.
     pub fn is_name(text: &str) -> bool {
-        let mut chars = text.chars();
-        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && !crate::ir::KEYWORDS.contains(&text)
+        crate::names::whole(text).is_some_and(|name| name == text) && !crate::ir::KEYWORDS.contains(&text)
     }
 }
 
@@ -423,10 +420,10 @@ impl Program {
     pub fn bind<'a>(&mut self, bindings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
         for (label, trace) in bindings {
             let import = self.root.imports.iter_mut()
-                .find(|import| matches!(&import.from, Source::Input(id) if id.label() == label))
+                .find(|import| matches!(&import.from, Source::Input(id) if *id == InputId::parse(label)))
                 .ok_or_else(|| format!("binding names no input {label:?}"))?;
             if import.shape.is_none() { return Err(format!("input {label:?} declares no shape")); }
-            import.from = Source::Trace(trace.to_string());
+            import.from = Source::Trace(crate::names::canonical(trace));
         }
         Ok(())
     }

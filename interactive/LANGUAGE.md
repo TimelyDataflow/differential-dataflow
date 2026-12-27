@@ -131,6 +131,12 @@ A `let` that names a region, a loop or a call takes no shape, because each may h
 
 The words of the operators, such as `count` and `join`, are ordinary names wherever an operator cannot be, so `output count = rows | count;` is fine.
 
+A name is letters, digits and `_`, in any script, and does not start with a digit: `person_by_city`, `数量`, `α`.
+Case matters.
+A letter that Unicode can write in two ways, such as `é`, is one letter, in programs and in the names clients send.
+`_` alone is a wildcard, not a name, and a name cannot hold an invisible character, such as a joiner.
+There are no quoted names.
+
 An output's name is available throughout the body, including before its definition.
 It belongs to the output alone: an input, `let` or loop beside it needs another name, as `input top as rows : shape;` gives an input.
 Declare outputs at the root of a program or function, not inside a region or loop.

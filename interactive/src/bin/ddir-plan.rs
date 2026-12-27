@@ -47,7 +47,7 @@ fn run() -> Result<(), String> {
                     Some((name, file)) => (name.to_string(), file.to_string()),
                     None => (std::path::Path::new(&arg).file_stem().map_or(arg.clone(), |s| s.to_string_lossy().into_owned()), arg),
                 };
-                files.push((name, file, width.take().unwrap_or(1), std::mem::take(&mut bindings)));
+                files.push((interactive::names::canonical(&name), file, width.take().unwrap_or(1), std::mem::take(&mut bindings)));
             }
         }
     }
