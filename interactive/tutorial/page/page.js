@@ -1,6 +1,5 @@
 loadLessons(path => get(path).then(reply => reply.text())).then(LESSONS => {
 const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 // --- What the reader has done: edits per lesson, and the tasks that passed.
@@ -31,7 +30,7 @@ const names = () => lesson.axes ?? (lesson.free ? ['first', 'second'] : ['report
 // --- DDIR, in a worker, so that a loop that never ends can be stopped.
 let module, worker, waiting = new Map(), serial = 0;
 function startWorker() {
-  const code = `${runDDIR}\nlet m; onmessage = e => { if (e.data.module) m = e.data.module; else postMessage({ id: e.data.id, results: e.data.jobs.map(j => { try { return runDDIR(m, j); } catch (x) { return { error: x.message, where: 'program' }; } }) }); };`;
+  const code = `${ENGINE}\nlet m; onmessage = e => { if (e.data.module) m = e.data.module; else postMessage({ id: e.data.id, results: e.data.jobs.map(j => { try { return runDDIR(m, j); } catch (x) { return { error: x.message, where: 'program' }; } }) }); };`;
   worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
   worker.onmessage = e => { const w = waiting.get(e.data.id); waiting.delete(e.data.id); if (w) { clearTimeout(w.clock); w.done(e.data.results); } };
   worker.onerror = e => { $('out-at').textContent = 'DDIR could not start in this browser. ' + (e.message ?? ''); };
@@ -63,7 +62,7 @@ function example(id) {
   return inputs.map(([name, row]) => lesson.still ? `${name} ${row}` : `${width() === 2 ? '(0, 0)' : 0} ${name} + ${row}`).join('\n');
 }
 function paint(id, bad) {
-  const words = id === 'log' && lesson.still ? /(--.*)|("[^"]*")|(^\s*\p{XID_Continue}+)/gu : id === 'log' ? TIMED : /(--.*)|("[^"]*"|(?<=(?<!\p{XID_Continue})output\s+)\p{XID_Continue}+)|(?<!\p{XID_Continue})(let|input|output|var|set|loop|region|func|call|enum|type|struct|in|match|inject)(?!\p{XID_Continue})|(?<=\|\s*)([a-z_]\w*)(?!\p{XID_Continue})/gu; // colored as text, an output's name; last, a step: the word after a |
+  const words = id === 'log' && lesson.still ? /(--.*)|("[^"]*")|(^\s*\p{XID_Continue}+)/gu : id === 'log' ? TIMED : CODE;
   const text = $(id).value, pre = $(id).previousElementSibling;
   pre.className = text ? '' : 'example'; $(id).placeholder = example(id);
   pre.innerHTML = color(text || example(id), words, line => bad === line ? 'bad' : id === 'log' ? marks.get(line) : '');
@@ -94,15 +93,6 @@ function brackets() {
   }
 }
 for (const event of ['selectionchange', 'focusin', 'focusout']) document.addEventListener(event, brackets);
-function color(text, words, mark) { // `mark` gives the class of a line, by its number from 1
-  return text.split('\n').map((line, i) => {
-    let html = '', at = 0;
-    for (const m of line.matchAll(words)) { html += esc(line.slice(at, m.index)) + (m[1] ? `<i>${esc(m[1])}</i>` : m[2] ? `<u>${esc(m[2])}</u>` : m[3] ? `<b>${esc(m[3])}</b>` : `<em>${esc(m[4])}</em>`); at = m.index + m[0].length; }
-    html += esc(line.slice(at));
-    const when = mark(i + 1);
-    return when ? `<span class="${when}">${html || ' '}</span>` : html;
-  }).join('\n') + '\n';
-}
 function complain(where, line, text) {
   for (const id of ['program', 'log']) { paint(id, id === where ? line : 0); $(id + '-error').textContent = id === where ? (line ? `Line ${line}: ` : '') + text : ''; }
 }

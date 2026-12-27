@@ -151,8 +151,8 @@ main{padding:clamp(20px,2.6vw,36px) max(2.4vw,16px) 48px;max-width:1240px}
 // A file of this site, fetched again if it has changed. A browser may keep an old copy of a script,
 // and old scripts do not work with a new DDIR, so the scripts are fetched this way too.
 const get = path => fetch(path, { cache: 'no-cache' }).then(reply => { if (!reply.ok) throw Error(`${path}: ${reply.status}`); return reply; });
-Promise.all(['engine.js', 'lessons.js', 'page.js'].map(path => get(path).then(reply => reply.text()).then(text => `${text}\n//# sourceURL=${path}`)))
-  .then(texts => { for (const textContent of texts) document.body.append(Object.assign(document.createElement('script'), { textContent })); })
+Promise.all(['engine.js', 'colors.js', 'lessons.js', 'page.js'].map(path => get(path).then(reply => reply.text()).then(text => `${text}\n//# sourceURL=${path}`)))
+  .then(texts => { window.ENGINE = texts[0]; for (const textContent of texts) document.body.append(Object.assign(document.createElement('script'), { textContent })); })
   .catch(e => { document.getElementById('text').textContent = 'The page did not load. ' + e.message; });
 </script>
 </body></html>
