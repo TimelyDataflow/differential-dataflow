@@ -21,7 +21,13 @@ const save = () => { try { localStorage.setItem(KEY, JSON.stringify(saved)); } c
 let lesson = LESSONS[0], result = null, point = [0], timer = 0, playing = 0;
 const edits = () => saved.edits[lesson.id] ??= {};
 const width = () => lesson.free ? edits().width ?? 1 : lesson.width;
-const horizon = () => lesson.free && edits().end !== undefined ? Array(width()).fill(edits().end) : width() === lesson.horizon.length ? lesson.horizon : Array(width()).fill(3);
+const most = () => width() === 2 ? 8 : 40;
+// The last time to run to: the reader's choice, or the lesson's, or later if the log has later times.
+function horizon() {
+  if (lesson.free && edits().end !== undefined) return Array(width()).fill(edits().end);
+  const times = lesson.still ? [] : [...$('log').value.matchAll(/^\s*(\d+|\([\d\s,]*\))/gm)].map(m => m[1].match(/\d+/g) ?? []);
+  return Array.from({ length: width() }, (_, i) => Math.max(width() === lesson.width ? lesson.horizon[i] : 3, Math.min(most(), Math.max(0, ...times.map(t => t[i] ?? 0)))));
+}
 const names = () => lesson.axes ?? (lesson.free ? ['first', 'second'] : ['report', 'day']);
 
 // --- DDIR, in a worker, so that a loop that never ends can be stopped.
@@ -30,7 +36,7 @@ function startWorker() {
   const code = `${runDDIR}\nlet m; onmessage = e => { if (e.data.module) m = e.data.module; else postMessage({ id: e.data.id, results: e.data.jobs.map(j => { try { return runDDIR(m, j); } catch (x) { return { error: x.message, where: 'program' }; } }) }); };`;
   worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
   worker.onmessage = e => { const w = waiting.get(e.data.id); waiting.delete(e.data.id); if (w) { clearTimeout(w.clock); w.done(e.data.results); } };
-  worker.onerror = e => { $('at').textContent = 'DDIR could not start in this browser. ' + (e.message ?? ''); };
+  worker.onerror = e => { $('out-at').textContent = 'DDIR could not start in this browser. ' + (e.message ?? ''); };
   worker.postMessage({ module });
 }
 function ask(jobs) {
@@ -49,13 +55,53 @@ const job = (program, log) => ({ program, log, width: width(), horizon: horizon(
 
 // --- Editors: a textarea over a coloured copy of its text.
 let marks = new Map(); // for each log line, how its time compares with the chosen one: 'now' or 'later'
+const TIMED = /(--.*)|("[^"]*")|(^\s*(?:\d+|\([\d\s,]*\)))/g;
+// What an empty editor shows: something to type. The log's lines are for the program's own inputs.
+const EXAMPLE = '-- An input, and an answer. The word list at the end of the page has more.\nlet visits = input "visits" : (int, int);\n\noutput "total" = visits | scale | count;';
+const sample = s => s.is === 'int' ? '1' : s.is === 'float' ? '1.5' : s.is === 'list' ? s.of.is === 'int' ? '"Ada"' : `[${sample(s.of)}]` : s.is === 'tuple' ? `(${s.of.map(sample).join(', ')})` : '…';
+function example(id) {
+  if (id === 'program') return EXAMPLE;
+  const inputs = result?.inputs.length ? result.inputs.map(i => [i.name, sample(i.is)]) : [['visits', '(1, 1)']];
+  return inputs.map(([name, row]) => lesson.still ? `${name} ${row}` : `${width() === 2 ? '(0, 0)' : 0} ${name} + ${row}`).join('\n');
+}
 function paint(id, bad) {
-  const box = $(id), words = id === 'log' && lesson.still ? /(--.*)|("[^"]*")|(^\s*\w+)/g : id === 'log' ? /(--.*)|("[^"]*")|(^\s*(?:\d+|\([\d\s,]*\)))/g : /(--.*)|("[^"]*")|\b(let|input|output|var|set|loop|region|func|call|enum|type|struct|in|match|inject)\b/g;
-  box.previousElementSibling.innerHTML = box.value.split('\n').map((line, i) => {
+  const words = id === 'log' && lesson.still ? /(--.*)|("[^"]*")|(^\s*\w+)/g : id === 'log' ? TIMED : /(--.*)|("[^"]*")|\b(let|input|output|var|set|loop|region|func|call|enum|type|struct|in|match|inject)\b|(?<=\|\s*)([a-z_]\w*)/g; // last, a step: the word after a |
+  const text = $(id).value, pre = $(id).previousElementSibling;
+  pre.className = text ? '' : 'example'; $(id).placeholder = example(id);
+  pre.innerHTML = color(text || example(id), words, line => bad === line ? 'bad' : id === 'log' ? marks.get(line) : '');
+  brackets();
+}
+// Mark the bracket beside the cursor and its partner, and, once typing stops, every bracket that has no partner.
+function brackets() {
+  for (const id of ['program', 'log']) {
+    const text = $(id), copy = text.previousElementSibling, partner = new Map(), open = [], found = [];
+    for (const old of copy.querySelectorAll('.pair, .stray')) old.replaceWith(old.textContent);
+    copy.normalize();
+    for (const { 0: c, index } of text.value.matchAll(/--.*|"[^"\n]*"?|[()[\]{}]/g)) {
+      if ('([{'.includes(c)) open.push([c, index]);
+      else if (')]}'.includes(c)) {
+        if (open.length && open.at(-1)[0] === '([{'[')]}'.indexOf(c)]) { const [, from] = open.pop(); partner.set(from, index).set(index, from); }
+        else partner.set(index);
+      }
+    }
+    for (const [, index] of open) partner.set(index);
+    const cursor = document.activeElement === text && text.selectionStart === text.selectionEnd ? text.selectionStart : -1;
+    const here = [cursor - 1, cursor].find(i => partner.has(i)), nodes = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+    for (let node, at = 0; (node = nodes.nextNode()); at += node.length) for (const [index, other] of partner) {
+      if (index < at || index >= at + node.length || (other === undefined ? typing : index !== here && other !== here)) continue;
+      const range = new Range(); range.setStart(node, index - at); range.setEnd(node, index - at + 1);
+      found.push([range, other === undefined ? 'stray' : 'pair']);
+    }
+    for (const [range, name] of found) range.surroundContents(Object.assign(document.createElement('span'), { className: name }));
+  }
+}
+for (const event of ['selectionchange', 'focusin', 'focusout']) document.addEventListener(event, brackets);
+function color(text, words, mark) { // `mark` gives the class of a line, by its number from 1
+  return text.split('\n').map((line, i) => {
     let html = '', at = 0;
-    for (const m of line.matchAll(words)) { html += esc(line.slice(at, m.index)) + (m[1] ? `<i>${esc(m[1])}</i>` : m[2] ? `<u>${esc(m[2])}</u>` : `<b>${esc(m[3])}</b>`); at = m.index + m[0].length; }
+    for (const m of line.matchAll(words)) { html += esc(line.slice(at, m.index)) + (m[1] ? `<i>${esc(m[1])}</i>` : m[2] ? `<u>${esc(m[2])}</u>` : m[3] ? `<b>${esc(m[3])}</b>` : `<em>${esc(m[4])}</em>`); at = m.index + m[0].length; }
     html += esc(line.slice(at));
-    const when = bad === i + 1 ? 'bad' : id === 'log' ? marks.get(i + 1) : '';
+    const when = mark(i + 1);
     return when ? `<span class="${when}">${html || ' '}</span>` : html;
   }).join('\n') + '\n';
 }
@@ -64,16 +110,21 @@ function complain(where, line, text) {
 }
 
 // --- Running, and showing the result.
-let latest = 0;
+// Half-typed text is usually wrong, so a good result shows at once, and a mistake waits for a rest.
+let latest = 0, typing = 0, held; // `typing` is a timer, until the reader rests; `held` shows a mistake
+function rest(after) { clearTimeout(typing); typing = setTimeout(() => { typing = 0; brackets(); held?.(); held = null; }, after); }
 async function run() {
   if (!module) return;
   const mine = ++latest, [r] = await ask([job($('program').value, $('log').value)]);
+  if (r.error && typing) await new Promise(done => { held = done; });
   if (mine !== latest) return;
   complain(r.error && r.where, r.line, r.error);
-  if (r.error) { if (result) $('at').textContent = 'The answers below are from before the mistake.'; else { $('at').textContent = ''; $('answers').innerHTML = ''; } return; }
+  if (r.error) { if (result) $('out-at').textContent = 'The output below is from before the mistake.'; else { clear(); } return; }
   result = r;
+  tallest = new Map([...r.inputs.map(o => [o, r.fed]), ...r.outputs.map(o => [o, r.changes])].map(([o, changes]) => [o, Math.max(...points().map(p => rowsAt(changes, o.name, p).length))]));
   draw();
 }
+function clear() { for (const e of [$('in-at'), $('in'), $('out-at'), $('out'), $('out-log').firstChild]) e.innerHTML = ''; }
 function soon() { clearTimeout(timer); timer = setTimeout(run, 350); }
 
 const dots = list => { // one dot per change, or a number when there are many
@@ -83,38 +134,49 @@ const dots = list => { // one dot per change, or a number when there are many
 };
 function draw() {
   const [rows, cols] = width() === 2 ? horizon() : [0, horizon()[0]], two = width() === 2, [down, across] = names();
+  $('play').hidden = cols < 12;
+  if (lesson.free) $('end').value = cols; // the log may have made it later
   point = Array.from({ length: width() }, (_, i) => Math.min(point[i] ?? 0, horizon()[i]));
   let html = two ? `<span></span>${Array.from({ length: cols + 1 }, (_, c) => `<span class="top">${esc(across)} ${c}</span>`).join('')}` : '';
   for (let r = 0; r <= rows; r++) {
     if (two) html += `<span>${esc(down)} ${r}</span>`;
     for (let c = 0; c <= cols; c++) {
       const p = two ? [r, c] : [c], at = x => same(x.time, p), fed = result.fed.filter(at), out = result.changes.filter(at);
-      html += `<button class="t${p.every((x, i) => x <= point[i]) ? ' in' : ''}" data-p="${p}" aria-pressed="${same(p, point)}" aria-label="Time ${p.join(', ')}: ${fed.length} changes in the log, ${out.length} in the answers">${two ? `(${p.join(', ')})` : c}${dots(fed)}${dots(out)}</button>`;
+      html += `<button class="t${p.every((x, i) => x <= point[i]) ? ' in' : ''}" data-p="${p}" aria-pressed="${same(p, point)}" aria-label="Time ${p.join(', ')}: ${fed.length} input changes, ${out.length} output changes">${two ? `(${p.join(', ')})` : c}${dots(fed)}${dots(out)}</button>`;
     }
   }
   const focus = document.activeElement?.dataset?.p, grid = $('cells');
   grid.style.gridTemplateColumns = (two ? 'max-content ' : '') + `repeat(${cols + 1},minmax(${two ? 58 : 44}px,1fr))`;
   grid.innerHTML = html;
   if (focus) grid.querySelector(`[data-p="${focus}"]`)?.focus({ preventScroll: true });
-  marks = new Map(lesson.still ? [] : result.fed.map(f => [f.line, same(f.time, point) ? 'now' : f.time.some((t, i) => t > point[i]) ? 'later' : '']));
+  const mark = time => same(time, point) ? 'now' : time.some((t, i) => t > point[i]) ? 'later' : '';
+  marks = new Map(lesson.still ? [] : result.fed.map(f => [f.line, mark(f.time)]));
   paint('log');
+  // The changes to the output, written as the log of the input is.
+  const place = c => [...c.time, result.outputs.findIndex(o => o.name === c.name), Math.sign(c.diff)], wide = Math.max(...result.outputs.map(o => o.name.length));
+  const log = [...result.changes].sort((x, y) => order(place(x), place(y)) || order(x.row.sort, y.row.sort)), out = $('out-log');
+  out.firstChild.innerHTML = color(log.map(c => `${two ? `(${c.time.join(', ')})` : c.time[0]} ${c.name.padEnd(wide)} ${c.diff > 0 ? '+' : '-'} ${Math.abs(c.diff) === 1 ? '' : `${Math.abs(c.diff)} * `}${c.row.text}`).join('\n'), TIMED, line => log[line - 1] && mark(log[line - 1].time));
+  const now = out.querySelector('.now');
+  if (now) out.scrollTop = now.offsetTop - out.clientHeight / 3;
   $('beyond').textContent = result.beyond ? `${result.beyond} ${result.beyond === 1 ? 'row' : 'rows'} in the log ${result.beyond === 1 ? 'comes' : 'come'} after the last time here, so DDIR did not get ${result.beyond === 1 ? 'it' : 'them'}.` : '';
-  $('at').textContent = lesson.still ? 'Answers' : `Answers at ${two ? `${down} ${point[0]}, ${across} ${point[1]}` : `time ${point[0]}`}`;
-  $('answers').innerHTML = result.outputs.map(o => {
-    const list = rowsAt(result.changes, o.name, point);
-    const head = `<div class="out"><h3>${esc(o.name)} <code>${esc(o.shape)}</code></h3>`;
+  const when = two ? `${down} ${point[0]}, ${across} ${point[1]}` : `time ${point[0]}`;
+  $('in-at').textContent = `Input at ${when}`;
+  $('out-at').textContent = lesson.still ? 'Output rows' : `Output at ${when}`;
+  $('in').innerHTML = tables(result.inputs, result.fed) || '<p>This program has no input yet.</p>';
+  $('out').innerHTML = tables(result.outputs, result.changes) || '<p>This program has no output yet.</p>';
+}
+const points = () => horizon().slice(0, width()).reduce((ps, end) => ps.flatMap(p => Array.from({ length: end + 1 }, (_, t) => [...p, t])), [[]]);
+let tallest; // the most rows each collection has at any time: tables keep this height, so that Time below them stays put
+function tables(collections, changes) { // the rows of each collection at the chosen time
+  return collections.map(o => {
+    const list = rowsAt(changes, o.name, point);
+    const head = `<div class="out"><h3>${esc(o.name)} <code>: ${esc(o.shape)}</code></h3>`;
     if (lesson.view === 'cells' && o.shape === '((int, int), ())') {
-      const on = new Set(list.filter(r => r.weight).map(r => r.row.sort.join()));
+      const on = new Set(list.map(r => r.row.sort.join()));
       return head + `<div class="board" role="img" aria-label="${on.size} live cells">${Array.from({ length: 144 }, (_, i) => { const x = i % 12, y = (i - x) / 12; return `<i class="${on.has(`${x},${y}`) ? 'on' : x < 8 && y < 8 ? 'home' : ''}"></i>`; }).join('')}</div><p class="small" style="margin-top:6px">The shaded part is 8 by 8, with (0, 0) at the upper left.</p></div>`;
     }
-    const signed = n => (n > 0 ? '+' : '−') + Math.abs(n);
-    return head + `<ul>${list.slice(0, 40).map(r => {
-      const now = lesson.still ? 0 : r.now; // nothing is new in data that holds still
-      const note = !now ? '' : !r.weight ? 'gone' : r.weight === now && now > 0 ? 'new' : `${signed(now)} here`;
-      const count = r.weight && r.weight !== 1 ? `count ${r.weight < 0 ? '−' : ''}${Math.abs(r.weight)}` : '';
-      return `<li class="${!now ? '' : r.weight && now > 0 ? 'add' : r.weight ? '' : 'del'}"><span>${esc(r.row.text)}</span><span>${[count, note].filter(Boolean).join(', ')}</span></li>`;
-    }).join('') || '<li><span class="small">No rows</span><span></span></li>'}</ul>${list.length > 40 ? `<p class="small">${list.length - 40} more rows</p>` : ''}</div>`;
-  }).join('') || '<p>This program has no output yet.</p>';
+    return head + `<ul style="min-height:calc(${Math.min(tallest.get(o), 40)} * var(--row))">${list.slice(0, 40).map(r => `<li><span>${esc(r.row.text)}</span><span>${r.weight === 1 ? '' : `count ${r.weight}`}</span></li>`).join('') || '<li><span class="small">No rows</span><span></span></li>'}</ul>${list.length > 40 ? `<p class="small">${list.length - 40} more rows</p>` : ''}</div>`;
+  }).join('');
 }
 
 // --- Checking a task: DDIR runs a solution beside the reader's program and subtracts the two, on
@@ -124,7 +186,8 @@ function explain({ changes, mistakes }) { // the first mistake, and a missing ro
   if (!first) return;
   const { name, time, row: { text } } = first, count = list => rowsAt(list, name, time).find(r => r.row.text === text)?.weight ?? 0;
   const mine = count(changes), right = mine - count(mistakes);
-  const when = lesson.still ? '' : `At time ${width() === 2 ? `(${time.join(', ')})` : time[0]}, `;
+  const late = time.some((t, i) => t > horizon()[i]) ? 'when we let it run on after the last time here, ' : '';
+  const when = late || !lesson.still ? `${late ? `Right so far, but ${late}at` : 'At'} time ${width() === 2 ? `(${time.join(', ')})` : time[0]}, ` : '';
   if (!right) return `${when}“${name}” has a row it should not have: ${text}.`;
   return `${when}“${name}” should have ${text}${right === 1 ? '' : ` with count ${right}`}. ${mine ? `Yours has it with count ${mine}.` : 'Yours does not.'}`;
 }
@@ -135,12 +198,13 @@ async function check() {
   const results = await ask(tries.map(t => ({ ...job(t.program, t.log), answer: t.answer })));
   if (['program', 'log'].includes(results[0].where)) return say(false, results[0].where === 'log' && l.taskLog ? `This does not work with the log for this task: ${esc(results[0].error)}` : esc(`The ${results[0].where} has a mistake. ${results[0].line ? `Line ${results[0].line}: ` : ''}${results[0].error}`));
   for (const [i, r] of results.entries()) {
-    const wrong = r.error ?? explain(r);
+    const wrong = r.error ?? explain(r) ?? (r.endless ? 'The rows are right so far, but your program did not finish. We stopped the input and let it run for 100 more times, and it was still busy.' : undefined);
+    if (wrong && !i && l.solutionLog && results[1]?.mistakes?.length === 0) return say(false, `Your program is right. Now change the ${l.still ? 'rows' : 'log'} as the task asks. ${esc(wrong)}`);
     if (wrong) return say(false, i || l.taskLog ? `${i ? 'It works on the rows above, but not on these. ' : 'We ran it on this log. '}${esc(wrong)}<pre>${esc(tries[i].log)}</pre>` : esc(wrong));
   }
   if (!saved.done.includes(l.id)) saved.done.push(l.id);
   save(); list();
-  say(true, `That is right.${l.solutionLog ? '' : ' We also tried it on other rows.'}`);
+  say(true, `That is right.${l.extra ? ' We also tried it on other rows.' : ''}`);
 }
 
 // --- Moving between lessons.
@@ -163,13 +227,13 @@ function open(id, move) {
   $('program').value = e.program ?? lesson.program; $('log').value = e.log ?? lesson.log;
   $('task').hidden = !lesson.task; $('ask').innerHTML = lesson.task ?? ''; $('hint-text').innerHTML = lesson.hint ?? '';
   $('hint-text').hidden = true; $('verdict').innerHTML = ''; $('answer').textContent = 'Show an answer'; mine = null;
-  $('use-log').hidden = !lesson.taskLog; $('free').hidden = !lesson.free; $('play').hidden = lesson.horizon[0] < 12;
-  $('check').textContent = lesson.solutionLog ? 'Check my log' : 'Check my program';
-  $('log-title').textContent = lesson.still ? 'Input rows' : 'Log of input rows'; $('time').hidden = !!lesson.still;
+  $('use-log').hidden = !lesson.taskLog; $('free').hidden = !lesson.free;
+  $('check').textContent = !lesson.solutionLog ? 'Check my program' : lesson.solution ? 'Check my work' : 'Check my log';
+  $('log-title').textContent = lesson.still ? 'Input rows' : 'Log of input changes'; $('time').hidden = $('in-box').hidden = $('out-log-box').hidden = !!lesson.still;
   if (lesson.free) { $('width').value = width(); $('end').value = horizon()[0]; }
   for (const [a, l, arrow] of [['back', LESSONS[i - 1], '← '], ['next', LESSONS[i + 1], '']]) { $(a).hidden = !l; if (l) { $(a).href = '#' + l.id; $(a).textContent = arrow + l.title + (arrow ? '' : ' →'); } }
-  list(); complain(); $('cells').innerHTML = ''; $('answers').innerHTML = '';
-  if (module) $('at').textContent = '';
+  list(); complain(); $('cells').innerHTML = '';
+  if (module) clear();
   if (move) { document.querySelector('main').scrollIntoView(); $('title').focus({ preventScroll: true }); }
   run();
 }
@@ -192,7 +256,9 @@ $('play').onclick = () => {
   $('play').textContent = 'Stop';
   playing = setInterval(() => { if (point[0] >= horizon()[0]) return stop(); point = [point[0] + 1]; draw(); }, 300);
 };
-for (const id of ['program', 'log']) $(id).addEventListener('input', () => { Object.assign(edits(), { [id]: $(id).value }); save(); marks = new Map(); complain(); soon(); });
+for (const id of ['program', 'log']) $(id).addEventListener('input', () => { Object.assign(edits(), { [id]: $(id).value }); save(); marks = new Map(); rest(1500); complain(); soon(); });
+// Leaving an editor is a rest too, after a moment, so that a button being pressed does not move.
+document.addEventListener('focusout', () => { if (typing) rest(300); });
 $('cells').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { stop(); point = b.dataset.p.split(',').map(Number); draw(); } });
 $('width').onchange = () => { // times in the log gain or lose a part
   const two = $('width').value === '2';
@@ -201,7 +267,7 @@ $('width').onchange = () => { // times in the log gain or lose a part
   $('end').value = horizon()[0];
   fill(undefined, $('log').value.replace(two ? /^(\s*)(\d+)(?=\s)/gm : /^(\s*)\(\s*(\d+)[^)]*\)/gm, two ? '$1($2, 0)' : '$1$2'));
 };
-$('end').onchange = () => { edits().end = Math.max(0, Math.min(width() === 2 ? 8 : 40, Math.floor(+$('end').value) || 0)); $('end').value = edits().end; save(); run(); };
+$('end').onchange = () => { edits().end = Math.max(0, Math.min(most(), Math.floor(+$('end').value) || 0)); $('end').value = edits().end; save(); run(); };
 $('pick').onchange = () => { location.hash = $('pick').value; };
 addEventListener('hashchange', () => open(location.hash.slice(1), true));
 
@@ -219,5 +285,5 @@ open(location.hash.slice(1));
 get('ddir.wasm').then(async reply => {
   module = await WebAssembly.compile(await reply.arrayBuffer());
   startWorker(); run();
-}).catch(e => { module = null; $('at').textContent = 'DDIR did not load. Try reloading the page. ' + e.message; });
+}).catch(e => { module = null; $('out-at').textContent = 'DDIR did not load. Try reloading the page. ' + e.message; });
 }).catch(e => { document.getElementById('text').textContent = 'The lessons did not load. ' + e.message; });

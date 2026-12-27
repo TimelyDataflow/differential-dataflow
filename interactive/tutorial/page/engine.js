@@ -4,10 +4,12 @@
 // job:    {program, log, width, horizon, still, answer}, with one horizon coordinate per time coordinate;
 //         when still, the log's lines are plain rows with no times, all fed at time 0
 //         answer, if present, is {program, log, names} to check the job against
-// result: {inputs, outputs, fed, beyond, changes, mistakes}, or {error, line, where} with where 'program', 'log',
+// result: {inputs, outputs, fed, beyond, changes, mistakes, endless}, or {error, line, where} with where 'program', 'log',
 //         or 'answers' when the outputs cannot be compared with the answer's
 //         fed, changes and mistakes hold {name, row, time, diff}; a row is {text, sort}
-//         mistakes is what is left of the outputs after subtracting the answer's
+//         mistakes is what is left of the outputs after subtracting the answer's; to look for them, the
+//         inputs end at the horizon and both programs run on, until they are done or for 100 more times
+//         endless is whether the program was then still busy, and the answer was not
 //         beyond counts the log's rows past the horizon, which are not fed
 function runDDIR(module, { program, log, width, horizon, still, answer }) {
   // --- Values. DDP writes (1, "a"); DDIR's feeds and reads write tuple(1,list(97)).
@@ -144,7 +146,7 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
     }
   }
   const tidy = message => message.replace(/^panicked at [^\n]*:\n/, '').replace(/^assertion `left == right` failed: /, '').replace(/\n +left: [\s\S]*/, '')
-    .replace(/corgi program `let (.*?) = input in ([\s\S]*?)`: (\d+:\d+: )?/, 'in ($1 -> $2): ').replace(/^program "page"( has (conflicting|unknown) shapes)?: ?/, '').replace(/\broot\/(\w+\/)*n\d+: /g, '');
+    .replace(/corgi program `let (.*?) = input in ([\s\S]*?)`: (?:\d+:\d+: )?([\s\S]*)/, '$3\nin ($1 -> $2)').replace(/^program "page"( is not valid)?: ((conflicting|unknown) shapes: )?/, '').replace(/\broot\/(\w+\/)*n\d+: /g, '');
 
   // --- The run.
   const call = start();
@@ -200,33 +202,41 @@ function runDDIR(module, { program, log, width, horizon, still, answer }) {
     const minus = wanted.map((o, i) => { const shape = theirs.declare(o.is, types); return `output "${o.name}" = (input "mine${i}" : ${shape}) - (input "right${i}" : ${shape});`; });
     install('check', types.join('') + minus.join('\n'), mine, ...wanted.flatMap((o, i) => [`mine${i}=page::${o.name}`, `right${i}=answer::${o.name}`]));
   }
-  let reply;
-  try { reply = call('run', [horizon.join(','), ...lines].join('\n')); }
+  let reply, busy = '', last = horizon;
+  try {
+    reply = call('run', [horizon.join(','), ...lines].join('\n'));
+    if (answer) {
+      last = horizon.map(t => t + 100);
+      const more = call('finish', last.join(',')), end = more.indexOf('\n');
+      busy = more.slice(0, end).split('\t'); reply += more.slice(end);
+    }
+  }
   catch (e) { return { error: tidy(e.message), where: 'log' }; }
   // Add up changes to the same row at the same time.
   const sums = new Map();
   for (const text of reply.split('\n').filter(Boolean)) {
     const [, from, name, key, val, time, diff] = text.match(/^(.*?)\t(.*?)\t(\S+)(?: val=(\S+))?(?: time=(\S+))(?: diff=(\S+))?$/);
     const at = time.split(',').map(Number);
-    if (at.some((t, l) => t > horizon[l])) continue;
+    if (at.some((t, l) => t > last[l])) continue;
     const id = [from, name, key, val, time].join('\t');
     if (sums.has(id)) sums.get(id).diff += Number(diff ?? 1);
     else sums.set(id, { from, name, row: mine.row(mine.read(key), mine.read(val ?? 'tuple()')), time: at, diff: Number(diff ?? 1) });
   }
   const changed = from => [...sums.values()].filter(c => c.diff && c.from === from);
-  return { inputs, outputs, fed, beyond, changes: changed('page'), mistakes: changed('check') };
+  return { inputs, outputs, fed, beyond, changes: changed('page'), mistakes: changed('check'), endless: busy.includes('page') && !busy.includes('answer') };
 }
+
+// Lists of numbers in order: times, or the `sort` of rows.
+function order(a, b) { for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return a.length - b.length; }
 
 // The rows of one output at one time: changes at or before it in every coordinate, added up.
 function rowsAt(changes, name, point) {
   const rows = new Map();
   for (const c of changes) {
     if (c.name !== name || c.time.some((t, i) => t > point[i])) continue;
-    const r = rows.get(c.row.text) ?? { row: c.row, weight: 0, now: 0 };
+    const r = rows.get(c.row.text) ?? { row: c.row, weight: 0 };
     r.weight += c.diff;
-    if (c.time.every((t, i) => t === point[i])) r.now += c.diff;
     rows.set(c.row.text, r);
   }
-  const order = (a, b) => { const x = a.row.sort, y = b.row.sort; for (let i = 0; i < x.length && i < y.length; i++) if (x[i] !== y[i]) return x[i] - y[i]; return x.length - y.length; };
-  return [...rows.values()].filter(r => r.weight || r.now).sort(order);
+  return [...rows.values()].filter(r => r.weight).sort((a, b) => order(a.row.sort, b.row.sort));
 }

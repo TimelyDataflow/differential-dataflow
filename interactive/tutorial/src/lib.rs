@@ -2,8 +2,8 @@
 //!
 //! Text goes in and text comes out. `load` installs a program at a root time width, beside those
 //! already there. `run` feeds them a log of timed rows, closes every time up to a horizon, and
-//! returns the timed changes to each output. A panic stops the module, so the page makes a new
-//! instance for each run.
+//! returns the timed changes to each output. `finish` then ends the inputs, and returns what still
+//! changes. A panic stops the module, so the page makes a new instance for each run.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use interactive::runtime::container::Updates;
 use interactive::runtime::feed::render_rows_with;
 use interactive::scope_ir::{InputId, Program, Source};
-use interactive::server::{host_point, output_name, Server};
+use interactive::server::{host_point, output_name, HostTime, Server};
 use timely::communication::allocator::thread::Thread;
 use timely::communication::Allocator;
 use timely::progress::Antichain;
@@ -67,8 +67,7 @@ impl Host {
     /// `<program>\t<output>\t<row>`.
     fn run(&mut self, text: &str) -> Result<String, String> {
         let mut lines = text.lines();
-        let horizon = numbers(lines.next().ok_or("no horizon")?)?;
-        if horizon.len() != self.width { return Err(format!("the horizon needs {} coordinates", self.width)); }
+        let frontier = self.after(lines.next().ok_or("no horizon")?)?;
         let mut feeds: BTreeMap<(&str, InputId, Vec<u64>), String> = BTreeMap::new();
         for line in lines {
             let mut parts = line.splitn(4, '\t');
@@ -78,16 +77,46 @@ impl Host {
             rows.push('\n');
         }
         for ((name, input, time), rows) in &feeds { self.server.feed_at(name, input, rows, &host_point(time.iter().copied())?)?; }
-        // What can still change after the horizon: times past it in at least one coordinate.
+        self.seal(&frontier)?;
+        self.server.spin(&mut self.worker);
+        self.changes()
+    }
+
+    /// End the inputs, and run on to the horizon in `text`, or until nothing is left to do. The
+    /// first line of the reply names the programs that are not done, separated by tabs, and the
+    /// rest is as for `run`.
+    fn finish(&mut self, text: &str) -> Result<String, String> {
+        let frontier = self.after(text)?;
+        self.seal(&Antichain::new())?;
+        let mut busy = Vec::new();
+        for p in self.server.program_info() {
+            for output in &p.exports { self.server.wait_for_frontier(&mut self.worker, output, &frontier)?; }
+            for output in &p.exports { if !self.server.finished(output)? { busy.push(p.name.clone()); break; } }
+        }
+        Ok(format!("{}\n{}", busy.join("\t"), self.changes()?))
+    }
+
+    /// What can still change after a horizon: times past it in at least one coordinate.
+    fn after(&self, horizon: &str) -> Result<Antichain<HostTime>, String> {
+        let horizon = numbers(horizon)?;
+        if horizon.len() != self.width { return Err(format!("the horizon needs {} coordinates", self.width)); }
         let mut frontier = Antichain::new();
         for i in 0..self.width {
             let mut point = vec![0; self.width];
             point[i] = horizon[i] + 1;
             frontier.insert(host_point(point)?);
         }
+        Ok(frontier)
+    }
+
+    fn seal(&mut self, frontier: &Antichain<HostTime>) -> Result<(), String> {
+        for p in self.server.program_info() { for input in &p.inputs { self.server.seal(&p.name, input, frontier)?; } }
+        Ok(())
+    }
+
+    /// The changes to every output since the last call.
+    fn changes(&mut self) -> Result<String, String> {
         let programs = self.server.program_info();
-        for p in &programs { for input in &p.inputs { self.server.seal(&p.name, input, &frontier)?; } }
-        self.server.spin(&mut self.worker);
         let mut reply = String::new();
         for (name, output) in programs.iter().flat_map(|p| p.exports.iter().map(move |e| (&p.name, e))) {
             for c in self.server.take_changes(output) {
@@ -150,6 +179,14 @@ pub unsafe extern "C" fn load(ptr: *mut u8, len: usize, width: usize) -> u32 {
 pub unsafe extern "C" fn run(ptr: *mut u8, len: usize) -> u32 {
     let log = unsafe { text(ptr, len) };
     answer(HOST.with(|h| h.borrow_mut().as_mut().ok_or("no program loaded".to_string())?.run(&log)))
+}
+
+/// # Safety
+/// See `text`.
+#[no_mangle]
+pub unsafe extern "C" fn finish(ptr: *mut u8, len: usize) -> u32 {
+    let horizon = unsafe { text(ptr, len) };
+    answer(HOST.with(|h| h.borrow_mut().as_mut().ok_or("no program loaded".to_string())?.finish(&horizon)))
 }
 
 #[no_mangle]
