@@ -27,7 +27,7 @@ let after_idx = after | arrange;
 let busy_join = after_idx | join(posted, ((_, f), (rid, n)) -> ((rid, f), n));
 let busy_rows = busy_join | scale | map(x -> (x, ()));
 let busy_idx = busy_rows | arrange;
-let busy = busy_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+let busy = busy_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 let timed = circle_idx2 | join(first, (node, ((rid, date), since)) -> (node, (rid, date, since)));
 let fast_filter = timed | filter((_, (_, date, since)) -> (since, date) gt);
 let fast_idx = fast_filter | arrange;

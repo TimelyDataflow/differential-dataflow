@@ -4,7 +4,7 @@ let first_map = rows | map((k, (a, _)) -> (k, a));
 let second_map = rows | map((k, (_, b)) -> (k, b));
 let counts_map = rows | map(x -> (x, ()));
 let counts_idx = counts_map | arrange;
-let counts_reduce = counts_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+let counts_reduce = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 -- Renderer: build an export arrangement.
 output "first" = first_map;
 -- Renderer: build an export arrangement.

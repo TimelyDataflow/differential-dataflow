@@ -36,6 +36,6 @@
 -let counts_idx = counts_map2 | arrange;
 +let counts_map = fresh | map(((a, _), (b, _, _, _)) -> ((a, b), ()));
 +let counts_idx = counts_map | arrange;
- let counts = counts_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+ let counts = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
  let ranked_map = counts | map(((rid, name), n) -> (rid, (n neg, name)));
  let ranked_idx = ranked_map | arrange;

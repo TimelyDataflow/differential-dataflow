@@ -232,17 +232,17 @@ The `scale` operator takes `(x, r)` to the row `x`, of any shape, at the same ti
 Either the diff or `r` must be an integer. The other can be a tuple, in which case each field is scaled.
 For example, retracting two copies of `((k, v), 3)` retracts six copies of `(k, v)`.
 
-To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and group on `()` within each key.
+To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and count the keys.
 
 ```
 output totals = input 0 : (int, int)
-    | map((k, v) -> ((k, ()), (1, v)))
+    | map((k, v) -> (k, (1, v)))
     | scale
-    | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+    | count;
 ```
 
 Replacing a 5 with a 12 changes the pair by `(0, 7)`. The sum still changes when the count stays fixed.
-Use `reduce` to return to integer diffs before a join, a half join or publication.
+Use `count` or `reduce` to return to integer diffs before a join, a half join or publication.
 
 `delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
@@ -326,8 +326,8 @@ So a change to one value of a key hands the reduce all of that key's values.
 
 `distinct` and `count` read whole rows, whatever their shape.
 
-`count` gives `(x, n)` for each present row `x`, where `n` is the sum of its diffs.
-It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter)`, so its result is an index with `x` as the key.
+`count` gives `(x, n)` for each present row `x`, where `n` is the sum of its diffs, a tuple if they are.
+It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((_, d) -> (d, 1)))`, so its result is an index with `x` as the key.
 To count the rows of each key, keep only the key: `map((k, _) -> k) | count`.
 
 `distinct` gives each present row once.

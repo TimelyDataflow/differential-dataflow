@@ -31,6 +31,6 @@
 -let others_idx = others_map2 | arrange;
 +let others_rows = others_join | filter(((_, t, other), ()) -> (t, other) ne) | map(((a, _, b), _) -> ((a, b), ()));
 +let others_idx = others_rows | arrange;
- let others = others_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+ let others = others_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
  let ranked_map = others | map(((rid, other), n) -> (other, (rid, n)));
  let ranked_idx = ranked_map | arrange;
