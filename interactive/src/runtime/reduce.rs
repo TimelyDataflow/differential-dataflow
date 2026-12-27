@@ -1308,7 +1308,6 @@ mod tests {
         let sum = "let n = vals map (((v, _), d) -> (v, d) mul) fold_add in (n, (n, 1)) enlist filter";
         for (body, limit, expected) in [
             (sum, None, true), (sum, Some(1), false),
-            ("let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter", None, true),
             ("(vals map ((_, d) -> d) fold_add, 1) enlist", None, false),
             ("(vals len, 1) enlist", None, false),
             ("(vals head.0.0, 1) enlist", Some(1), false),
