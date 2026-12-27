@@ -151,7 +151,7 @@ impl Server {
                         st::Source::Input(label) => {
                             let (handle, stream) = scope.new_unordered_input::<timely::container::CapacityContainerBuilder<InputContainer>>();
                             let shape = imp.shape.clone().expect("an input declares its shape (checked above)");
-                            let shape = crate::shapes::columns(&shape);
+                            let shape = crate::shapes::columns(&shape.row);
                             let input = ServerInput::new(handle, shape, root_width);
                             inputs.push((label.clone(), input));
                             CorgiImport::Columns(stream.as_collection())

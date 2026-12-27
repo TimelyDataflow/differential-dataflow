@@ -10,7 +10,7 @@
 //! from each operator's rule. Slots are typed by corgi's typer (`crate::lambda::slot_shape`), so a
 //! shape here is the shape the corgi backend would compile against. Feedback variables take
 //! the shape of what is bound to them, found by iterating to a fixed point. Variable and
-//! export declarations constrain the row. The binding supplies the diff.
+//! export declarations constrain the row, and the diff if they give one.
 //!
 //! A collection whose shape cannot be determined is `None`, and the reason is recorded as
 //! *unknown*: some source upstream has no shape. Shapes that are known but disagree (a slot
@@ -142,7 +142,8 @@ pub struct Problems {
 pub fn infer(program: &st::Program, source: &dyn Fn(&st::Source) -> Option<Shape>) -> (ScopeShapes, Problems) {
     let level = Level::root(program.root_width());
     let imports: Vec<Option<CollShape>> = program.root.imports.iter().map(|imp| {
-        imp.shape.clone().or_else(|| source(&imp.from)).map(|row| CollShape::new(row, level))
+        let declared = imp.shape.clone().or_else(|| source(&imp.from).map(st::Declared::from));
+        declared.map(|d| CollShape { row: d.row, time: level.width(), diff: d.diff.unwrap_or(Shape::Int) })
     }).collect();
     let mut problems = Problems::default();
     for (imp, s) in program.root.imports.iter().zip(&imports) {
@@ -156,16 +157,16 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
     let level = parent.enter(s.kind);
     for shape in imports.iter_mut().flatten() { shape.time = level.width(); }
     // Infer from bindings before seeding otherwise untyped cycles with declarations.
-    // A declaration constrains only the row, so preserve any inferred product diff.
+    // A declaration may leave out the diff, so preserve any inferred product diff.
     let mut vars = vec![None; s.vars.len()];
     if !vars.is_empty() {
         vars = infer_variables(s, &imports, vars, level, at);
         let mut seeded = false;
         for (var, shape) in s.vars.iter().zip(&mut vars) {
-            if let Some(row) = &var.shape {
+            if let Some(declared) = &var.shape {
                 seeded |= shape.is_none();
-                let diff = shape.take().map_or(Shape::Int, |bound| bound.diff);
-                *shape = Some(CollShape { row: row.clone(), time: level.width(), diff });
+                let bound = shape.take().map_or(Shape::Int, |bound| bound.diff);
+                *shape = Some(CollShape { row: declared.row.clone(), time: level.width(), diff: declared.diff.clone().unwrap_or(bound) });
             }
         }
         if seeded {
@@ -195,9 +196,12 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
                     let child_imports = child.imports.iter().map(|imp| match &imp.from {
                         st::Source::Parent(r) => {
                             let shape = shapes.of(r);
-                            if let (Some(c), Some(row)) = (&shape, &imp.shape) {
+                            if let (Some(c), Some(st::Declared { row, diff })) = (&shape, &imp.shape) {
                                 if c.row != *row {
                                     pass.conflicts.push(format!("{name}: import `{}` is declared {row} but is {}", imp.name, c.row));
+                                }
+                                if let Some(diff) = diff.as_ref().filter(|d| **d != c.diff) {
+                                    pass.conflicts.push(format!("{name}: import `{}` is declared with diff {diff} but has diff {}", imp.name, c.diff));
                                 }
                             }
                             shape
@@ -215,7 +219,7 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             let value = shapes.of(&b.value);
             match (&vars[b.var], value) {
                 (None, Some(v)) => { vars[b.var] = Some(v); changed = true; }
-                (Some(old), Some(v)) if old.diff != v.diff => pass.conflicts.push(format!("{at}: variable `{}` is bound with diff {} but used with diff {}", s.vars[b.var].name, v.diff, old.diff)),
+                (Some(old), Some(v)) if old.diff != v.diff => pass.conflicts.push(format!("{at}: variable `{}` is bound with diff {} but declared or used with diff {}", s.vars[b.var].name, v.diff, old.diff)),
                 (Some(old), Some(v)) if *old != v => pass.conflicts.push(format!("{at}: variable `{}` is bound at {} but declared or used at {}", s.vars[b.var].name, v.row, old.row)),
                 (None, None) => pass.unknown.push(format!("{at}: variable `{}` has no shape", s.vars[b.var].name)),
                 _ => {}
@@ -226,11 +230,12 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
         // and supplies it where the value's is unknown.
         shapes.exports = s.exports.iter().map(|e| {
             let value = shapes.of(&e.value);
-            let diff = value.as_ref().map_or(Shape::Int, |c| c.diff.clone());
-            if at == "root" && diff != Shape::Int {
-                pass.conflicts.push(format!("{at}: output `{}` has diff {diff}. Reduce product diffs to integers before publication", e.name));
+            let declared = e.shape.as_ref().and_then(|d| d.diff.clone());
+            let diff = value.as_ref().map(|c| c.diff.clone()).or(declared.clone()).unwrap_or(Shape::Int);
+            if let Some(declared) = declared.filter(|d| *d != diff) {
+                pass.conflicts.push(format!("{at}: output `{}` is declared with diff {declared} but has diff {diff}", e.name));
             }
-            let row = match (value, &e.shape) {
+            let row = match (value, e.shape.as_ref().map(|d| &d.row)) {
                 (Some(c), Some(row)) if c.row != *row => {
                     pass.conflicts.push(format!("{at}: output `{}` is declared {row} but is {}", e.name, c.row));
                     c.row
@@ -303,7 +308,8 @@ fn infer_variables(s: &st::Scope, imports: &[Option<CollShape>], vars: Vec<Optio
                 (slot @ None, Some(value)) => { *slot = Some(value); true }
                 // A declaration can seed a cycle that feeds a product-valued binding.
                 // Refine the scalar default once. Further disagreements are conflicts.
-                (Some(old), Some(value)) if old.diff == Shape::Int && value.diff != Shape::Int => {
+                (Some(old), Some(value)) if old.diff == Shape::Int && value.diff != Shape::Int
+                    && s.vars[var].shape.as_ref().is_none_or(|d| d.diff.is_none()) => {
                     old.diff = value.diff;
                     true
                 }
@@ -558,6 +564,26 @@ mod tests {
         assert!(problems.conflicts.iter().any(|e| e.contains("variable `reach`")), "{problems:?}");
         let (_, problems) = shapes_of(&REACH.replace("output \"result\" =", "output \"result\" : ((int), ()) ="));
         assert!(problems.conflicts.iter().any(|e| e.contains("output `result`")), "{problems:?}");
+    }
+
+    #[test]
+    fn declared_diffs_are_checked() {
+        let rows = "let x = input 0 : (int, int) -> int | map((k, v) -> (k, (1, v))) | scale; r: {";
+        let out = "} output \"out\" : (int, int) -> int = r::y | count | map((k, (n, _)) -> (k, n));";
+        // In a loop with a base case, in one with none, and through a second variable.
+        for body in ["var y : int -> (int, int); set y = x + y;", "var y : int -> (int, int); set y = y;",
+            "var y : int; set y = z; var z : int -> (int, int); set z = y;"] {
+            let (_, problems) = shapes_of(&format!("{rows} {body} {out}"));
+            assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{body}: {problems:?}");
+        }
+        for (body, out, reason) in [
+            ("var y : int -> int; set y = x;", out, "variable `y` is bound with diff (Int, Int) but declared or used with diff Int"),
+            ("var y : int -> (int, (int, int)); set y = x;", out, "variable `y` is bound with diff (Int, Int) but declared or used with diff (Int, (Int, Int))"),
+            ("set y = x;", "} output \"out\" : (int, int) -> (int, int) = r::y | count | map((k, (n, _)) -> (k, n));", "output `out` is declared with diff (Int, Int) but has diff Int"),
+        ] {
+            let (_, problems) = shapes_of(&format!("{rows} {body} {out}"));
+            assert!(problems.conflicts.iter().any(|e| e.contains(reason)), "{body}: {problems:?}");
+        }
     }
 
     #[test]

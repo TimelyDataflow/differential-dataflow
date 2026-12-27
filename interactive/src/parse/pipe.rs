@@ -124,6 +124,11 @@
 //! value. Rows of any other shape are held as a key column and a unit value column.
 //! The older `(key ; val)` is still accepted, and deprecated.
 //!
+//! A declaration may go on to say the shape of the diffs, as `: row -> diff`: `int`, or a tuple of
+//! diffs, as in `(int, int) -> (int, int)`. It is checked, and changes nothing else. Without it the
+//! diff is inferred. An `input` and a published `output` have `int` diffs, so there it can only be `int`.
+//! A function's inputs and outputs may have any diffs. An input that does not say has `int` diffs, and a call must match.
+//!
 //! # Lambdas
 //!
 //! A slot runs `let pat = input in body` in corgi's ML syntax, with `input` the tuple of the
@@ -172,7 +177,7 @@ enum Token {
     Lambda { pat: String, body: String },
     Turnstile, Head(String), RelationArgs(Vec<String>),
     LParen, RParen, LBrace, RBrace,
-    Comma, Semi, Colon, ColonColon, Eq, Lt, Gt,
+    Comma, Semi, Colon, ColonColon, Eq, Lt, Gt, Arrow,
     Pipe, Plus, Minus, Star, Bang, Question, At, LBracket, RBracket, DotDot, Eof,
 }
 
@@ -188,7 +193,7 @@ impl std::fmt::Display for Token {
             Token::RelationArgs(args) => return write!(f, "`({})`", args.join(",")),
             Token::Eof => return f.write_str("the end of the program"),
             Token::Turnstile => "|-", Token::LParen => "(", Token::RParen => ")", Token::LBrace => "{", Token::RBrace => "}",
-            Token::Comma => ",", Token::Semi => ";", Token::Colon => ":", Token::ColonColon => "::", Token::Eq => "=", Token::Lt => "<", Token::Gt => ">",
+            Token::Comma => ",", Token::Semi => ";", Token::Colon => ":", Token::ColonColon => "::", Token::Eq => "=", Token::Lt => "<", Token::Gt => ">", Token::Arrow => "->",
             Token::Pipe => "|", Token::Plus => "+", Token::Minus => "-", Token::Star => "*", Token::Bang => "!", Token::Question => "?", Token::At => "@",
             Token::LBracket => "[", Token::RBracket => "]", Token::DotDot => "..",
             word => crate::ir::KEYWORDS.iter().find(|k| keyword(k).as_ref() == Some(word)).expect("the other tokens are keywords"),
@@ -409,7 +414,7 @@ fn lex(input: &str, from: usize) -> Vec<Token> {
                 if !closed { panic!("Unterminated string literal"); }
                 tokens.push(Token::Str(s));
             },
-            '-' => { chars.next(); tokens.push(Token::Minus); },
+            '-' => { chars.next(); tokens.push(if chars.peek() == Some(&'>') { chars.next(); Token::Arrow } else { Token::Minus }); },
             ':' => { chars.next(); if chars.peek() == Some(&':') { chars.next(); tokens.push(Token::ColonColon); } else { tokens.push(Token::Colon); } },
             c if c.is_ascii_digit() => {
                 let mut num = String::new();
@@ -862,9 +867,21 @@ impl Parser {
 
     /// An optional `: shape` declaration of a collection's rows, often `(key, val)`.
     /// The older `(key ; val)` is accepted too, and deprecated.
-    fn declared_shape(&mut self) -> Option<crate::scope_ir::RowShape> {
+    /// `: row` or `: row -> diff`, if there is one.
+    fn declared_shape(&mut self) -> Option<crate::scope_ir::Declared> {
         if *self.peek() != Token::Colon { return None; }
         self.next();
+        let row = self.row_shape();
+        let diff = (*self.peek() == Token::Arrow).then(|| {
+            self.next();
+            let diff = self.parse_shape();
+            assert!(crate::shapes::diff_shape(&diff), "a diff is `int`, or a tuple of diffs, not {diff}");
+            diff
+        });
+        Some(crate::scope_ir::Declared { row, diff })
+    }
+
+    fn row_shape(&mut self) -> crate::scope_ir::RowShape {
         let start = self.pos;
         if *self.peek() == Token::LParen && self.tokens.get(start + 1) != Some(&Token::RParen) {
             self.next();
@@ -873,11 +890,11 @@ impl Parser {
                 self.next();
                 let val = self.parse_shape();
                 self.expect(&Token::RParen);
-                return Some(corgi::Shape::Prod(vec![key, val]));
+                return corgi::Shape::Prod(vec![key, val]);
             }
             self.pos = start;
         }
-        Some(self.parse_shape())
+        self.parse_shape()
     }
 
     fn join_projection(&mut self) -> Lambda {
@@ -1181,6 +1198,21 @@ mod tests {
             let err = std::panic::catch_unwind(|| parse(old)).unwrap_err();
             let message = err.downcast_ref::<String>().expect("string panic");
             assert!(message.contains(expected), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_declaration_may_give_the_diff() {
+        use corgi::Shape::{Int, Prod};
+        let stmts = parse("type Pair = (int, int); s: { var x : (int, ()) -> Pair; set x = x; var y : int; set y = y; }");
+        let Stmt::Scope(_, _, body) = &stmts[0] else { panic!("expected a scope") };
+        let diff = |i: usize| match &body[i] { Stmt::Var(_, Some(declared)) => declared.diff.clone(), _ => panic!("expected a var") };
+        assert_eq!((diff(0), diff(2)), (Some(Prod(vec![Int, Int])), None));
+        for (text, expected) in [
+            ("s: { var x : int -> List(int); }", "a diff is `int`, or a tuple of diffs, not List<Int>"),
+            ("s: { var x : int -> (); }", "a diff is `int`, or a tuple of diffs, not ()"),
+        ] {
+            assert_eq!(panic_text(text), expected, "{text}");
         }
     }
 

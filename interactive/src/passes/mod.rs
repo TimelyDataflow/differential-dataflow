@@ -159,7 +159,7 @@ pub fn run(
     let valid = problems.conflicts.is_empty() && problems.unknown.is_empty()
         && program.root.root_feedback().is_none()
         && program.root.imports.iter().all(|import| match &import.from {
-            Source::Trace(_) => source(&import.from).is_some_and(|shape| import.shape.as_ref().is_none_or(|declared| *declared == shape)),
+            Source::Trace(_) => source(&import.from).is_some_and(|shape| import.shape.as_ref().is_none_or(|declared| declared.row == shape)),
             Source::Input(_) => import.shape.is_some(),
             Source::Parent(_) => false,
         });

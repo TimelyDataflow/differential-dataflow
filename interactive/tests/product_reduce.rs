@@ -119,9 +119,28 @@ fn direct_and_netted_products_share_a_window() {
     });
 }
 
+/// Diffs with several parts stay inside a program, also when it is built as IR.
+#[test]
+fn programs_read_and_publish_int_diffs() {
+    use corgi::Shape::{Int, Prod};
+    use interactive::{explain, validate};
+    let published = "output r = input 0 : (int, int) | map((k, v) -> ((k, ()), (1, v))) | scale;";
+    let mut declared = lower::lower_tree(parse::pipe::parse("output r = input 0 : (int, int) | map((k, v) -> (k, v)) | count | map((x, _) -> x);"));
+    declared.root.imports[0].shape.as_mut().unwrap().diff = Some(Prod(vec![Int, Int]));
+    for (program, reason) in [
+        (lower::lower_tree(parse::pipe::parse(published)), "output `r` has diff (Int, Int)"),
+        (declared, "input `0` is declared with diff (Int, Int)"),
+    ] {
+        let Err(problems) = validate::validate(&program, &|_| None) else { panic!("accepted, not {reason}") };
+        assert!(problems.iter().any(|p| p.contains(reason)), "{problems:?}");
+        let Err(problem) = explain::try_explain_with(&program, Default::default()) else { panic!("explained, not {reason}") };
+        assert!(problem.contains(reason), "{problem}");
+    }
+}
+
 #[test]
 fn feedback_annotation_preserves_the_bound_diff() {
-    for declaration in ["var y;", "var y : (int, ());"] {
+    for declaration in ["var y;", "var y : (int, ());", "var y : (int, ()) -> (int, int);"] {
         let src = format!(r#"
             let x = input 0 : (int, int) | map((k,v) -> ((k,()),(1,v))) | scale;
             r: {{ {declaration} set y = x; }}

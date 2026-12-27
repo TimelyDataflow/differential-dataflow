@@ -556,7 +556,7 @@ fn framed(writer: &mut TcpStream, reader: &mut BufReader<TcpStream>, reqid: &str
 /// The shapes an input declares as `declaration`, say `((int), ())`.
 fn declared(declaration: &str) -> interactive::server::ColumnShapes {
     let program = interactive::lower::lower_tree(interactive::parse::pipe::parse(&format!("output \"x\" = input 0 : {declaration};")));
-    interactive::shapes::columns(program.root.imports[0].shape.as_ref().expect("a declared input"))
+    interactive::shapes::columns(&program.root.imports[0].shape.as_ref().expect("a declared input").row)
 }
 
 /// A feed as a binary frame: the columns of `rows`, read at `shape` (text rows, as `feed … begin`
