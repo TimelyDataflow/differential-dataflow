@@ -323,7 +323,7 @@ impl Printer<'_> {
             if children.contains(name) || *bound.entry(name).or_insert(r) != r { return clash(name); }
         }
         // An output defines its name, so it cannot have the name even of the variable it publishes.
-        if let Some(e) = scope.exports.iter().find(|e| parent.is_none() && vars.iter().any(|(name, _)| **name == e.name)) { return clash(&e.name); }
+        if let Some(e) = scope.exports.iter().find(|e| parent.is_none() && matches!(e.value, Ref::Var(i) if scope.vars[i].name == e.name)) { return clash(&e.name); }
         let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
         let indent = "    ".repeat(depth);
         if scope.kind == crate::scope_ir::ScopeKind::Loop {
