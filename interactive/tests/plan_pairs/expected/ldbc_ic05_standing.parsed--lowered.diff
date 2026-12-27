@@ -23,7 +23,7 @@
 +let posted_map = posted_filter | map((_, (_, _, who, _, _, _, _, _, f, _, _, _, _)) -> (who, f));
 +let posted_map2 = posted_map | map(x -> (x, ()));
 +let posted_idx = posted_map2 | arrange;
-+let posted = posted_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
++let posted = posted_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 +let first_map = member | map((who, (_, since)) -> (who, since));
 +let first_idx = first_map | arrange;
 +let first = first_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);

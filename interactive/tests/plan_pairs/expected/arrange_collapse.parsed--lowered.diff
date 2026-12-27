@@ -10,7 +10,7 @@
 +let counts_map = arranged | map((k, ()) -> k);
 +let counts_map2 = counts_map | map(x -> (x, ()));
 +let counts_idx = counts_map2 | arrange;
-+let counts_reduce = counts_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
++let counts_reduce = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 +let counts_idx2 = counts_reduce | arrange;
 +-- Renderer: publish the existing arrangement.
 +output "counts" = counts_idx2;

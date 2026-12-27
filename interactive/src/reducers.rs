@@ -22,7 +22,8 @@ impl crate::parse::Reducer {
             // Lowered with a limit of one, so `vals` holds just the least value.
             Self::Min => "let first = vals head in (first.0, 1) enlist",
             Self::Distinct => "vals map ((v, _) -> (v, 1))",
-            Self::Count => "let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter",
+            // Lowered with a unit value, so `vals` holds just the sum of the row's diffs.
+            Self::Count => "vals map ((_, d) -> (d, 1))",
             Self::Collect => "let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist",
             Self::Expr(lambda, _) => return lambda.clone(),
         };
@@ -129,21 +130,21 @@ mod tests {
             crate::passes::optimize(&mut program);
             assert_eq!(crate::passes::projection::pushdown(&mut program, &|_| None).unwrap(), 0);
         }
-        // Nonempty input with zero total count emits nothing; a negative total is retained.
+        // A negative count is retained.
         let lambda = crate::lambda::compile_reduce(&Sugar::Count.lambda(), &Shape::Int, &Shape::Int, &Shape::Int).unwrap().graph().clone();
         let mut h = Heap::new();
         let k = h.i64(vec![1,2]);
-        let v = h.i64(vec![10,20,30]);
-        let d = h.i64(vec![1,-1,-2]);
+        let v = h.i64(vec![0,0]);
+        let d = h.i64(vec![1,-2]);
         let pairs = h.prod([v,d]);
-        let lists = h.list_from_ends(vec![2,3], pairs).unwrap();
+        let lists = h.list_from_ends(vec![1,2], pairs).unwrap();
         let input = h.prod([k, lists]);
         let output = h.eval(&lambda, input).unwrap();
         let (bounds, values) = h.split_list(output);
-        assert!(bounds.ends().eq([0, 1]));
+        assert!(bounds.ends().eq([1, 2]));
         let (v,d) = h.unpair(values);
-        assert_eq!(&*h.ints(&v), &[-2]);
-        assert_eq!(&*h.ints(&d), &[1]);
+        assert_eq!(&*h.ints(&v), &[1, -2]);
+        assert_eq!(&*h.ints(&d), &[1, 1]);
     }
 
 }

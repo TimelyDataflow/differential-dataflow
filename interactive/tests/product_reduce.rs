@@ -94,9 +94,9 @@ fn direct_and_netted_products_share_a_window() {
         use interactive::server::host_time;
         let src = r#"
             output totals = input 0 : (int, int)
-                | map((k,v) -> ((k, ()), (1,v)))
+                | map((k,v) -> (k, (1,v)))
                 | scale
-                | reduce((_, vals) -> vals map ((_,d) -> (d,1)));
+                | count;
         "#;
         let program = lower::lower_tree(parse::pipe::parse(src));
         let mut server = Server::new();

@@ -37,9 +37,9 @@ fn signed_sums_at_product_times() {
 }
 
 #[test]
-fn sum_requires_integer_values() {
+fn sum_requires_integer_fields() {
     timely::execute_directly(|worker| {
-        for value in ["()", "float", "(int, int)", "((), int)", "List(int)"] {
+        for value in ["()", "float", "((), int)", "List(int)"] {
             let src = format!(r#"output "total" = input 0 : (int, {value}) | scale | count;"#);
             let program = lower::lower_tree(parse::pipe::parse(&src));
             let error = Server::new().install(worker, "p", &program).unwrap_err();

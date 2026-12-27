@@ -57,13 +57,13 @@
 +let seen = visits_idx | join(circle, (key, ((ix, iy), ())) -> (key, (ix, iy)));
 +let in_x_rows = seen | filter((_, (ix, _)) -> (ix, 1) eq) | map((a, _) -> (a, ()));
 +let in_x_idx = in_x_rows | arrange;
- let in_x = in_x_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+ let in_x = in_x_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 -let in_y_filter = seen | filter((_, (_, iy)) -> (iy, 1) eq);
 -let in_y_map = in_y_filter | map((key, _) -> key);
 -let in_y_map2 = in_y_map | map(x -> (x, ()));
 -let in_y_idx = in_y_map2 | arrange;
 +let in_y_rows = seen | filter((_, (_, iy)) -> (iy, 1) eq) | map((a, _) -> (a, ()));
 +let in_y_idx = in_y_rows | arrange;
- let in_y = in_y_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+ let in_y = in_y_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
  let counts = in_x | join(in_y);
  let ranked_map = counts | map(((rid, node), (nx, ny)) -> (node, (rid, nx, ny)));

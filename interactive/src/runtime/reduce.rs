@@ -1308,6 +1308,7 @@ mod tests {
         let sum = "let n = vals map (((v, _), d) -> (v, d) mul) fold_add in (n, (n, 1)) enlist filter";
         for (body, limit, expected) in [
             (sum, None, true), (sum, Some(1), false),
+            ("let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter", None, true),
             ("(vals map ((_, d) -> d) fold_add, 1) enlist", None, false),
             ("(vals len, 1) enlist", None, false),
             ("(vals head.0.0, 1) enlist", Some(1), false),
@@ -1318,8 +1319,6 @@ mod tests {
             let reducer = kernel(&lambda, limit, [&shape.0, &shape.1]);
             assert_eq!(reducer.project_values, expected, "{body}, limit={limit:?}");
         }
-        let reducer = kernel(&Sugar::Count.lambda(), None, [&shape.0, &shape.1]);
-        assert!(reducer.project_values);
     }
 
     /// corgi orders `(Int, List(Int))` rows as Rust orders `(i64, Vec<i64>)`: signed integers, and
@@ -1393,8 +1392,10 @@ mod tests {
     fn reducers() -> Vec<(Lambda, Option<usize>, fn(&[((u64, u64), Diff)]) -> Vec<(Vec<u64>, Diff)>)> {
         let lambda = crate::ir::Lambda::new("let (_, vals) = input in \
             ((((0, vals) fold ((acc, ((a, _), d)) -> (acc, (a, d) mul) add)), 1) enlist, ((vals len), -2) enlist) append".into(), &corgi::Scope::default());
+        let sum = crate::ir::Lambda::new("let (_, vals) = input in \
+            let n = vals map ((_, d) -> d) fold_add in (n, (n, 1)) enlist filter".into(), &corgi::Scope::default());
         vec![
-            (Sugar::Count.lambda(), Sugar::Count.limit(), |vals| {
+            (sum, None, |vals| {
                 let n: Diff = vals.iter().map(|(_, d)| d).sum();
                 if n == 0 { vec![] } else { vec![(vec![n as u64], 1)] }
             }),

@@ -54,7 +54,7 @@
 +let busy_rows = busy_join | scale;
 +let busy_map = busy_rows | map(x -> (x, ()));
 +let busy_idx = busy_map | arrange;
-+let busy = busy_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
++let busy = busy_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 +let circle_idx3 = circle | arrange;
 +let timed = circle_idx3 | join(first, (node, ((rid, date), since)) -> (node, (rid, date, since)));
 +let fast_filter = timed | filter((_, (_, date, since)) -> (since, date) gt);

@@ -55,7 +55,7 @@
 +let others_map = others_filter | map(((rid, _, other), ()) -> (rid, other));
 +let others_map2 = others_map | map(x -> (x, ()));
 +let others_idx = others_map2 | arrange;
-+let others = others_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
++let others = others_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 +let ranked_map = others | map(((rid, other), n) -> (other, (rid, n)));
 +let ranked_idx = ranked_map | arrange;
 +let ranked_join = ranked_idx | join(tag, (_, ((rid, n), (name, _))) -> (rid, (n neg, name)));

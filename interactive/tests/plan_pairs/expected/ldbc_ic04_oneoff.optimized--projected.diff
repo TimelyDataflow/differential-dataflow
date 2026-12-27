@@ -12,4 +12,4 @@
 +let fresh = fresh_map + fresh_neg;
  let counts_map = fresh | map(((a, _), (b, _, _, _)) -> ((a, b), ()));
  let counts_idx = counts_map | arrange;
- let counts = counts_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+ let counts = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));

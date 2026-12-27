@@ -55,6 +55,6 @@
 -let summed_idx = summed_map | arrange;
 +let summed_rows = points | scale | map(x -> (x, ()));
 +let summed_idx = summed_rows | arrange;
- let summed = summed_idx | reduce((_, vals) -> let diffs = vals map ((_, d) -> d) in let n = diffs fold_add in (n, (n, 1)) enlist filter);
+ let summed = summed_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
  let keys = cands | map((key, _) -> (key, ()));
  let keys_idx = keys | arrange;
