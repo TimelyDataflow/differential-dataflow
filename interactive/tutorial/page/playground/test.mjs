@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const read = file => String(fs.readFileSync(new URL(file, import.meta.url)));
-const { Session, readLog, tapeEvents, labels, namesOf, connect } = new Function(`${read('../engine.js')}\n${read('session.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect };`)();
+const { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene };`)();
 const module = new WebAssembly.Module(fs.readFileSync(new URL('../ddir.wasm', import.meta.url)));
 const names = namesOf(connect(module));
 const projects = JSON.parse(read('projects/projects.json'));
@@ -18,7 +18,7 @@ function run(id, end, doing = {}, by = end + 1) {
     const to = Math.min(end, from + by), r = s.more([...log.events.filter(e => e.t > from && e.t <= to), ...tapeEvents(tape, from, to)], to);
     assert.deepEqual(r.notes, []); changes.push(...r.changes);
   }
-  return Object.assign((name, t) => at(changes, name, t), { s });
+  return Object.assign((name, t) => at(changes, name, t), { s, changes });
 }
 function at(changes, name, t) { // the rows of a collection at a step
   const rows = new Map();
@@ -105,4 +105,65 @@ assert.deepEqual(labels(names, words[0].text), [`v${e}lo`, '0']);
 const log = readLog(names, `0 ${ee}t${e}.v${ee}lo + (1, pay${ee}(3))\n0 ${e}t${e}.0 + (4, 5)`), said = new Session(module, words).more(log.events, 0);
 assert.deepEqual([log.notes, said.notes, at(said.changes, `${e}t${e}::数量`, 0), at(said.changes, '図::高さ', 0)], [[], [], [`(1, pay${e}(3))`], ['(4, 5)']]);
 assert.equal(fails([{ name: '図', text: 'input 数 : (int, ());\n\noutput y = 量;' }]).line, 3);
+
+// Scenes. This stands in for the GPU and keeps what is written to its buffers. Nothing is drawn here.
+Object.assign(globalThis, { GPUBufferUsage: {} });
+function fakeGpu() {
+  const gpu = { writes: 0, made: 0, pipeline: { getBindGroupLayout() {} } };
+  gpu.device = {
+    createBuffer({ size }) { gpu.made++; return { size, floats: new Float32Array(size / 4), destroy() { this.floats = null; } }; },
+    createBindGroup: ({ entries }) => entries.map(e => e.resource.buffer),
+    queue: { writeBuffer(buffer, start, data, from, count) { gpu.writes++; buffer.floats.set(data.subarray(from, from + count), start / 4); } },
+  };
+  return gpu;
+}
+// A scene that goes from step to step of a run, as the page does. Wherever it goes, and by whatever way, the
+// buffers must hold the rows of that step, each once, at the front.
+function viewer(changes, name, gpu = fakeGpu(), scene = new Scene(gpu)) {
+  let now = -1;
+  return Object.assign(t => {
+    for (const c of changes) if (c.name === name && c.t > Math.min(now, t) && c.t <= Math.max(now, t)) scene.moved.add(c.text);
+    now = t;
+    const rows = new Map(), want = [], held = [];
+    for (const c of changes) if (c.name === name && c.t <= t) rows.set(c.text, { row: c, n: (rows.get(c.text)?.n ?? 0) + c.diff });
+    const { writes, made } = gpu, sent = scene.update(rows);
+    for (const { row: { sort: [mesh, kind, ...numbers] }, n } of rows.values()) if (n > 0) want.push(`${kind === 2 ? '' : mesh} ${kind} ${[...new Float32Array(numbers)]}`);
+    for (const [mesh, pools] of scene.meshes) pools.forEach((pool, kind) => {
+      assert.equal(pools.group[kind], pool.buffer);
+      for (let i = 0; i < pool.count; i++) held.push(`${mesh} ${kind} ${[...pool.buffer.floats.subarray(i * pool.width, (i + 1) * pool.width)]}`);
+    });
+    for (const numbers of scene.cameras.values()) held.push(` 2 ${[...new Float32Array(numbers)]}`);
+    assert.deepEqual(held.sort(), want.sort(), `${name} at step ${t}`);
+    return { sent, writes: gpu.writes - writes, made: gpu.made - made };
+  }, { scene });
+}
+
+// While the herd stands still, turning the camera sends no triangle and no instance, forward or back.
+const herd = programs.herd.find(p => p.name === 'herd'), { clock } = herd.bindings, turn = { 2: drag(0, [50, 50], [60, 50]), 3: drag(0, [60, 50], [70, 55]), 4: drag(2, [70, 55], [70, 45]) };
+delete herd.bindings.clock;
+const still = run('herd', 5, turn), look = viewer(still.changes, 'view::scene'), quietly = { sent: [0, 0], writes: 0, made: 0 };
+herd.bindings.clock = clock;
+assert(isScene(still.s.collections.find(c => c.name === 'view::scene').is) && !isScene(still.s.collections.find(c => c.name === 'models::ground').is));
+assert(look(0).sent.every(bytes => bytes > 0));
+const views = [1, 2, 3, 4, 5, 0, 4].map(t => { assert.deepEqual(look(t), quietly); return `${look.scene.cameras.keys().next().value}`; });
+assert.equal(new Set(views).size, 4);
+// While it walks, only its own instances are sent, in place, and no buffer is made.
+const walk = run('herd', 60, turn), follow = viewer(walk.changes, 'view::scene'), bones = 5 * 19 * 15 * 4;
+follow(0);
+for (const t of [1, 2, 3, 4, 40, 7, 60, 59, 0]) { const { sent, made } = follow(t); assert.deepEqual([sent, made], [[0, bones], 0]); }
+// Going back to a step leaves the picture it had, and a run of other programs sends what differs.
+const places = p => at(walk.changes, 'view::scene', p).length;
+follow(9); follow.scene.recount(); assert.equal(follow.scene.moved.size, places(9)); assert.deepEqual(follow(9), quietly);
+
+// Any rows may come and go, in any mixture. A row counts once if it is there at all, and an empty mesh gives back its buffers.
+const part = n => n % 3 ? `${n % 4}, Triangle((${n}, 0, 0), (0, 1, 0), (0, 0, 1), (9, 9, 9))` : `${n % 4}, Instance((${n}, 0, 0), ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (9, 9, 9))`;
+let seed = 7; const random = n => (seed = seed * 48271 % 2147483647) % n;
+const mixture = [], counts = Array(200).fill(0);
+for (let t = 0; t < 60; t++) for (let i = random(4) ? random(12) : 0; i >= 0; i--) { const n = random(200), to = random(4) - 1; if (to !== counts[n]) mixture.push(`${t} p.parts ${to > counts[n] ? '+' : '-'} ${Math.abs(to - counts[n])} * (${part(n)})`); counts[n] = to; }
+counts.forEach((n, i) => { if (n) mixture.push(`60 p.parts ${n < 0 ? '+' : '-'} ${Math.abs(n)} * (${part(i)})`); });
+const kinds = 'type P = (int, int, int); enum Part = Triangle (P, P, P, P) | Instance (P, (P, P, P), P) | Camera (P, P, int, P); input parts : (int, Part); output scene = parts;';
+const mixed3d = new Session(module, [{ name: 'p', text: kinds }]).more(readLog(names, mixture.join('\n')).events, 60), roam = viewer(mixed3d.changes, 'p::scene');
+assert.deepEqual(mixed3d.notes, []);
+for (let i = 0; i < 300; i++) roam(random(61));
+roam(60); assert.equal(roam.scene.meshes.size, 0);
 console.log('the playground works');

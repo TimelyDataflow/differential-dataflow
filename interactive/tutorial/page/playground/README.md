@@ -37,7 +37,63 @@ Steps are slower than hands, so `host::motion` holds everything the mouse did du
 What `brush` makes of it is cells in Life, which then live by the rules, and walls in the lantern, which stay.
 
 The page draws an output by its shape: `((x, y), ())` as squares, `((x, y), n)` as a heatmap, and `((x, y), (red, green, blue))` as a picture.
+It draws a collection of [parts](#scenes-in-3d) as a scene in 3D.
 Any output can be shown as rows instead.
+
+## Scenes in 3D
+
+A scene is one output, whose rows are `(mesh, part)`, with a number for each mesh.
+The page knows it by its shape, so declare the parts in this order:
+
+```ddp
+type P = (int, int, int);
+enum Part = Triangle (P, P, P, P) | Instance (P, (P, P, P), P) | Camera (P, P, int, P);
+input parts : (int, Part);
+output scene = parts;
+```
+
+Each number can be an `int` or a `float`, and is drawn as a 32-bit float.
+A color is three numbers from 0 to 255 either way.
+
+| Part | Holds | Means |
+|---|---|---|
+| `Triangle` | three corners, and a color | a triangle of the mesh |
+| `Instance` | a place, three axes, and a color | the whole mesh, drawn once: its corner `(a, b, c)` goes to `place + a * axis0 + b * axis1 + c * axis2` |
+| `Camera` | the eye, a target, an angle, and a color | what is seen: from the eye toward the target, the angle in degrees from the bottom of the picture to the top, and the color behind everything |
+
+The rest of the conventions are these:
+
+- `x` goes right, `y` goes up, and `z` comes toward a viewer who looks along `-z`. Lengths have no unit.
+- A mesh with no instance is not drawn, and the axes `(1, 0, 0)`, `(0, 1, 0)` and `(0, 0, 1)` draw it as it is.
+- The colors of a triangle and of an instance are multiplied, as shares of 255. White leaves the other as it is.
+- A triangle has two sides and any order of corners, and is lit from above by one light that does not move.
+- A scene needs exactly one camera, under any mesh number, with its eye and target apart. The page says so if there are more or none.
+- Nothing nearer to the eye than a hundredth of the way to the target is drawn. There is no farthest distance.
+- A row that is present is drawn once, whatever its count, and a row with a negative count is not drawn.
+
+There are no keys for triangles or instances beyond the mesh, as a row that changes is one row gone and another in its place.
+To share corners between triangles, keep them in a collection of your own and join it, as [`models`](projects/herd/models.ddp) does with its grids.
+
+These rows in the `inputs` tab are a whole scene, for a program `main` with the four lines above:
+
+```
+0 main.parts + (0, Triangle((-1, 0, 0), (1, 0, 0), (0, 2, 0), (255, 160, 60)))
+0 main.parts + (0, Instance((0, 0, 0), ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (255, 255, 255)))
+0 main.parts + (0, Camera((2, 2, 6), (0, 1, 0), 40, (20, 30, 50)))
+```
+
+The herd's project is a larger one: [`models`](projects/herd/models.ddp) makes the meshes, [`valley`](projects/herd/valley.ddp) and [`herd`](projects/herd/herd.ddp) place them, and [`view`](projects/herd/view.ddp) adds the camera, which the mouse turns.
+
+`scene.js` draws scenes with WebGPU, and knows nothing of any project.
+Triangles and instances stay on the GPU from step to step, and the page sends only the rows that differ from those it last drew, in either direction of time and also after a program changes.
+Moving only the camera sends 80 bytes, which hold the new view, and no triangles or instances.
+The line under the picture says how many bytes the last drawing sent.
+Each mesh has two buffers and one draw call, so prefer a few meshes with many instances to many meshes.
+A buffer doubles when it is full, and WebGPU's usual limit of 128 MiB allows 2,097,152 triangles and as many instances for each mesh.
+
+Where WebGPU is not available, or the browser takes it away, the page shows the scene as rows, and everything else works.
+Browsers offer WebGPU only to pages from `https` or `localhost`.
+`test.mjs` checks what is sent against a stand-in for the GPU, and does not draw, so look at the herd in a browser after a change to `scene.js`.
 
 ## Time
 
