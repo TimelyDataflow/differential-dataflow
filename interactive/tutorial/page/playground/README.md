@@ -38,7 +38,51 @@ What `brush` makes of it is cells in Life, which then live by the rules, and wal
 
 The page draws an output by its shape: `((x, y), ())` as squares, `((x, y), n)` as a heatmap, and `((x, y), (red, green, blue))` as a picture.
 It draws a collection of [parts](#scenes-in-3d) as a scene in 3D.
+It draws a collection of [HTML nodes and properties](#html) as an interactive pane.
 Any output can be shown as rows instead.
+
+## HTML
+
+Open [Catch me](./#catch).
+It publishes one collection of this shape.
+The order of the variants matters.
+
+```ddp
+type Text = List(int);
+enum Html = Node (int, int, Text) | Attribute (Text, Text) | Label Text
+          | Decimal float | Position (int, int);
+input event : ((), (int, int, Text, int, int));
+let once = event | map(_ -> ((), ()));
+output html = (once | map(_ -> (1, (0, 1, "button") inject Node)))
+            + (event | map((_, (_, id, _, _, _)) ->
+                (1, ((id, 1) eq, "Clicked!", "Click me") select inject Label)));
+```
+
+Bind `event` to `host::event`.
+Each row has a nonzero integer node id as its key.
+A `Node` gives the parent id, sibling order and tag.
+Parent zero is the pane and ties in sibling order go by id.
+Use integers that JavaScript can represent exactly.
+
+Each node has one tag for its lifetime, at most one value per attribute, one label or decimal, and one optional position in CSS pixels.
+Text is a list of UTF-8 bytes.
+[The renderer](html.js) accepts a small set of tags and attributes and treats labels as plain text.
+Each pane has its own shadow root.
+A project can name a stylesheet in [the project list](projects/projects.json).
+At each completed step the renderer applies the changes together, so replacing a number by text works in either arrival order.
+
+The [host](host.ddp) publishes the step number, clicked id (zero otherwise), key or action, Shift and Command/Control in `event`.
+A button can supply its own action name with `data-action`.
+The separate `click` output is the clicked id or zero.
+Bind `focus` to follow the focused node, or `pointer` and `bounds` to follow motion and pane size as in [Catch me](projects/catch/catch.ddp).
+HTML panes share these host inputs.
+
+A selected element can use `data-edit` to designate an input by node id.
+Double-click or press F2 to edit, or type to replace.
+The browser manages the draft until Enter, Tab or loss of focus commits it.
+Escape cancels.
+A committed value appears in `host::fields` at (0, 0).
+Pasting plain text outside an input supplies a rectangle of fields indexed by row and column, split at newlines and tabs.
 
 ## Scenes in 3D
 
@@ -99,13 +143,20 @@ Browsers offer WebGPU only to pages from `https` or `localhost`.
 
 ## Time
 
-Steps advance at a steady rate, whether or not anything is fed, so a program with a root `var` and `set` runs on its own.
+By default steps advance at a steady rate, whether or not anything is fed, so a program with a root `var` and `set` runs on its own.
 Playing keeps one instance of DDIR and feeds it.
 
 The page records what it observed at each step.
 Playing past the last step records, and playing over old steps replays them.
-A press adds to the step on show, even an old one, and the later steps are run again.
-Reloading the page starts a new recording.
+A press on a picture adds to the step on show, even an old one, and the later steps are run again.
+Reloading the page or pressing Rewind starts a new recording.
+
+Projects marked `interactive` start paused.
+Each HTML interaction advances one step and Play replays up to the end of the recording.
+A new interaction in the past inserts a step after the displayed one and shifts subsequent recorded interactions along.
+The inputs tab still uses absolute step numbers.
+Program text and the inputs tab survive reloads.
+Interactions last only for the current recording.
 
 Changing a program, or a step already done, starts a new instance and runs everything again from step 0.
 The new one is shown once it reaches the step on show, so a program with a mistake leaves the last good one running.

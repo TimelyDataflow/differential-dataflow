@@ -16,7 +16,7 @@ async function fetchProject(id) {
   const named = programs.map((file, i) => { const name = file.match(/([^/]+)\.ddp$/)[1]; return { name, text: texts[i], bindings: bindings[name] ?? {} }; });
   return { programs: named, log, window, rate, views: Object.fromEntries(hidden.map(name => [name, 'hidden'])) };
 }
-let project;
+let project, style;
 
 // --- DDIR, in a worker, so that a loop that never ends can be stopped. Stopping it loses every run.
 const module = await get('../ddir.wasm').then(async reply => WebAssembly.compile(await reply.arrayBuffer()));
@@ -130,13 +130,38 @@ function logged() { inputs = readLog(names, project.log); }
 let tape = [], moves = [], press = 0; // moves: what the mouse did with a button down since the last reading
 const senses = { square: null, held: [], shift: 0, keys: new Set() }; // square: where the mouse is, on the board or off it
 const inside = ([x, y]) => x >= 0 && y >= 0 && x < project.window[0] && y < project.window[1];
+// An HTML interaction consumes one step. Inserting it into the past keeps the remaining
+// recording. Replaying those actions may give different results in the changed program.
+const views = new Map();
+const reads = name => live.programs.some(p => sources(names, p).some(([, from]) => from === 'host::' + name));
+function htmlEvent(event) {
+  if (!live || live.lost) return;
+  const last = tape[at].html;
+  if (event.bounds && !event.pointer) {
+    if (at < end || String(event.bounds) === String(last?.bounds)) return;
+    if (!at && !last) {
+      tape[0].html = {bounds:event.bounds, pointer:[-1,-1]};
+      build();
+      return;
+    }
+  }
+  stop();
+  tapes++;
+  const html = {bounds:last?.bounds, pointer:last?.pointer ?? [-1,-1], ...event};
+  const past = at < end;
+  tape.splice(++at, 0, {mouse:null, buttons:[], keys:[], motion:[], html});
+  end++;
+  if (past) build(); else fill();
+}
 function observe(t) {
   const { square, held, shift, keys } = senses;
   if (square) for (const button of held) if (!moves.some(m => m.button === button)) moves.push({ button, shift, from: square, to: square, press });
   const now = { mouse: square && inside(square) ? square : null, buttons: held, keys: [...keys], motion: moves };
   moves = [];
+  const last = tape[t-1]?.html;
+  if (last) now.html = {bounds:last.bounds, pointer:last.pointer, focus:last.focus};
   if (t === tape.length) tape.push(now);
-  else if (now.motion.length) { tape[t] = { ...now, motion: [...tape[t].motion, ...now.motion] }; build(); }
+  else if (now.motion.length) { tape[t] = { ...now, html:tape[t].html, motion: [...tape[t].motion, ...now.motion] }; build(); }
 }
 function undo() { // take the last press off the tape
   const last = tape.reduce((most, r) => r.motion.reduce((a, m) => Math.max(a, m.press), most), 0);
@@ -159,10 +184,12 @@ async function step() { // go on to the next step, running it if it is new
 let stepping = false;
 async function play() {
   if (playing) return stop();
+  if (samples[saved.open].interactive && at === end && end) go(0);
   playing = true; $('play').textContent = 'Pause';
   if (stepping) return; // the loop below has not yet seen that it was stopped
   stepping = true;
   for (let due = performance.now(); playing;) {
+    if (samples[saved.open].interactive && at >= end) { stop(); break; }
     due = Math.max(due + 1000 / project.rate, performance.now());
     if (!document.hidden && live && !live.lost) await step(); // nobody is watching a hidden page
     await new Promise(done => setTimeout(done, Math.max(0, due - performance.now())));
@@ -178,11 +205,11 @@ function rewind() { tapes++; at = end = 0; tape = []; moves = []; observe(0); bu
 let shown = new Map(); // collection -> {t, rows: text -> {row, n}}
 function rowsNow(name) {
   const to = Math.min(at, live.done), { steps } = live.history.get(name);
-  const scene = scenes.get(name); // a scene looks at the rows that moved, and no others
-  if (!shown.has(name)) { shown.set(name, { t: -1, rows: new Map() }); scene?.recount(); }
+  const view = scenes.get(name) ?? views.get(name); // a scene or HTML view looks at the rows that moved, and no others
+  if (!shown.has(name)) { shown.set(name, { t: -1, rows: new Map() }); scenes.get(name)?.recount(); }
   const s = shown.get(name), add = (t, sign) => {
     for (const c of steps.get(t) ?? []) {
-      scene?.moved.add(c.text);
+      view?.moved.add(c.text);
       const r = s.rows.get(c.text) ?? { row: c, n: 0 };
       r.n += sign * c.diff;
       if (r.n) s.rows.set(c.text, r); else s.rows.delete(c.text);
@@ -213,6 +240,7 @@ function drawScene(canvas, name) { // returns what to say of it
 // --- Pictures. A square is one pixel of a small image, enlarged.
 const isInt = s => s.is === 'int', isPair = s => s.is === 'tuple' && s.of.length === 2;
 function kindOf({ is }) { // how a collection can be drawn, if it can
+  if (isHtml(is)) return 'html';
   if (isScene(is)) return gpu === null ? undefined : 'scene';
   if (!isPair(is) || !isPair(is.of[0]) || !is.of[0].of.every(isInt)) return;
   const v = is.of[1];
@@ -255,12 +283,20 @@ function draw(canvas, kind, name) {
 let queued = false;
 function show() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; if (live) render(); }); } }
 function render() {
-  $('step').textContent = next && next.done < at - BATCH ? `Rerunning: ${Math.max(0, next.done)} of ${at}` : `Step ${at} of ${end}`;
+  $('step').textContent = live.done < at && !next ? `Running step ${at}…` : next && next.done < at - BATCH ? `Rerunning: ${Math.max(0, next.done)} of ${at}` : `Step ${at} of ${end}`;
+  $('play').disabled = !!samples[saved.open].interactive && !end;
   $('time').max = Math.max(end, 1); $('time').value = at;
   track();
   for (const pane of $('panes').children) {
     const { name, kind, view } = pane.dataset, [left, right] = pane.querySelector('.foot').children;
-    if (view === 'picture' && kind === 'scene') {
+    if (view === 'picture' && kind === 'html') {
+      if (!views.has(name)) {
+        views.set(name, new HtmlView(pane.querySelector('.html'), style, htmlEvent, reads));
+        shown.delete(name);
+      }
+      try { views.get(name).update(rowsNow(name)); left.textContent = ''; }
+      catch (e) { left.textContent = e.message; }
+    } else if (view === 'picture' && kind === 'scene') {
       if (gpu?.device) [left.textContent, right.textContent] = drawScene(pane.querySelector('canvas'), name);
     } else if (view === 'picture') {
       const outside = draw(pane.querySelector('canvas'), kind, name), most = live.history.get(name).most;
@@ -284,27 +320,43 @@ function track() {
   const ink = (name, alpha) => { g.fillStyle = `rgb(${colors[name]} / ${alpha})`.replaceAll(',', ' '); };
   for (let t = 0; t <= end; t++) { const tall = Math.min(1, (live.work[t] ?? 0) / most) * h * .75; ink('green', t <= at ? .6 : .25); g.fillRect(x(t) - bar / 2, h - tall, bar, tall); }
   ink('orange', 1);
-  for (let t = 0; t <= end; t++) if (tape[t]?.motion.length) g.fillRect(x(t) - 2 * devicePixelRatio, 0, 4 * devicePixelRatio, 5 * devicePixelRatio);
+  for (let t = 0; t <= end; t++) if (tape[t]?.motion.length || tape[t]?.html?.key) g.fillRect(x(t) - 2 * devicePixelRatio, 0, 4 * devicePixelRatio, 5 * devicePixelRatio);
   ink('green', 1); g.fillRect(x(at) - devicePixelRatio, 0, 2 * devicePixelRatio, h);
 }
 
 // --- What there is to see, which changes only with the programs.
 const viewOf = c => project.views[c.name] ?? (c.input || c.program === 'host' ? 'hidden' : 'picture');
+function closeViews() {
+  for (const view of views.values()) view.close();
+  views.clear();
+}
+function expand(on) {
+  $('work').classList.toggle('expanded', on);
+  $('expand').textContent = on ? 'Show code' : 'Expand';
+  tabs();
+}
+$('expand').onclick = () => expand(!$('work').classList.contains('expanded'));
 function describe() {
+  closeViews();
   const all = live.collections, seen = all.filter(c => viewOf(c) !== 'hidden');
+  const html = seen.some(c => isHtml(c.is) && viewOf(c) === 'picture');
+  $('expand').hidden = !html;
+  $('instructions').hidden = !html || !samples[saved.open].interactive;
+  $('wide').parentElement.hidden = $('undo').hidden = html && !seen.some(c => ['cells','heat','light','scene'].includes(kindOf(c)));
+  if (!html) expand(false);
   dropScenes(name => all.some(c => c.name === name && isScene(c.is)));
   if (gpu === undefined && seen.some(c => isScene(c.is))) findGpu();
   $('panes').innerHTML = seen.map(c => {
     const kind = kindOf(c), view = kind ? viewOf(c) : 'rows', cut = c.name.length - c.name.split(/::|\./).pop().length;
     return `<div class="pane" data-name="${c.name}" data-kind="${isScene(c.is) ? 'scene' : kind ?? ''}" data-view="${view}"><div class="top"><h2><button data-open="${c.program}" title="Show the program">${c.name.slice(0, cut)}</button>${c.name.slice(cut)}</h2><code title="${esc(c.shape)}">${esc(c.shape)}</code>
       ${kind ? `<button class="plain" data-to="${view === 'rows' ? 'picture' : 'rows'}">${view === 'rows' ? 'Picture' : 'Rows'}</button>` : ''}<button class="plain" data-to="hidden" aria-label="Hide ${c.name}">Hide</button></div>
-      ${view === 'picture' ? `<canvas style="aspect-ratio:${project.window.join('/')}" role="img" aria-label="${c.name} as a picture"></canvas>` : '<ul></ul>'}<div class="foot"><span></span><span>${!kind && isScene(c.is) ? 'WebGPU is not available, so here are the rows of the scene' : ''}</span></div></div>`;
+      ${view === 'picture' ? kind === 'html' ? '<div class="html"></div>' : `<canvas style="aspect-ratio:${project.window.join('/')}" role="img" aria-label="${c.name} as a picture"></canvas>` : '<ul></ul>'}<div class="foot"><span></span><span>${!kind && isScene(c.is) ? 'WebGPU is not available, so here are the rows of the scene' : ''}</span></div></div>`;
   }).join('');
   const rest = all.filter(c => !seen.includes(c) && !c.name.startsWith('host.')); // the host's outputs are its inputs
   $('more').innerHTML = rest.length ? `Also show ${rest.map(c => `<button class="plain" data-name="${c.name}">${c.name}</button>`).join(' ')}` : '';
   about(); noted();
 }
-$('panes').onclick = e => { const { to, open: from } = e.target.dataset; if (from) open(from); if (to) { project.views[e.target.closest('.pane').dataset.name] = to; save(); describe(); show(); } };
+$('panes').onclick = e => { const { to, open: from } = e.target.dataset; if (from) { expand(false); open(from); } if (to) { project.views[e.target.closest('.pane').dataset.name] = to; save(); describe(); show(); } };
 $('more').onclick = e => { const { name } = e.target.dataset; if (name) { project.views[name] = 'picture'; save(); describe(); show(); } };
 
 // --- The mouse, as the host reports it. What it means is up to the programs.
@@ -383,13 +435,16 @@ function tabs() {
   for (const list of columns.slice(1)) list?.sort((a, b) => rank(a) - rank(b));
   $('tabs').innerHTML = '<svg aria-hidden="true"></svg>' + Array.from(columns, list => `<div>${(list ?? []).map(n => `<button role="tab" data-tab="${n}" aria-selected="${n === tab}" class="${wrong(n) ? 'wrong' : ''}">${n}</button>`).join('')}</div>`).join('');
   const home = $('tabs').getBoundingClientRect(), place = name => { const b = $('tabs').querySelector(`[data-tab="${name}"]`).getBoundingClientRect(), x = b.left - home.left, y = b.top - home.top; return { x, y, right: x + b.width, mid: x + b.width / 2, center: y + b.height / 2, bottom: y + b.height, row: columns[column(name)].indexOf(name), column: column(name) }; };
+  let lane = 0;
   $('tabs').firstChild.innerHTML = [...reads].flatMap(([to, list]) => list.map(([from, what]) => {
     const a = place(from), b = place(to), span = b.column - a.column, text = what.slice(0, 2).join(', ') + (what.length > 2 ? ', …' : '');
-    const over = span > 1 && !a.row && !b.row, top = a.y - 2 - 11 * span, turn = (a.right + b.x) / 2; // a line past other programs goes over or under them
+    const over = span > 1 && !a.row && !b.row, top = a.y - 10 - 13 * (lane % 4), turn = (a.right + b.x) / 2; // a line past other programs goes over or under them
+    if (over) lane++;
     const line = over ? `M${a.mid},${a.y} C${a.mid},${top} ${b.mid},${top} ${b.mid},${b.y}` : span > 1 ? `M${a.right},${a.center} H${b.x - 50} C${b.x - 20},${a.center} ${b.x - 30},${b.center} ${b.x},${b.center}`
       : `M${a.right},${a.center} C${turn},${a.center} ${turn},${b.center} ${b.x},${b.center}`;
     const [x, y] = over ? [(a.mid + b.mid) / 2, a.y + (top - a.y) * .75 + 3] : span > 1 ? [a.right + 45, a.center - 5] : [turn, (a.center + b.center) / 2 - 5];
-    return `<g class="${[from, to].includes(tab) ? 'on' : ''}"><path d="${line}"/><text x="${x}" y="${y}">${text}</text></g>`;
+    const label = !over && (b.x - a.right) < 8 * text.length ? '' : text;
+    return `<g class="${[from, to].includes(tab) ? 'on' : ''}"><title>${what.join(', ')}</title><path d="${line}"/><text x="${x}" y="${y}">${label}</text></g>`;
   })).join('');
 }
 $('tabs').onclick = e => { if (e.target.dataset.tab) open(e.target.dataset.tab); };
@@ -467,17 +522,32 @@ addEventListener('resize', measure);
 document.fonts?.addEventListener('loadingdone', measure);
 async function start(id, fresh) {
   stop();
-  if (fresh) delete saved.projects[id];
-  const p = saved.projects[id] ?? await fetchProject(id);
-  saved.open = id; saved.projects[id] = project = p; save();
+  // Keep older copies when a sample changes its programs or bindings.
+  const key = samples[id].revision ? id + '@' + samples[id].revision : id;
+  if (fresh) delete saved.projects[key];
+  const p = saved.projects[key] ?? await fetchProject(id);
+  style = samples[id].style ? await read('projects/' + samples[id].style) : '';
+  closeViews();
+  $('work').classList.remove('expanded');
+  $('expand').textContent = 'Expand';
+  saved.open = id; saved.projects[key] = project = p; save();
   live?.close(); live = null; broken = null; fault = null; shown.clear(); dropScenes();
   $('panes').innerHTML = $('more').innerHTML = $('error').textContent = '';
   $('project').value = id; $('rate').value = p.rate; $('wide').value = p.window[0]; $('high').value = p.window[1];
-  logged(); open(p.programs[0].name); rewind(); play();
+  logged(); open(p.programs[0].name); rewind(); if (!samples[id].interactive) play();
 }
 $('project').innerHTML = Object.entries(samples).map(([id, s]) => `<option value="${id}">${esc(s.title)}</option>`).join('');
-$('project').onchange = () => start($('project').value);
+$('project').onchange = () => {
+  const id = $('project').value;
+  history.replaceState(null, '', '#' + id);
+  start(id);
+};
+addEventListener('hashchange', () => {
+  const id = location.hash.slice(1);
+  if (Object.hasOwn(samples, id) && id !== saved.open) start(id);
+});
 $('reset').onclick = () => { if (confirm(`Drop your changes to “${samples[saved.open].title}”?`)) start(saved.open, true); };
 recolor();
-start(saved.open);
+const requested = location.hash.slice(1);
+start(Object.hasOwn(samples, requested) ? requested : saved.open);
 })().catch(e => { document.getElementById('step').textContent = 'The page did not start. ' + e.message; });

@@ -1,0 +1,21 @@
+* { box-sizing:border-box }
+:host { --ink:#192035; --green:#bafa51; --paper:#fffdf6; --blue:#4a59ef; color:var(--ink); background:var(--paper); font:16px system-ui,sans-serif }
+button, .meter { display:flex; align-items:center; gap:10px }
+button { color:inherit; background:white; border:2px solid; border-radius:22px; min-height:40px; padding:0 16px; font:650 14px system-ui; cursor:pointer; -webkit-tap-highlight-color:transparent; justify-content:center }
+button:focus-visible, a:focus-visible { outline:4px solid var(--blue); outline-offset:5px }
+main { height:calc(100% - 6px); overflow:hidden; min-height:360px; border:2.5px solid; border-radius:26px; box-shadow:0 5px var(--ink); margin-bottom:6px;
+  background:radial-gradient(#b2b6d5 1px, transparent 1.2px) center/22px 22px,#eeeffd; isolation:isolate; touch-action:none }
+.meter { position:absolute; top:22px; left:24px; gap:7px; font:700 12px ui-monospace,monospace; text-transform:uppercase; letter-spacing:.08em }
+.meter span { width:14px; height:14px; border-radius:50%; border:2px solid; background:white }
+.meter span:first-child { margin-left:4px }
+.meter .full { background:var(--blue) }
+main button { position:absolute; z-index:1; transform:translate(-50%,-50%); width:174px; height:72px; border:3px solid; border-radius:45px; background:var(--green);
+  font-size:23px; font-weight:800; letter-spacing:-.025em; box-shadow:0 6px var(--ink); transition:left .21s ease-out, top .21s ease-out; user-select:none; white-space:nowrap }
+main button:active { box-shadow:0 2px var(--ink); margin-top:4px }
+.eye { position:absolute; width:38px; height:46px; background:white; border:3px solid; top:-36px; border-radius:50%; pointer-events:none }
+.left { left:49px; transform:rotate(-7deg) }
+.right { right:49px; transform:rotate(7deg) }
+.pupil { position:absolute; width:14px; height:21px; border-radius:50%; background:var(--ink); transform:translate(-50%,-50%) }
+main button.caught { background:#ffb785 }
+.win { position:absolute; top:calc(50% + 60px); width:100%; text-align:center; font-size:25px; letter-spacing:-.05em; color:var(--blue) }
+@media(prefers-reduced-motion:reduce) { main button { transition:none } }

@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const read = file => String(fs.readFileSync(new URL(file, import.meta.url)));
-const { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit };`)();
+const { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit, isHtml, propertyOf } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\n${read('html.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit, isHtml, propertyOf };`)();
 const module = new WebAssembly.Module(fs.readFileSync(new URL('../ddir.wasm', import.meta.url)));
 const names = namesOf(connect(module));
 const projects = JSON.parse(read('projects/projects.json'));
@@ -30,7 +30,7 @@ const cells = (...squares) => squares.map(([x, y]) => `((${x}, ${y}), ())`).sort
 
 // Every output has rows, once the mouse has drawn and erased.
 for (const id of Object.keys(projects)) {
-  const r = run(id, 3, { 1: { mouse: [9, 9], ...drag(0, [9, 9], [12, 9]) }, 2: { ...drag(2, [9, 9], [9, 9]) } });
+  const r = run(id, 3, { 1: { mouse: [9, 9], ...drag(0, [9, 9], [12, 9]) }, 2: { ...drag(2, [9, 9], [9, 9]), html: { bounds: [500, 400], pointer: [-1, -1], fields: [["1"]] } } });
   for (const c of r.s.collections.filter(c => !c.input && c.program !== 'host')) assert([0, 1, 2, 3].some(t => r(c.name, t).length), `${id}: ${c.name} has rows`);
 }
 
@@ -184,4 +184,17 @@ for (const [one, other] of pairs) {
 
 // A picture keeps its shape within the GPU's limit, whichever side is long.
 for (const [width, sides, size] of [[1000, [160, 100], [1000, 625]], [2000, [1, 200], [41, 8192]], [2000, [200, 1], [2000, 10]], [20000, [200, 1], [8192, 41]], [20000, [1, 1], [8192, 8192]], [100, [200, 1], [100, 1]], [0, [32, 20], [1, 1]]]) assert.deepEqual(fit(width, sides, 8192), size);
+// Catch moves the same button. A click wins, and a second click starts over.
+{
+  const event = (x, y, target = 0) => ({ html: { bounds: [604, 392], pointer: [x, y], target } });
+  const r = run('catch', 3, { 0:event(-1, -1), 1:event(302, 196), 2:event(302, 196, 1), 3:event(302, 196, 1) });
+  assert(isHtml(r.s.collections.find(c => c.name === 'catch::html').is));
+  assert(r('catch::html', 0).includes('(1, Position(302, 196))'));
+  assert(r('catch::html', 1).includes('(1, Position(454, 138))'));
+  assert(r('catch::html', 2).includes('(3, Label("You caught me!"))'));
+  assert(r('catch::html', 3).includes('(1, Label("Catch me"))'));
+  assert.throws(() => propertyOf([1, 0, 0, 1, ...Buffer.from('script'), -Infinity]), /Unsupported element/);
+  assert.throws(() => propertyOf([1, 1, ...Buffer.from('onclick'), -Infinity, -Infinity]), /Unsupported attribute/);
+}
+
 console.log('the playground works');

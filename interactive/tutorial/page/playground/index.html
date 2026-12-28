@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DDIR playground</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600;800&family=Space+Grotesk:wght@600&display=swap">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#f4f7f5,#0f1512);--sheet:light-dark(#fbfdfb,#141b17);--ink:light-dark(#16201b,#e2eae5);--soft:light-dark(#55655c,#93a39a);--line:light-dark(#d3ddd6,#28332d);--green:light-dark(#1c6b4c,#6fcf9f);--orange:light-dark(#b8410a,#ff9d57);--wash:light-dark(#e9f0eb,#19221d)}
@@ -49,7 +50,11 @@ input[type=number]{width:4.4em}.btn:hover{border-color:var(--ink)}
 .pane .top code{font:12px var(--mono);color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 .pane .plain{font-size:13px;flex:none}
 .pane canvas{display:block;width:100%;border:1px solid var(--line);cursor:crosshair;touch-action:none}
-.pane[data-kind=scene]{grid-column:1/-1}.pane[data-kind=scene] canvas{cursor:grab}
+.pane[data-kind=html],.pane[data-kind=scene]{grid-column:1/-1}.pane[data-kind=scene] canvas{cursor:grab}
+.pane[data-kind=html]{min-width:0}
+.html{height:clamp(420px,calc(100dvh - 213px),900px);container-type:inline-size;overflow:auto;isolation:isolate}
+#work.expanded{grid-template-columns:minmax(0,1fr)}
+#work.expanded #write{display:none}
 .pane .foot{display:flex;justify-content:space-between;gap:10px;font:12px/1.7 var(--mono);color:var(--soft);min-height:1.7em}
 .pane .foot span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scale{display:inline-block;width:52px;height:8px;margin:0 5px;border:1px solid var(--line);background:linear-gradient(90deg,var(--sheet),var(--orange))}
@@ -82,6 +87,8 @@ footer{border-top:1px solid var(--line);background:var(--wash)}
   </section>
   <section id="see" aria-label="Collections">
     <div class="bar">
+      <button class="plain" hidden id="expand">Expand</button>
+      <span id="instructions" class="soft" hidden>Each interaction advances one step.</span>
       <label>Show <input type="number" id="wide" min="1" max="200" aria-label="Squares across"> × <input type="number" id="high" min="1" max="200" aria-label="Squares down"> squares</label>
       <button class="plain" id="undo" title="Take back what the mouse did in its last press">Undo last press</button>
     </div>
@@ -101,9 +108,9 @@ footer{border-top:1px solid var(--line);background:var(--wash)}
 // Fetched again if changed, as in the tutorial: old scripts do not work with a new DDIR.
 const get = path => fetch(path, { cache: 'no-cache' }).then(reply => { if (!reply.ok) throw Error(`${path}: ${reply.status}`); return reply; });
 const read = path => get(path).then(reply => reply.text());
-Promise.all(['../engine.js', '../colors.js', 'session.js', 'scene.js', 'playground.js'].map(read)).then(([engine, colors, session, scene, page]) => {
+Promise.all(['../engine.js', '../colors.js', 'session.js', 'scene.js', 'html.js', 'playground.js'].map(read)).then(([engine, colors, session, scene, html, page]) => {
   window.WORKER = `${engine}\n${session}`;
-  document.body.append(Object.assign(document.createElement('script'), { textContent: `${engine}\n${colors}\n${session}\n${scene}\n${page}\n//# sourceURL=playground.js` }));
+  document.body.append(Object.assign(document.createElement('script'), { textContent: `${engine}\n${colors}\n${session}\n${scene}\n${html}\n${page}\n//# sourceURL=playground.js` }));
 }).catch(e => { document.getElementById('step').textContent = 'The page did not load. ' + e.message; });
 </script>
 </body></html>
