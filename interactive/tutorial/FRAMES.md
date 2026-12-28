@@ -1,4 +1,4 @@
-# Typed output prototype
+# Owned output frames
 
 Run the consumer and compare all the playground projects with the text path.
 
@@ -16,7 +16,7 @@ Drop `--time` to skip timing the two APIs.
 Load [frames.js](page/frames.js) alongside [engine.js](page/engine.js) and [session.js](page/playground/session.js).
 Choose one method per step.
 The playground UI still calls `more`.
-The prototype uses `moreFrames` on the same session and inputs.
+Call `moreFrames` with the same inputs to get binary output.
 
 ```js
 const { frames, changes, notes } = session.moreFrames(events, to);
@@ -30,8 +30,9 @@ for (const f of frames) {
 
 `changes` holds the accepted inputs.
 `frames` holds all output changes, with zero or more frames per output.
-Each call drains the taps once.
+Both methods advance the session and drain its taps once.
 Readers can share the resulting frames.
+Treat their bytes as read-only while sharing them.
 
 Each frame uses the [native server's data payload](../src/runtime/frame.rs).
 Times are one `BigUint64Array` per coordinate and diffs are a `BigInt64Array`.
@@ -56,7 +57,7 @@ The typed arrays view those bytes.
 Mixed sums also allocate one rank per row to permit random access.
 The reader assumes trusted frames and a little-endian host.
 
-For a worker boundary, transfer `f.bytes.buffer` with `f.name` and reconstruct the views with `readFrame(name, new Uint8Array(buffer))`.
+To hand off the only copy across a worker boundary, transfer `f.bytes.buffer` with `f.name` and reconstruct the views with `readFrame(name, new Uint8Array(buffer))`.
 The accessor functions themselves cannot be cloned.
 The caller chooses how much history to retain.
 
@@ -65,7 +66,3 @@ Timing includes execution, feeding, and producing each return value.
 The text path builds display strings and sort keys for every output row.
 The binary path stops after constructing the column views.
 Neither measurement includes rendering or replay storage.
-
-The next decision is whether clients need a borrowed, synchronous view into Wasm as well as an owned frame.
-An owned frame can survive Wasm memory growth, outlive the run and cross a worker boundary.
-A borrowed view could avoid the copy for clients that finish reading before the next Wasm call.

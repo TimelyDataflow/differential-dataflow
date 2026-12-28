@@ -108,9 +108,9 @@ footer{border-top:1px solid var(--line);background:var(--wash)}
 // Fetched again if changed, as in the tutorial: old scripts do not work with a new DDIR.
 const get = path => fetch(path, { cache: 'no-cache' }).then(reply => { if (!reply.ok) throw Error(`${path}: ${reply.status}`); return reply; });
 const read = path => get(path).then(reply => reply.text());
-Promise.all(['../engine.js', '../colors.js', 'session.js', 'scene.js', 'html.js', 'playground.js'].map(read)).then(([engine, colors, session, scene, html, page]) => {
-  window.WORKER = `${engine}\n${session}`;
-  document.body.append(Object.assign(document.createElement('script'), { textContent: `${engine}\n${colors}\n${session}\n${scene}\n${html}\n${page}\n//# sourceURL=playground.js` }));
+Promise.all(['../engine.js', '../frames.js', '../colors.js', 'session.js', 'scene.js', 'html.js', 'playground.js'].map(read)).then(([engine, frames, colors, session, scene, html, page]) => {
+  window.WORKER = `${engine}\n${frames}\n${session}`;
+  document.body.append(Object.assign(document.createElement('script'), { textContent: `${engine}\n${frames}\n${colors}\n${session}\n${scene}\n${html}\n${page}\n//# sourceURL=playground.js` }));
 }).catch(e => { document.getElementById('step').textContent = 'The page did not load. ' + e.message; });
 </script>
 </body></html>

@@ -127,6 +127,8 @@ jobs:
         run: node interactive/tutorial/test.mjs
       - name: Run the playground's projects
         run: node interactive/tutorial/page/playground/test.mjs
+      - name: Compare owned frames with text output
+        run: node interactive/tutorial/page/playground/frames.mjs
 
   # Check for clippy warnings
   clippy:

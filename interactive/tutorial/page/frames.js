@@ -1,3 +1,13 @@
+// Wasm keeps these buffers until the next run or finish.
+// Copy each frame once so it can outlive the session or be transferred to another worker.
+function takeFrames(memory, directory) {
+  return directory.split('\n').filter(Boolean).map(line => {
+    const [name, at, size] = line.split('\t');
+    const bytes = new Uint8Array(memory.buffer, Number(at), Number(size));
+    return readFrame(name, bytes.slice());
+  });
+}
+
 // A binary data frame from our own DDIR instance. See interactive/src/runtime/frame.rs.
 // The Uint8Array owns an aligned byte image. Views share it and require a little-endian host.
 // This reader trusts the producer, including row counts and offsets.
@@ -11,6 +21,7 @@ function readFrame(name, bytes) {
     pos += Math.ceil(data.byteLength / 8) * 8;
     return data;
   }
+  // Wire codes from corgi/src/rest/format.rs. Codes 5 through 8 give the offset width.
   const widths = [Uint8Array, BigUint64Array, Float64Array, null, null, Uint8Array, Uint16Array, Uint32Array, BigUint64Array];
   const rows = count(), width = count(), keyBytes = count(), valBytes = count();
 

@@ -47,12 +47,7 @@ class Session {
   // As above, with input changes and a separate array of output frames. Requires frames.js.
   moreFrames(events, to) {
     const { changes, notes, reply } = this.advance(events, to, 'run_frames');
-    const frames = reply.split('\n').filter(Boolean).map(line => {
-      const [name, at, size] = line.split('\t');
-      // Copy once so readers can retain the frame through later calls and Wasm memory growth.
-      return readFrame(name, new Uint8Array(this.memory.buffer, Number(at), Number(size)).slice());
-    });
-    return { changes, notes, frames };
+    return { changes, notes, frames: takeFrames(this.memory, reply) };
   }
 
   advance(events, to, op) {
