@@ -104,10 +104,10 @@ function connect(module, instance = new WebAssembly.Instance(module, {})) {
   const ddir = instance.exports;
   const reply = () => new TextDecoder().decode(new Uint8Array(ddir.memory.buffer, ddir.reply(), ddir.reply_len()));
   return (name, text, ...more) => {
-    const data = new TextEncoder().encode(text), at = ddir.space(data.length);
+    const data = new TextEncoder().encode(text), at = ddir.input(data.length);
     new Uint8Array(ddir.memory.buffer, at, data.length).set(data);
     let failed;
-    try { failed = ddir[name](at, data.length, ...more); } catch (e) { throw Error(reply() || e.message); }
+    try { failed = ddir[name](...more); } catch (e) { throw Error(reply() || e.message); }
     if (failed) throw Error(reply());
     return reply();
   };
