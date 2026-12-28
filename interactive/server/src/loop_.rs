@@ -618,12 +618,10 @@ fn start_tail(
     if tails.contains_key(&key) {
         return Err(format!("tail reqid {:?} is already active", reqid));
     }
-    let mut trace = server
-        .published(name)
-        .ok_or_else(|| format!("no trace {:?}", name))?;
     // A frame with no time lanes is an untimed feed. Encode the unit point as scalar zero.
-    let width = server.trace_width(name).expect("a published trace has a width").max(1);
+    let width = server.trace_width(name).ok_or_else(|| format!("no trace {name:?}"))?.max(1);
     let as_of = server.trace_since(name).ok_or("trace history released")?.clone();
+    let mut trace = server.published(name).expect("a readable trace has a handle");
     if let (Some(response), ReadFormat::Corgi) = (response.as_ref(), format) {
         let (k, v) = server.trace_shape(name).expect("a published trace has a shape");
         let mut schema = format!("trace={name} key={k} val={v}");
