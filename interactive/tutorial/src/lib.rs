@@ -29,6 +29,7 @@ struct Host {
 
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+    static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static REPLY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -152,15 +153,18 @@ impl Host {
     }
 }
 
-/// Space for the page to write `len` bytes of text, which the next call takes back.
+/// Reserve `len` bytes for the page to fill before its next command.
+/// Rust owns the buffer until a command consumes it or another call to `input` replaces it.
 #[no_mangle]
-pub extern "C" fn space(len: usize) -> *mut u8 { Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8 }
+pub extern "C" fn input(len: usize) -> *mut u8 {
+    INPUT.set(vec![0; len]);
+    INPUT.with_borrow_mut(Vec::as_mut_ptr)
+}
 
-/// # Safety
-/// `ptr` and `len` must come from one call to `space`, and be used once.
-unsafe fn text(ptr: *mut u8, len: usize) -> String {
-    let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) };
-    String::from_utf8_lossy(&bytes).into_owned()
+/// Reuse the allocation for valid UTF-8.
+/// Replace malformed sequences as before.
+fn text() -> String {
+    String::from_utf8(INPUT.take()).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// A panic stops the module; leave its message where the page can still read it.
@@ -174,11 +178,9 @@ fn answer(result: Result<String, String>) -> u32 {
 }
 
 /// Only parse, to find which statement of a program is malformed.
-/// # Safety
-/// See `text`.
 #[no_mangle]
-pub unsafe extern "C" fn parse(ptr: *mut u8, len: usize) -> u32 {
-    let program = unsafe { text(ptr, len) };
+pub extern "C" fn parse() -> u32 {
+    let program = text();
     keep_panics();
     interactive::parse::pipe::parse(&program);
     answer(Ok(String::new()))
@@ -186,58 +188,46 @@ pub unsafe extern "C" fn parse(ptr: *mut u8, len: usize) -> u32 {
 
 /// The name that some text starts with, as DDIR keeps it, or nothing; then a line break, and the
 /// rest of the text. The page has no rule of its own: a browser's Unicode may be older than DDIR's.
-/// # Safety
-/// See `text`.
 #[no_mangle]
-pub unsafe extern "C" fn name(ptr: *mut u8, len: usize) -> u32 {
-    let text = unsafe { text(ptr, len) };
+pub extern "C" fn name() -> u32 {
+    let text = text();
     let (name, rest) = interactive::names::ident(&text).unwrap_or(("".into(), &text));
     answer(Ok(format!("{name}\n{rest}")))
 }
 
-/// # Safety
-/// See `text`.
 #[no_mangle]
-pub unsafe extern "C" fn load(ptr: *mut u8, len: usize, width: usize) -> u32 {
-    let program = unsafe { text(ptr, len) };
+pub extern "C" fn load(width: usize) -> u32 {
+    let program = text();
     keep_panics();
     answer(HOST.with(|h| h.borrow_mut().get_or_insert_with(|| Host::new(width)).load(&program)))
 }
 
 /// Release the server's read handle for one output after installing its readers.
-/// # Safety
-/// See `text`.
 #[no_mangle]
-pub unsafe extern "C" fn release(ptr: *mut u8, len: usize) -> u32 {
-    let name = unsafe { text(ptr, len) };
+pub extern "C" fn release() -> u32 {
+    let name = text();
     answer(HOST.with(|h| {
         h.borrow_mut().as_mut().ok_or("no program loaded")?.server.trim(&name, None)?;
         Ok(String::new())
     }))
 }
 
-/// # Safety
-/// See `text`.
 #[no_mangle]
-pub unsafe extern "C" fn run(ptr: *mut u8, len: usize) -> u32 {
-    let log = unsafe { text(ptr, len) };
+pub extern "C" fn run() -> u32 {
+    let log = text();
     answer(HOST.with(|h| h.borrow_mut().as_mut().ok_or("no program loaded".to_string())?.run(&log, false)))
 }
 
 /// Run the log and return a directory of binary frames in Wasm memory.
-/// # Safety
-/// See `text`.
 #[no_mangle]
-pub unsafe extern "C" fn run_frames(ptr: *mut u8, len: usize) -> u32 {
-    let log = unsafe { text(ptr, len) };
+pub extern "C" fn run_frames() -> u32 {
+    let log = text();
     answer(HOST.with(|h| h.borrow_mut().as_mut().ok_or("no program loaded")?.run(&log, true)))
 }
 
-/// # Safety
-/// See `text`.
 #[no_mangle]
-pub unsafe extern "C" fn finish(ptr: *mut u8, len: usize) -> u32 {
-    let horizon = unsafe { text(ptr, len) };
+pub extern "C" fn finish() -> u32 {
+    let horizon = text();
     answer(HOST.with(|h| h.borrow_mut().as_mut().ok_or("no program loaded".to_string())?.finish(&horizon)))
 }
 
