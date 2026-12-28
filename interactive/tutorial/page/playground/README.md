@@ -72,7 +72,7 @@ The rest of the conventions are these:
 - A row that is present is drawn once, whatever its count, and a row with a negative count is not drawn.
 
 There are no keys for triangles or instances beyond the mesh, as a row that changes is one row gone and another in its place.
-To share corners between triangles, keep them in a collection of your own and join it, as [`models`](projects/herd/models.ddp) does with its grids.
+To share corners between triangles, keep them in a collection of your own and bring them together for each triangle, as [`models`](projects/herd/models.ddp) does with its grids.
 
 These rows in the `inputs` tab are a whole scene, for a program `main` with the four lines above:
 
@@ -87,7 +87,7 @@ The herd's project is a larger one: [`models`](projects/herd/models.ddp) makes t
 `scene.js` draws scenes with WebGPU, and knows nothing of any project.
 Triangles and instances stay on the GPU from step to step, and the page sends only the rows that differ from those it last drew, in either direction of time and also after a program changes.
 Moving only the camera sends 80 bytes, which hold the new view, and no triangles or instances.
-The line under the picture says how many bytes the last drawing sent.
+The line under the picture says how many bytes of triangles and instances the last drawing sent.
 Each mesh has two buffers and one draw call, so prefer a few meshes with many instances to many meshes.
 A buffer doubles when it is full, and WebGPU's usual limit of 128 MiB allows 2,097,152 triangles and as many instances for each mesh.
 
