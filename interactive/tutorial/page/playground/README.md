@@ -10,6 +10,14 @@ python3 -m http.server 8318 --directory interactive/tutorial/page
 
 Then open <http://localhost:8318/playground/>, and test with `node interactive/tutorial/page/playground/test.mjs`.
 
+For browser checks, start the same server and run the following from the repository root with Chrome installed.
+The test uses a fresh browser profile and exercises the worker, the timeline and the HTML panes.
+
+```sh
+npm install --prefix target/browser --no-save playwright-core
+(cd target/browser && node --input-type=module < ../../interactive/tutorial/page/playground/test-browser.mjs)
+```
+
 ## How it works
 
 The page reports what it observes and shows collections, and DDIR programs decide what the observations mean.
@@ -176,7 +184,11 @@ Reloading the page or pressing Rewind starts a new recording.
 
 Projects marked `interactive` start paused.
 Each HTML interaction advances one step and Play replays up to the end of the recording.
-A new interaction in the past inserts a step after the displayed one and shifts subsequent recorded interactions along.
+Clock-driven projects keep playing through live HTML interactions.
+An interaction that arrives while the worker is computing a new step follows that step.
+
+When viewing the past, pointer motion and resizing leave the recording alone.
+An explicit interaction such as a click or edit pauses playback, inserts a step after the displayed one and shifts subsequent recorded interactions along.
 The inputs tab still uses absolute step numbers.
 Program text and the inputs tab survive reloads.
 Interactions, including spreadsheet edits, last only for the current recording.

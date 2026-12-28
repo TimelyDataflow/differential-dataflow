@@ -101,7 +101,10 @@ async function build() {
       if (mine !== project) { next.close(); continue; }
       live?.close(); live = next;
       if (programs === current) { broken = null; complain(null); }
-      shown.clear(); describe(); show();
+      // Replaying the same programs keeps the panes, including focus and uncommitted edits.
+      shown.clear();
+      if (!good || textOf(good) !== textOf(programs)) describe();
+      show();
     } catch (e) {
       next.close();
       if (mine !== project) continue;
@@ -136,21 +139,28 @@ const views = new Map();
 const reads = name => live.programs.some(p => sources(names, p).some(([, from]) => from === 'host::' + name));
 function htmlEvent(event) {
   if (!live || live.lost) return;
-  const last = tape[at].html;
+  const past = at < end;
+  // Merely crossing a pane or resizing it must not edit the recording being replayed.
+  if (past && (event.pointer || event.bounds)) return;
+
+  // step() may have submitted the next reading without displaying it yet. Append after
+  // that reading. Only an edit in the past can shift steps already sent to the worker.
+  const pos = past ? at + 1 : tape.length;
+  const last = tape[pos - 1].html;
   if (event.bounds && !event.pointer) {
-    if (at < end || String(event.bounds) === String(last?.bounds)) return;
-    if (!at && !last) {
+    if (String(event.bounds) === String(last?.bounds)) return;
+    if (pos === 1 && !last) {
       tape[0].html = {bounds:event.bounds, pointer:[-1,-1]};
       build();
       return;
     }
   }
-  stop();
-  tapes++;
+  if (past || samples[saved.open].interactive) stop();
+  revision++;
   const html = {bounds:last?.bounds, pointer:last?.pointer ?? [-1,-1], ...event};
-  const past = at < end;
-  tape.splice(++at, 0, {mouse:null, buttons:[], keys:[], motion:[], html});
-  end++;
+  tape.splice(pos, 0, {mouse:null, buttons:[], keys:[], motion:[], html});
+  at = pos;
+  end = tape.length - 1;
   if (past) build(); else fill();
 }
 function observe(t) {
@@ -174,10 +184,10 @@ function undo() { // take the last press off the tape
 let playing = false;
 async function step() { // go on to the next step, running it if it is new
   if (!live || live.lost) return false;
-  const run = live, to = at + 1, mine = tapes;
+  const run = live, to = at + 1, mine = revision;
   observe(to);
   try { await run.extend(to); } catch (e) { if (run === live) { run.lost = true; stop(); complain(e); } return false; }
-  if (mine !== tapes) return false; // sent back to the start in the meantime
+  if (mine !== revision) return false; // another action moved the cursor while we waited
   at = to; end = Math.max(end, at); show();
   return true;
 }
@@ -197,16 +207,22 @@ async function play() {
   stepping = false;
 }
 function stop() { playing = false; $('play').textContent = 'Play'; }
-function go(t) { at = Math.max(0, Math.min(t, end)); show(); }
-let tapes = 0; // counts the tapes begun
-function rewind() { tapes++; at = end = 0; tape = []; moves = []; observe(0); build(); }
+function go(t) { revision++; at = Math.max(0, Math.min(t, end)); show(); }
+let revision = 0; // invalidate a pending step when another action moves the cursor
+function rewind() {
+  revision++;
+  at = end = 0; tape = []; moves = []; observe(0);
+  // A fresh HTML pane reports its initial dimensions for the new recording.
+  if (views.size) describe();
+  build();
+}
 
 // --- The rows of each collection at the step on show, moved from step to step by its changes.
 let shown = new Map(); // collection -> {t, rows: text -> {row, n}}
 function rowsNow(name) {
   const to = Math.min(at, live.done), { steps } = live.history.get(name);
   const view = scenes.get(name) ?? views.get(name); // a scene or HTML view looks at the rows that moved, and no others
-  if (!shown.has(name)) { shown.set(name, { t: -1, rows: new Map() }); scenes.get(name)?.recount(); }
+  if (!shown.has(name)) { shown.set(name, { t: -1, rows: new Map() }); view?.recount(); }
   const s = shown.get(name), add = (t, sign) => {
     for (const c of steps.get(t) ?? []) {
       view?.moved.add(c.text);

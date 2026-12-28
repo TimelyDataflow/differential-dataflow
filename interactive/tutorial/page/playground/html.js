@@ -40,6 +40,10 @@ class HtmlView {
     this.close = listenHtml(this.root, send, reads);
   }
 
+  // A new run starts with empty row counts. Include previously held rows so we
+  // also withdraw those that never appear in the new run.
+  recount() { this.moved = new Set(this.held.keys()); }
+
   // First withdraw every old value, then install the new ones. In particular, numbers and
   // labels occupy the same slot. Only touch a node when one of its properties changed.
   update(rows) {
@@ -59,6 +63,10 @@ class HtmlView {
       else node.fields.set(name, value);
     };
     for (const key of this.moved) {
+      if (this.held.has(key) && rows.get(key)?.n === 1) {
+        this.moved.delete(key);
+        continue;
+      }
       if (this.held.has(key)) change(this.held.get(key), false);
       this.held.delete(key);
     }
@@ -177,6 +185,8 @@ function listenHtml(root, send, reads) {
         return;
       }
       if (key === 'Tab' && !input) return;
+      // Keep browser shortcuts, including reload and focus navigation.
+      if (key.length !== 1 && !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Backspace','Delete','Enter','Tab','Escape'].includes(key)) return;
       e.preventDefault();
       report(e, {key});
     }
@@ -189,8 +199,10 @@ function listenHtml(root, send, reads) {
   };
   root.onpaste = e => {
     if (e.target.localName === 'input') return;
+    const plain = e.clipboardData?.getData('text/plain');
+    if (!plain) return;
     e.preventDefault();
-    const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n').replace(/\n$/,'');
+    const text = plain.replace(/\r\n?/g,'\n').replace(/\n$/,'');
     report(e, {key:'paste', fields:text.split('\n').map(line => line.split('\t'))});
   };
 
