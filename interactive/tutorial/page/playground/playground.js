@@ -178,9 +178,11 @@ function rewind() { tapes++; at = end = 0; tape = []; moves = []; observe(0); bu
 let shown = new Map(); // collection -> {t, rows: text -> {row, n}}
 function rowsNow(name) {
   const to = Math.min(at, live.done), { steps } = live.history.get(name);
-  if (!shown.has(name)) shown.set(name, { t: -1, rows: new Map() });
+  const scene = scenes.get(name); // a scene looks at the rows that moved, and no others
+  if (!shown.has(name)) { shown.set(name, { t: -1, rows: new Map() }); scene?.recount(); }
   const s = shown.get(name), add = (t, sign) => {
     for (const c of steps.get(t) ?? []) {
+      scene?.moved.add(c.text);
       const r = s.rows.get(c.text) ?? { row: c, n: 0 };
       r.n += sign * c.diff;
       if (r.n) s.rows.set(c.text, r); else s.rows.delete(c.text);
@@ -191,9 +193,27 @@ function rowsNow(name) {
   return s.rows;
 }
 
+// --- Scenes, which scene.js draws. Each outlives its canvas and the run, so that a new run sends only what differs.
+const scenes = new Map(); // collection -> Scene
+let gpu; // undefined until there is a scene to draw, and null if the browser cannot
+function findGpu() {
+  gpu = openGpu(() => { gpu = null; dropScenes(); if (live) { describe(); show(); } }).then(found => { gpu = found; if (live) { describe(); show(); } });
+}
+function dropScenes(keep = () => false) { for (const [name, scene] of scenes) if (!keep(name)) { scene.close(); scenes.delete(name); } }
+function drawScene(canvas, name) { // returns what to say of it
+  if (!scenes.has(name)) { scenes.set(name, new Scene(gpu)); shown.delete(name); }
+  const scene = scenes.get(name), [triangles, instances] = scene.update(rowsNow(name));
+  const [width, height] = fit(canvas.clientWidth * devicePixelRatio, project.window, gpu.device.limits.maxTextureDimension2D);
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  scene.draw(canvas);
+  return [scene.cameras.size === 1 ? `triangles drawn: ${scene.triangles.toLocaleString()}` : `A scene needs one camera, and this has ${scene.cameras.size}`,
+    `sent ${triangles.toLocaleString()} bytes of triangles, ${instances.toLocaleString()} of instances`];
+}
+
 // --- Pictures. A square is one pixel of a small image, enlarged.
 const isInt = s => s.is === 'int', isPair = s => s.is === 'tuple' && s.of.length === 2;
 function kindOf({ is }) { // how a collection can be drawn, if it can
+  if (isScene(is)) return gpu === null ? undefined : 'scene';
   if (!isPair(is) || !isPair(is.of[0]) || !is.of[0].of.every(isInt)) return;
   const v = is.of[1];
   return isInt(v) ? 'heat' : v.is !== 'tuple' ? undefined : !v.of.length ? 'cells' : v.of.length === 3 && v.of.every(isInt) ? 'light' : undefined;
@@ -240,7 +260,9 @@ function render() {
   track();
   for (const pane of $('panes').children) {
     const { name, kind, view } = pane.dataset, [left, right] = pane.querySelector('.foot').children;
-    if (view === 'picture') {
+    if (view === 'picture' && kind === 'scene') {
+      if (gpu?.device) [left.textContent, right.textContent] = drawScene(pane.querySelector('canvas'), name);
+    } else if (view === 'picture') {
       const outside = draw(pane.querySelector('canvas'), kind, name), most = live.history.get(name).most;
       left.textContent = under?.name === name ? whatIsAt(name, under.square) : '';
       right.innerHTML = `${outside ? `${outside} outside ` : ''}${kind === 'heat' ? `0<i class="scale"></i>${most}` : ''}`;
@@ -270,11 +292,13 @@ function track() {
 const viewOf = c => project.views[c.name] ?? (c.input || c.program === 'host' ? 'hidden' : 'picture');
 function describe() {
   const all = live.collections, seen = all.filter(c => viewOf(c) !== 'hidden');
+  dropScenes(name => all.some(c => c.name === name && isScene(c.is)));
+  if (gpu === undefined && seen.some(c => isScene(c.is))) findGpu();
   $('panes').innerHTML = seen.map(c => {
     const kind = kindOf(c), view = kind ? viewOf(c) : 'rows', cut = c.name.length - c.name.split(/::|\./).pop().length;
-    return `<div class="pane" data-name="${c.name}" data-kind="${kind ?? ''}" data-view="${view}"><div class="top"><h2><button data-open="${c.program}" title="Show the program">${c.name.slice(0, cut)}</button>${c.name.slice(cut)}</h2><code title="${esc(c.shape)}">${esc(c.shape)}</code>
+    return `<div class="pane" data-name="${c.name}" data-kind="${isScene(c.is) ? 'scene' : kind ?? ''}" data-view="${view}"><div class="top"><h2><button data-open="${c.program}" title="Show the program">${c.name.slice(0, cut)}</button>${c.name.slice(cut)}</h2><code title="${esc(c.shape)}">${esc(c.shape)}</code>
       ${kind ? `<button class="plain" data-to="${view === 'rows' ? 'picture' : 'rows'}">${view === 'rows' ? 'Picture' : 'Rows'}</button>` : ''}<button class="plain" data-to="hidden" aria-label="Hide ${c.name}">Hide</button></div>
-      ${view === 'picture' ? `<canvas style="aspect-ratio:${project.window.join('/')}" role="img" aria-label="${c.name} as a picture"></canvas>` : '<ul></ul>'}<div class="foot"><span></span><span></span></div></div>`;
+      ${view === 'picture' ? `<canvas style="aspect-ratio:${project.window.join('/')}" role="img" aria-label="${c.name} as a picture"></canvas>` : '<ul></ul>'}<div class="foot"><span></span><span>${!kind && isScene(c.is) ? 'WebGPU is not available, so here are the rows of the scene' : ''}</span></div></div>`;
   }).join('');
   const rest = all.filter(c => !seen.includes(c) && !c.name.startsWith('host.')); // the host's outputs are its inputs
   $('more').innerHTML = rest.length ? `Also show ${rest.map(c => `<button class="plain" data-name="${c.name}">${c.name}</button>`).join(' ')}` : '';
@@ -446,7 +470,7 @@ async function start(id, fresh) {
   if (fresh) delete saved.projects[id];
   const p = saved.projects[id] ?? await fetchProject(id);
   saved.open = id; saved.projects[id] = project = p; save();
-  live?.close(); live = null; broken = null; fault = null; shown.clear();
+  live?.close(); live = null; broken = null; fault = null; shown.clear(); dropScenes();
   $('panes').innerHTML = $('more').innerHTML = $('error').textContent = '';
   $('project').value = id; $('rate').value = p.rate; $('wide').value = p.window[0]; $('high').value = p.window[1];
   logged(); open(p.programs[0].name); rewind(); play();

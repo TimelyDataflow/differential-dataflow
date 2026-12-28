@@ -1,0 +1,40 @@
+-- Long-necked dinosaurs, walking around the lake. The `inputs` tab has the animals, and the
+-- bones of one: each is a ball, stretched, that swings as the animal walks.
+
+type Whole = (int, int, int);
+type Real = (float, float, float);
+enum Part = Triangle (Whole, Whole, Whole, Whole) | Instance (Real, (Real, Real, Real), Whole)
+          | Camera (Real, Real, float, Whole);
+
+-- Lengths are centimetres and angles are degrees. A bone's place and size are (forward, up, right).
+struct Animal = { angle: int, from_lake: int, percent: int, color: (int, int, int) };
+struct Bone = { place: (int, int, int), size: (int, int, int), stride: int, sway: int, late: int, shade: int };
+
+input animals : (int, Animal);
+input bones : (int, Bone);
+input clock : (int, ());              -- the current step. Without it, the herd stands still
+
+let step = clock + (animals | map(_ -> (0, ()))) | map((t, _) -> ((), t)) | reduce((_, ts) -> (((ts len, 1) sub, ts) get .0, 1) enlist);
+
+-- Where each animal is, which way it faces, and how far into its stride it is.
+let walking = animals
+    | map((id, Animal { angle, from_lake, percent, color }) -> ((), (id, (angle to_float, 57.29578) div, from_lake to_float, (percent to_float, 100.0) div, color)))
+    | join(step, (_, ((id, angle, away, size, color), t)) ->
+        let turn = (angle, ((t to_float, 4.0) mul, away) div) add in
+        let stride = ((t to_float, 0.14) mul, id to_float) add in
+        ((), (((turn call fcos, turn call fsin), away, size, color), stride)));
+
+output parts = walking
+    | join(bones | map((_, b) -> ((), b)), (_, (((dir, away, size, color), stride), Bone { place, size = radii, stride = reach, sway, late, shade })) ->
+        ((dir, away, size), (color, shade, (stride, (late to_float, 57.29578) div) add call fsin, reach to_float, sway to_float, place, radii)))
+    | map((((c, s), away, size), (color, shade, swing, reach, sway, (f, u, r), (long, tall, wide))) ->
+        -- A leg reaches forward at the foot and not at the hip, so its centre moves half as far, and it leans.
+        let lean = ((reach, swing) mul, 0.5) mul in
+        let f = ((f to_float, lean) add, size) mul in
+        let u = (u to_float, size) mul in
+        let r = (away, ((r to_float, (sway, swing) mul) add, size) mul) add in
+        let (long, tall, wide, lean) = (((long to_float, size) mul, 100.0) div, ((tall to_float, size) mul, 100.0) div, ((wide to_float, size) mul, 100.0) div, ((lean, size) mul, -100.0) div) in
+        let at = (((c, r) mul, (s, f) mul) sub, u, ((s, r) mul, (c, f) mul) add) in
+        let axes = (((s, long) mul neg, 0.0, (c, long) mul), ((s, lean) mul neg, tall, (c, lean) mul), ((c, wide) mul, 0.0, (s, wide) mul)) in
+        let color = (((color.0, shade) mul, 100) div, ((color.1, shade) mul, 100) div, ((color.2, shade) mul, 100) div) in
+        (1, (at, axes, color) inject Instance));

@@ -1,0 +1,60 @@
+-- The models that the scene is built from: 0 is the land, 1 a ball, and 2 a cone.
+-- Each is a grid of corners, and each square of the grid is two triangles.
+
+type Whole = (int, int, int);
+type Real = (float, float, float);
+enum Part = Triangle (Whole, Whole, Whole, Whole) | Instance (Real, (Real, Real, Real), Whole)
+          | Camera (Real, Real, float, Whole);
+
+input across : (int, ());             -- how many squares the land has across, each a metre
+input around : (int, ());             -- how many squares a ball and a cone have around
+
+-- The land is round, with a lake in the middle, a plain about it, and then hills.
+let places = across
+    | flatmap((n, _) -> (n, (0, (n, 1) add) range) cap_list)
+    | flatmap((n, i) -> ((n, i), (0, (n, 1) add) range) cap_list)
+    | map(((n, i), j) -> ((i, j), ((i, (n, 2) div) sub to_float, (j, (n, 2) div) sub to_float)))
+    | map((at, (x, z)) -> (at, (x, z, ((x, x) mul, (z, z) mul) add call fsqrt)))
+    | filter((_, (_, _, r)) -> (r, 21.5) lt);
+let land = places | map(((i, j), (x, z, r)) ->
+    let bumps = ((x, 0.9) mul call fsin, ((z, 0.7) mul, 1.0) add call fcos) mul in
+    let lake = (((r, 7.0) sub, 0.45) mul, 0.0) min in
+    let hill = ((r, 14.0) sub, 0.0) max in
+    let y = (lake, ((hill, (0.62, (bumps, 0.4) mul) add) mul, (bumps, 0.08) mul) add) add in
+    ((0, i, j), ((x, 100.0) mul, (y, 100.0) mul, (z, 100.0) mul)));
+
+-- A ball and a cone are rings, one below the other, each with a radius and a height.
+let rings = around
+    | flatmap((n, _) -> (n, (0, ((n, 2) div, 1) add) range) cap_list)
+    | flatmap((n, i) ->
+        let down = (i to_float, (n, 2) div to_float) div in
+        let turn = (down, 3.141592653589793) mul in
+        ((n, i), ((1, (turn call fsin, turn call fcos)) enlist, (2, (down, (1.0, down) sub)) enlist) append) cap_list);
+let round = rings
+    | flatmap(((n, i), (mesh, ring)) -> ((n, mesh, i, ring), (0, (n, 1) add) range) cap_list)
+    | map(((n, mesh, i, (r, y)), j) ->
+        let turn = (((j, n) rem to_float, n to_float) div, 6.283185307179586) mul in
+        ((mesh, i, j), (((r, turn call fcos) mul, 100.0) mul, (y, 100.0) mul, ((r, turn call fsin) mul, 100.0) mul)));
+
+-- A corner is part of up to four squares. A square with all four of its corners is drawn.
+let squares = land + round
+    | map((at, (x, y, z)) -> (at, (x call fround call fint, y call fround call fint, z call fround call fint)))
+    | flatmap((at, p) -> ((at, p), [(0, 0), (0, 1), (1, 0), (1, 1)]) cap_list)
+    | map((((mesh, i, j), p), (di, dj)) -> ((mesh, (i, di) sub, (j, dj) sub), ((di, dj), p)))
+    | collect
+    | filter((_, corners) -> (corners len, 4) eq);
+let triangles = squares
+    | map((at, corners) -> (at, corners map ((_, p) -> p)))
+    | flatmap((at, c) -> (at, (((0, c) get, (1, c) get, (2, c) get) enlist, ((3, c) get, (2, c) get, (1, c) get) enlist) append) cap_list)
+    | filter((_, (a, b, c)) -> ((a, b) ne, (b, c) ne, (a, c) ne) all);
+
+-- The land is colored by its height, unevenly. A ball or a cone is white, for each use to color.
+output parts = triangles | map(((mesh, i, j), (a, b, c)) ->
+    let high = ((a.1, b.1) add, c.1) add in
+    let color = ((high, -60) lt, (176, 158, 112), ((high, 780) lt, (104, 138, 66), ((high, 1560) lt, (122, 112, 98), (226, 230, 236)) select) select) select in
+    let speck = (a, b, c) hash and 15 in
+    let uneven = ((color.0, speck) add, (color.1, speck) add, (color.2, speck) add) in
+    (mesh, (a, b, c, ((mesh, 0) eq, uneven, (255, 255, 255)) select) inject Triangle));
+
+-- Where the land's corners are, for what stands on it.
+output ground = land | map(((_, i, j), at) -> ((i, j), at));

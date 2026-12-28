@@ -1,0 +1,35 @@
+-- The scene, and the camera that sees it. Drag to turn around the valley.
+-- Drag up or down with the right button, or with Shift, to go nearer or farther.
+
+type Whole = (int, int, int);
+type Real = (float, float, float);
+enum Part = Triangle (Whole, Whole, Whole, Whole) | Instance (Real, (Real, Real, Real), Whole)
+          | Camera (Real, Real, float, Whole);
+
+struct Move = { button: int, shift: int, from: (int, int), to: (int, int) };
+input motion : (int, Move);
+input start : ((), (int, int, int));  -- the first view: degrees around, degrees up, and centimetres away
+input models : (int, Part);
+input valley : (int, Part);
+input herd : (int, Part);
+
+-- How far the mouse was dragged in this step, right and down, as one row even when it was not.
+let drags = motion | map((_, Move { button, shift, from = (x, y), to = (u, v) }) ->
+    let (dx, dy, zoom) = ((u, x) sub, (v, y) sub, ((button, 2) eq, shift) or) in
+    ((), (zoom, (0, 0, (dy, 40) mul), ((dx, -2) mul, dy, 0)) select));
+let turned = drags + (start | map((_, _) -> ((), (0, 0, 0))))
+    | map((_, (a, b, c)) -> ((), (1, a, b, c))) | scale | count;
+
+-- The view of the last step, or the first view, turned as far as the mouse was dragged.
+var before : ((), (int, int, int));
+let last = before + (start(k, v) * !before(k, _) |- (k, v));
+let view = last | join(turned, (_, ((around, up, away), (_, a, b, c))) ->
+    ((), (((around, a) add, 360) rem, (((up, b) add, 3) max, 85) min, (((away, c) add, 600) max, 5000) min)));
+set before = view;
+
+let camera = view | map((_, (around, up, away)) ->
+    let (a, b, r) = ((around to_float, 57.29578) div, (up to_float, 57.29578) div, away to_float) in
+    let flat = (r, b call fcos) mul in
+    (0, (((flat, a call fsin) mul, (r, b call fsin) mul, (flat, a call fcos) mul), (0.0, 120.0, 0.0), 40.0, (158, 190, 206)) inject Camera));
+
+output scene = models + valley + herd + camera;
