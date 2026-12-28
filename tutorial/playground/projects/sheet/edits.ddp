@@ -1,0 +1,58 @@
+-- One event is one potential edit, whether it writes a cell or a rectangle.
+type Text = List(int);
+input command : ((), (int, Text));
+input anchor : ((), int);
+input fields : ((int, int), Text);   -- (row, column) offsets from the anchor
+input example : ((int, int), Text);
+
+-- Only nonempty cells survive to the next step.
+var prior : (int, Text);
+
+-- Clip a paste at the right and bottom edges, without wrapping it to another row.
+let placed = fields | map(pair -> ((), pair))
+    | join(anchor, (_, (((r, c), text), i)) ->
+        let col = ((i, 1) sub, 12) rem in
+        (((i, (r, 12) mul) add, c) add, ((col, c) add, text)))
+    | filter((i, (col, _)) -> ((col, 12) lt, (i, 480) le) all)
+    | map((i, (_, text)) -> (i, text));
+let erase = command | filter((_, (_, key)) -> ((key, "Delete") eq, (key, "Backspace") eq) any);
+let cleared = erase(k, _) * anchor(k, i) |- (i, [] : List(int));
+
+-- Reset writes the example and clears any other occupied cells.
+let sample = example | filter((_, text) -> (text len, 0) gt)
+    | map(((r, c), text) -> ((((r, 12) mul, c) add, 1) add, text));
+let extra = prior(i, _) * !sample(i, _) |- (i, [] : List(int));
+let reset = command | filter((_, (t, key)) -> ((t, 0) eq, (key, "reset") eq) any) | map(_ -> ((), ()));
+let replace = sample + extra | map(pair -> ((), pair)) | join(reset, (_, (pair, _)) -> pair);
+let writes = placed + cleared + replace;
+
+-- An edit is the set of cells that actually changed, keyed by the event number.
+-- Re-entering an unchanged value leaves both stacks alone.
+let old_values = prior + (writes(i, _) * !prior(i, _) |- (i, [] : List(int)));
+let changed = writes(i, v) * old_values(i, old) * @ne(v, old) |- ((), (i, old, v));
+let proposed = changed(k, row) * command(k, (seq, _)) |- (seq, row);
+let push = proposed | filter((seq, _) -> (seq, 0) gt);  -- opening the example is not undoable
+let branch = changed | map(_ -> ((), ())) | distinct;
+
+-- Undo takes the newest past edit. Redo takes the oldest future edit.
+type Edit = (int, Text, Text);
+var past : (int, Edit);
+var future : (int, Edit);
+let newest = past | map((seq, _) -> ((), seq neg)) | min | map((k, n) -> (k, n neg));
+let oldest = future | map((seq, _) -> ((), seq)) | min;
+let back = command(k, (_, "undo")) * newest(k, seq) * past(seq, row) |- (seq, row);
+let forward = command(k, (_, "redo")) * oldest(k, seq) * future(seq, row) |- (seq, row);
+let pending = future | map(pair -> ((), pair));
+let abandoned = pending(k, pair) * branch(k, _) |- (k, pair) | map((_, pair) -> pair);
+let undo = past - back + forward + push;
+let redo = future - forward + back - abandoned;
+set past = undo;
+set future = redo;
+output enabled = (undo | map(_ -> ("undo", ()))) + (redo | map(_ -> ("redo", ()))) | distinct;
+
+-- Apply the chosen edit and publish the resulting nonempty cells.
+let put = (proposed + forward | map((_, (i, _, v)) -> (i, v)))
+        + (back | map((_, (i, v, _)) -> (i, v)));
+let kept = prior(i, v) * !put(i, _) |- (i, v);
+output raw = kept + (put | filter((_, text) -> (text len, 0) gt));
+set prior = raw;

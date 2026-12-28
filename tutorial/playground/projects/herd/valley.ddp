@@ -1,0 +1,25 @@
+-- What stands still: the land, the lake, and trees on the lower hills.
+-- An instance is a model, moved to a place, with its x, y and z axes turned and stretched, and colored.
+
+type Whole = (int, int, int);
+type Real = (float, float, float);
+enum Part = Triangle (Whole, Whole, Whole, Whole) | Instance (Real, (Real, Real, Real), Whole)
+          | Camera (Real, Real, float, Whole);
+
+input across : (int, ());
+input ground : ((int, int), (float, float, float));
+
+let land = across | map((_, _) -> (0, ((0.0, 0.0, 0.0), ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), (255, 255, 255)) inject Instance));
+let lake = across | map((_, _) -> (1, ((0.0, -30.0, 0.0), ((7.2, 0.0, 0.0), (0.0, 0.05, 0.0), (0.0, 0.0, 7.2)), (62, 128, 158)) inject Instance));
+
+-- A tree stands on some corners, and is a trunk and two cones, each (up, wide, tall, color).
+let trees = ground
+    | map((at, (x, y, z)) -> ((x, y, z), at hash and 1023))
+    | filter(((_, y, _), pick) -> ((y, 25.0) gt, (y, 480.0) lt, (pick and 7, 0) eq) all)
+    | map((at, pick) -> (at, (0.7, ((pick, 8) div to_float, 160.0) div) add))
+    | flatmap((at, size) -> ((at, size), [(1, 40.0, 0.14, 0.6, (96, 70, 48)), (2, 70.0, 0.85, 1.5, (52, 104, 62)), (2, 150.0, 0.6, 1.3, (66, 124, 70))]) cap_list)
+    | map((((x, y, z), size), (mesh, up, wide, tall, color)) ->
+        let (w, h) = ((wide, size) mul, (tall, size) mul) in
+        (mesh, ((x, (y, (up, size) mul) add, z), ((w, 0.0, 0.0), (0.0, h, 0.0), (0.0, 0.0, w)), color) inject Instance));
+
+output parts = land + lake + trees;

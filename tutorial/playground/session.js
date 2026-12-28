@@ -86,7 +86,16 @@ function readLog(names, log) {
 // `from` and up to `to`. Each reading replaces the one before it.
 function tapeEvents(tape, from, to) {
   const square = ([x, y]) => `(${x}, ${y})`;
-  const rows = t => t < 0 ? [] : [`clock (${t}, ())`, ...tape[t].mouse ? [`mouse (${square(tape[t].mouse)}, ())`] : [], ...tape[t].buttons.map(b => `buttons (${b}, ())`),
+  const encode = s => `[${new TextEncoder().encode(s)}]`;
+  function html({ target = 0, key = '', shift = false, modifier = false, fields = [], focus, bounds, pointer }) {
+    const rows = [`action ((), (${target}, ${encode(key)}, ${+shift}, ${+modifier}))`];
+    if (focus) rows.push(`focus ((), ${focus})`);
+    if (bounds) rows.push(`bounds ((), ${square(bounds)})`);
+    if (pointer) rows.push(`pointer ((), ${square(pointer)})`);
+    fields.forEach((row, i) => row.forEach((s, j) => rows.push(`fields ((${i}, ${j}), ${encode(s)})`)));
+    return rows;
+  }
+  const rows = t => t < 0 ? [] : [`clock (${t}, ())`, ...tape[t].html ? html(tape[t].html) : [], ...tape[t].mouse ? [`mouse (${square(tape[t].mouse)}, ())`] : [], ...tape[t].buttons.map(b => `buttons (${b}, ())`),
     ...tape[t].keys.map(k => `keys ("${k}", ())`), ...tape[t].motion.map((m, i) => `motion (${i}, (${m.button}, ${m.shift}, ${square(m.from)}, ${square(m.to)}))`)];
   const events = [];
   for (let t = from + 1; t <= to; t++) {

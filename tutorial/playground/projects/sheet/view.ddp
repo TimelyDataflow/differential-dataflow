@@ -1,0 +1,105 @@
+-- Ordinary collections in, one HTML collection out.
+type Text = List(int);
+enum Html = Node (int, int, Text) | Attribute (Text, Text) | Label Text
+          | Decimal float | Position (int, int);
+input enabled : (Text, ());
+input elements : (int, (int, float, int, Text));
+input related : (int, int);
+input selected : (int, ());
+
+-- A node is (id, (parent, sibling order, tag)). Zero is the mount point.
+-- Negative ids name the frame and headings. Positive ids name cells and links.
+let once = selected | map(_ -> ((), ()));
+let frame = once | flatmap(_ -> [
+    (-1, (0, 1, "section")), (-2, (0, 2, "aside")),
+    (-3, (-1, 1, "div")), (-4, (-3, 1, "h1")), (-5, (-3, 2, "small")),
+    (-60, (-3, 3, "button")), (-61, (-3, 4, "button")), (-62, (-3, 5, "button")),
+    (-6, (-1, 2, "div")), (-7, (-6, 1, "span")), (-8, (-6, 2, "i")), (-9, (-6, 3, "input")),
+    (-10, (-1, 3, "div")), (-11, (-10, 1, "table")),
+    (-12, (-11, 1, "thead")), (-13, (-12, 1, "tr")), (-14, (-13, 0, "th")),
+    (-15, (-11, 2, "tbody")), (-16, (-1, 4, "footer")),
+    (-20, (-2, 1, "h2")), (-21, (-2, 2, "div")), (-22, (-21, 1, "div")),
+    (-23, (-22, 1, "b")), (-24, (-22, 2, "strong")), (-25, (-21, 2, "code")),
+    (-30, (-2, 3, "div")), (-31, (-30, 1, "h3")), (-32, (-31, 1, "small")),
+    (-40, (-2, 4, "div")), (-41, (-40, 1, "h3")), (-42, (-41, 1, "small")),
+    (-50, (-2, 5, "p"))]);
+let labels = once | flatmap(_ -> [
+    (-4, "Fossil expedition"), (-5, "12 columns x 40 rows"), (-8, "fx"),
+    (-60, "Undo"), (-61, "Redo"), (-62, "Reset"),
+    (-16, "Type to replace a value, or double-click to edit in the formula bar."),
+    (-20, "Dependencies"), (-31, "Reads from"), (-41, "Feeds into"),
+    (-50, "Includes indirect references. Select an address to follow the calculation.")]);
+let fixed = once | flatmap(_ -> [
+    ((-3, "class"), "tools"), ((-6, "class"), "formula"), ((-7, "id"), "address"),
+    ((-60, "data-action"), "undo"), ((-61, "data-action"), "redo"), ((-62, "data-action"), "reset"),
+    ((-9, "id"), "input"), ((-9, "aria-label"), "Formula bar"),
+    ((-10, "id"), "scroll"), ((-11, "class"), "example"), ((-21, "id"), "focus"),
+    ((-30, "id"), "reads"), ((-30, "class"), "group"),
+    ((-40, "id"), "feeds"), ((-40, "class"), "group")]);
+
+-- Headings and addresses come from the same row and column numbers.
+let coords = elements | map((i, _) ->
+    (i, ((((i, 1) sub, 12) div, 1) add, (((i, 1) sub, 12) rem, 1) add)));
+let rows = coords | map((_, (r, _)) -> (r, ())) | distinct;
+let cols = coords | map((_, (_, c)) -> (c, ())) | distinct;
+let digits = rows | map((r, _) ->
+    let low = ((r, 10) rem, 48) add enlist in
+    (r, ((r, 10) lt, low, (((r, 10) div, 48) add enlist, low) append) select));
+let letters = cols | map((c, _) -> (c, (64, c) add enlist));
+let names = coords(i, (r, c)) * letters(c, a) * digits(r, b) |- (i, (a, b) append);
+let lines = rows | map((r, _) -> ((-1000, r) sub, (-15, r, "tr")));
+let left = rows | map((r, _) -> ((-2000, r) sub, ((-1000, r) sub, 0, "th")));
+let top = cols | map((c, _) -> ((-3000, c) sub, (-13, c, "th")));
+let headings = (digits | map((r, s) -> ((-2000, r) sub, s)))
+             + (letters | map((c, s) -> ((-3000, c) sub, s)));
+let cells = coords | map((i, (r, c)) -> (i, ((-1000, r) sub, c, "td")));
+
+-- Selection changes the heading styles, the editor and the sidebar.
+let active = selected(i, _) * coords(i, p) |- (i, p);
+let highlight = active | flatmap((i, (r, c)) ->
+    ((((-2000, r) sub, "class"), "active") enlist,
+     (((-3000, c) sub, "class"), "active") enlist) append);
+let current = selected | map((i, _) -> ((i, "aria-selected"), "true"));
+let address = selected(i, _) * names(i, name) |- (i, name)
+    | flatmap((_, name) -> ((-7, name) enlist, (-23, name) enlist) append);
+let editor = selected(i, _) * elements(i, (kind, _, _, raw)) |- (kind, raw);
+let spelling = editor | map((_, raw) -> (-9, raw));
+let formula = editor | filter((kind, _) -> (kind, 3) eq) | map((_, raw) -> (-25, raw));
+
+-- Each related cell produces a button with two children, its address and its value.
+let links = related | map((i, side) -> (i, ((side, 2000, 1000) select, i) add));
+let buttons = links | map((i, id) -> (id, (((id, 2000) gt, -40, -30) select, (i, 1) add, "button")));
+let badges = links | map((_, id) -> ((id, 2000) add, (id, 1, "b")));
+let amounts = links | map((_, id) -> ((id, 4000) add, (id, 2, "span")));
+let references = links(i, id) * names(i, name) |- ((id, 2000) add, name);
+let sizes = related | map((_, side) -> side) | count
+    | map((side, n) -> ((side, -42, -32) select, n to_float));
+
+-- Keep numeric values numeric until the browser formats them.
+let destinations = (coords | map((i, _) -> (i, i))) + (selected | map((i, _) -> (i, -24)))
+                 + (links | map((i, id) -> (i, (id, 4000) add)));
+let display = destinations(i, node) * elements(i, value) |- (node, value);
+let numbers = display | filter((_, (kind, _, err, _)) -> ((kind, 1) eq, (kind, 3) eq) any)
+    | filter((_, (_, _, err, _)) -> (err, 0) eq) | map((id, (_, n, _, _)) -> (id, n));
+let words = display | filter((_, (kind, _, _, _)) -> (kind, 2) eq)
+    | map((id, (_, _, _, raw)) -> (id, raw));
+let errors = display | filter((_, (kind, _, err, _)) -> ((kind, 2) ne, (err, 0) ne) all)
+    | map((id, (_, _, err, _)) -> (id, (err, ["", "#FORMULA!", "#REF!", "#DIV/0!", "#CYCLE!", "#VALUE!", "#NUM!", "#SIZE!"]) get));
+let numeric = numbers | map((id, _) -> ((id, "data-kind"), "1"));
+let styles = (related | map((i, side) -> (i, (side, "feed", "read") select)))
+           + (errors | map((id, _) -> (id, "error")));
+let classes = styles | collect | map((i, list) ->
+    ((i, "class"), ("" : List(int), list) fold ((s, a) -> ((s, [32]) append, a) append)));
+
+let actions = once | flatmap(_ -> [("undo", -60), ("redo", -61)]);
+let disabled = actions(a, id) * !enabled(a, _) |- ((id, "disabled"), "");
+let edit = cells | map((i, _) -> ((i, "data-edit"), "-9"));
+let nodes = frame + lines + left + top + cells + buttons + badges + amounts;
+let attributes = fixed + highlight + current + numeric + classes + disabled + edit;
+let text = labels + headings + address + spelling + formula + references + words + errors;
+let decimal = numbers + sizes;
+
+output html = (nodes | map((id, n) -> (id, n inject Node)))
+            + (attributes | map(((id, name), value) -> (id, (name, value) inject Attribute)))
+            + (text | map((id, value) -> (id, value inject Label)))
+            + (decimal | map((id, value) -> (id, value inject Decimal)));
