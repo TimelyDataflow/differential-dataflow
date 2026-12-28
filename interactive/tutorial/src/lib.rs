@@ -184,6 +184,18 @@ pub unsafe extern "C" fn load(ptr: *mut u8, len: usize, width: usize) -> u32 {
     answer(HOST.with(|h| h.borrow_mut().get_or_insert_with(|| Host::new(width)).load(&program)))
 }
 
+/// Release the server's read handle for one output after installing its readers.
+/// # Safety
+/// See `text`.
+#[no_mangle]
+pub unsafe extern "C" fn release(ptr: *mut u8, len: usize) -> u32 {
+    let name = unsafe { text(ptr, len) };
+    answer(HOST.with(|h| {
+        h.borrow_mut().as_mut().ok_or("no program loaded")?.server.trim(&name, None)?;
+        Ok(String::new())
+    }))
+}
+
 /// # Safety
 /// See `text`.
 #[no_mangle]
