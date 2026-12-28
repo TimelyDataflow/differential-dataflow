@@ -21,6 +21,13 @@ jobs:
           sed -i "s/^differential-dataflow = .*/differential-dataflow = \"=$DIFFERENTIAL_VERSION\"/" mdbook/src/chapter_0/chapter_0_0.md
           sed -i "s/^timely = .*/timely = \"=$TIMELY_VERSION\"/" mdbook/src/chapter_0/chapter_0_0.md
       - run: cd mdbook && mdbook build
+      - name: Build and test the DDIR tutorial and playground
+        run: |
+          rustup target add wasm32-unknown-unknown
+          interactive/tutorial/build-wasm.sh
+          node interactive/tutorial/test.mjs
+          node interactive/tutorial/page/playground/test.mjs
+          cp -R interactive/tutorial/page mdbook/book/tutorial
       - uses: JamesIves/github-pages-deploy-action@v4
         with:
           branch: gh-pages

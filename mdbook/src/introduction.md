@@ -6,6 +6,10 @@ Differential dataflow programs look like many standard "big data" computations, 
 
 This relatively simple set-up, write programs and then change inputs, leads to a surprising breadth of exciting and new classes of scalable computation. We will explore it in this document!
 
+Try the [DDIR tutorial](./tutorial/) to see how answers change as you add and remove rows.
+In the [playground](./tutorial/playground/), you can draw on a running program and replay it from an earlier step.
+Both run in your browser.
+
 ---
 
 Differential dataflow arose from [work at Microsoft Research](https://www.microsoft.com/en-us/research/wp-content/uploads/2013/11/naiad_sosp2013.pdf), where we aimed to build a high-level framework that could both compute and incrementally maintain non-trivial algorithms.
