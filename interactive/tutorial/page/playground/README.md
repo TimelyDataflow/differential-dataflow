@@ -10,6 +10,9 @@ python3 -m http.server 8318 --directory interactive/tutorial/page
 
 Then open <http://localhost:8318/playground/>, and test with `node interactive/tutorial/page/playground/test.mjs`.
 
+To consume [owned binary output frames](../../FRAMES.md), load `../frames.js` alongside `session.js` and call `session.moreFrames(events, to)`.
+The page uses `session.more(events, to)` for its text views.
+
 For browser checks, start the same server and run the following from the repository root with Chrome installed.
 The test uses a fresh browser profile and exercises the worker, the timeline and the HTML panes.
 

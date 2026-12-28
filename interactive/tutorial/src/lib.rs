@@ -1,9 +1,10 @@
 //! DDIR in a web page: the in-process `Server` on one worker, behind a few exported functions.
 //!
-//! Text goes in and text comes out. `load` installs a program at a root time width, beside those
-//! already there. `run` feeds them a log of timed rows, closes every time up to a horizon, and
-//! returns the timed changes to each output. `finish` then ends the inputs, and returns what still
-//! changes. A panic stops the module, so the page makes a new instance for each run.
+//! `load` installs a program at a root time width, beside those already there.
+//! `run` feeds them a log of timed rows, closes every time up to a horizon, and returns the timed changes to each output as text.
+//! `run_frames` does the same with a directory of binary frames.
+//! `finish` then ends the inputs and returns what still changes.
+//! A panic stops the module, so the page makes a new instance for each run.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -18,7 +19,13 @@ use timely::progress::Antichain;
 use timely::worker::Worker;
 use timely::WorkerConfig;
 
-struct Host { worker: Worker, server: Server, width: usize }
+struct Host {
+    worker: Worker,
+    server: Server,
+    width: usize,
+    // Keep the payloads behind the last directory alive until the next run or finish.
+    frames: Vec<Vec<u8>>,
+}
 
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
@@ -34,7 +41,7 @@ impl Host {
         let worker = Worker::new(WorkerConfig::default(), Allocator::Thread(Thread::default()), None);
         let mut server = Server::new();
         server.set_export_taps(true);
-        Host { worker, server, width }
+        Host { worker, server, width, frames: Vec::new() }
     }
 
     /// Install a program. The first line of `text` is its name and then its bindings,
@@ -63,9 +70,12 @@ impl Host {
     }
 
     /// The first line of `text` is the horizon, one coordinate per dimension, and each other line
-    /// one update, `<program>\t<input>\t<time>\t<row>`. The reply holds one change per line,
-    /// `<program>\t<output>\t<row>`.
-    fn run(&mut self, text: &str) -> Result<String, String> {
+    /// one update, `<program>\t<input>\t<time>\t<row>`.
+    fn run(&mut self, text: &str, binary: bool) -> Result<String, String> {
+        self.frames.clear();
+        if binary && self.width as u64 > interactive::runtime::frame::MAX_LANES {
+            return Err("too many time lanes for a binary frame".into());
+        }
         let mut lines = text.lines();
         let frontier = self.after(lines.next().ok_or("no horizon")?)?;
         let mut feeds: BTreeMap<(&str, InputId, Vec<u64>), String> = BTreeMap::new();
@@ -79,13 +89,14 @@ impl Host {
         for ((name, input, time), rows) in &feeds { self.server.feed_at(name, input, rows, &host_point(time.iter().copied())?)?; }
         self.seal(&frontier)?;
         self.server.spin(&mut self.worker);
-        self.changes()
+        self.changes(binary)
     }
 
     /// End the inputs, and run on to the horizon in `text`, or until nothing is left to do. The
     /// first line of the reply names the programs that are not done, separated by tabs, and the
     /// rest is as for `run`.
     fn finish(&mut self, text: &str) -> Result<String, String> {
+        self.frames.clear();
         let frontier = self.after(text)?;
         self.seal(&Antichain::new())?;
         let mut busy = Vec::new();
@@ -93,7 +104,7 @@ impl Host {
             for output in &p.exports { self.server.wait_for_frontier(&mut self.worker, output, &frontier)?; }
             for output in &p.exports { if !self.server.finished(output)? { busy.push(p.name.clone()); break; } }
         }
-        Ok(format!("{}\n{}", busy.join("\t"), self.changes()?))
+        Ok(format!("{}\n{}", busy.join("\t"), self.changes(false)?))
     }
 
     /// What can still change after a horizon: times past it in at least one coordinate.
@@ -115,13 +126,22 @@ impl Host {
     }
 
     /// The changes to every output since the last call.
-    fn changes(&mut self) -> Result<String, String> {
+    /// Text has one change per line, `<program>\t<output>\t<row>`.
+    /// Binary has one directory entry per chunk, `<program>::<output>\t<address>\t<bytes>`.
+    fn changes(&mut self, binary: bool) -> Result<String, String> {
         let programs = self.server.program_info();
         let mut reply = String::new();
         for (name, output) in programs.iter().flat_map(|p| p.exports.iter().map(move |e| (&p.name, e))) {
             for c in self.server.take_changes(output) {
                 let lanes = c.times.to_lanes();
-                let rows = render_rows_with(&Updates { keys: c.keys, vals: c.vals, diffs: c.diffs }, |line, i| {
+                let updates = Updates { keys: c.keys, vals: c.vals, diffs: c.diffs };
+                if binary {
+                    let bytes = interactive::runtime::frame::encode_at_width(&updates, &lanes, self.width);
+                    reply.push_str(&format!("{output}\t{}\t{}\n", bytes.as_ptr() as usize, bytes.len()));
+                    self.frames.push(bytes);
+                    continue;
+                }
+                let rows = render_rows_with(&updates, |line, i| {
                     let time: Vec<_> = (0..self.width).map(|l| lanes.get(l).map_or(0, |lane| lane[i]).to_string()).collect();
                     line.push_str(&format!(" time={}", time.join(",")));
                 });
@@ -201,7 +221,16 @@ pub unsafe extern "C" fn release(ptr: *mut u8, len: usize) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn run(ptr: *mut u8, len: usize) -> u32 {
     let log = unsafe { text(ptr, len) };
-    answer(HOST.with(|h| h.borrow_mut().as_mut().ok_or("no program loaded".to_string())?.run(&log)))
+    answer(HOST.with(|h| h.borrow_mut().as_mut().ok_or("no program loaded".to_string())?.run(&log, false)))
+}
+
+/// Run the log and return a directory of binary frames in Wasm memory.
+/// # Safety
+/// See `text`.
+#[no_mangle]
+pub unsafe extern "C" fn run_frames(ptr: *mut u8, len: usize) -> u32 {
+    let log = unsafe { text(ptr, len) };
+    answer(HOST.with(|h| h.borrow_mut().as_mut().ok_or("no program loaded")?.run(&log, true)))
 }
 
 /// # Safety

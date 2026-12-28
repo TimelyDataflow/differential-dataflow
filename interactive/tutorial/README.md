@@ -75,6 +75,8 @@ The page does this on two logs, and `test.mjs` does the same.
 | `page/lessons/` | the lessons |
 | `page/lessons.js` | reads the lessons |
 | `page/engine.js` | runs one program on one log, checks it against an answer, and finds the line an error is on |
+| [`FRAMES.md`](FRAMES.md) | how to read owned binary output from a playground session |
+| `page/frames.js` | reads a binary frame as typed columns |
 | `page/colors.js` | colors programs and logs in the editors |
 | `page/page.js` | editors, the time grid, checking a task, and the word list |
 | `page/index.html` | layout and styles |
