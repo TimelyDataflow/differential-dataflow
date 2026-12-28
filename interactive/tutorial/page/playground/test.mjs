@@ -34,6 +34,16 @@ for (const id of Object.keys(projects)) {
   for (const c of r.s.collections.filter(c => !c.input && c.program !== 'host')) assert([0, 1, 2, 3].some(t => r(c.name, t).length), `${id}: ${c.name} has rows`);
 }
 
+// Session releases the server's read handles after installing all bindings.
+// Check both a bound output and an output read only by the page.
+{
+  const text = 'input rows : (int, ()); output copy = rows;';
+  const s = new Session(module, [{ name: 'a', text }, { name: 'b', text, bindings: { rows: 'a::copy' } }]);
+  for (const output of ['a::copy', 'b::copy']) {
+    assert.throws(() => s.call('load', `late\trows=${output}\n${text}`, 1), /compaction frontier/);
+  }
+}
+
 // The glider moves by (1, 1) every 4 steps, whether run at once or a step at a time, and wraps around.
 const start = [[0, 2], [1, 0], [1, 2], [2, 1], [2, 2]], whole = run('glider', 640), steps = run('glider', 40, {}, 1);
 assert.deepEqual(whole('life::cells', 0), cells(...start));

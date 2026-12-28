@@ -134,7 +134,7 @@ impl Server {
 
     /// Advance each published trace's physical hold to its upper so the trace can merge its batches.
     /// Peeks and trace feeds read through the whole trace and filter updates by time.
-    /// A handle released with `trim []` stays released.
+    /// Handles released with `trim []` have already been removed.
     pub fn follow_physical(&mut self) {
         let mut hold = Antichain::new();
         for trace in self.traces.values_mut() {
@@ -166,10 +166,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn releasing_a_trace_keeps_its_tap_and_existing_importers_live() {
+    fn releasing_the_last_reader_frees_the_trace_but_keeps_the_tap() {
         timely::execute_directly(|worker| {
             let mut server = Server::new();
             server.set_export_taps(true);
+            let program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
+            server.install(worker, "p", &program).unwrap();
+            let trace = Rc::downgrade(&server.traces["p::x"].trace_box_unstable());
+            server.trim("p::x", None).unwrap();
+            assert!(trace.upgrade().is_none());
+
+            server.feed("p", &"rows".into(), "42", 0).unwrap();
+            server.seal("p", &"rows".into(), &Antichain::from_elem(host_time(1))).unwrap();
+            server.spin(worker);
+            assert!(!server.take_changes("p::x").is_empty());
+        });
+    }
+
+    #[test]
+    fn releasing_a_trace_keeps_existing_importers_live() {
+        timely::execute_directly(|worker| {
+            let mut server = Server::new();
             let mut program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
             server.install(worker, "p", &program).unwrap();
             program.bind([("rows", "p::x")]).unwrap();
@@ -187,7 +204,6 @@ mod tests {
             server.feed("p", &"rows".into(), "42", 0).unwrap();
             server.seal("p", &"rows".into(), &Antichain::from_elem(host_time(1))).unwrap();
             server.spin(worker);
-            assert!(!server.take_changes("p::x").is_empty());
             assert_eq!(server.snapshot(worker, "copy::x").unwrap().len(), 1);
         });
     }
