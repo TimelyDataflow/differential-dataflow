@@ -1,0 +1,24 @@
+-- The squares the mouse drew on and erased during this step.
+-- The left button draws. The right button erases, and so does Shift with the left.
+
+struct Move = { button: int, shift: int, from: (int, int), to: (int, int) };
+input motion : (int, Move);           -- in the order they happened
+
+-- Walk from one end to the other, a square at a time, and stay on the 32 by 20 board.
+-- Going back over a line gives the same squares, so erasing backwards leaves none.
+let walks = motion
+    | filter((_, m : Move) -> (m.button, 1) ne)
+    | map((order, Move { button, shift, from = (x, y), to = (u, v) }) ->
+        ((order, ((button, 2) eq, shift) or), ((x, y), ((u, x) sub, (v, y) sub))));
+let squares = walks
+    | flatmap((how, (from, (dx, dy))) ->
+        let n = (((dx, dx neg) max, (dy, dy neg) max) max, 1) max in
+        ((how, from, (dx, dy), n), (0, (n, 1) add) range) cap_list)
+    | map(((how, (x, y), (dx, dy), n), i) ->
+        (((((x, n) mul, (dx, i) mul) add, n) div, (((y, n) mul, (dy, i) mul) add, n) div), how))
+    | filter(((x, y), _) -> ((x, 0) ge, (x, 32) lt, ((y, 0) ge, (y, 20) lt) and) all);
+
+-- Where the mouse went over a square twice, the later time counts.
+let last = squares | map((cell, (order, erase)) -> (cell, (order neg, erase))) | min;
+output drawn  = last | filter((_, (_, erase)) -> (erase, 0) eq) | map((cell, _) -> (cell, ()));
+output erased = last | filter((_, (_, erase)) -> erase) | map((cell, _) -> (cell, ()));

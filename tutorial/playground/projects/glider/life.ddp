@@ -1,0 +1,25 @@
+-- Conway's Game of Life, on a 32 by 20 board that wraps around.
+-- Draw on a picture to add cells. Erase with the right button, or with Shift.
+
+input seed : (int, (int, int));       -- step -> a cell that appears then
+input clock : (int, ());              -- the current step
+input drawn : ((int, int), ());       -- what the mouse draws in this step
+input erased : ((int, int), ());      -- and what it erases
+
+let seeded = seed(step, cell) * clock(step, _) |- (cell, ());
+
+-- The board is what the last step predicted, with this step's changes.
+var predicted : ((int, int), ());
+let filled = predicted + seeded + drawn | distinct;
+output cells = filled(cell, _) * !erased(cell, _) |- (cell, ());
+
+-- How many live cells are around each square, itself included.
+output near = cells
+    | flatmap((cell, _) -> (cell, [(-1,-1), (0,-1), (1,-1), (-1,0), (0,0), (1,0), (-1,1), (0,1), (1,1)]) cap_list)
+    | map(((x, y), (dx, dy)) -> ((x, dx) add, (y, dy) add))
+    | map((x, y) -> (((x, 32) add, 32) rem, ((y, 20) add, 20) rem))
+    | count;
+
+let three = near | filter((_, n) -> (n, 3) eq) | map((cell, _) -> (cell, ()));
+let four  = near | filter((_, n) -> (n, 4) eq) | join(cells, (cell, _) -> (cell, ()));
+set predicted = three + four;

@@ -1,0 +1,44 @@
+Start here
+  start
+Programs
+  rows
+  parts
+  top-down
+  functions
+Rows
+  map-filter
+  lists
+  variants
+Aggregation
+  counts
+  totals
+  weights
+  groups
+  reduce
+Matches
+  join
+  rules
+  tests
+  missing
+Loops
+  loops
+  distances
+  nested
+Changing data
+  changes
+  remember
+  loop-changes
+Time as data
+  windows
+  rounds
+  order
+  previous
+  state
+  life
+  delta-joins
+Two kinds of time
+  two-times
+  two-times-loop
+  rewrite-history
+Your own
+  your-own

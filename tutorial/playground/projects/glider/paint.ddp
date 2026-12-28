@@ -1,0 +1,14 @@
+-- A picture is a collection of ((x, y), (red, green, blue)).
+-- Where a square has several rows, the page adds their light together.
+
+input cells : ((int, int), ());
+input near : ((int, int), int);
+input mouse : ((int, int), ());
+
+let glow = near | map((at, n) -> (at, (0, (n, 9) mul, (n, 22) mul)));
+let bodies = cells | map((at, _) -> (at, (150, 210, 60)));
+let lamp = mouse
+    | flatmap((at, _) -> (at, [(0,0), (0,-1), (-1,0), (1,0), (0,1)]) cap_list)
+    | map(((x, y), (dx, dy)) -> (((x, dx) add, (y, dy) add), (90, 50, 0)));
+
+output screen = glow + bodies + lamp;

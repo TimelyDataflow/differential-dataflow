@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Learn DDIR</title>
+<meta name="description" content="An interactive tutorial for DDIR, a small language for answers that stay up to date as data changes. DDIR runs inside the page. Each lesson has a program and input rows to edit, answers that follow, and a task that is checked. It starts with data that holds still: map, reduce, join and loops. Then the data changes, and later topics are windows, state and two kinds of time. A language playground in green and orange.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600;800&family=Space+Grotesk:wght@600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f7f5,#0f1512);--sheet:light-dark(#fbfdfb,#141b17);--ink:light-dark(#16201b,#e2eae5);--soft:light-dark(#55655c,#93a39a);--line:light-dark(#d3ddd6,#28332d);--green:light-dark(#1c6b4c,#6fcf9f);--orange:light-dark(#b8410a,#ff9d57);--band:light-dark(#14533a,#17402f);--wash:light-dark(#e9f0eb,#19221d)}
+:root{--tint:color-mix(in srgb,var(--green) 13%,var(--sheet));--display:"Space Grotesk",Inter,system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+header{background:var(--band);color:#f4f7f5;padding:clamp(20px,3vw,36px) max(3vw,16px)}
+h1,h2,h3{font-family:var(--display);font-weight:600;text-wrap:balance}
+h1{font-size:clamp(30px,3.6vw,42px);line-height:1.05;margin:0 0 8px}
+header p{margin:0;max-width:72ch}
+header a{color:inherit}
+h2{font-size:clamp(25px,2.6vw,32px);line-height:1.1;margin:0 0 14px}
+h3{font-size:18px;line-height:1.3;margin:0}
+p{margin:0 0 12px}
+code,pre,textarea,.out li{font-family:var(--mono);font-variant-ligatures:none}
+code{font-size:.86em;overflow-wrap:anywhere}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--green);outline-offset:2px}#title{outline:none}
+.small{font-size:14.5px;line-height:1.45;color:var(--soft)}
+a{color:var(--green)}
+#page{display:grid;grid-template-columns:232px minmax(0,1fr)}
+nav{background:var(--wash);padding:22px 14px 40px max(1.6vw,12px)}
+nav h3{font-size:18px;margin:22px 0 4px 8px}nav h3:first-child{margin-top:0}
+nav a{display:block;position:relative;padding:6px 8px 6px 27px;line-height:1.25;font-size:14.5px;color:inherit;text-decoration:none;border-radius:4px}
+nav a:hover{text-decoration:underline}
+nav a[aria-current]{background:var(--green);color:var(--bg);font-weight:600}
+nav a.done::before{content:"✓";position:absolute;left:8px;color:var(--green);font-weight:600}nav a.done[aria-current]::before{color:inherit}
+#pick{display:none;width:100%;min-height:44px;background:var(--sheet);border:1px solid var(--soft);border-radius:6px;padding:8px;font-size:16px}
+main{padding:clamp(20px,2.6vw,36px) max(2.4vw,16px) 48px;max-width:1240px}
+#text{max-width:72ch}
+#bench{display:grid;grid-auto-flow:dense;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(18px,2.4vw,34px);margin-top:20px;align-items:start}
+.head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 6px}
+#reset-all{margin:18px 0 0 8px}
+.plain{border:0;background:none;color:var(--green);text-decoration:underline;padding:4px 0;font-size:15px}
+.edit{position:relative;display:grid;overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--sheet)}
+.edit:focus-within{border-color:var(--green);box-shadow:0 0 0 1px var(--green)}
+.edit pre,.edit textarea{grid-area:1/1;margin:0;padding:10px 12px;border:0;font-size:13.5px;line-height:1.55;white-space:pre;tab-size:4;letter-spacing:0}
+.edit pre{pointer-events:none;min-width:max-content}.edit .example{opacity:.5}.edit ::placeholder{color:transparent}
+.edit textarea{resize:none;background:none;color:transparent;caret-color:var(--ink);overflow:hidden;width:100%;height:100%;outline:none}
+.edit b{font-weight:600}#program-box b{font-weight:800;color:var(--green)}.edit i{font-style:normal;color:var(--soft)}.edit em{font-style:normal;color:var(--green)}.edit u{text-decoration:none;color:var(--orange)}
+.edit .now{background:var(--tint);box-shadow:-9px 0 var(--tint),-12px 0 var(--green);display:inline-block;min-width:100%}.edit .later{opacity:.5}
+.edit .pair{background:color-mix(in srgb,var(--green) 45%,var(--sheet))}.edit .stray{background:var(--orange);color:var(--sheet)}
+.edit .bad{background:color-mix(in srgb,var(--orange) 22%,transparent);display:inline-block;min-width:100%}
+.err{color:var(--orange);font-size:15.5px;margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}.err:empty{display:none}
+#program-box,#time{grid-column:1/-1}#in-box,#log-box{grid-column:1}#out-box,#out-log-box{grid-column:2}#in-box[hidden]~#out-box{order:1}
+#out-log{max-height:340px;position:relative}#out-log pre{pointer-events:auto}
+#grid{overflow-x:auto;padding:3px}
+#cells{display:grid;gap:3px;width:max-content;min-width:100%}
+#cells span{font-size:14.5px;color:var(--soft);align-self:center;white-space:nowrap}
+#cells .top{text-align:center}
+.t{border:1px solid var(--line);border-radius:4px;background:var(--sheet);min-height:64px;min-width:44px;padding:4px 3px;display:grid;grid-template-rows:auto 1fr 1fr;gap:3px;font-size:14px;line-height:1.1;text-align:center}
+.t.in{background:var(--tint)}
+.t[aria-pressed=true]{border:2px solid var(--green);font-weight:600}
+.t div{display:flex;flex-wrap:wrap;gap:2px;justify-content:center;align-content:center;min-height:9px}
+.t div+div{border-top:1px solid color-mix(in srgb,var(--ink) 16%,transparent);padding-top:3px}
+.t i{width:8px;height:8px;border-radius:50%;background:var(--green)}.t i.del{background:none;border:2px solid var(--orange)}
+.t em{font-style:normal;font-size:13px}
+#text code,#task code{background:var(--tint);border-radius:4px;padding:.12em .35em;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.out{margin-bottom:16px}.out:last-child{margin-bottom:0}.out h3{font-size:15px;margin-top:6px}
+.out ul{--row:29.3px;list-style:none;margin:4px 0 0;padding:0;border-top:1px solid var(--line)}
+.out li{display:flex;gap:10px;justify-content:space-between;border-bottom:1px solid var(--line);padding:4px 6px;font-size:14px;line-height:1.45}
+.out li span:first-child{overflow-wrap:anywhere}
+.out li span:last-child{flex:none;color:var(--soft)}
+.board{display:grid;grid-template-columns:repeat(12,1fr);max-width:320px;gap:1px;background:var(--line);border:1px solid var(--line);margin-top:6px}
+.board i{aspect-ratio:1;background:var(--sheet)}.board i.home{background:var(--tint)}.board i.on{background:var(--green)}
+#task{background:var(--sheet);border:1px solid var(--green);border-radius:8px;padding:16px 18px;margin-top:26px}
+#task h3{margin-bottom:6px}#task p{max-width:72ch}
+.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.btn{min-height:44px;border:1px solid var(--soft);border-radius:6px;background:var(--sheet);padding:8px 16px}
+.btn.main{background:var(--green);border-color:var(--green);color:var(--bg);font-weight:600}
+.btn:hover{border-color:var(--ink)}
+#verdict{margin:12px 0 0}#verdict:empty{display:none}#verdict.good{color:var(--green);font-weight:600}
+#verdict pre{font-size:13.5px;overflow-x:auto;margin:6px 0 0}
+#free{margin-top:14px}#free select,#free input{min-height:44px;border:1px solid var(--soft);border-radius:6px;background:var(--sheet);padding:6px 10px;font-size:16px}#free input{width:5em}
+#turn{display:flex;justify-content:space-between;gap:12px;margin-top:28px}
+#turn a{padding:11px 0;font-size:17px}
+#words{background:var(--wash);padding:clamp(24px,3vw,44px) max(3vw,16px)}
+#words>*{max-width:1240px;margin-inline:auto}
+#words .cols{columns:3 300px;column-gap:34px}
+#words dl{margin:0 0 18px;break-inside:avoid}
+#words dt{font:14px/1.45 var(--mono);margin-top:7px}#words dd{margin:0;font-size:15.5px;line-height:1.4}
+[hidden]{display:none!important}
+@media(max-width:1080px){#page{grid-template-columns:minmax(0,1fr)}nav{padding:12px max(2.4vw,16px)}nav>div{display:none}#pick{display:block}#reset-all{margin:6px 0 0}}
+@media(max-width:760px){#bench{grid-template-columns:minmax(0,1fr)}#bench>div{grid-column:1}.edit pre,.edit textarea{font-size:13px}.edit textarea{font-size:13px}}
+</style></head><body>
+<header>
+<h1>Learn DDIR</h1>
+<p>DDIR is a small language for answers that stay up to date while the data changes.
+Learn to write programs for data that holds still, then let the data move.
+DDIR itself runs in this page.
+You can also try it in the <a href="playground/">playground</a>.</p>
+</header>
+<div id="page">
+<nav aria-label="Lessons"><div id="list"></div><select id="pick" aria-label="Lesson"></select><button class="plain" id="reset-all">Start every lesson over</button></nav>
+<main>
+  <h2 id="title" tabindex="-1"></h2>
+  <div id="text"></div>
+  <div id="free" class="row" hidden>
+    <label>Kinds of time <select id="width"><option value="1">One</option><option value="2">Two</option></select></label>
+    <label>Run through time <input id="end" type="number" min="0" max="40"></label>
+  </div>
+  <div id="bench">
+    <div id="program-box">
+      <div class="head"><h3><label for="program">Program</label></h3><button class="plain" id="reset">Start this lesson over</button></div>
+      <div class="edit"><pre aria-hidden="true"></pre><textarea id="program" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea></div>
+      <p class="err" id="program-error" role="status"></p>
+    </div>
+    <div id="in-box">
+      <div class="head"><h3 id="in-at"></h3></div>
+      <div id="in"></div>
+    </div>
+    <div id="out-box">
+      <div class="head"><h3 id="out-at">Loading DDIR…</h3></div>
+      <div id="out"></div>
+    </div>
+    <div id="time">
+      <div class="head"><h3>Time</h3><button class="plain" id="play" hidden>Play</button></div>
+      <div id="grid"><div id="cells"></div></div>
+      <p class="small" style="margin:6px 0 0">Each dot is one change: green for a row added, an orange ring for a row removed. Input is in the upper half of each box, and output in the lower half.</p>
+      <p class="small" id="beyond" style="margin:6px 0 0"></p>
+    </div>
+    <div id="log-box">
+      <div class="head"><h3><label for="log" id="log-title">Log of input changes</label></h3></div>
+      <div class="edit"><pre aria-hidden="true"></pre><textarea id="log" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea></div>
+      <p class="err" id="log-error" role="status"></p>
+    </div>
+    <div id="out-log-box">
+      <div class="head"><h3>Log of output changes</h3></div>
+      <div class="edit" id="out-log"><pre></pre></div>
+    </div>
+  </div>
+  <section id="task">
+    <h3>Your turn</h3>
+    <p id="ask"></p>
+    <div class="row"><button class="btn main" id="check">Check my program</button><button class="btn" id="use-log" hidden>Use this task’s log</button><button class="btn" id="hint">Hint</button><button class="btn" id="answer">Show an answer</button></div>
+    <p id="hint-text" style="margin:12px 0 0" hidden></p>
+    <div id="verdict" role="status"></div>
+  </section>
+  <div id="turn"><a id="back" href="#"></a><a id="next" href="#"></a></div>
+</main>
+</div>
+<section id="words">
+<h2>Word list</h2>
+<div class="cols" id="cols"></div>
+<p class="small">The <a href="https://github.com/TimelyDataflow/differential-dataflow/blob/master-next/interactive/LANGUAGE.md">language reference</a> has the rest, and the <a href="https://github.com/TimelyDataflow/differential-dataflow/blob/master-next/interactive/examples/recipes/README.md">recipes</a> show how to make programs fast. This page shows a list of character codes as text when it holds a letter, and as numbers otherwise. The log format on this page belongs to the page. A DDIR server has its own commands.</p>
+</section>
+<script>
+// A file of this site, fetched again if it has changed. A browser may keep an old copy of a script,
+// and old scripts do not work with a new DDIR, so the scripts are fetched this way too.
+const get = path => fetch(path, { cache: 'no-cache' }).then(reply => { if (!reply.ok) throw Error(`${path}: ${reply.status}`); return reply; });
+Promise.all(['engine.js', 'colors.js', 'lessons.js', 'page.js'].map(path => get(path).then(reply => reply.text()).then(text => `${text}\n//# sourceURL=${path}`)))
+  .then(texts => { window.ENGINE = texts[0]; for (const textContent of texts) document.body.append(Object.assign(document.createElement('script'), { textContent })); })
+  .catch(e => { document.getElementById('text').textContent = 'The page did not load. ' + e.message; });
+</script>
+</body></html>
