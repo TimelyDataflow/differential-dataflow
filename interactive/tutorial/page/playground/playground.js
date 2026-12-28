@@ -202,8 +202,8 @@ function findGpu() {
 function dropScenes(keep = () => false) { for (const [name, scene] of scenes) if (!keep(name)) { scene.close(); scenes.delete(name); } }
 function drawScene(canvas, name) { // returns what to say of it
   if (!scenes.has(name)) { scenes.set(name, new Scene(gpu)); shown.delete(name); }
-  const scene = scenes.get(name), [triangles, instances] = scene.update(rowsNow(name)), [wide, high] = project.window;
-  const width = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio)), height = Math.max(1, Math.round(width * high / wide));
+  const scene = scenes.get(name), [triangles, instances] = scene.update(rowsNow(name));
+  const [width, height] = fit(canvas.clientWidth * devicePixelRatio, project.window, gpu.device.limits.maxTextureDimension2D);
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   scene.draw(canvas);
   return [scene.cameras.size === 1 ? `triangles drawn: ${scene.triangles.toLocaleString()}` : `A scene needs one camera, and this has ${scene.cameras.size}`,

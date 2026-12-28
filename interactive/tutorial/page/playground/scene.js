@@ -82,6 +82,12 @@ class Pool {
   }
 }
 
+// The size of a picture `width` pixels across, with sides in the ratio wide to high, and made smaller if a side is over `most`.
+function fit(width, [wide, high], most) {
+  const scale = Math.min(width / wide, most / wide, most / high);
+  return [wide, high].map(side => Math.max(1, Math.round(side * scale)));
+}
+
 class Scene {
   constructor(gpu) {
     this.gpu = gpu;
@@ -102,7 +108,8 @@ class Scene {
     for (const text of this.moved) {
       const now = rows.get(text), here = now?.n > 0;
       if (here === this.held.has(text)) continue;
-      const numbers = here ? now.row.sort : this.held.get(text), [mesh, kind] = numbers;
+      const numbers = here ? now.row.sort : this.held.get(text), kind = numbers[1];
+      const mesh = text.slice(1, text.indexOf(',')); // as text, since a mesh may be any 64-bit integer, and `sort` rounds those
       if (here) this.held.set(text, numbers); else this.held.delete(text);
       if (kind === CAMERA) { if (here) this.cameras.set(text, numbers.slice(2)); else this.cameras.delete(text); continue; }
       if (!changes.has(mesh)) changes.set(mesh, [[[], []], [[], []]]);

@@ -43,6 +43,7 @@ Any output can be shown as rows instead.
 ## Scenes in 3D
 
 A scene is one output, whose rows are `(mesh, part)`, with a number for each mesh.
+A mesh's number can be any `int`, such as a hash, and is kept exactly.
 The page knows it by its shape, so declare the parts in this order:
 
 ```ddp
@@ -52,7 +53,7 @@ input parts : (int, Part);
 output scene = parts;
 ```
 
-Each number can be an `int` or a `float`, and is drawn as a 32-bit float.
+Each number in a part can be an `int` or a `float`, and is drawn as a 32-bit float.
 A color is three numbers from 0 to 255 either way.
 
 | Part | Holds | Means |
@@ -69,6 +70,7 @@ The rest of the conventions are these:
 - A triangle has two sides and any order of corners, and is lit from above by one light that does not move.
 - A scene needs exactly one camera, under any mesh number, with its eye and target apart. The page says so if there are more or none.
 - Nothing nearer to the eye than a hundredth of the way to the target is drawn. There is no farthest distance.
+- Where triangles are equally far from the eye, as when two coincide, which one is seen is unspecified. It may change after seeking, even back to the same step.
 - A row that is present is drawn once, whatever its count, and a row with a negative count is not drawn.
 
 There are no keys for triangles or instances beyond the mesh, as a row that changes is one row gone and another in its place.

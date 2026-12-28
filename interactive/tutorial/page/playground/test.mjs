@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const read = file => String(fs.readFileSync(new URL(file, import.meta.url)));
-const { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene };`)();
+const { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit };`)();
 const module = new WebAssembly.Module(fs.readFileSync(new URL('../ddir.wasm', import.meta.url)));
 const names = namesOf(connect(module));
 const projects = JSON.parse(read('projects/projects.json'));
@@ -166,4 +166,22 @@ const mixed3d = new Session(module, [{ name: 'p', text: kinds }]).more(readLog(n
 assert.deepEqual(mixed3d.notes, []);
 for (let i = 0; i < 300; i++) roam(random(61));
 roam(60); assert.equal(roam.scene.meshes.size, 0);
+
+// A mesh is any 64-bit integer, exactly. Beside each of these is another that is the same as a floating-point number.
+const pairs = [['9007199254740992', '9007199254740993'], ['-9007199254740993', '-9007199254740992'], ['9223372036854775806', '9223372036854775807'], ['-9223372036854775808', '-9223372036854775807']];
+for (const [one, other] of pairs) {
+  const triangle = 'Triangle((0, 0, 0), (1, 0, 0), (0, 1, 0), (9, 9, 9))', instance = 'Instance((0, 0, 0), ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (9, 9, 9))';
+  const log = `0 p.parts + (${one}, ${triangle})\n0 p.parts + (${other}, ${instance})\n1 p.parts + (${other}, ${triangle})\n2 p.parts - (${one}, ${triangle})`;
+  const { notes, changes } = new Session(module, [{ name: 'p', text: kinds }]).more(readLog(names, log).events, 2), scene = new Scene(fakeGpu()), rows = new Map(), held = [];
+  assert.deepEqual(notes, []);
+  for (const t of [0, 1, 2]) {
+    for (const c of changes) if (c.name === 'p::scene' && c.t === t) { rows.set(c.text, { row: c, n: c.diff }); scene.moved.add(c.text); }
+    scene.update(rows);
+    held.push([scene.triangles, Object.fromEntries([...scene.meshes].map(([mesh, pools]) => [mesh, pools.map(p => p.count)]))]);
+  }
+  assert.deepEqual(held, [[0, { [one]: [1, 0], [other]: [0, 1] }], [1, { [one]: [1, 0], [other]: [1, 1] }], [1, { [other]: [1, 1] }]]);
+}
+
+// A picture keeps its shape within the GPU's limit, whichever side is long.
+for (const [width, sides, size] of [[1000, [160, 100], [1000, 625]], [2000, [1, 200], [41, 8192]], [2000, [200, 1], [2000, 10]], [20000, [200, 1], [8192, 41]], [20000, [1, 1], [8192, 8192]], [100, [200, 1], [100, 1]], [0, [32, 20], [1, 1]]]) assert.deepEqual(fit(width, sides, 8192), size);
 console.log('the playground works');
