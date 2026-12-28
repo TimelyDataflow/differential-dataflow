@@ -1,4 +1,4 @@
-// One collection describes one tree. See projects/catch/catch.ddp for the row type.
+// One collection describes one tree. See projects/sheet/view.ddp for the row type.
 function isHtml(shape) {
   const spell = s => s.is === 'tuple' ? `(${s.of.map(spell)})` : s.is === 'sum' ? `{${s.of.map(spell).join('|')}}` : s.is === 'list' ? `[${spell(s.of)}]` : s.is;
   return spell(shape) === '(int,{(int,int,[int])|([int],[int])|[int]|float|(int,int)})';

@@ -1,0 +1,29 @@
+-- One step per browser event. A click carries the target node's id.
+input event : ((), (int, int, List(int), int, int));  -- sequence, node, key, shift, command/control
+
+-- Toolbar clicks and keyboard shortcuts have the same meaning.
+output command = event | map((k, (seq, _, key, shift, modifier)) ->
+    let shortcut = ((key, "z") eq, (key, "Z") eq) any in
+    (k, (seq, ((modifier, shortcut) all, (shift, "redo", "undo") select, key) select)));
+
+-- A 12 by 40 grid. Cells 1..480 are also their own HTML node ids.
+let once = event | map(_ -> ((), ()));
+output grid = once | flatmap(_ -> (1, 481) range) | map(i -> (i, ()));
+
+-- The selection persists between events. Sidebar buttons are 1000+i and 2000+i.
+var previous : ((), int);
+-- An edit goes to the cell that was selected before Enter or Tab moved the cursor.
+output anchor = previous + (once(k, _) * !previous(k, _) |- (k, 41));  -- E4
+let cursor = anchor(k, old) * event(k, e) |- (k, (old, e))
+    | map((k, (old, (_, target, key, shift, _))) ->
+        let i = (target, 1000) rem in
+        let col = ((old, 1) sub, 12) rem in
+        let dx = (((key, "ArrowRight") eq, (col, 11) lt) all,
+                  ((key, "ArrowLeft") eq, (col, 0) gt) all) sub in
+        let dy = (((key, "ArrowDown") eq, (key, "ArrowUp") eq) sub, 12) mul in
+        let step = ((key, "Tab") eq, 1, ((key, "Enter") eq, 12, 0) select) select in
+        let next = (((old, dx) add, dy) add, (shift, step neg, step) select) add in
+        let pick = ((i, 1) ge, (i, 480) le) all in
+        (k, (pick, i, (((next, 1) ge, (next, 480) le) all, next, old) select) select));
+set previous = cursor;
+output selected = cursor | map((_, id) -> (id, ()));

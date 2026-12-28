@@ -197,4 +197,55 @@ for (const [width, sides, size] of [[1000, [160, 100], [1000, 625]], [2000, [1, 
   assert.throws(() => propertyOf([1, 1, ...Buffer.from('onclick'), -Infinity, -Infinity]), /Unsupported attribute/);
 }
 
+// One edit, a cycle, undo and redo, and a rectangular paste. Replay in one batch must
+// produce the same HTML at every step as feeding one event at a time.
+{
+  const events = [
+    {}, {target:38, key:'click'}, {key:'Enter', fields:[['4']]}, {target:38, key:'click'},
+    {fields:[['=E4']]}, {key:'z', modifier:true}, {key:'redo'}, {key:'reset'},
+    {key:'paste', fields:[['3','5','=average(B4:C4)*2+min(2,3)'], ['🦕','=A0','=1/0'], ['=SUM(', '=-(2+4)*50%', '=MAX(1,2)']]}
+  ].map(html => ({html}));
+  const batch = run('sheet', events.length - 1, events), single = run('sheet', events.length - 1, events, 1);
+  assert(isHtml(batch.s.collections.find(c => c.name === 'view::html').is));
+  for (const t of events.keys()) assert.deepEqual(batch('view::html', t), single('view::html', t));
+  const expect = (t, id, value) => assert(batch('view::html', t).includes(`(${id}, ${value})`), `step ${t}, node ${id}, expected ${value}`);
+  expect(0, 125, 'Decimal(15657.4)');
+  expect(2, 41, 'Decimal(2880.0)');
+  assert(!batch.changes.some(c => c.t === 2 && c.name === 'parse::operations'));
+  assert.deepEqual(batch.changes.filter(c => c.t === 2 && c.name === 'parse::literals')
+    .map(c => [c.diff, ...c.sort]).sort(), [[-1, 38, 2, 0], [1, 38, 4, 0]]);
+  assert.deepEqual(batch('navigation::selected', 2), ['(50, ())']);
+  expect(4, 41, 'Label("#CYCLE!")');
+  expect(5, 41, 'Decimal(2880.0)');
+  expect(6, 41, 'Label("#CYCLE!")');
+  expect(7, 41, 'Decimal(1440.0)');
+  expect(8, 40, 'Decimal(10.0)');
+  expect(8, 51, 'Label("#REF!")');
+  expect(8, 52, 'Label("#DIV/0!")');
+  expect(8, 62, 'Label("#FORMULA!")');
+  expect(8, 63, 'Decimal(-3.0)');
+  expect(8, 64, 'Decimal(2.0)');
+  const label = batch.changes.find(c => c.name === 'view::html' && c.t === 8 && c.sort[0] === 50 && c.sort[1] === 2 && c.diff > 0);
+  assert.deepEqual(propertyOf(label.sort), [50, 'text', '🦕']);
+}
+// Nested aggregates, reversed ranges, precedence, error values and a reference retraction.
+{
+  const r = run('sheet', 3, {
+    1: {html:{key:'paste', fields:[
+      ['=sum(D4:B4,MIN(C4,D4))', '=-(3+2)*2+1.5E+1', '=12/3/2', '=1--2*3'],
+      ['=SUM(A1:B2+1)', '=1e999', '=SUM(1,,2)', '=SUM(' + 'A1:L40,'.repeat(9) + '2)'],
+      ['=B4', '=1/0', '=SUM(B4:B4)', '=' + '('.repeat(65) + '1' + ')'.repeat(65)]
+    ]}},
+    2: {html:{key:'change', fields:[['=1']]}},
+    3: {html:{key:'undo'}}
+  });
+  const rows = r('view::html', 1);
+  for (const [id, n] of [[41,108], [42,5], [43,2], [44,7], [65,2], [67,2]])
+    assert(rows.includes(`(${id}, Decimal(${n}.0))`), `node ${id}`);
+  for (const [id, e] of [[53,'FORMULA'], [54,'NUM'], [55,'FORMULA'], [56,'SIZE'], [66,'DIV/0'], [68,'SIZE']])
+    assert(rows.includes(`(${id}, Label("#${e}!"))`), `node ${id}`);
+  assert(r('sheet::related', 1).includes('(38, 0)'));
+  assert(!r('sheet::related', 2).includes('(38, 0)'));
+  assert.deepEqual(r('sheet::related', 1), r('sheet::related', 3));
+}
 console.log('the playground works');

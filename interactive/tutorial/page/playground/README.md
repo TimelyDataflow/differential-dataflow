@@ -43,8 +43,8 @@ Any output can be shown as rows instead.
 
 ## HTML
 
-Open [Catch me](./#catch).
-It publishes one collection of this shape.
+Open [Catch me](./#catch) or the [spreadsheet](./#sheet).
+Both publish one collection of this shape.
 The order of the variants matters.
 
 ```ddp
@@ -83,6 +83,29 @@ The browser manages the draft until Enter, Tab or loss of focus commits it.
 Escape cancels.
 A committed value appears in `host::fields` at (0, 0).
 Pasting plain text outside an input supplies a rectangle of fields indexed by row and column, split at newlines and tabs.
+
+### Spreadsheet
+
+Try changing B4 from 2 to 4.
+E4 changes from 1,440 to 2,880 and the total in E11 changes too.
+Select E4 to see the cells it reads and the ones that read it.
+Select a reference to follow it.
+
+* [Navigation](projects/sheet/navigation.ddp) maintains the selection and supplies the address of the edit before moving the selection.
+* [Edits](projects/sheet/edits.ddp) maintains the nonempty cells and the undo and redo stacks.
+* [Parse](projects/sheet/parse.ddp) turns changed text into literals and binary operations.
+  It accepts arithmetic, percentages, cell references, and SUM, AVERAGE, MIN and MAX with ranges.
+  Decimal conversion uses floating-point arithmetic and can round long literals.
+  Formulas have a limit of 64 pending operators and 4096 tokens or expanded instructions.
+* [Sheet](projects/sheet/sheet.ddp) evaluates the expression trees and traces dependencies.
+  Empty cells count as zero and arithmetic on text gives a value error.
+* [View](projects/sheet/view.ddp) produces the table, formula bar, toolbar and dependency links.
+
+To see the parser at work, show `parse::operations` below the spreadsheet.
+Each row gives a result id and its owning cell, opcode and two operands.
+Positive ids refer to cells and negative ids refer to intermediate results.
+Changing B4 from 2 to 4 changes a literal.
+The operations for E4 stay the same.
 
 ## Scenes in 3D
 
@@ -156,7 +179,7 @@ Each HTML interaction advances one step and Play replays up to the end of the re
 A new interaction in the past inserts a step after the displayed one and shifts subsequent recorded interactions along.
 The inputs tab still uses absolute step numbers.
 Program text and the inputs tab survive reloads.
-Interactions last only for the current recording.
+Interactions, including spreadsheet edits, last only for the current recording.
 
 Changing a program, or a step already done, starts a new instance and runs everything again from step 0.
 The new one is shown once it reaches the step on show, so a program with a mistake leaves the last good one running.
