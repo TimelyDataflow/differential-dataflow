@@ -1,0 +1,223 @@
+-- Parse each changed cell independently. A token is (kind, first cell, last cell, number).
+-- Punctuation keeps its ASCII code. Letters are folded to uppercase only for parsing.
+input raw : (int, List(int));
+
+-- Cut before each new token. A sign belongs to a number only after its exponent marker.
+-- The scanner remembers a number (1), name (2), exponent marker (3) or separator (0).
+let words = raw | map((i, text) ->
+    let upper = text map (x -> (((x, 97) ge, (x, 122) le) all, (x, 32) sub, x) select) in
+    let pieces = (0, upper) foldscan ((state, x) ->
+        let digit = ((x, 48) ge, (x, 57) le) all in
+        let letter = ((x, 65) ge, (x, 90) le) all in
+        let sign = ((x, 43) eq, (x, 45) eq) any in
+        let name = ((state, 2) eq, (letter, digit) any) all in
+        let exp = ((state, 1) eq, (x, 69) eq) all in
+        let number = (digit, (x, 46) eq, ((state, 3) eq, sign) all) any in
+        let more = (name, exp, ((state, 0) ne, number) all) any in
+        let next = (exp, 3, (name, 2, (number, 1, (letter, 2, 0) select) select) select) select in
+        (next, ((more, 0) eq, x))) .1 cut in
+    let clean = pieces map (s -> ((s head, 32) gt, s)) filter in
+    (i, clean));
+
+-- Classify decimal numbers, addresses A1..L40 and the four aggregate names.
+-- Kinds 1 and 2 are numbers and addresses. Negative kinds report bad references or overflow.
+let tokens = words | map((i, ws) -> (i, ws map (s ->
+    let c = s head in
+    let letter = ((c, 65) ge, (c, 90) le) all in
+    let tail = ((1, s len) range, s) gather in
+    let address = tail map (d -> ((d, 48) ge, (d, 57) le) all) fold_all in
+    let row = (0, tail) fold ((n, d) -> (41, ((n, 10) mul, (d, 48) sub) add) min) in
+    let ref = ((c, 76) le, (row, 1) ge, (row, 40) le) all in
+    let cell = (((row, 1) sub, 12) mul, (c, 64) sub) add in
+    let func = ((s, "SUM") eq, 10, ((s, "AVERAGE") eq, 11,
+               ((s, "MIN") eq, 12, ((s, "MAX") eq, 13, 0) select) select) select) select in
+    # Read the decimal as a sequence of digits and a signed power of ten.
+    let parts = s split "E" in
+    let mantissa = parts head split "." in
+    let digits = mantissa flatten in
+    let frac = (1, mantissa) get len in
+    let exp = (1, parts) get in
+    let minus = (exp head, 45) eq in
+    let sign = (minus, (exp head, 43) eq) any in
+    let power = ((sign, exp len) range, exp) gather in
+    let valid = ((parts len, 2) le, (mantissa len, 2) le, (digits len, 0) gt,
+        ((parts len, 1) eq, (power len, 0) gt) any,
+        (digits, power) append map (d -> ((d, 48) ge, (d, 57) le) all) fold_all) all in
+    let exponent = (0, power) fold ((n, d) -> (10000, ((n, 10) mul, (d, 48) sub) add) min) in
+    let scale = ((minus, exponent neg, exponent) select, frac) sub in
+    let value = (0.0, digits) fold ((n, d) -> ((n, 10.0) mul, (d, 48) sub to_float) add) in
+    # Powers through 10^22 are exact. Divide by those to avoid rounding a reciprocal.
+    # Split larger negative powers so a nonzero result can survive underflow of the scale.
+    let divide = ((scale, -22) ge, (scale, 0) lt) all in
+    let signed = (divide, scale neg, scale) select in
+    let first = (signed, -308) max in
+    let factor = (10.0, first to_float) call fpow in
+    let rest = (10.0, (signed, first) sub to_float) call fpow in
+    let n = ((value, 0.0) call feq, 0.0, (divide,
+        (value, factor) div, ((value, factor) mul, rest) mul) select) select in
+    let finite = ((n, n) sub, 0.0) call feq in
+    let number = (valid, (finite, 1, -2) select, 0) select in
+    let special = ((s, "INF") eq, (s, "INFINITY") eq, (s, "NAN") eq) any in
+    let kind = (letter, (address, (ref, 2, -1) select, (special, -3, func) select) select,
+        (((c, 46) eq, ((c, 48) ge, (c, 57) le) all) any, number, c) select) select in
+    (kind, ((kind, 2) eq, cell, 0) select, 0, ((kind, 1) eq, n, 0.0) select))));
+
+-- Only formulas are expressions. Ordinary text and signed numbers need no operator stack.
+let cells = tokens | join(raw, (i, (ts, text)) ->
+    let first = ts head .0 in
+    let sign = ((first, 45) eq, (first, 43) eq) any in
+    let (k, _, _, n) = (sign, ts) get in
+    let start = text map (c -> (c, 32) le) scan_all fold_add in
+    let attached = (((start, sign) add, text) get, 32) gt in
+    let scalar = (attached, (ts len, (sign, 1) add) eq, ((k, 1) eq, (k, -2) le) any) all in
+    let kind = ((first, 61) eq, 3, (scalar, 1, 2) select) select in
+    let signed = ((first, 45) eq, n neg, n) select in
+    (i, (kind, ((n, 0.0) call feq, 0.0, signed) select, ((k, -2) le, 6, 0) select)));
+output entries = cells(i, (kind, _, _)) * raw(i, text) |- (i, (kind, text));
+let plain = cells | filter((_, (kind, _, _)) -> (kind, 3) ne)
+    | map((i, (kind, n, err)) -> (i, ((kind, 1) eq, (n, err), (0.0, 5)) select));
+
+-- A colon joins two addresses into a single range token.
+let formulas = tokens | filter((_, ts) -> (ts head .0, 61) eq)
+    | map((i, ts) ->
+        let body = ((1, ts len) range, ts) gather in
+        let groups = (0, body) foldscan ((prev, t) ->
+            (t.0, (((prev, 58) ne, (t.0, 58) ne) all, t))) .1 cut in
+        (i, groups map (g ->
+            let a = g head in
+            let b = (2, g) get in
+            let pair = ((g len, 3) eq, (a.0, 2) eq, (b.0, 2) eq) all in
+            let bad = ((a.0, -1) eq, (b.0, -1) eq) any in
+            ((g len, 1) eq, a, ((pair, 3, (bad, -1, 0) select) select, a.1, b.1, 0.0)) select)));
+
+-- Shunting yard. The top of the stack is at the front. Each operator emits the
+-- pending operators that bind more tightly, including ties for left associativity.
+-- A call emits a marker (8) on entry and the function (10..13) on exit.
+let postfix = formulas | map((i, ts) ->
+    let large = (ts len, 4096) gt in
+    let end = (99, 0, 0, 0.0) in
+    let stream = ((large, [] : List((int, int, int, float)), ts) select, end enlist) append in
+    let (state, chunks) = (([] : List((int, int)), 0, 1, (large, 7, 0) select), stream) foldscan
+        (((stack, prev, need, err), t) ->
+        let k = t.0 in
+        let atom = ((k, 1) ge, (k, 3) le) all in
+        let func = ((k, 10) ge, (k, 13) le) all in
+        let named = ((prev, 10) ge, (prev, 13) le) all in
+        let open = (k, 40) eq in
+        let close = (k, 41) eq in
+        let comma = (k, 44) eq in
+        let finish = (k, 99) eq in
+        let percent = (k, 37) eq in
+        let sign = ((k, 43) eq, (k, 45) eq) any in
+        let unary = (need, sign) all in
+        let product = ((k, 42) eq, (k, 47) eq) any in
+        let binary = ((need, 0) eq, (product, sign) any) all in
+        let flush = (close, comma, finish) any in
+        # Parentheses have priority 0, sums 2, products 3 and unary minus 4.
+        # A comma, closing parenthesis or end of input (99) flushes to the nearest opener.
+        let priority = (flush, 1, (binary, (product, 3, 2) select, 5) select) select in
+        let take = (priority, stack) cap_list map ((p, (q, _)) -> (q, p) ge) scan_all in
+        let popped = (take, stack) zip filter map ((_, op) -> (op, 0, 0, 0.0)) in
+        let marker = (popped len, stack) get .1 in
+        let call = ((marker, 10) ge, (marker, 13) le) all in
+        let rest = (((popped len, close) add, stack len) range, stack) gather in
+        let op = (open, (0, (named, prev, 40) select), (unary, (4, 7), (priority, k)) select) select in
+        let push = (open, binary, (unary, (k, 45) eq) all) any in
+        let next = (push, (op enlist, rest) append, rest) select in
+        let emit = (atom, percent, (open, named) all, (close, call) all) any in
+        let token = (open, (8, 0, 0, 0.0), (close, (marker, 0, 0, 0.0), t) select) select in
+        let out = (emit, (popped, token enlist) append, popped) select in
+        # need says whether an operand is required. A range must fill a whole argument.
+        let ok = (need, (atom, func, open, sign) any, (binary, percent, flush) any) select in
+        let bad = ((ok, 0) eq, (named, (open, 0) eq) all,
+            (close, (marker, 0) eq) all, (comma, (call, 0) eq) all,
+            (finish, (marker, 0) ne) all,
+            ((k, 3) eq, (prev, 40) ne, (prev, 44) ne) all,
+            ((prev, 3) eq, (((comma, close) any, call) all, 0) eq) all) any in
+        let fault = ((k, -1) eq, 2, ((k, -2) eq, 6, bad) select) select in
+        let error = ((next len, 64) gt, 7, (err, err, fault) select) select in
+        (((error, [] : List((int, int)), next) select, k, ((atom, close, percent) any, 0) eq, error), out)) in
+    (i, (state.3, chunks flatten)));
+
+-- Count the cells in each rectangle before expanding any ranges.
+let checked = postfix | map((i, (err, code)) ->
+    let size = code map ((k, a, b, _) ->
+        let x = ((a, 1) sub, (b, 1) sub) in
+        let w = ((x.0, 12) rem, (x.1, 12) rem) sub in
+        let h = ((x.0, 12) div, (x.1, 12) div) sub in
+        ((k, 3) eq, (((w, w neg) max, 1) add, ((h, h neg) max, 1) add) mul, 1) select) fold_add in
+    (i, (((size, 4096) gt, 7, err) select, code)));
+let invalid = checked | filter((_, (err, _)) -> err) | map((i, (err, _)) -> (i, (0.0, err)));
+
+-- The value stack holds (id, 0) for a scalar, (first, last) for a range and (0, 0)
+-- for a call boundary. Each instruction owns 8192 negative ids for its expansion.
+let trees = checked | filter((_, (err, _)) -> (err, 0) eq)
+    | map((i, (_, code)) ->
+        let zero = (i, -100000000) mul in
+        let numbered = (zero, ((1, (code len, 1) add) range, code) zip) cap_list in
+        let (stack, nodes) = ([] : List((int, int)), numbered) foldscan
+            ((stack, (zero, (pos, (k, a, b, n)))) ->
+            let id = (zero, (pos, 8192) mul) add in
+            let unary = ((k, 7) eq, (k, 37) eq) any in
+            let leaf = ((k, 3) le, (k, 8) eq) any in
+            let call = ((k, 10) ge, (k, 13) le) all in
+            let arity = (call, stack map ((v, _) -> (v, 0) ne) scan_all fold_add,
+                         (leaf, 0, (unary, 1, 2) select) select) select in
+            let args = ((arity, (0, arity) range) cap_list map ((n, j) -> ((n, 1) sub, j) sub), stack) gather in
+            let rest = (((arity, call) add, stack len) range, stack) gather in
+            let value = ((k, 8) eq, (0, 0), (((k, 2) eq, (k, 3) eq) any, (a, b), (id, 0)) select) select in
+            ((value enlist, rest) append, (id, k, n, args))) in
+        (i, (zero, stack head .0, nodes)));
+let nodes = trees | flatmap((i, (zero, _, ns)) -> ((i, zero), ns) cap_list);
+let constants = nodes | filter((_, (_, k, _, _)) -> ((k, 1) eq, (k, 37) eq) any)
+    | map((_, (id, k, n, _)) -> ((k, 1) eq, (id, (n, 0)), ((id, 1) add, (100.0, 0))) select);
+let zeros = trees | map((_, (zero, _, _)) -> (zero, (0.0, 0)));
+let roots = trees | map((i, (zero, root, _)) -> (i, (i, 0, root, zero)));
+
+-- Opcodes are add, subtract, multiply, divide, min and max.
+-- Negation subtracts from zero and percent divides by a hundred.
+let arithmetic = nodes | filter((_, (_, k, _, _)) -> ((k, 7) eq, (k, 37) ge) any)
+    | map(((i, zero), (id, k, _, args)) ->
+        let a = args head .0 in
+        let b = (1, args) get .0 in
+        let op = ((k, 43) eq, 0, ((k, 45) eq, 1, ((k, 42) eq, 2, 3) select) select) select in
+        (id, ((k, 7) eq, (i, 1, zero, a),
+             ((k, 37) eq, (i, 3, a, (id, 1) add), (i, op, a, b)) select) select));
+
+-- Expand ranges in row order, including both corners.
+let calls = nodes | filter((_, (_, k, _, _)) -> ((k, 10) ge, (k, 13) le) all)
+    | map(((i, zero), (id, k, _, args)) ->
+        let ids = args map ((a, b) ->
+            let p = (a, 1) sub in
+            let q = ((b, b, a) select, 1) sub in
+            let x = ((p, 12) rem, (q, 12) rem) in
+            let y = ((p, 12) div, (q, 12) div) in
+            let cols = (x min, (x max, 1) add) range in
+            let rows = (y min, (y max, 1) add) range in
+            let rect = (cols, rows) cap_list map ((xs, r) -> (r, xs) cap_list
+                map ((r, c) -> (((r, 12) mul, c) add, 1) add)) flatten in
+            (b, rect, a enlist) select) flatten in
+        (id, (i, zero, k, ids)));
+
+-- Pair adjacent arguments in rounds, carrying an odd one forward.
+-- A range of n cells takes ceil(log2(n)) rounds of evaluation.
+let reductions = calls | flatmap((id, (i, zero, k, ids)) ->
+    let op = ((k, 12) eq, 4, ((k, 13) eq, 5, 0) select) select in
+    let rounds = (0, (ids len, 1) sub call bit_length) range in
+    let (last, levels) = ((ids, (id, 2) add, i, op), rounds) foldscan
+        (((vs, free, i, op), _) ->
+            let count = (vs len, 2) div in
+            let end = (free, count) add in
+            let names = (free, end) range in
+            let pairs = vs chunk 2 in
+            let ops = ((i, op), (names, pairs) zip) cap_list
+                map (((i, op), (out, pair)) -> (out, (i, op, pair head, (1, pair) get))) in
+            let tail = (((count, 2) mul, vs len) range, vs) gather in
+            (((names, tail) append, end, i, op), ops)) in
+    let final = ((k, 11) eq, (i, 3, last.0 head, (id, 1) add), (i, 0, last.0 head, zero)) select in
+    (levels flatten, (id, final) enlist) append);
+let counts = calls | filter((_, (_, _, k, _)) -> (k, 11) eq)
+    | map((id, (_, _, _, ids)) -> ((id, 1) add, (ids len to_float, 0)));
+
+output literals = plain + invalid + zeros + constants + counts;
+output operations = roots + arithmetic + reductions;

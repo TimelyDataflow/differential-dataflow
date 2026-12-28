@@ -4,7 +4,7 @@
 -- Squares count from (0, 0), at the upper left of every picture.
 
 input clock as ticks : (int, ());            -- the current step
-input mouse as pointer : ((int, int), ());   -- the square under the mouse, if any
+input mouse as square : ((int, int), ());    -- the square under the mouse, if any
 input buttons as pressed : (int, ());        -- mouse buttons held down: 0 is left, 2 is right
 input keys as held : (List(int), ());        -- keys held down, such as "ArrowLeft"
 
@@ -15,7 +15,25 @@ struct Move = { button: int, shift: int, from: (int, int), to: (int, int) };
 input motion as moves : (int, Move);
 
 output clock = ticks;
-output mouse = pointer;
+output mouse = square;
 output buttons = pressed;
 output keys = held;
 output motion = moves;
+
+-- HTML interaction. A step with no action still has a sequence number.
+-- An action carries the clicked id, key or action name, Shift and Command/Control.
+input action as actions : ((), (int, List(int), int, int));
+input fields as contents : ((int, int), List(int));  -- edit or paste, by row and column
+input focus as focused : ((), int);
+input bounds as dimensions : ((), (int, int));       -- width and height in CSS pixels
+input pointer as location : ((), (int, int));        -- position within the pane, or (-1, -1)
+
+let time = ticks | map((t, _) -> ((), t));
+let idle = time(k, _) * !actions(k, _) |- (k, (0, [] : List(int), 0, 0));
+let current = actions + idle;
+output event = time(k, t) * current(k, (id, key, shift, cmd)) |- (k, (t, id, key, shift, cmd));
+output click = current | map((k, (id, _, _, _)) -> (k, id));
+output fields = contents;
+output focus = focused;
+output bounds = dimensions;
+output pointer = location;

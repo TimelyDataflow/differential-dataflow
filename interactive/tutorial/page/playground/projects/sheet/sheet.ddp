@@ -1,0 +1,55 @@
+-- Cells have positive ids. Negative ids are private to a formula's expression tree.
+input grid : (int, ());
+input selected : (int, ());
+input entries : (int, (int, List(int)));        -- kind and original spelling
+input literals : (int, (float, int));           -- number and error code
+input operations : (int, (int, int, int, int)); -- owning cell, operation, left, right
+
+-- A reference to an empty cell reads as zero.
+let blank = grid(i, _) * !entries(i, _) |- (i, (0.0, 0));
+let seeds = literals + blank;
+
+-- A formula only gets a value when both arguments have values.
+-- This leaves precisely the cycles and their dependents without a value.
+let evaluation = loop {
+    var values : (int, (float, int));
+    let ready = operations(i, (_, op, l, r)) * values(l, a) * values(r, b)
+        |- (i, (op, a, b));
+    let computed = ready | map((i, (op, (a, ea), (b, eb))) ->
+        let zero = (b, 0.0) call feq in
+        let prior = (ea, eb) max in
+        let safe = (zero, 1.0, b) select in
+        let v = ((op, 0) eq, (a, b) add,
+                ((op, 1) eq, (a, b) sub,
+                ((op, 2) eq, (a, b) mul,
+                ((op, 3) eq, (a, safe) div,
+                ((op, 4) eq, (a, b) min, (a, b) max) select) select) select) select) select in
+        # Subtracting a non-finite value from itself gives NaN. Normalize both signs of zero.
+        let finite = ((v, v) sub, 0.0) call feq in
+        let fault = (((op, 3) eq, zero) all, 3, (finite, 0, 6) select) select in
+        let err = (prior, prior, fault) select in
+        (i, (((err, (v, 0.0) call feq) any, 0.0, v) select, err)));
+    set values = seeds + computed;
+};
+
+-- One row per HTML cell, including errors and empty cells.
+let values = evaluation::values;
+let missing = grid(i, _) * !values(i, _) |- (i, (0.0, 4));
+let results = values + missing;
+let content = entries + (grid(i, _) * !entries(i, _) |- (i, (0, [] : List(int))));
+output elements = content(i, (kind, raw)) * results(i, (n, err)) |- (i, (kind, n, err, raw));
+
+-- Trace references in both directions. Only cell ids cross formula boundaries.
+let refs = operations
+    | flatmap((_, (owner, _, l, r)) -> ((owner, l) enlist, (owner, r) enlist) append)
+    | filter((_, id) -> (id, 0) gt)
+    | distinct;
+let edges = (refs | map((a, b) -> ((a, 0), b))) + (refs | map((a, b) -> ((b, 1), a)));
+let starts = selected | flatmap((id, _) -> (id, [0, 1]) cap_list);
+let trace = loop {
+    var visited : ((int, int), ());
+    let next = visited | join(edges, ((_, side), (_, id)) -> ((id, side), ()));
+    set visited = (starts | map(pair -> (pair, ()))) + next | distinct;
+};
+let linked = trace::visited | map(((id, side), _) -> (id, side));
+output related = linked(id, side) * !selected(id, _) |- (id, side);

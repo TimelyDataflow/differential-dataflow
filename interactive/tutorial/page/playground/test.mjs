@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const read = file => String(fs.readFileSync(new URL(file, import.meta.url)));
-const { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit };`)();
+const { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit, isHtml, propertyOf } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\n${read('html.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit, isHtml, propertyOf };`)();
 const module = new WebAssembly.Module(fs.readFileSync(new URL('../ddir.wasm', import.meta.url)));
 const names = namesOf(connect(module));
 const projects = JSON.parse(read('projects/projects.json'));
@@ -30,7 +30,7 @@ const cells = (...squares) => squares.map(([x, y]) => `((${x}, ${y}), ())`).sort
 
 // Every output has rows, once the mouse has drawn and erased.
 for (const id of Object.keys(projects)) {
-  const r = run(id, 3, { 1: { mouse: [9, 9], ...drag(0, [9, 9], [12, 9]) }, 2: { ...drag(2, [9, 9], [9, 9]) } });
+  const r = run(id, 3, { 1: { mouse: [9, 9], ...drag(0, [9, 9], [12, 9]) }, 2: { ...drag(2, [9, 9], [9, 9]), html: { bounds: [500, 400], pointer: [-1, -1], fields: [["1"]] } } });
   for (const c of r.s.collections.filter(c => !c.input && c.program !== 'host')) assert([0, 1, 2, 3].some(t => r(c.name, t).length), `${id}: ${c.name} has rows`);
 }
 
@@ -184,4 +184,74 @@ for (const [one, other] of pairs) {
 
 // A picture keeps its shape within the GPU's limit, whichever side is long.
 for (const [width, sides, size] of [[1000, [160, 100], [1000, 625]], [2000, [1, 200], [41, 8192]], [2000, [200, 1], [2000, 10]], [20000, [200, 1], [8192, 41]], [20000, [1, 1], [8192, 8192]], [100, [200, 1], [100, 1]], [0, [32, 20], [1, 1]]]) assert.deepEqual(fit(width, sides, 8192), size);
+// Hide the sign only when formatting rounds the value to zero.
+for (const [n, label] of [[-0.0000001, '0'], [-0.0000005, '-0.000001'], [-3, '-3']])
+  assert.deepEqual(propertyOf([1, 3, n]), [1, 'text', label]);
+
+// Catch moves the same button. A click wins, and a second click starts over.
+{
+  const event = (x, y, target = 0) => ({ html: { bounds: [604, 392], pointer: [x, y], target } });
+  const r = run('catch', 3, { 0:event(-1, -1), 1:event(302, 196), 2:event(302, 196, 1), 3:event(302, 196, 1) });
+  assert(isHtml(r.s.collections.find(c => c.name === 'catch::html').is));
+  assert(r('catch::html', 0).includes('(1, Position(302, 196))'));
+  assert(r('catch::html', 1).includes('(1, Position(454, 138))'));
+  assert(r('catch::html', 2).includes('(3, Label("You caught me!"))'));
+  assert(r('catch::html', 3).includes('(1, Label("Catch me"))'));
+  assert.throws(() => propertyOf([1, 0, 0, 1, ...Buffer.from('script'), -Infinity]), /Unsupported element/);
+  assert.throws(() => propertyOf([1, 1, ...Buffer.from('onclick'), -Infinity, -Infinity]), /Unsupported attribute/);
+}
+
+// One edit, a cycle, undo and redo, and a rectangular paste. Replay in one batch must
+// produce the same HTML at every step as feeding one event at a time.
+{
+  const events = [
+    {}, {target:38, key:'click'}, {key:'Enter', fields:[['4']]}, {target:38, key:'click'},
+    {fields:[['=E4']]}, {key:'z', modifier:true}, {key:'redo'}, {key:'reset'},
+    {key:'paste', fields:[['3','5','=average(B4:C4)*2+min(2,3)'], ['🦕','=A0','=1/0'], ['=SUM(', '=-(2+4)*50%', '=MAX(1,2)']]}
+  ].map(html => ({html}));
+  const batch = run('sheet', events.length - 1, events), single = run('sheet', events.length - 1, events, 1);
+  assert(isHtml(batch.s.collections.find(c => c.name === 'view::html').is));
+  for (const t of events.keys()) assert.deepEqual(batch('view::html', t), single('view::html', t));
+  const expect = (t, id, value) => assert(batch('view::html', t).includes(`(${id}, ${value})`), `step ${t}, node ${id}, expected ${value}`);
+  expect(0, 125, 'Decimal(15657.4)');
+  expect(2, 41, 'Decimal(2880.0)');
+  assert(!batch.changes.some(c => c.t === 2 && c.name === 'parse::operations'));
+  assert.deepEqual(batch.changes.filter(c => c.t === 2 && c.name === 'parse::literals')
+    .map(c => [c.diff, ...c.sort]).sort(), [[-1, 38, 2, 0], [1, 38, 4, 0]]);
+  assert.deepEqual(batch('navigation::selected', 2), ['(50, ())']);
+  expect(4, 41, 'Label("#CYCLE!")');
+  expect(5, 41, 'Decimal(2880.0)');
+  expect(6, 41, 'Label("#CYCLE!")');
+  expect(7, 41, 'Decimal(1440.0)');
+  expect(8, 40, 'Decimal(10.0)');
+  expect(8, 51, 'Label("#REF!")');
+  expect(8, 52, 'Label("#DIV/0!")');
+  expect(8, 62, 'Label("#FORMULA!")');
+  expect(8, 63, 'Decimal(-3.0)');
+  expect(8, 64, 'Decimal(2.0)');
+  const label = batch.changes.find(c => c.name === 'view::html' && c.t === 8 && c.sort[0] === 50 && c.sort[1] === 2 && c.diff > 0);
+  assert.deepEqual(propertyOf(label.sort), [50, 'text', '🦕']);
+}
+// Nested aggregates, reversed ranges, precedence, error values and a reference retraction.
+{
+  const r = run('sheet', 3, {
+    1: {html:{key:'paste', fields:[
+      ['=sum(D4:B4,MIN(C4,D4))', '=-(3+2)*2+1.5E+1', '=12/3/2', '=1--2*3'],
+      ['=SUM(A1:B2+1)', '=1e999', '=SUM(1,,2)', '=SUM(' + 'A1:L40,'.repeat(9) + '2)'],
+      ['=B4', '=1/0', '=SUM(B4:B4)', '=' + '('.repeat(65) + '1' + ')'.repeat(65)],
+      ['=1e308*10', '=1/(0*-1)', '-0', '=0*-1', '=E7+1', '=1/A99']
+    ]}},
+    2: {html:{key:'change', fields:[['=1']]}},
+    3: {html:{key:'undo'}}
+  });
+  const rows = r('view::html', 1);
+  for (const [id, n] of [[41,108], [42,5], [43,2], [44,7], [65,2], [67,2], [79,0], [80,0]])
+    assert(rows.includes(`(${id}, Decimal(${n}.0))`), `node ${id}`);
+  for (const [id, e] of [[53,'FORMULA'], [54,'NUM'], [55,'FORMULA'], [56,'SIZE'], [66,'DIV/0'], [68,'SIZE'],
+                         [77,'NUM'], [78,'DIV/0'], [81,'NUM'], [82,'REF']])
+    assert(rows.includes(`(${id}, Label("#${e}!"))`), `node ${id}`);
+  assert(r('sheet::related', 1).includes('(38, 0)'));
+  assert(!r('sheet::related', 2).includes('(38, 0)'));
+  assert.deepEqual(r('sheet::related', 1), r('sheet::related', 3));
+}
 console.log('the playground works');

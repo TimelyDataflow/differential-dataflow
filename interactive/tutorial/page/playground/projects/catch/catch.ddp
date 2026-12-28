@@ -1,0 +1,68 @@
+-- The browser reports the size of the field, the pointer and the clicked id.
+type Text = List(int);
+enum Html = Node (int, int, Text) | Attribute (Text, Text) | Label Text
+          | Decimal float | Position (int, int);
+input bounds : ((), (int, int));
+input pointer : ((), (int, int));
+input click : ((), int);
+
+-- Five escapes and a rest. Leave room for the whole button at each stop.
+let path = bounds | map((k, (w, h)) ->
+    let stops = [(50,50), (88,21), (12,76), (74,87), (22,12), (50,50)] in
+    (k, (((w, 204) sub, (h, 192) sub), stops) cap_list
+        map (((dx, dy), (x, y)) -> ((102, ((dx, x) mul, 100) div) add,
+                                    (96, ((dy, y) mul, 100) div) add))));
+
+-- Remember how many times we escaped and whether we were caught.
+var prior : ((), (int, int));
+let last = prior + (bounds(k, _) * !prior(k, _) |- (k, (0, 0)));
+
+-- Only movement can start an escape. A click can leave the pointer over us.
+var previous : ((), (int, int));
+set previous = pointer;
+let moved = pointer(k, p) * previous(k, q) |- (k, (p, q) ne);
+let motion = moved + (pointer(k, _) * !previous(k, _) |- (k, 0));
+let state = last(k, s) * path(k, stops) * pointer(k, p) * click(k, id) * motion(k, m)
+    |- (k, (s, stops, p, id, m))
+    | map((k, ((n, caught), stops, (u, v), id, m)) ->
+        let (x, y) = (n, stops) get in
+        let (dx, dy) = ((x, u) sub, (y, v) sub) in
+        let close = ((dx, -94) gt, (dx, 94) lt, (dy, -54) gt, (dy, 54) lt) all in
+        let run = (m, close, (n, 5) lt, (caught, 0) eq) all in
+        (k, ((id, 1) eq, (caught, (0, 0), (n, 1)) select, ((n, run) add, caught)) select));
+set prior = state;
+
+-- Each element has an id, parent (0 is the field), tag, class and text.
+let button = state | map((_, (n, caught)) ->
+    let words = ["Catch me", "Missed!", "Nope!", "Too slow", "Nearly!", "I give up"] in
+    (1, (0, "button", (caught, "caught", "runner") select, (caught, "Again?", (n, words) get) select)));
+let meter = state | map(_ -> (2, (0, "div", "meter", "Escapes")));
+let dots = state | flatmap((_, (n, _)) -> (n, (0, 5) range) cap_list)
+    | map((n, i) -> ((10, i) add, (2, "span", ((i, n) lt, "full", "empty") select, "")));
+let win = state | filter((_, (_, caught)) -> caught)
+    | map(_ -> (3, (0, "strong", "win", "You caught me!")));
+
+-- Both pupils follow the pointer, even while the button stands still.
+let eyes = state | flatmap(_ -> [(4, 1, "left eye"), (5, 1, "right eye"),
+                                  (6, 4, "pupil"), (7, 5, "pupil")])
+    | map((id, parent, style) -> (id, (parent, "span", style, "")));
+let center = state(k, (n, caught)) * path(k, stops)
+    |- (k, ((caught, 0, n) select, stops) get);
+let gaze = center(k, (x, y)) * pointer(k, (u, v)) |- (k, (x, y, u, v))
+    | flatmap((_, (x, y, u, v)) ->
+        let (a, b) = ((u, x) sub, ((v, y) sub, 50) add) in
+        let d = ((((a, a neg) max, (b, b neg) max) max, 5) div, 1) max in
+        let p = ((u, 0) lt, (16, 21), ((16, (a, d) div) add, (20, (b, d) div) add)) select in
+        ((6, p) enlist, (7, p) enlist) append);
+
+let elements = button + meter + dots + win + eyes;
+let positions = (center | map((_, p) -> (1, p))) + gaze;
+
+let nodes = elements | map((i, (parent, tag, _, _)) -> (i, (parent, i, tag)));
+let attributes = elements | map((i, (_, _, style, _)) -> ((i, "class"), style));
+let text = elements | map((i, (_, _, _, label)) -> (i, label));
+
+output html = (nodes | map((id, n) -> (id, n inject Node)))
+            + (attributes | map(((id, name), value) -> (id, (name, value) inject Attribute)))
+            + (text | map((id, value) -> (id, value inject Label)))
+            + (positions | map((id, p) -> (id, p inject Position)));
