@@ -55,6 +55,7 @@ try {
   await text('td[data-node="38"]', '2');
 
   // Pointer motion during Catch me's replay must leave the recording alone.
+  await page.setViewportSize({width:1510, height:830});
   await page.selectOption('#project', 'catch');
   await page.locator('.runner').waitFor();
   await page.selectOption('#rate', '2');
@@ -71,6 +72,25 @@ try {
   await page.click('#rewind');
   await text('#step', 'Step 0 of 0');
   await text('.runner', 'Catch me');
+
+  // Put the button near the right edge. A resize while scrubbing should add one
+  // measurement on returning to the end, leaving the recorded steps intact.
+  const buttonBox = await page.locator('.runner').boundingBox();
+  await page.locator('main').dispatchEvent('pointermove', {
+    clientX:buttonBox.x + buttonBox.width / 2, clientY:buttonBox.y + buttonBox.height / 2
+  });
+  await text('.runner', 'Missed!');
+  await scrub(0);
+  await text('#step', 'Step 0 of 1');
+  await page.setViewportSize({width:1000, height:830});
+  await text('.runner', 'Catch me');
+  await scrub(1);
+  await text('#step', 'Step 2 of 2');
+  await text('.runner', 'Missed!');
+  assert(await page.locator('.runner').evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    return el.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right;
+  }));
 
   // A clock-driven project keeps running through clicks. Count every press in DDIR.
   await page.selectOption('#project', 'blank');

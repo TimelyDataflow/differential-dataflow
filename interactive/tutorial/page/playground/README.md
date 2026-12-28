@@ -188,6 +188,7 @@ Clock-driven projects keep playing through live HTML interactions.
 An interaction that arrives while the worker is computing a new step follows that step.
 
 When viewing the past, pointer motion and resizing leave the recording alone.
+Returning to the last step records the current pane size if it differs from the last recorded size.
 An explicit interaction such as a click or edit pauses playback, inserts a step after the displayed one and shifts subsequent recorded interactions along.
 The inputs tab still uses absolute step numbers.
 Program text and the inputs tab survive reloads.

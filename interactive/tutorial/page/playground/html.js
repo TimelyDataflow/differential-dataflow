@@ -6,7 +6,7 @@ function isHtml(shape) {
 
 const htmlTags = new Set('section aside div h1 h2 h3 footer small b strong span input i code p table thead tbody tr th td button ul ol li label'.split(' '));
 const htmlAttrs = new Set('id class title disabled placeholder aria-label aria-selected data-action data-edit data-kind'.split(' '));
-const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 });
+const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6, signDisplay: 'negative' });
 const utf8 = new TextDecoder();
 function propertyOf([id, tag, ...v]) {
   const text = bytes => utf8.decode(Uint8Array.from(bytes));
@@ -37,7 +37,7 @@ class HtmlView {
     this.root.style.position = 'relative';
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.append(Object.assign(document.createElement('style'), {textContent: css}), this.root);
-    this.close = listenHtml(this.root, send, reads);
+    Object.assign(this, listenHtml(this.root, send, reads));
   }
 
   // A new run starts with empty row counts. Include previously held rows so we
@@ -206,9 +206,10 @@ function listenHtml(root, send, reads) {
     report(e, {key:'paste', fields:text.split('\n').map(line => line.split('\t'))});
   };
 
-  let resize, frame;
+  let resize, measure, frame;
   if (reads('bounds') || reads('pointer')) {
-    resize = new ResizeObserver(() => report(null, {bounds:[root.clientWidth, root.clientHeight]}));
+    measure = () => report(null, {bounds:[root.clientWidth, root.clientHeight]});
+    resize = new ResizeObserver(measure);
     resize.observe(root);
   }
   if (reads('pointer')) {
@@ -222,5 +223,5 @@ function listenHtml(root, send, reads) {
       });
     };
   }
-  return () => { resize?.disconnect(); cancelAnimationFrame(frame); };
+  return { measure, close() { resize?.disconnect(); cancelAnimationFrame(frame); } };
 }

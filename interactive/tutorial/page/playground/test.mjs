@@ -184,6 +184,10 @@ for (const [one, other] of pairs) {
 
 // A picture keeps its shape within the GPU's limit, whichever side is long.
 for (const [width, sides, size] of [[1000, [160, 100], [1000, 625]], [2000, [1, 200], [41, 8192]], [2000, [200, 1], [2000, 10]], [20000, [200, 1], [8192, 41]], [20000, [1, 1], [8192, 8192]], [100, [200, 1], [100, 1]], [0, [32, 20], [1, 1]]]) assert.deepEqual(fit(width, sides, 8192), size);
+// Hide the sign only when formatting rounds the value to zero.
+for (const [n, label] of [[-0.0000001, '0'], [-0.0000005, '-0.000001'], [-3, '-3']])
+  assert.deepEqual(propertyOf([1, 3, n]), [1, 'text', label]);
+
 // Catch moves the same button. A click wins, and a second click starts over.
 {
   const event = (x, y, target = 0) => ({ html: { bounds: [604, 392], pointer: [x, y], target } });

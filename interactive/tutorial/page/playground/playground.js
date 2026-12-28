@@ -188,7 +188,7 @@ async function step() { // go on to the next step, running it if it is new
   observe(to);
   try { await run.extend(to); } catch (e) { if (run === live) { run.lost = true; stop(); complain(e); } return false; }
   if (mine !== revision) return false; // another action moved the cursor while we waited
-  at = to; end = Math.max(end, at); show();
+  moveTo(to);
   return true;
 }
 let stepping = false;
@@ -207,7 +207,15 @@ async function play() {
   stepping = false;
 }
 function stop() { playing = false; $('play').textContent = 'Play'; }
-function go(t) { revision++; at = Math.max(0, Math.min(t, end)); show(); }
+function go(t) { revision++; moveTo(Math.max(0, Math.min(t, end))); }
+function moveTo(t) {
+  const resume = at < end && t === end;
+  at = t;
+  end = Math.max(end, t);
+  // Resizes in the past were ignored. Only a change from the last recorded size adds a step.
+  if (resume) for (const view of views.values()) view.measure?.();
+  show();
+}
 let revision = 0; // invalidate a pending step when another action moves the cursor
 function rewind() {
   revision++;
