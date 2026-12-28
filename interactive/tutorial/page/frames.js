@@ -9,7 +9,7 @@ function takeFrames(memory, directory) {
 }
 
 // A binary data frame from our own DDIR instance. See interactive/src/runtime/frame.rs.
-// The Uint8Array owns an aligned byte image. Views share it and require a little-endian host.
+// The Uint8Array starts at an 8-byte boundary. Views share it and require a little-endian host.
 // This reader trusts the producer, including row counts and offsets.
 function readFrame(name, bytes) {
   let pos = 0;
@@ -60,11 +60,7 @@ function readFrame(name, bytes) {
       } else if (c.kind === 'list') {
         if (c.code === 2) c.end = i => (i + 1) * c.stride;
         else {
-          const offsets = lane(widths[c.code], n);
-          if (c.code < 2) { // Older frames store lengths.
-            let end = 0;
-            c.ends = Float64Array.from(offsets, x => end += Number(x));
-          } else c.ends = offsets;
+          c.ends = lane(widths[c.code], n);
           c.end = i => i < 0 ? 0 : Number(c.ends[i]);
         }
         c.values.rows = c.end(n - 1);

@@ -55,7 +55,11 @@ The Rust host owns those buffers until the next run or finish.
 JavaScript copies each frame once into an aligned, independent `Uint8Array`.
 The typed arrays view those bytes.
 Mixed sums also allocate one rank per row to permit random access.
-The reader assumes trusted frames and a little-endian host.
+The reader assumes trusted frames from the accompanying Wasm build and a little-endian host.
+
+`readFrame(name, bytes)` requires `bytes.byteOffset` to be a multiple of 8 for its 64-bit typed arrays.
+`moreFrames` already provides aligned frames.
+If a frame starts at an unaligned offset in a larger message, copy its `Uint8Array` with `new Uint8Array(bytes)` before calling `readFrame`.
 
 To hand off the only copy across a worker boundary, transfer `f.bytes.buffer` with `f.name` and reconstruct the views with `readFrame(name, new Uint8Array(buffer))`.
 The accessor functions themselves cannot be cloned.

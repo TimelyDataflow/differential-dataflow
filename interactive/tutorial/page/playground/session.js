@@ -46,6 +46,7 @@ class Session {
 
   // As above, with input changes and a separate array of output frames. Requires frames.js.
   moreFrames(events, to) {
+    if (typeof takeFrames !== 'function') throw Error('Load frames.js before calling moreFrames');
     const { changes, notes, reply } = this.advance(events, to, 'run_frames');
     return { changes, notes, frames: takeFrames(this.memory, reply) };
   }
