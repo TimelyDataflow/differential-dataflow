@@ -112,35 +112,29 @@ impl Server {
     /// narrower trace. Physical compaction is limited to batches already in the trace. Readers
     /// and importers retain their own holds. None releases this handle immediately.
     pub fn trim(&mut self, trace: &str, since: Option<&HostTime>) -> Result<(), String> {
-        match since {
-            Some(point) => {
-                self.output(trace, point)?;
-                self.compact_to(trace, Antichain::from_elem(point.clone()))
-            }
-            None => self.compact_to(trace, Antichain::new()),
-        }
-    }
-
-    fn compact_to(&mut self, trace: &str, frontier: Antichain<HostTime>) -> Result<(), String> {
-        let name = trace.to_string();
-        let output = self.outputs.get_mut(&name).ok_or_else(|| format!("no trace {trace:?}"))?;
-        if !PartialOrder::less_equal(&output.since, &frontier) { return Err("compaction must advance monotonically".into()); }
-        let trace = self.traces.get_mut(&name).unwrap();
-        trace.set_logical_compaction(frontier.borrow());
+        if let Some(point) = since { self.output(trace, point)?; }
+        let output = self.outputs.get_mut(trace).ok_or_else(|| format!("no trace {trace:?}"))?;
+        let Some(point) = since else {
+            // An empty read frontier still leaves a strong handle holding the trace in memory.
+            output.since = Antichain::new();
+            self.traces.remove(trace);
+            return Ok(());
+        };
+        if !output.since.less_equal(point) { return Err("compaction must advance monotonically".into()); }
+        let trace = self.traces.get_mut(trace).unwrap();
+        output.since = Antichain::from_elem(point.clone());
+        trace.set_logical_compaction(output.since.borrow());
         // The read floor needs no batch boundary, even if it is ahead of writes.
         // A later join inherits this hold and replays up to the trace upper.
         let mut physical = Antichain::new();
-        if !frontier.is_empty() {
-            trace.read_upper(&mut physical);
-        }
+        trace.read_upper(&mut physical);
         trace.set_physical_compaction(physical.borrow());
-        output.since = frontier;
         Ok(())
     }
 
     /// Advance each published trace's physical hold to its upper so the trace can merge its batches.
     /// Peeks and trace feeds read through the whole trace and filter updates by time.
-    /// A handle released with `trim []` stays released.
+    /// Handles released with `trim []` have already been removed.
     pub fn follow_physical(&mut self) {
         let mut hold = Antichain::new();
         for trace in self.traces.values_mut() {
@@ -170,6 +164,49 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn releasing_the_last_reader_frees_the_trace_but_keeps_the_tap() {
+        timely::execute_directly(|worker| {
+            let mut server = Server::new();
+            server.set_export_taps(true);
+            let program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
+            server.install(worker, "p", &program).unwrap();
+            let trace = Rc::downgrade(&server.traces["p::x"].trace_box_unstable());
+            server.trim("p::x", None).unwrap();
+            assert!(trace.upgrade().is_none());
+
+            server.feed("p", &"rows".into(), "42", 0).unwrap();
+            server.seal("p", &"rows".into(), &Antichain::from_elem(host_time(1))).unwrap();
+            server.spin(worker);
+            assert!(!server.take_changes("p::x").is_empty());
+        });
+    }
+
+    #[test]
+    fn releasing_a_trace_keeps_existing_importers_live() {
+        timely::execute_directly(|worker| {
+            let mut server = Server::new();
+            let mut program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
+            server.install(worker, "p", &program).unwrap();
+            program.bind([("rows", "p::x")]).unwrap();
+            server.install(worker, "copy", &program).unwrap();
+
+            let published = server.trace_info();
+            server.trim("p::x", None).unwrap();
+            assert!(server.published("p::x").is_none());
+            assert_eq!(server.trace_info(), published);
+            assert!(server.loads_from_trace("p::x"));
+            server.trim("p::x", None).unwrap();
+            assert!(server.trim("p::x", Some(&host_time(0))).is_err());
+            assert!(server.install(worker, "late", &program).is_err());
+
+            server.feed("p", &"rows".into(), "42", 0).unwrap();
+            server.seal("p", &"rows".into(), &Antichain::from_elem(host_time(1))).unwrap();
+            server.spin(worker);
+            assert_eq!(server.snapshot(worker, "copy::x").unwrap().len(), 1);
+        });
+    }
 
     /// The trace reaches 3 while the probe is at 2 and the other input keeps the readable point at 1.
     /// Trim can allow merges up to 3 and the load must still exclude the row at 2.

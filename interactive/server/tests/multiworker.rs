@@ -1137,7 +1137,7 @@ fn union_waits_only_for_commanded_progress() {
     assert!(framed(&mut writer, &mut reader, "p", "p peek u::both\n", &[]).is_err());
     assert!(framed(&mut writer, &mut reader, "p", "p peek u::both as-of 12\n", &[]).is_err());
     assert!(framed(&mut writer, &mut reader, "t", "t trim u::both 12\n", &[]).is_err());
-    assert!(framed(&mut writer, &mut reader, "w2", "w2 tail u::both\n", &[]).is_err());
+    assert!(framed(&mut writer, &mut reader, "w2", "w2 tail u::both\n", &[]).unwrap_err().contains("trace history released"));
     drop(reader);
     drop(writer);
     server.stop();

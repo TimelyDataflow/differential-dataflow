@@ -16,6 +16,8 @@ class Session {
       for (const p of ready) this.install(p);
       left = left.filter(p => !ready.includes(p));
     }
+    // All bindings are installed. The page only reads changes through the export taps.
+    for (const c of this.collections) if (!c.input) this.call('release', c.name);
   }
 
   install(p) {

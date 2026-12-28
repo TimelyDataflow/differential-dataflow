@@ -246,7 +246,8 @@ pub struct ProgramInfo {
 /// A live registry of installed programs and the traces they publish.
 pub struct Server {
     outputs: HashMap<String, Output>,
-    /// Published export name -> trace of corgi chunks shared with importing programs.
+    /// Read handles for published exports.
+    /// After `trim []` the output remains in `outputs` and existing importers keep their own handles.
     traces: HashMap<String, crate::backend::corgi::ExportTrace>,
     /// With export taps: each export's new batches on this worker, drained by `take_changes`: a
     /// standing change stream without a snapshot.
@@ -286,7 +287,7 @@ impl Server {
     }
 
     fn is_published(&self, name: &str) -> bool {
-        self.traces.contains_key(name)
+        self.outputs.contains_key(name)
     }
 
     /// The passes install runs on programs installed afterwards (default all except projection). None of them is
@@ -307,6 +308,7 @@ impl Server {
     }
 
     /// A reader for published trace `name`, for a transient peek or subscription dataflow.
+    /// Returns `None` if the server has released its read handle.
     pub fn published(&self, name: &str) -> Option<Published> {
         self.traces.get(name).cloned().map(Published)
     }
@@ -358,7 +360,7 @@ impl Server {
 
     pub fn trace_info(&self) -> Vec<(String, usize)> {
         let mut result: Vec<_> = self
-            .traces
+            .outputs
             .keys()
             .map(|name| (name.clone(), self.importers.get(name).copied().unwrap_or(0)))
             .collect();
