@@ -6,7 +6,9 @@ class Session {
   // Install the programs, each after those it reads. Throws {program, line, message}.
   constructor(module, programs) {
     this.module = module;
-    this.call = connect(module);
+    const instance = new WebAssembly.Instance(module, {});
+    this.call = connect(module, instance);
+    this.memory = instance.exports.memory;
     this.names = namesOf(connect(module));
     this.collections = []; // {name, program, input: is it fed, is, shape}
     this.languages = {};
@@ -34,6 +36,26 @@ class Session {
   // Feed events, {t, name, text, diff, line}, and run until the step `to` is done.
   // Events that do not fit the programs are left out, and reported in `notes`.
   more(events, to) {
+    const { changes, notes, reply } = this.advance(events, to, 'run');
+    for (const line of reply.split('\n').filter(Boolean)) {
+      const [, program, output, key, val, time, diff] = line.match(CHANGE), mine = this.languages[program];
+      changes.push({ name: `${program}::${output}`, t: Number(time), diff: Number(diff ?? 1), ...mine.row(mine.read(key), mine.read(val ?? 'tuple()')) });
+    }
+    return { changes, notes };
+  }
+
+  // As above, with input changes and a separate array of output frames. Requires frames.js.
+  moreFrames(events, to) {
+    const { changes, notes, reply } = this.advance(events, to, 'run_frames');
+    const frames = reply.split('\n').filter(Boolean).map(line => {
+      const [name, at, size] = line.split('\t');
+      // Copy once so readers can retain the frame through later calls and Wasm memory growth.
+      return readFrame(name, new Uint8Array(this.memory.buffer, Number(at), Number(size)).slice());
+    });
+    return { changes, notes, frames };
+  }
+
+  advance(events, to, op) {
     const lines = [String(to)], changes = [], notes = [];
     for (const { t, name, text, diff, line } of events) {
       try {
@@ -46,13 +68,8 @@ class Session {
         changes.push({ name, t, diff, ...row });
       } catch (e) { notes.push({ line, name, message: e.message }); }
     }
-    let reply;
-    try { reply = this.call('run', lines.join('\n')); } catch (e) { throw { message: tidy(e.message) }; }
-    for (const line of reply.split('\n').filter(Boolean)) {
-      const [, program, output, key, val, time, diff] = line.match(CHANGE), mine = this.languages[program];
-      changes.push({ name: `${program}::${output}`, t: Number(time), diff: Number(diff ?? 1), ...mine.row(mine.read(key), mine.read(val ?? 'tuple()')) });
-    }
-    return { changes, notes };
+    try { return { changes, notes, reply: this.call(op, lines.join('\n')) }; }
+    catch (e) { throw { message: tidy(e.message) }; }
   }
 }
 
