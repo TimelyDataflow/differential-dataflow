@@ -49,7 +49,7 @@
   },
   "sheet": {
     "title": "Spreadsheet",
-    "revision": 2,
+    "revision": 3,
     "programs": ["sheet/view.ddp", "sheet/sheet.ddp", "sheet/parse.ddp", "sheet/edits.ddp", "sheet/navigation.ddp"],
     "bindings": {
       "navigation": { "event": "host::event" },

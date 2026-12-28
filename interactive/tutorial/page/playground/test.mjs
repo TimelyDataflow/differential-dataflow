@@ -234,15 +234,17 @@ for (const [width, sides, size] of [[1000, [160, 100], [1000, 625]], [2000, [1, 
     1: {html:{key:'paste', fields:[
       ['=sum(D4:B4,MIN(C4,D4))', '=-(3+2)*2+1.5E+1', '=12/3/2', '=1--2*3'],
       ['=SUM(A1:B2+1)', '=1e999', '=SUM(1,,2)', '=SUM(' + 'A1:L40,'.repeat(9) + '2)'],
-      ['=B4', '=1/0', '=SUM(B4:B4)', '=' + '('.repeat(65) + '1' + ')'.repeat(65)]
+      ['=B4', '=1/0', '=SUM(B4:B4)', '=' + '('.repeat(65) + '1' + ')'.repeat(65)],
+      ['=1e308*10', '=1/(0*-1)', '-0', '=0*-1', '=E7+1', '=1/A99']
     ]}},
     2: {html:{key:'change', fields:[['=1']]}},
     3: {html:{key:'undo'}}
   });
   const rows = r('view::html', 1);
-  for (const [id, n] of [[41,108], [42,5], [43,2], [44,7], [65,2], [67,2]])
+  for (const [id, n] of [[41,108], [42,5], [43,2], [44,7], [65,2], [67,2], [79,0], [80,0]])
     assert(rows.includes(`(${id}, Decimal(${n}.0))`), `node ${id}`);
-  for (const [id, e] of [[53,'FORMULA'], [54,'NUM'], [55,'FORMULA'], [56,'SIZE'], [66,'DIV/0'], [68,'SIZE']])
+  for (const [id, e] of [[53,'FORMULA'], [54,'NUM'], [55,'FORMULA'], [56,'SIZE'], [66,'DIV/0'], [68,'SIZE'],
+                         [77,'NUM'], [78,'DIV/0'], [81,'NUM'], [82,'REF']])
     assert(rows.includes(`(${id}, Label("#${e}!"))`), `node ${id}`);
   assert(r('sheet::related', 1).includes('(38, 0)'));
   assert(!r('sheet::related', 2).includes('(38, 0)'));

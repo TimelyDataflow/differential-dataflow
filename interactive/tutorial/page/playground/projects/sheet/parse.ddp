@@ -71,7 +71,8 @@ let cells = tokens | join(raw, (i, (ts, text)) ->
     let attached = (((start, sign) add, text) get, 32) gt in
     let scalar = (attached, (ts len, (sign, 1) add) eq, ((k, 1) eq, (k, -2) le) any) all in
     let kind = ((first, 61) eq, 3, (scalar, 1, 2) select) select in
-    (i, (kind, ((first, 45) eq, n neg, n) select, ((k, -2) le, 6, 0) select)));
+    let signed = ((first, 45) eq, n neg, n) select in
+    (i, (kind, ((n, 0.0) call feq, 0.0, signed) select, ((k, -2) le, 6, 0) select)));
 output entries = cells(i, (kind, _, _)) * raw(i, text) |- (i, (kind, text));
 let plain = cells | filter((_, (kind, _, _)) -> (kind, 3) ne)
     | map((i, (kind, n, err)) -> (i, ((kind, 1) eq, (n, err), (0.0, 5)) select));

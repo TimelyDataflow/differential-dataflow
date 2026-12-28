@@ -16,15 +16,19 @@ let evaluation = loop {
     let ready = operations(i, (_, op, l, r)) * values(l, a) * values(r, b)
         |- (i, (op, a, b));
     let computed = ready | map((i, (op, (a, ea), (b, eb))) ->
-        let zero = ((op, 3) eq, (b, 0.0) eq) all in
-        let err = ((ea, eb) max, (zero, 3, 0) select) max in
-        let safe = ((b, 0.0) eq, 1.0, b) select in
+        let zero = (b, 0.0) call feq in
+        let prior = (ea, eb) max in
+        let safe = (zero, 1.0, b) select in
         let v = ((op, 0) eq, (a, b) add,
                 ((op, 1) eq, (a, b) sub,
                 ((op, 2) eq, (a, b) mul,
                 ((op, 3) eq, (a, safe) div,
                 ((op, 4) eq, (a, b) min, (a, b) max) select) select) select) select) select in
-        (i, ((err, 0.0, v) select, err)));
+        # Subtracting a non-finite value from itself gives NaN. Normalize both signs of zero.
+        let finite = ((v, v) sub, 0.0) call feq in
+        let fault = (((op, 3) eq, zero) all, 3, (finite, 0, 6) select) select in
+        let err = (prior, prior, fault) select in
+        (i, (((err, (v, 0.0) call feq) any, 0.0, v) select, err)));
     set values = seeds + computed;
 };
 
