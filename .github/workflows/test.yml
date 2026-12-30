@@ -57,7 +57,13 @@ jobs:
       # that run the suites name the same packages: cargo picks features for the packages named, and
       # other features would build everything again.
       - name: Build the release server and suites
-        run: cargo build --release -p ddir-server -p interactive --bin ddir_server --test oracles
+        run: |
+          cargo build --release -p ddir-server -p interactive --bin ddir_server --test oracles
+          # A renamed module would make its test filter silently pass with no tests.
+          tests=$(cargo test --release -p ddir-server -p interactive --test oracles -- --list --ignored)
+          for suite in difftest explain bitemporal tritemporal; do
+            grep -q "^${suite}::" <<< "$tests" || { echo "No ignored tests for $suite"; exit 1; }
+          done
       # One small server-backed workload; no data download or timing thresholds.
       - name: LDBC-derived correctness smoke
         run: |
