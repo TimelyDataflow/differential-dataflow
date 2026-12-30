@@ -99,7 +99,7 @@ impl Server {
         let probe = ProbeHandle::new();
         let dataflow_id = worker.next_dataflow_index();
         self.note_dataflow(dataflow_id, name);
-        let (handle, trace) = host_dataflow(worker, |scope| {
+        let (handle, mut trace) = host_dataflow(worker, |scope| {
             use timely::dataflow::operators::core::UnorderedInput as _;
             use timely::dataflow::operators::Probe;
             use differential_dataflow::AsCollection;
@@ -108,10 +108,10 @@ impl Server {
             arranged.stream.probe_with(&probe);
             (handle, arranged.trace)
         });
+        trace.set_logical_compaction(Antichain::from_elem(HostTime::from(self.diagnostics_epoch)).borrow());
         self.traces.insert(name.to_string(), trace);
         let input = ServerInput::new(handle, shape.clone(), 1);
-        self.shapes.insert(name.to_string(), shape);
-        self.outputs.insert(name.to_string(), Output { width: 1, owner: name.to_string(), probe: probe.clone(), since: Antichain::from_elem(HostTime::from(self.diagnostics_epoch)) });
+        self.outputs.insert(name.to_string(), Output { width: 1, owner: name.to_string(), shape, probe: probe.clone(), tap: None, importers: 0 });
         (input, dataflow_id, probe)
     }
 }

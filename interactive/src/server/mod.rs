@@ -221,16 +221,22 @@ struct Installed {
 
 }
 
-/// Progress and read validity belong to each export, including shared sources.
+/// Progress belongs to each export, including shared sources, and lasts as long as its program.
+/// Its read handle and floor are in [`Server::traces`], and can be released sooner.
 struct Output {
     /// Number of root time coordinates in this export.
     width: usize,
     /// Installed program that publishes this trace.
     owner: String,
+    /// The shape of its rows: inferred from its producer's program, or fixed by the diagnostic schema.
+    shape: ColumnShapes,
     /// This worker's observed frontier of the export arrangement.
     probe: ProbeHandle<HostTime>,
-    /// Logical compaction frontier. Empty once the publisher releases its history.
-    since: Antichain<HostTime>,
+    /// With export taps: the new batches on this worker, drained by `take_changes`: a standing
+    /// change stream without a snapshot.
+    tap: Option<crate::backend::corgi::ExportTap>,
+    /// Number of live imports of this trace (the drop gate).
+    importers: usize,
 }
 
 /// A stable, transport-friendly description of one installed dataflow.
@@ -246,21 +252,13 @@ pub struct ProgramInfo {
 /// A live registry of installed programs and the traces they publish.
 pub struct Server {
     outputs: HashMap<String, Output>,
-    /// Read handles for published exports.
-    /// After `trim []` the output remains in `outputs` and existing importers keep their own handles.
+    /// Read handles for published exports. Each holds back compaction to one time, its read floor.
+    /// `trim []` removes the handle. The output remains in `outputs` and existing importers keep their own handles.
     traces: HashMap<String, crate::backend::corgi::ExportTrace>,
-    /// With export taps: each export's new batches on this worker, drained by `take_changes`: a
-    /// standing change stream without a snapshot.
-    taps: HashMap<String, crate::backend::corgi::ExportTap>,
     /// `set_export_taps`.
     export_taps: bool,
     /// Installed program name -> its handles and lifecycle bookkeeping.
     programs: HashMap<String, Installed>,
-    /// Published trace name -> the shape of its rows: inferred from its producer's program, or
-    /// fixed by the diagnostic schema.
-    shapes: HashMap<String, ColumnShapes>,
-    /// Trace name -> number of installed programs importing it (the drop gate).
-    importers: HashMap<String, usize>,
     /// The passes install runs on programs installed afterwards (default all except projection).
     passes: crate::passes::Config,
     /// Next epoch for a sample of worker diagnostics.
@@ -275,11 +273,8 @@ impl Server {
         Server {
             outputs: HashMap::new(),
             traces: HashMap::new(),
-            taps: HashMap::new(),
             export_taps: false,
             programs: HashMap::new(),
-            shapes: HashMap::new(),
-            importers: HashMap::new(),
             passes: crate::passes::Config::default(),
             diagnostics_epoch: Coord::ZERO,
             diagnostics: None,
@@ -315,7 +310,7 @@ impl Server {
 
     /// The shape of a published trace's rows.
     pub fn trace_shape(&self, name: &str) -> Option<ColumnShapes> {
-        self.shapes.get(name).cloned()
+        self.outputs.get(name).map(|output| output.shape.clone())
     }
 
     /// The row, a pair, of a published trace or a source install can create on demand.
@@ -361,8 +356,8 @@ impl Server {
     pub fn trace_info(&self) -> Vec<(String, usize)> {
         let mut result: Vec<_> = self
             .outputs
-            .keys()
-            .map(|name| (name.clone(), self.importers.get(name).copied().unwrap_or(0)))
+            .iter()
+            .map(|(name, output)| (name.clone(), output.importers))
             .collect();
         result.sort_by(|a, b| a.0.cmp(&b.0));
         result
@@ -371,15 +366,16 @@ impl Server {
     /// The diagnostic sources that `name` alone imports. They are installed on demand and have
     /// no independent owner, so they are dropped with it.
     fn sole_sources(&self, name: &str) -> Vec<&'static str> {
-        let imports = |program: &Installed, source: &str| program.imports.iter().any(|trace| trace == source);
         let Some(installed) = self.programs.get(name) else { return Vec::new() };
-        crate::diag::SOURCES.into_iter().filter(|source| imports(installed, source)
-            && !self.programs.iter().any(|(other, program)| other != name && imports(program, source))).collect()
+        crate::diag::SOURCES.into_iter().filter(|&source| {
+            // Several inputs can bind to the same source.
+            let count = installed.imports.iter().filter(|trace| trace.as_str() == source).count();
+            count != 0 && self.outputs[source].importers == count
+        }).collect()
     }
 
-    /// The traces that dropping `name` removes: its exports, and the diagnostic sources that it
-    /// alone imports. The server counts importing programs; a caller with readers of its own
-    /// must release those of these traces first.
+    /// Dropping `name` removes its exports and the diagnostic sources it alone imports.
+    /// The server counts imports. Callers must release any other readers of these traces first.
     pub fn dropped_with(&self, name: &str) -> Vec<String> {
         let exports = self.programs.get(name).into_iter().flat_map(|installed| installed.exports.iter().cloned());
         exports.chain(self.sole_sources(name).into_iter().map(String::from)).collect()
@@ -398,7 +394,7 @@ impl Server {
             .get(name)
             .ok_or_else(|| format!("no program {:?}", name))?;
         for ex in &installed.exports {
-            let live = self.importers.get(ex).copied().unwrap_or(0);
+            let live = self.outputs[ex].importers;
             if live > 0 {
                 return Err(format!(
                     "cannot drop {:?}: its trace {:?} has {} live importer(s); drop them first",
@@ -410,16 +406,11 @@ impl Server {
         let sources = self.sole_sources(name);
         let installed = self.programs.remove(name).unwrap();
         for t in &installed.imports {
-            if let Some(c) = self.importers.get_mut(t) {
-                *c = c.saturating_sub(1);
-            }
+            self.outputs.get_mut(t).expect("an import holds its producer").importers -= 1;
         }
         for ex in &installed.exports {
-            self.importers.remove(ex);
             self.traces.remove(ex);
             self.outputs.remove(ex);
-            self.shapes.remove(ex);
-            self.taps.remove(ex);
         }
         let id = installed.dataflow_id;
         // Drop the input handles first (closes the inputs while the operators

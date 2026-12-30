@@ -737,9 +737,9 @@ exit
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let replies = String::from_utf8(output.stdout).unwrap();
     let ends: Vec<_> = replies.lines().filter(|line| matches!(line.split(' ').nth(1), Some("ok" | "err"))).collect();
+    assert_eq!(ends.len(), 10, "{ends:?}");
     assert!(ends[3].starts_with("c err cannot drop \"diag\": a tail is reading"), "{ends:?}");
     assert!(ends.iter().enumerate().all(|(i, line)| i == 3 || line.contains(" ok")), "{ends:?}");
-    assert_eq!(ends.len(), 10, "{ends:?}");
     assert!(!replies.contains("h data"), "nothing is left installed: {replies}");
 }
 

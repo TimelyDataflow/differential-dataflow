@@ -10,7 +10,7 @@ impl Server {
     pub(crate) fn snapshot_local(&self, worker: &mut Worker, name: &str) -> Result<Updates, String> {
         use differential_dataflow::trace::TraceReader;
         let point = self.latest_readable(name)?;
-        let Some(point) = point else { return Ok(Updates::consolidate(Vec::new(), &self.shapes[name])); };
+        let Some(point) = point else { return Ok(Updates::consolidate(Vec::new(), &self.outputs[name].shape)); };
         self.readable(name, &point)?;
         let output = &self.outputs[name];
         // The seal is shared, but probes can lag on different workers.
@@ -27,7 +27,7 @@ impl Server {
                 if before.len() == part.len() { part } else { part.select(&before) }
             })
             .collect();
-        Ok(Updates::consolidate(parts, &self.shapes[name]))
+        Ok(Updates::consolidate(parts, &output.shape))
     }
 
     /// Return the latest complete, retained snapshot, consolidated on worker 0.
@@ -58,7 +58,7 @@ impl Server {
         use timely::dataflow::operators::generic::Operator;
 
         if let Some(point) = point { self.readable(name, point)?; }
-        let shape = self.shapes[name].clone();
+        let shape = self.outputs[name].shape.clone();
         // Parse on every worker before building the collective dataflow.
         let request = key.map(|text| {
             let mut decoder = crate::runtime::feed::FeedDecoder::new(&shape.0, &corgi::Shape::Unit);
@@ -107,7 +107,7 @@ impl Server {
     /// Most recent complete, retained point under the commanded input frontiers.
     pub fn latest_readable(&self, name: &str) -> Result<Option<HostTime>, String> {
         let output = self.outputs.get(name).ok_or_else(|| format!("no trace {name:?}"))?;
-        if output.since.is_empty() { return Err(format!("trace {name:?} has released its history")); }
+        let since = self.trace_since(name).ok_or_else(|| format!("trace {name:?} has released its history"))?;
         if output.width > 1 {
             return Err(format!("trace {name:?} has root width {}; name a point with snapshot_as_of or peek_as_of", output.width));
         }
@@ -120,12 +120,13 @@ impl Server {
         // A program that imports other traces starts where they are read from, and has
         // nothing complete to read until its own inputs have moved past that.
         let latest = HostTime::from(epoch.predecessor());
-        Ok(output.since.less_equal(&latest).then_some(latest))
+        Ok(since.less_equal(&latest).then_some(latest))
     }
 
     fn readable(&self, name: &str, point: &HostTime) -> Result<(), String> {
         let output = self.output(name, point)?;
-        if !output.since.less_equal(point) { return Err(format!("point {} is before trace {name:?}'s read floor {}", progress::coordinates(point), progress::frontier_text(output.since.iter()))); }
+        let since = self.trace_since(name);
+        if !since.is_some_and(|since| since.less_equal(point)) { return Err(format!("point {} is before trace {name:?}'s read floor {}", progress::coordinates(point), progress::frontier_text(since.into_iter()))); }
         // Commanded capabilities are identical across workers. A local probe alone can lag
         // on some workers, causing them to refuse while others enter the collective gather.
         let mut frontier = Antichain::new();
@@ -140,7 +141,7 @@ impl Server {
     /// since the last call, one container per chunk (with [`Server::set_export_taps`]). Each worker
     /// drains its own.
     pub fn take_changes(&mut self, name: &str) -> Vec<HostContainer> {
-        match self.taps.get(name) {
+        match self.outputs.get(name).and_then(|output| output.tap.as_ref()) {
             Some(tap) => crate::backend::corgi::batch_containers(std::mem::take(&mut *tap.borrow_mut())),
             None => Vec::new(),
         }

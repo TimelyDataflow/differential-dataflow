@@ -61,7 +61,9 @@ defaults. `DDIR_DIAGNOSTICS=1` turns on diagnostics: the server's own logging
 becomes the `diag.*` collections, sampled by `diag` (see `interactive/src/diag.rs`), and
 the views in [`diag.ddp`](diag.ddp) are installed as program `diag`, so
 `peek diag::time_by_statement` reads time by program statement like any other
-trace. `DDIR_WORKERS` selects the number of worker
+trace.
+The program names `diag.operator`, `diag.time`, `diag.time_retired` and `diag.records` are reserved even when diagnostics are off.
+`DDIR_WORKERS` selects the number of worker
 threads (default 1). `DDIR_PASSES` chooses the passes install runs on each program
 (default `all,-projection`; for example `none` or `all,-projection`, with names `dead-code`, `structural`,
 `collapse-parent-arranges`, `hoist-invariant`, `compose-maps`,

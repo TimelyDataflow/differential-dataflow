@@ -1,6 +1,7 @@
 //! Per-input write capabilities, per-export progress and read floors.
 
 use super::*;
+use timely::progress::frontier::AntichainRef;
 
 /// A time as a client writes it: its first coordinate alone when the others are zero.
 pub(super) fn coordinates(time: &HostTime) -> String {
@@ -113,17 +114,15 @@ impl Server {
     /// and importers retain their own holds. None releases this handle immediately.
     pub fn trim(&mut self, trace: &str, since: Option<&HostTime>) -> Result<(), String> {
         if let Some(point) = since { self.output(trace, point)?; }
-        let output = self.outputs.get_mut(trace).ok_or_else(|| format!("no trace {trace:?}"))?;
+        if !self.is_published(trace) { return Err(format!("no trace {trace:?}")); }
         let Some(point) = since else {
             // An empty read frontier still leaves a strong handle holding the trace in memory.
-            output.since = Antichain::new();
             self.traces.remove(trace);
             return Ok(());
         };
-        if !output.since.less_equal(point) { return Err("compaction must advance monotonically".into()); }
-        let trace = self.traces.get_mut(trace).unwrap();
-        output.since = Antichain::from_elem(point.clone());
-        trace.set_logical_compaction(output.since.borrow());
+        let trace = self.traces.get_mut(trace).filter(|trace| trace.logical_compaction().less_equal(point))
+            .ok_or("compaction must advance monotonically")?;
+        trace.set_logical_compaction(AntichainRef::new(std::slice::from_ref(point)));
         // The read floor needs no batch boundary, even if it is ahead of writes.
         // A later join inherits this hold and replays up to the trace upper.
         let mut physical = Antichain::new();
@@ -151,7 +150,7 @@ impl Server {
     }
 
     pub fn trace_since(&self, trace: &str) -> Option<&HostTime> {
-        self.outputs.get(trace).and_then(|o| o.since.elements().first())
+        self.traces.get(trace).and_then(|trace| trace.logical_compaction().elements().first())
     }
 
     pub(super) fn output(&self, name: &str, point: &HostTime) -> Result<&Output, String> {
@@ -221,11 +220,9 @@ mod tests {
             let mut q = program("input a : (int, ()); input b : (int, ()); output x = a; output y = a + b;");
             q.bind([("a", "p::x"), ("b", "r::x")]).unwrap();
             server.install(worker, "q", &q).unwrap();
-            for name in ["p::x", "r::x", "q::x", "q::y"] {
-                let floor = Antichain::from_elem(server.trace_since(name).unwrap().clone());
-                assert_eq!(server.traces.get_mut(name).unwrap().get_logical_compaction(), floor.borrow(), "{name}");
+            for (name, expected) in [("p::x", 0), ("r::x", 5), ("q::x", 5), ("q::y", 5)] {
+                assert_eq!(server.trace_since(name), Some(&host_time(expected)), "{name}");
             }
-            assert_eq!(server.trace_since("q::x"), Some(&host_time(5)));
         });
     }
 

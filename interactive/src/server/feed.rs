@@ -169,7 +169,7 @@ impl Server {
     fn load_trace(&mut self, worker: &mut Worker, prog: &str, input: &InputId, source: &str, diff: Diff, time: &HostTime) -> Result<u64, String> {
         let name = source;
         let declared = &self.programs[prog].inputs[input].shape;
-        let shape = self.shapes[name].clone();
+        let shape = self.outputs[name].shape.clone();
         if *declared != shape {
             return Err(format!(
                 "program {:?} declares input {} as {} but trace {:?} is published as {}",
