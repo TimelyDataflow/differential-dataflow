@@ -4,27 +4,6 @@ use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
 use crate::shapes::{ItemShapes, ScopeShapes};
 
-/// Intern identical imports, as lowering does for repeated parent references. Names
-/// are provenance; the source edge and declared shape determine the imported value.
-/// Walk parents first because redirecting an import can expose duplicates in a child.
-pub(super) fn merge_imports(scope: &mut Scope) -> usize {
-    let imports = std::mem::take(&mut scope.imports);
-    let mut remap = Vec::with_capacity(imports.len());
-    let mut seen = std::collections::HashMap::new();
-    for import in imports {
-        let next = scope.imports.len();
-        let index = *seen.entry((import.from.clone(), import.shape.clone())).or_insert(next);
-        if index == next { scope.imports.push(import); }
-        remap.push(index);
-    }
-    let mut changed = remap.len() - scope.imports.len();
-    scope.for_each_ref(|r| if let Ref::Import(i) = r { *i = remap[*i]; });
-    for item in &mut scope.items {
-        if let Item::Sub(child) = item { changed += merge_imports(child); }
-    }
-    changed
-}
-
 /// Optimize this scope (and, recursively, its children) in place, iterating
 /// these rewrites to a fixed point:
 ///

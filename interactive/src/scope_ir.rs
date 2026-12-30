@@ -38,7 +38,7 @@ type VarId = usize; // index into `Scope::vars`
 
 /// A reference, resolved *within its own scope*. Nothing here can name an item
 /// in another scope's interior — cross-scope flow goes through imports/exports.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Ref {
     /// An earlier `Op` item in this scope.
     Local(ItemId),
@@ -456,6 +456,30 @@ impl Scope {
             self.labels = order.iter().map(|&i| self.labels[i].clone()).collect();
         }
         self.for_each_ref(|r| if let Ref::Local(i) | Ref::ChildExport(i, _) = r { *i = remap[*i]; });
+    }
+
+    /// Intern identical imports, here and in child scopes. Names are provenance; the source edge
+    /// and declared shape determine the imported value. A child's slots follow the order of their
+    /// sources in the parent, so they do not depend on the names that the child reads them by.
+    /// Walk parents first because moving an import can expose duplicates in a child.
+    /// Returns whether any slot moved.
+    pub(crate) fn intern_imports(&mut self) -> bool {
+        let mut imports: Vec<_> = std::mem::take(&mut self.imports).into_iter().enumerate().collect();
+        // A program's own inputs stay in the order written.
+        imports.sort_by_key(|(_, import)| if let Source::Parent(r) = &import.from { Some(r.clone()) } else { None });
+        let mut remap = vec![0; imports.len()];
+        let mut seen = std::collections::HashMap::new();
+        for (old, import) in imports {
+            let next = self.imports.len();
+            remap[old] = *seen.entry((import.from.clone(), import.shape.clone())).or_insert(next);
+            if remap[old] == next { self.imports.push(import); }
+        }
+        let mut changed = remap.iter().enumerate().any(|(old, new)| old != *new);
+        if changed { self.for_each_ref(|r| if let Ref::Import(i) = r { *i = remap[*i]; }); }
+        for item in &mut self.items {
+            if let Item::Sub(child) = item { changed |= child.intern_imports(); }
+        }
+        changed
     }
 
     /// Apply `f` to every `Ref` in this scope: operator inputs, child-scope

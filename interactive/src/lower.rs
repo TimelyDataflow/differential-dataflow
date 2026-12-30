@@ -356,6 +356,8 @@ pub fn lower_tree_at_width<'a>(
         let (shapes, problems) = crate::shapes::infer(&program, &|_| None);
         pending.check(&funcs, &shapes, &problems, &[])?;
     }
+    // Several names, or several arguments of a call, can read one definition.
+    program.root.intern_imports();
     program.bind(bindings)?;
     arrange_inputs(&mut program.root, None);
     if !funcs.is_empty() {
@@ -1258,6 +1260,34 @@ mod optimize_tests {
             labels.sort_by_key(|(name, _)| name.to_string());
             use crate::scope_ir::InputId::{Name, Number};
             assert_eq!(labels, vec![("1", st::Source::Input(Number(1))), ("a", st::Source::Input(Name("a".into()))), ("b", st::Source::Input(Name("b".into())))]);
+        }
+    }
+
+    /// A scope has one import for each definition it reads, in the order of the definitions. The
+    /// names it reads them by, and how many, do not show.
+    #[test]
+    fn imports_do_not_depend_on_names() {
+        let imports = |body: &str| {
+            let p = lower_tree(parse(&format!(r#"
+                input 0 as rows : (int, int);
+                func pair {{ input a : (int, int); input b : (int, int); t: {{ let v = a + b; }} output o = t::v; }}
+                let z = rows | negate;
+                let a = z;
+                {body}
+                output out = s::o;"#)));
+            let Some(st::Item::Sub(s)) = p.root.items.last() else { panic!("expected a scope") };
+            let inner = s.items.iter().find_map(|i| if let st::Item::Sub(t) = i { Some(t.imports.len()) } else { None });
+            (s.imports.iter().map(|i| i.from.clone()).collect::<Vec<_>>(), inner)
+        };
+        use st::{Ref, Source::Parent};
+        for body in ["s: { let o = z - rows; }", "s: { let o = a - rows; }", "s: { let o = z + a - ::z + rows - ::rows; }"] {
+            assert_eq!(imports(body), (vec![Parent(Ref::Local(0)), Parent(Ref::Import(0))], None), "{body}");
+        }
+        let nested = "s: { t: { let v = rows + ::rows + a + z; } let o = t::v; }";
+        assert_eq!(imports(nested), (vec![Parent(Ref::Local(0)), Parent(Ref::Import(0))], Some(2)));
+        for (args, count) in [("a = rows, b = rows", 1), ("a = a, b = z", 1), ("a = rows, b = z", 2)] {
+            let (outer, inner) = imports(&format!("let s = call pair {{ {args} }};"));
+            assert_eq!((outer.len(), inner), (count, Some(count)), "{args}");
         }
     }
 
