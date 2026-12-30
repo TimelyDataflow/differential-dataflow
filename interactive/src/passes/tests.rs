@@ -151,6 +151,23 @@ fn merged_children_leave_one_export() {
     assert_eq!(report.compare_final(&again), Vec::<String>::new(), "{printed}");
 }
 
+/// Moving `s::c` out of `s` leaves its name on the export. Moving `t::c` into `s` must respect it.
+#[test]
+fn hoisting_keeps_export_names_free() {
+    let text = r#"input a : (int, int);
+        s: {
+            set v = a + v | distinct;
+            let c = a | negate;
+            t: { let c = v | min; }
+        }
+        output one = s::c;
+        output two = s::t::c;"#;
+    let report = crate::plan::report(text, &|_| None, &Config::parse("none,hoist-invariant").unwrap()).unwrap();
+    let printed = report.emit_ddp().unwrap().text;
+    let again = crate::plan::report(&printed, &|_| None, &Config::none()).unwrap();
+    assert_eq!(report.compare_final(&again), Vec::<String>::new(), "{printed}");
+}
+
 #[test]
 fn a_long_map_run_matches_pairwise_composition() {
     let text = "input 0 as x : (int, int); output out = x | map((k, v) -> (k, (v, 1) add));";
