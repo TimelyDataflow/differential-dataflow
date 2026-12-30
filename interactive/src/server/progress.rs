@@ -208,6 +208,27 @@ mod tests {
         });
     }
 
+    /// `q` reads `p::x` from 5, the floor of its other import, and publishes the same trace again.
+    #[test]
+    fn a_reexport_holds_no_history_before_its_floor() {
+        timely::execute_directly(|worker| {
+            let mut server = Server::new();
+            let program = |text| crate::lower::lower_tree(crate::parse::pipe::parse(text));
+            for name in ["p", "r"] {
+                server.install(worker, name, &program("input rows : (int, ()); output x = rows;")).unwrap();
+            }
+            server.trim("r::x", Some(&host_time(5))).unwrap();
+            let mut q = program("input a : (int, ()); input b : (int, ()); output x = a; output y = a + b;");
+            q.bind([("a", "p::x"), ("b", "r::x")]).unwrap();
+            server.install(worker, "q", &q).unwrap();
+            for name in ["p::x", "r::x", "q::x", "q::y"] {
+                let floor = Antichain::from_elem(server.trace_since(name).unwrap().clone());
+                assert_eq!(server.traces.get_mut(name).unwrap().get_logical_compaction(), floor.borrow(), "{name}");
+            }
+            assert_eq!(server.trace_since("q::x"), Some(&host_time(5)));
+        });
+    }
+
     /// The trace reaches 3 while the probe is at 2 and the other input keeps the readable point at 1.
     /// Trim can allow merges up to 3 and the load must still exclude the row at 2.
     #[test]

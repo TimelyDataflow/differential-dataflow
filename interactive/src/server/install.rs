@@ -1,6 +1,7 @@
 //! Installing a program: shapes checked, imports bound, the dataflow built, exports published.
 
 use super::*;
+use timely::progress::frontier::AntichainRef;
 
 impl Server {
     /// Install `prog` under `name`: build its dataflow in `worker`, wiring each
@@ -197,7 +198,10 @@ impl Server {
             });
 
         self.shapes.extend(output_shapes);
-        for (export_name, trace, tap) in published {
+        for (export_name, mut trace, tap) in published {
+            // The program reads its imports from `as_of`, so its outputs mean nothing before it.
+            // A re-exported trace brings its producer's hold, which can be earlier: release that history.
+            trace.set_logical_compaction(AntichainRef::new(std::slice::from_ref(&as_of)));
             self.outputs.insert(export_name.clone(), Output { width: root_width, owner: name.to_string(), probe: output_probes.remove(&export_name).unwrap(), since: Antichain::from_elem(as_of.clone()) });
             if let Some(tap) = tap { self.taps.insert(export_name.clone(), tap); }
             self.traces.insert(export_name, trace);
