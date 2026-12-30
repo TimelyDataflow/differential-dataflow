@@ -710,6 +710,39 @@ fn diagnostics_plan_uses_source_shapes_and_reports_the_legacy_knob() {
     assert!(report.contains(&format!("p ok planned \"preview\" ({stages} stages)")), "{report}");
 }
 
+/// Dropping the last program that reads a diagnostic source removes the source, so a tail of the
+/// source holds the drop back, as a tail of an output does.
+#[test]
+fn a_tail_holds_the_last_reader_of_a_diagnostic_source() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ddir_server"))
+        .env("DDIR_BIND", "127.0.0.1:0").env("DDIR_WS_BIND", "127.0.0.1:0")
+        .env("DDIR_WORKERS", "2").env("DDIR_DIAGNOSTICS", "1")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"\
+t tail diag.time as columns
+a load own time=diag.time begin
+input time : ((int, int), ()); output out = time;
+a end-load
+b drop own
+c drop diag
+d spin
+e stop t
+f drop diag
+g spin
+h list
+exit
+").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let replies = String::from_utf8(output.stdout).unwrap();
+    let ends: Vec<_> = replies.lines().filter(|line| matches!(line.split(' ').nth(1), Some("ok" | "err"))).collect();
+    assert!(ends[3].starts_with("c err cannot drop \"diag\": a tail is reading"), "{ends:?}");
+    assert!(ends.iter().enumerate().all(|(i, line)| i == 3 || line.contains(" ok")), "{ends:?}");
+    assert_eq!(ends.len(), 10, "{ends:?}");
+    assert!(!replies.contains("h data"), "nothing is left installed: {replies}");
+}
+
 /// A refused load of a program already installed does not redirect feeds to it: the workers
 /// resolve an input's name against the program installed.
 #[test]

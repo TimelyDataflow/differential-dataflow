@@ -376,15 +376,10 @@ fn execute(
                 result.map(|()| format!("installed {name:?} ({} ops)", program.op_count()))
             }
             ServerCommand::Drop { name } => {
-                let result = if tails.values().any(|tail| {
-                    server
-                        .program_info()
-                        .iter()
-                        .find(|program| program.name == name)
-                        .is_some_and(|program| program.exports.contains(&tail.trace))
-                }) {
+                let removed = server.dropped_with(&name);
+                let result = if tails.values().any(|tail| removed.contains(&tail.trace)) {
                     Err(format!(
-                        "cannot drop {:?}: a tail is reading one of its exports",
+                        "cannot drop {:?}: a tail is reading one of its exports or diagnostic sources",
                         name
                     ))
                 } else {

@@ -368,6 +368,23 @@ impl Server {
         result
     }
 
+    /// The diagnostic sources that `name` alone imports. They are installed on demand and have
+    /// no independent owner, so they are dropped with it.
+    fn sole_sources(&self, name: &str) -> Vec<&'static str> {
+        let imports = |program: &Installed, source: &str| program.imports.iter().any(|trace| trace == source);
+        let Some(installed) = self.programs.get(name) else { return Vec::new() };
+        crate::diag::SOURCES.into_iter().filter(|source| imports(installed, source)
+            && !self.programs.iter().any(|(other, program)| other != name && imports(program, source))).collect()
+    }
+
+    /// The traces that dropping `name` removes: its exports, and the diagnostic sources that it
+    /// alone imports. The server counts importing programs; a caller with readers of its own
+    /// must release those of these traces first.
+    pub fn dropped_with(&self, name: &str) -> Vec<String> {
+        let exports = self.programs.get(name).into_iter().flat_map(|installed| installed.exports.iter().cloned());
+        exports.chain(self.sole_sources(name).into_iter().map(String::from)).collect()
+    }
+
     /// Drop installed program `name`, releasing its dataflow immediately.
     ///
     /// Refuses (changing nothing) if any trace the program publishes still has a
@@ -390,6 +407,7 @@ impl Server {
             }
         }
 
+        let sources = self.sole_sources(name);
         let installed = self.programs.remove(name).unwrap();
         for t in &installed.imports {
             if let Some(c) = self.importers.get_mut(t) {
@@ -408,23 +426,7 @@ impl Server {
         // still exist), then remove the dataflow outright.
         drop(installed);
         worker.drop_dataflow(id);
-        // Diagnostic sources are installed on demand and have no independent
-        // owner. Reclaim any whose last importing program was just removed.
-        let garbage: Vec<_> = self
-            .programs
-            .iter()
-            .filter(|(source, program)| {
-                program.origin != Origin::Program
-                    && self.importers.get(*source).copied().unwrap_or(0) == 0
-            })
-            .map(|(source, _)| source.clone())
-            .collect();
-        for source in garbage {
-            // Dropping one source reclaims any others it leaves unused, so some may be gone.
-            if self.programs.contains_key(&source) {
-                self.drop_program(worker, &source)?;
-            }
-        }
+        for source in sources { self.drop_program(worker, source)?; }
         Ok(())
     }
 
