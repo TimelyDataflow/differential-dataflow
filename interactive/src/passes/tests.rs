@@ -1,6 +1,6 @@
 use super::*;
 use crate::scope_ir::{Program, Source};
-use super::super::dead_code;
+use super::super::{dead_code, Config};
 
 fn program(text: &str) -> Program { crate::lower::lower_bound(text) }
 fn optimized(text: &str) -> Program { let mut p = program(text); crate::passes::optimize(&mut p); p }
@@ -127,6 +127,28 @@ fn identical_imports_merge_but_different_contracts_remain() {
     let Item::Sub(child) = &p.root.items[0] else { panic!("expected child") };
     assert_eq!(child.imports[0].from, Source::Parent(Ref::Import(0)));
     assert!(!p.root.intern_imports());
+}
+
+/// `s` and `t` are the same loop. Once merged, `q` exports it once, and its two readers are one.
+#[test]
+fn merged_children_leave_one_export() {
+    let text = r#"input 0 as rows : (int, int);
+        q: {
+            set v = rows + v | distinct;
+            s: { set x = rows + x + v | distinct; }
+            t: { set x = rows + x + v | distinct; }
+        }
+        output one = q::s::x | negate;
+        output two = q::t::x | negate;"#;
+    let report = crate::plan::report(text, &|_| None, &Config::parse("none,structural").unwrap()).unwrap();
+    let root = &report.stages.last().unwrap().program.root;
+    let Item::Sub(q) = &root.items[0] else { panic!("expected q") };
+    assert_eq!((q.exports.len(), root.items.len()), (1, 2));
+    assert_eq!(root.exports[0].value, root.exports[1].value);
+    // The printed plan says so too, without another pass.
+    let printed = report.emit_ddp().unwrap().text;
+    let again = crate::plan::report(&printed, &|_| None, &Config::none()).unwrap();
+    assert_eq!(report.compare_final(&again), Vec::<String>::new(), "{printed}");
 }
 
 #[test]

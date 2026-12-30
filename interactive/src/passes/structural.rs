@@ -4,8 +4,8 @@ use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
 use crate::shapes::{ItemShapes, ScopeShapes};
 
-/// Optimize this scope (and, recursively, its children) in place, iterating
-/// these rewrites to a fixed point:
+/// Optimize this scope (and, recursively, its children) in place. Merge each child's identical
+/// exports, then iterate these rewrites to a fixed point:
 ///
 /// - collapse an `Arrange` whose input is already an arrangement
 ///   (an `Arrange` or a `Reduce`);
@@ -23,6 +23,7 @@ pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super:
             optimize_scope(child, &format!("{path}/{}", child.name), observe);
         }
     }
+    merge_exports(scope);
     let ordinals = super::item_ordinals(scope);
     let mut note = |scope: &Scope, action: &'static str, from, to| observe(path, scope, &ordinals, action, from, to);
     let mut dead: Vec<bool> = vec![false; scope.items.len()];
@@ -33,6 +34,23 @@ pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super:
         if !changed { break; }
     }
     compact(scope, &dead);
+}
+
+/// Read each value that a child exports through one slot. Deduplication in the child can leave
+/// several. They would keep readers here from looking identical, and two that pass on one
+/// grandchild's export have one spelling in DDP, so a printed plan could not tell them apart.
+fn merge_exports(scope: &mut Scope) {
+    let remap: Vec<Vec<usize>> = scope.items.iter_mut().map(|item| {
+        let Item::Sub(child) = item else { return Vec::new() };
+        let mut seen = std::collections::HashMap::new();
+        std::mem::take(&mut child.exports).into_iter().map(|export| {
+            let next = child.exports.len();
+            let slot = *seen.entry((export.value.clone(), export.shape.clone())).or_insert(next);
+            if slot == next { child.exports.push(export); }
+            slot
+        }).collect()
+    }).collect();
+    scope.for_each_ref(|r| if let Ref::ChildExport(i, e) = r { *e = remap[*i][*e]; });
 }
 
 /// Count, for each item, the references to it (`Local` or `ChildExport`)
