@@ -46,6 +46,10 @@ jobs:
   ldbc:
     name: LDBC and explanation suites (release)
     runs-on: ubuntu-latest
+    env:
+      # Backtraces keep their functions, files and lines. This leaves out types and variables, which
+      # only a debugger reads, and which are a third of the time to optimize and link each binary.
+      CARGO_PROFILE_RELEASE_DEBUG: limited
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
