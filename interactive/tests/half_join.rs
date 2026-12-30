@@ -1,6 +1,9 @@
 //! `half_join`: a delta join, two half joins whose results are delayed to their data times, is the
 //! join, at the root and inside an iterative scope, as inputs change over several epochs.
 
+#[path = "half_join/product.rs"]
+mod product;
+
 use interactive::server::host_time;
 use timely::progress::Antichain;
 use interactive::server::Server;
