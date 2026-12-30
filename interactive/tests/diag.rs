@@ -128,3 +128,22 @@ fn diagnostic_sources_have_a_width_before_publication() {
         assert!(server.published("diag.time").is_none());
     });
 }
+
+/// Installing a source for `q` would replace a program of the same name and strand its outputs.
+#[test]
+fn programs_cannot_take_the_name_of_a_source() {
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        server.set_diagnostics(diag::register(worker));
+        let rows = lower::lower_tree(parse::pipe::parse("input rows : (int, ()); output x = rows;"));
+        let error = server.install(worker, "diag.time", &rows).unwrap_err();
+        assert!(error.contains("reserved for a diagnostic source"), "{error}");
+
+        let mut q = lower::lower_tree(parse::pipe::parse("input time : ((int, int), ()); output y = time;"));
+        diag::bind_sources(&mut q).unwrap();
+        server.install(worker, "q", &q).unwrap();
+        server.drop_program(worker, "q").unwrap();
+        server.spin(worker);
+        assert!(server.trace_info().is_empty());
+    });
+}

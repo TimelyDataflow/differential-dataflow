@@ -49,6 +49,10 @@ impl Server {
         if name.is_empty() || name.contains("::") {
             return Err(format!("a program name must be non-empty and contain no `::`, got {:?}", name));
         }
+        // A diagnostic source is itself installed as a program, under its own name.
+        if crate::diag::is_source(name) {
+            return Err(format!("the program name {name:?} is reserved for a diagnostic source"));
+        }
         prog.check_root_width(name, |key| self.source_width(key))?;
         // An input is fed from outside, so it says what it holds, as a table declares its columns.
         for imp in &prog.root.imports {
