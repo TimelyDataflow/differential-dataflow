@@ -158,15 +158,12 @@ impl Template {
             input.from = st::Source::Parent(parent.lower_expr(expr));
             input.shape = None;
         }
-        // Several paths can name the same output. Keep the parent's slot order.
-        child.exports.clear();
-        for (key, slot) in wanted.iter().zip(export_slots(wanted, path)) {
-            if slot == child.exports.len() {
-                let mut export = self.root.exports.iter().find(|e| e.name == key.field).unwrap().clone();
-                export.shape = None;
-                child.exports.push(export);
-            }
-        }
+        // Keep the parent's slot order.
+        child.exports = wanted.iter().map(|key| {
+            let mut export = self.root.exports.iter().find(|e| e.name == key.field).unwrap().clone();
+            export.shape = None;
+            export
+        }).collect();
         let mut indices = work.path.clone();
         indices.push(parent.items.len());
         work.calls.push((indices, path.join("::"), func.clone()));

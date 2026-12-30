@@ -29,8 +29,9 @@ enum RefName {
     Path(PathKey),
 }
 
+/// The definition that a path reads, by the address of its scope. Every spelling has one key.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-struct PathKey { anchor: Vec<String>, target: Vec<String>, field: String }
+struct PathKey { target: Vec<String>, field: String }
 
 impl PathKey {
     fn display(&self) -> String {
@@ -60,14 +61,6 @@ fn scope_address(path: &[String]) -> String {
 fn export_lookup(key: &PathKey, address: &[String]) -> RefName {
     if key.target == address { RefName::Plain(key.field.clone()) }
     else { RefName::Path(key.clone()) }
-}
-
-fn export_slots(wanted: &[PathKey], address: &[String]) -> Vec<usize> {
-    let mut slots = HashMap::new();
-    wanted.iter().map(|key| {
-        let next = slots.len();
-        *slots.entry(export_lookup(key, address)).or_insert(next)
-    }).collect()
 }
 
 fn collect_scopes(funcs: &Functions, body: &[Stmt], path: &[String], visible: &mut HashMap<String, Vec<String>>,
@@ -176,7 +169,7 @@ fn resolve_path(parts: &[String], absolute: bool, here: &[String],
         panic!("path `{written}`: scope `{}` does not define field `{field}` ({})",
             scope_label(&target), scope_address(&target));
     }
-    (anchor.clone(), PathKey { anchor, target, field: field.clone() }, written)
+    (anchor, PathKey { target, field: field.clone() }, written)
 }
 
 fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
@@ -199,7 +192,7 @@ fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
                     plan.path_edges.entry(anchor).or_default().entry((dependent, needed)).or_default().insert(written);
                 }
             }
-            *expr = Expr::ResolvedPath { anchor: key.anchor, target: key.target, field: key.field };
+            *expr = Expr::ResolvedPath { target: key.target, field: key.field };
         }
         Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
         | Expr::Negate(e) | Expr::Scale(e) | Expr::FlatMap(e, _)
@@ -436,7 +429,7 @@ impl ScopeLower {
         match e {
             Expr::Name(name) => self.env.get(&RefName::Plain(name.clone())).cloned()
                 .unwrap_or_else(|| panic!("unresolved name `{}`", name)),
-            Expr::ResolvedPath { anchor, target, field } => self.env.get(&RefName::Path(PathKey { anchor: anchor.clone(), target: target.clone(), field: field.clone() })).cloned()
+            Expr::ResolvedPath { target, field } => self.env.get(&RefName::Path(PathKey { target: target.clone(), field: field.clone() })).cloned()
                 .unwrap_or_else(|| panic!("unresolved path `::{}::{}`", target.join("::"), field)),
             Expr::Path(..) => unreachable!("paths must be resolved before lowering"),
             Expr::Map(e, p)     => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Project(p.clone())] }) },
@@ -566,7 +559,7 @@ fn lower_scope_tree(
         let r = st::Ref::Import(s.imports.len());
         s.imports.push(st::Import { name: label.label(), from: st::Source::Input(label.clone()), shape: Some(shape.clone()) });
         names.push((name.clone(), r.clone()));
-        let path = PathKey { anchor: address.to_vec(), target: address.to_vec(), field: name.clone() };
+        let path = PathKey { target: address.to_vec(), field: name.clone() };
         assert!(s.env.insert(RefName::Plain(name.clone()), r.clone()).is_none(), "two inputs are named `{name}`");
         s.env.insert(RefName::Path(path), r);
     }
@@ -590,7 +583,7 @@ fn lower_scope_tree(
         let shape = declarations.get(name).and_then(|shape| (*shape).clone());
         vars.push(st::Var { name: (*name).to_string(), shape });
         s.env.insert(RefName::Plain((*name).to_string()), st::Ref::Var(idx));
-        s.env.insert(RefName::Path(PathKey { anchor: address.to_vec(), target: address.to_vec(), field: (*name).to_string() }), st::Ref::Var(idx));
+        s.env.insert(RefName::Path(PathKey { target: address.to_vec(), field: (*name).to_string() }), st::Ref::Var(idx));
         var_id.insert(*name, idx);
     }
 
@@ -645,7 +638,7 @@ fn lower_scope_tree(
                 if let Some(shape) = shape { work.lets.push((work.path.clone(), name.clone(), r.clone(), shape.clone())); }
                 names.push((name.clone(), r.clone()));
                 s.env.insert(RefName::Plain(name.clone()), r.clone());
-                s.env.insert(RefName::Path(PathKey { anchor: address.to_vec(), target: address.to_vec(), field: name }), r);
+                s.env.insert(RefName::Path(PathKey { target: address.to_vec(), field: name }), r);
             },
             ItemKind::Scope => {
                 let mut child_address = address.to_vec();
@@ -663,11 +656,10 @@ fn lower_scope_tree(
                         funcs[func].instantiate(&child_address, args, &wanted, &mut s, work)
                     }
                 };
-                let slots = export_slots(&wanted, &child_address);
                 let cidx = s.items.len();
                 s.items.push(st::Item::Sub(child));
                 s.labels.push(name.clone());
-                for (key, pos) in wanted.into_iter().zip(slots) {
+                for (pos, key) in wanted.into_iter().enumerate() {
                     s.env.insert(RefName::Path(key), st::Ref::ChildExport(cidx, pos));
                 }
             },
@@ -703,11 +695,8 @@ fn lower_scope_tree(
             exports.push(st::Export { name: name.clone(), value, shape: shape.clone() });
         }
     } else {
-        let mut seen = BTreeSet::new();
         for key in exports_wanted {
-            let lookup = export_lookup(key, address);
-            if !seen.insert(lookup.clone()) { continue; }
-            let r = s.env.get(&lookup).cloned()
+            let r = s.env.get(&export_lookup(key, address)).cloned()
                 .unwrap_or_else(|| panic!("path `{}` is unavailable in scope `{scope_name}`", key.display()));
             let name = if key.target == address { key.field.clone() } else { key.display() };
             exports.push(st::Export { name, value: r, shape: None });
@@ -1125,6 +1114,11 @@ mod tree_tests {
         let prog = lower_tree(parse(src));
         assert_eq!(child(child(&prog.root, "outer"), "fwd").exports.len(), 1);
         assert!(child(&prog.root, "other").imports.iter().any(|i| i.name == "::outer::fwd::labels"));
+        // Nor does a scope between the readers and the definition pass it on twice.
+        let nested = "input 0 as source : (int, int); outer: { mid: { fwd: { let labels = source; } } \
+            let result = mid::fwd::labels; } output out = outer::result + outer::mid::fwd::labels;";
+        let tree = lower_tree(parse(nested));
+        assert_eq!(child(child(&tree.root, "outer"), "mid").exports.len(), 1);
     }
 
     #[test]
