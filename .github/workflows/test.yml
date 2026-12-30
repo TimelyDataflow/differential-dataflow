@@ -98,18 +98,19 @@ jobs:
       - name: Late-install difftest sweep
         run: |
           DIFFTEST_SEED=40000000 DIFFTEST_CASES=500 DIFFTEST_ORACLES=split,reinstall \
-            cargo test --release -p interactive --test difftest -- --ignored --nocapture
+            cargo test --release -p interactive --test oracles -- difftest:: --ignored --nocapture
       # The explanation suite's heavier sweeps (soundness regression, fuzz)
       # are #[ignore]d for local debug runs but must gate merges. The metric
       # report is skipped (it prints, it does not assert).
       - name: Explanation suite (release, incl. ignored)
-        run: cargo test --release -p interactive --test explain -- --include-ignored --skip report_demand_excess
+        run: |
+          cargo test --release -p interactive --test oracles -- explain:: --include-ignored --skip report_demand_excess
       # Multitemporal programs against brute-force oracles, ignored by default as they run slowly in
       # debug: bitemporal balances and tri-temporal SCC with nested loops, at several worker counts.
       - name: Multitemporal oracles
         run: |
-          cargo test --release -p interactive --test bitemporal -- --include-ignored
-          cargo test --release -p interactive --test tritemporal -- --include-ignored
+          cargo test --release -p interactive --test oracles -- bitemporal:: --include-ignored
+          cargo test --release -p interactive --test oracles -- tritemporal:: --include-ignored
 
   # DDIR in WebAssembly, running the tutorial's lessons. Some calls, such as `Instant::now`,
   # compile for this target and then panic, so building it is not enough.

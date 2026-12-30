@@ -1,6 +1,6 @@
 //! SCC at `(system, a, b)` points, including corrections to earlier `(a, b)` points.
 //! Run on demand with:
-//! `cargo test --offline --release -p interactive --test tritemporal -- --ignored --nocapture`
+//! `cargo test --offline --release -p interactive --test oracles -- tritemporal:: --ignored --nocapture`
 //!
 //! Like `bitemporal.rs`, every worker advances and reads, worker 0 feeds and compares, and
 //! the oracle accumulates only the updates <= the requested point. Here the oracle uses
