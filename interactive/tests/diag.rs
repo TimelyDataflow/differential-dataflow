@@ -147,3 +147,23 @@ fn programs_cannot_take_the_name_of_a_source() {
         assert!(server.trace_info().is_empty());
     });
 }
+
+/// Dropping the last reader reclaims a source, so a source installed without a reader would stay.
+#[test]
+fn an_unread_source_is_not_installed() {
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        server.set_diagnostics(diag::register(worker));
+        let text = "input time : ((int, int), ()); input rows : (int, ()); output x = rows;";
+        let mut program = lower::lower_tree(parse::pipe::parse(text));
+        diag::bind_sources(&mut program).unwrap();
+        server.install(worker, "p", &program).unwrap();
+        assert_eq!(server.trace_info(), [("p::x".to_string(), 0)]);
+        // Without the passes the import remains, and so does its source.
+        server.set_passes(interactive::passes::Config::none());
+        server.install(worker, "q", &program).unwrap();
+        assert_eq!(server.trace_info(), [("diag.time", 1), ("p::x", 0), ("q::x", 0)].map(|(name, n)| (name.to_string(), n)));
+        server.drop_program(worker, "q").unwrap();
+        assert_eq!(server.trace_info(), [("p::x".to_string(), 0)]);
+    });
+}

@@ -67,7 +67,6 @@ impl Server {
         let invalid = |problems: Vec<String>| format!("program {name:?} is not valid: {}", problems.join("; "));
         crate::validate::structure(prog).map_err(invalid)?;
         // Validate every import before installing any diagnostic source.
-        let mut diagnostics = Vec::new();
         for imp in &prog.root.imports {
             if let st::Source::Trace(t) = &imp.from {
                 let key = t;
@@ -91,7 +90,6 @@ impl Server {
                     if !HostTime::from(self.diagnostics_epoch).less_equal(&as_of) {
                         return Err(format!("as-of {} is before diagnostic source {key:?}'s compaction frontier", progress::coordinates(&as_of)));
                     }
-                    diagnostics.push(key.clone());
                 }
             }
         }
@@ -111,9 +109,6 @@ impl Server {
         // What is rendered is what is validated: from here on nothing about the program can fail.
         let valid = crate::validate::validate(prog, &published).map_err(invalid)?;
         let output_shapes: Vec<_> = valid.outputs().map(|(export, shape)| (output_name(name, export), crate::shapes::columns(&shape))).collect();
-        for key in diagnostics {
-            if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
-        }
 
         let import_names: Vec<String> = prog
             .root
@@ -125,6 +120,11 @@ impl Server {
             })
             .collect();
         let export_names: Vec<String> = prog.root.exports.iter().map(|e| output_name(name, &e.name)).collect();
+        // The passes may have removed an unread import, so install only the sources that remain.
+        // Every other import was found published above.
+        for key in &import_names {
+            if !self.is_published(key) { self.install_diagnostics(worker, key); }
+        }
 
         let mut output_probes = HashMap::new();
         let root = &prog.root;
