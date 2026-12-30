@@ -9,7 +9,7 @@
 //! program reports — keeping each demanded row at its original multiplicity,
 //! exactly as the rewrite's own forward clone does via semijoin — must
 //! regenerate the queried output row. Tests marked `#[ignore]` are heavier sweeps meant for
-//! `cargo test --release -- --ignored`.
+//! `cargo test --release -p interactive --test oracles -- explain:: --ignored`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -350,7 +350,7 @@ fn greedy_shrink(
 
 /// Not an assertion — a report. Prints per-program total demand vs greedy
 /// 1-minimal totals, the working metric for the over-approximation work.
-/// Run with: cargo test --release -- --ignored report_demand_excess --nocapture
+/// Run with: cargo test --release -p interactive --test oracles -- --ignored report_demand_excess --nocapture
 #[test]
 #[ignore = "metric report; run with --release -- --ignored --nocapture"]
 fn report_demand_excess() {

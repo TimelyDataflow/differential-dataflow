@@ -46,11 +46,24 @@ jobs:
   ldbc:
     name: LDBC and explanation suites (release)
     runs-on: ubuntu-latest
+    env:
+      # Backtraces keep their functions, files and lines. This leaves out types and variables, which
+      # only a debugger reads, and which are a third of the time to optimize and link each binary.
+      CARGO_PROFILE_RELEASE_DEBUG: limited
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-      - name: Build the release server
-        run: cargo build --release -p ddir-server
+      # In one cargo call, so that the server and the suites are optimized side by side. The steps
+      # that run the suites name the same packages: cargo picks features for the packages named, and
+      # other features would build everything again.
+      - name: Build the release server and suites
+        run: |
+          cargo build --release -p ddir-server -p interactive --bin ddir_server --test oracles
+          # A renamed module would make its test filter silently pass with no tests.
+          tests=$(cargo test --release -p ddir-server -p interactive --test oracles -- --list --ignored)
+          for suite in difftest explain bitemporal tritemporal; do
+            grep -q "^${suite}::" <<< "$tests" || { echo "No ignored tests for $suite"; exit 1; }
+          done
       # One small server-backed workload; no data download or timing thresholds.
       - name: LDBC-derived correctness smoke
         run: |
@@ -98,18 +111,19 @@ jobs:
       - name: Late-install difftest sweep
         run: |
           DIFFTEST_SEED=40000000 DIFFTEST_CASES=500 DIFFTEST_ORACLES=split,reinstall \
-            cargo test --release -p interactive --test difftest -- --ignored --nocapture
+            cargo test --release -p ddir-server -p interactive --test oracles -- difftest:: --ignored --nocapture
       # The explanation suite's heavier sweeps (soundness regression, fuzz)
       # are #[ignore]d for local debug runs but must gate merges. The metric
       # report is skipped (it prints, it does not assert).
       - name: Explanation suite (release, incl. ignored)
-        run: cargo test --release -p interactive --test explain -- --include-ignored --skip report_demand_excess
+        run: |
+          cargo test --release -p ddir-server -p interactive --test oracles -- explain:: --include-ignored --skip report_demand_excess
       # Multitemporal programs against brute-force oracles, ignored by default as they run slowly in
       # debug: bitemporal balances and tri-temporal SCC with nested loops, at several worker counts.
       - name: Multitemporal oracles
         run: |
-          cargo test --release -p interactive --test bitemporal -- --include-ignored
-          cargo test --release -p interactive --test tritemporal -- --include-ignored
+          cargo test --release -p ddir-server -p interactive --test oracles -- bitemporal:: --include-ignored
+          cargo test --release -p ddir-server -p interactive --test oracles -- tritemporal:: --include-ignored
 
   # DDIR in WebAssembly, running the tutorial's lessons. Some calls, such as `Instant::now`,
   # compile for this target and then panic, so building it is not enough.

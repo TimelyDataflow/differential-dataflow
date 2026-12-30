@@ -359,7 +359,7 @@ fn cell(export: &str, rows: &Rows) -> String {
 /// bookkeeping changed about history), check every cell against the oracle, and write the grid
 /// data as JSON to `$DDIR_DEMO_JSON` if set.
 ///
-/// `cargo test -p interactive --offline --test bitemporal bitemporal_demo -- --ignored --nocapture`
+/// `cargo test -p interactive --offline --test oracles bitemporal_demo -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn bitemporal_demo() {

@@ -35,7 +35,7 @@
 //!
 //! **Running.** The sweep is `#[ignore]`d:
 //! ```text
-//! DIFFTEST_SEED=0 DIFFTEST_CASES=1000 cargo test --release -p interactive --test difftest -- --ignored --nocapture
+//! DIFFTEST_SEED=0 DIFFTEST_CASES=1000 cargo test --release -p interactive --test oracles -- difftest:: --ignored --nocapture
 //! ```
 //! - `DIFFTEST_ORACLES=workers,delta` runs only those oracles; the default is all of them.
 //! - `DIFFTEST_OUT=<dir>` keeps the case being run in `current.txt`, and each failure in
@@ -1482,7 +1482,7 @@ fn prune(c: &mut Case) {
 fn report(small: &Case, seed: u64, oracle: Oracle, why_small: &str, why: &str) -> String {
     let comment = |text: &str| text.lines().map(|l| format!("--   {l}\n")).collect::<String>();
     let name = oracle.name();
-    let run = "cargo test --release -p interactive --test difftest -- --ignored --nocapture";
+    let run = "cargo test --release -p interactive --test oracles -- difftest:: --ignored --nocapture";
     let passes = pass_names(subset(seed));
     let saved = if std::env::var("DIFFTEST_MINIMIZE").as_deref() == Ok("0") { "saved (not minimized)" } else { "minimized" };
     format!(
