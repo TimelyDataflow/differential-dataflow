@@ -9,6 +9,7 @@ use super::Report;
 impl Report {
     /// Differences after renaming scope-local items. Exported trace names remain observable.
     /// Collection topology is compared as given; scalar compilation proves pattern checks.
+    /// This diagnostic compares two supplied plans. Optimizing one again may change its graph.
     pub fn compare_final(&self, other: &Report) -> Vec<String> {
         let mut differences = Vec::new();
         if !self.unresolved.is_empty() || !other.unresolved.is_empty() {

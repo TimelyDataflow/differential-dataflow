@@ -83,7 +83,9 @@ fn run() -> Result<(), String> {
                     let stable = reparsed.emit_ddp_at(stage)?.text == printed.text;
                     eprintln!("Round trip: plan={}, text={}", if differences.is_empty() { "same" } else { "different" }, if stable { "stable" } else { "changed" });
                     for difference in &differences { eprintln!("Mismatch: {difference}"); }
-                    incomplete |= !differences.is_empty() || !stable;
+                    if !differences.is_empty() || !stable {
+                        return Err("round-trip diagnostic found a difference after replanning".into());
+                    }
                 }
             }
         } else {

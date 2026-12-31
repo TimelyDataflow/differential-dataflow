@@ -44,11 +44,12 @@ const PAIRS: &str = r#"
     output out = chain::seen | join(kept | map(((a, b, _), ()) -> (a, b)), (a, ((), b)) -> (a, b));
 "#;
 
-fn run(text: &'static str, config: Config, workers: usize) -> Vec<(String, String, i64)> {
+fn run(text: &str, config: Config, workers: usize) -> Vec<(String, String, i64)> {
+    let program = lower::lower_tree(parse::pipe::parse(text));
     let results = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
         server.set_passes(config);
-        server.install(worker, "p", &lower::lower_tree(parse::pipe::parse(text))).unwrap();
+        server.install(worker, "p", &program).unwrap();
         if worker.index() == 0 {
             server.feed("p", &0.into(), "list(1,0,3)\nlist(3,5)\nlist()", 0).unwrap();
         }
@@ -73,12 +74,12 @@ fn rows_need_no_key_between_indexes() {
 
 #[test]
 fn printed_plans_replay() {
+    let expected = run(PROGRAM, Config::none(), 1);
     for config in [Config::none(), Config::all()] {
         let first = plan::report(PROGRAM, &|_| None, &config).unwrap();
         let text = first.emit_ddp().unwrap().text;
         assert!(text.contains(": List(int)"), "{text}");
-        let second = plan::report(&text, &|_| None, &config).unwrap();
-        assert!(first.compare_final(&second).is_empty(), "{text}");
+        assert_eq!(run(&text, Config::none(), 1), expected, "{text}");
     }
 }
 

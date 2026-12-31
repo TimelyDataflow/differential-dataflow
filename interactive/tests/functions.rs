@@ -225,8 +225,8 @@ fn sum_in_a_function_lowers_without_time() {
         let text = plan.emit_ddp().unwrap().text;
         assert!(text.contains("| scale"), "{text}");
         assert!(!text.contains("lift") && !text.contains("join_function"), "{text}");
-        let again = plan::report(&text, &|_| None, &passes).unwrap();
-        assert!(plan.compare_final(&again).is_empty(), "{text}");
+        let again = plan::report(&text, &|_| None, &Config::none()).unwrap();
+        assert_eq!(plan.exports, again.exports, "{text}");
     }
 }
 
@@ -437,16 +437,20 @@ fn inputs_are_declared_by_label() {
         let c = call total { kept = as, amounts = orders + rates };
         output count = c::kept_amounts;
     "#;
+    // Only a label can be bound or passed, and only a name can be read.
+    let bound = |text: &str| {
+        let source = |_: &str| Some(Prod(vec![Int, Prod(vec![Int, Int])]));
+        let report = plan::report_bound(text, &[("orders", "shop::orders")], &source, &Config::none()).unwrap();
+        assert!(report.unresolved.is_empty() && report.stages.last().unwrap().problems.is_empty(), "{text}");
+        report.exports
+    };
+    let expected = bound(src);
     for config in [Config::none(), Config::all()] {
         let new = plan::report(src, &|_| None, &config).unwrap();
         for text in [new.emit_ddp_at(DdpStage::Parsed).unwrap().text, new.emit_ddp().unwrap().text] {
-            let again = plan::report(&text, &|_| None, &config).unwrap();
-            assert!(new.compare_final(&again).is_empty(), "{text}");
+            assert_eq!(bound(&text), expected, "{text}");
         }
     }
-    // Only a label can be bound or passed, and only a name can be read.
-    let bound = plan::report_bound(src, &[("orders", "shop::orders")], &|_| Some(Prod(vec![Int, Prod(vec![Int, Int])])), &Config::none()).unwrap();
-    assert!(bound.unresolved.is_empty());
     let message = |text: String| {
         let panic = std::panic::catch_unwind(|| lower::lower_tree(parse::pipe::parse(&text))).unwrap_err();
         panic.downcast_ref::<String>().cloned().unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string())

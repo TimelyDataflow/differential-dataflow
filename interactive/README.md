@@ -417,7 +417,9 @@ traces, and explanations. It is ignored by default; run a sweep with
 DIFFTEST_SEED=0 DIFFTEST_CASES=1000 cargo test --release -p interactive --test oracles -- difftest:: --ignored --nocapture
 ```
 
-Its module documentation lists the oracles, and how to pick them and replay a failure.
+The `plan` oracle emits DDP with a seed-selected set of passes and runs it with all optional passes off.
+It compares the exports at every epoch with those of the original program run with all passes on.
+The module documentation lists the oracles and how to pick them and replay a failure.
 
 ## Status
 
@@ -446,8 +448,13 @@ It installs no dataflow or generated source.
 It must fit every file.
 For example, `ddir-plan --width 2 --as-of '[7,3]' q.ddp` uses two coordinates.
 The declared width determines the shape of `lift` even when the floor ends in zeros.
-When reloading emitted DDP, supply the same width and bindings.
-`--check-roundtrip` does this automatically.
+When reloading emitted DDP, supply the same width, bindings and read floor.
+To inspect the emitted plan without further optimization, use `ddir-plan --passes none`.
+
+For an opt-in diagnostic, add `--check-roundtrip` to `--emit-ddp`.
+It plans the emitted text again with the same width, bindings, read floor and passes.
+It reports differences in the final graph or emitted text and exits unsuccessfully if either changes.
+A second optimization can find more work to do, so a difference alone does not establish a printing error.
 
 Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
 Both take an explicit pass configuration and default to one root coordinate and the as-of time of a fresh server.

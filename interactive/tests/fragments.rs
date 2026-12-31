@@ -11,10 +11,13 @@ fn rejects(src: &str, expected: &str) {
     assert!(message.contains(expected), "expected {expected:?}, got {message:?} for {src}");
 }
 fn rows(src: &str, feeds: Vec<(usize, String)>) -> Vec<(String, String, i64)> {
+    rows_with_passes(src, feeds, Config::all())
+}
+fn rows_with_passes(src: &str, feeds: Vec<(usize, String)>, passes: Config) -> Vec<(String, String, i64)> {
     let p = program(src);
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
-        server.set_passes(Config::parse("all").unwrap());
+        server.set_passes(passes);
         server.install(worker, "p", &p).unwrap();
         for (i, text) in feeds { server.feed("p", &i.into(), &text, 0).unwrap(); }
         for imp in &p.root.imports {
@@ -354,14 +357,14 @@ fn nested_variant_lists_and_equalities_build_only_survivors() {
         input 0 as a : (int, Option(Result((int,int),())));
         output out = a(doc, Some(Ok((u,u)))) |- ((doc,u),());
     "#;
-    assert_eq!(rows(src, vec![(0, "1 val=inject(1,inject(0,tuple(2,2))) diff=3\n1 val=inject(1,inject(0,tuple(2,9)))\n2 val=inject(0,tuple())\n3 val=inject(1,inject(1,tuple()))".into())]),
-        vec![("tuple(1,2)".into(), "tuple()".into(), 3)]);
+    let feeds = vec![(0, "1 val=inject(1,inject(0,tuple(2,2))) diff=3\n1 val=inject(1,inject(0,tuple(2,9)))\n2 val=inject(0,tuple())\n3 val=inject(1,inject(1,tuple()))".into())];
+    let expected = vec![("tuple(1,2)".into(), "tuple()".into(), 3)];
+    assert_eq!(rows(src, feeds.clone()), expected);
     let report = plan::report(src, &|_| None, &Config::parse("all").unwrap()).unwrap();
     let text = report.emit_ddp().unwrap().text;
     assert_eq!(text.matches("| flatmap(").count(), 1, "{text}");
     assert!(!text.contains(" head") && !text.contains("[]") && !text.contains(" match ("), "{text}");
-    let again = plan::report(&text, &|_| None, &Config::parse("all").unwrap()).unwrap();
-    assert!(report.compare_final(&again).is_empty());
+    assert_eq!(rows_with_passes(&text, feeds, Config::none()), expected);
 }
 
 #[test]
