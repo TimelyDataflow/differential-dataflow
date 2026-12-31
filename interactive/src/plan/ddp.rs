@@ -186,10 +186,8 @@ impl Names {
         let mut next = BTreeMap::new();
         let mut aliases = HashMap::new();
         // An output's name is its own, so an input that it publishes needs another.
-        // An output defines only an item. Any other output is written last, after the readers of
-        // its value, which must not wait for it: they would be lowered in another order.
         let outputs: BTreeSet<_> = scope.exports.iter().filter(|_| parent.is_none()).map(|e| &e.name).collect();
-        for (name, r) in scope.names.iter().filter(|(n, r)| matches!(r, Ref::Local(_)) || !outputs.contains(n)) { aliases.entry(r.clone()).or_insert_with(|| name.clone()); }
+        for (name, r) in scope.names.iter().filter(|(n, r)| !matches!(r, Ref::Import(_)) || !outputs.contains(n)) { aliases.entry(r.clone()).or_insert_with(|| name.clone()); }
         let authored = |r: &Ref| aliases.get(r).cloned();
         let imports: Vec<String> = scope.imports.iter().enumerate().map(|(i, import)| match &import.from {
             Source::Parent(r) => {
@@ -608,25 +606,6 @@ mod tests {
         let after = super::super::report(&text, &|_| None, &crate::passes::Config::none()).unwrap();
         assert!(before.compare_final(&after).is_empty(), "{text}");
         assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, text);
-    }
-
-    /// An output of a child's export is written after the value's readers. One that read it by the
-    /// output's name would wait for it, and lower after items that came later.
-    #[test]
-    fn readers_do_not_wait_for_an_output() {
-        for alias in ["", "let other = s::a;"] {
-            let text = format!(r#"
-                input 0 as rows : (int, int);
-                s: {{ let a = rows | negate; }}
-                output first = s::a;
-                {alias}
-                let q = first | min;
-                output second = rows | distinct | join(q, (k, (a, b)) -> (k, a));
-            "#);
-            let first = plan(&text).emit_ddp_at(DdpStage::Lowered).unwrap().text;
-            assert!(!first.contains("first |"), "{first}");
-            assert_eq!(plan(&first).emit_ddp_at(DdpStage::Lowered).unwrap().text, first);
-        }
     }
 
     /// A nested export is written by a path that every reader can use: from beside the scope that
