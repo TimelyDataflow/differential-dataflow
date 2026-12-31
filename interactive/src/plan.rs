@@ -396,6 +396,7 @@ fn node(node: &Node, names: &Names) -> String {
         Node::HalfJoin { stream, arrangement, strict, projection } => format!("{} | half_join({}, strict={strict}, {})", names.of(stream), names.of(arrangement), source_lambda(projection)),
         Node::Reduce { input, reducer: r, limit } => format!("{} | {}", names.of(input), reducer(r, *limit)),
         Node::Inspect { input, label } => format!("{} | inspect({})", names.of(input), quote(label)),
+        Node::Host { operator, inputs } => ddp::host_text(operator, inputs.iter().map(|r| names.of(r))),
     }
 }
 

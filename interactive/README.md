@@ -300,6 +300,7 @@ The implementation has four parts.
    shape of every collection. `ir.rs` is the vocabulary all of these are written in: lambdas,
    operator steps, reducers, and registered functions. `lambda.rs` is where the expression
    language plugs in: it parses, types, compiles and composes the lambdas in a program's slots.
+   `operator.rs` is where an embedding program adds operators with state of their own.
 2. **Rewrites** turn a program into another program. `passes/` holds the passes install runs,
    through one entry point, `passes::run`: dead-code removal, structural optimization, map
    composition, arrangement sharing, invariant motion, projection (fields nothing reads

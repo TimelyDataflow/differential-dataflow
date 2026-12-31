@@ -458,6 +458,20 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
                 Err(e) => fail(format!("join: {e}. The projection takes (key, (left, right)) as its input.")),
             }
         }
+        st::Node::Host { operator, inputs } => {
+            // A step answers for one time after another, so times must be totally ordered.
+            if level.width() != 1 { return fail(format!("{operator}: a host operator needs times of one coordinate, and these have {}", level.width())); }
+            let mut rows = Vec::new();
+            for r in inputs {
+                let c = shapes.of(r)?;
+                if c.diff != Shape::Int { return fail(format!("{operator} requires integer diffs")); }
+                match c.pair() { Ok(row) => rows.push(row), Err(e) => return fail(format!("{operator} {e}")) }
+            }
+            match crate::operator::Use::new(operator, rows) {
+                Ok(used) => Some(CollShape::new(Shape::Prod(vec![used.output.0, used.output.1]), level)),
+                Err(e) => fail(e),
+            }
+        }
         st::Node::HalfJoin { stream, arrangement, projection, .. } => {
             let (s, a) = (shapes.of(stream)?, shapes.of(arrangement)?);
             if s.diff != Shape::Int || a.diff != Shape::Int { return fail("half_join requires integer diffs".into()); }

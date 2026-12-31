@@ -58,6 +58,8 @@ pub(crate) trait Backend {
     /// See `scope_ir::Node::Reduce`.
     fn reduce<'s>(a: Self::Arr<'s>, reducer: ReduceKernel, level: Level) -> Self::Arr<'s>;
     fn inspect<'s>(c: Collection<'s, Time, Self::Container>, label: String) -> Collection<'s, Time, Self::Container>;
+    /// See [`crate::operator`]. Times have one coordinate.
+    fn host<'s>(scope: Scope<'s, Time>, inputs: Vec<Collection<'s, Time, Self::Container>>, operator: crate::operator::Use) -> Collection<'s, Time, Self::Container>;
 }
 
 /// Apply `step` to capabilities and rows, advertising the same summary to progress tracking.
@@ -278,8 +280,12 @@ pub(crate) fn render_tree<'s, B: Backend>(
                         let c = resolve(&items, &imports, &var_cols, input).collection();
                         Rendered::Collection(B::inspect(c, label.clone()))
                     },
+                    (st::Node::Host { inputs, .. }, Code::Host(operator)) => {
+                        let inputs = inputs.iter().map(|r| resolve(&items, &imports, &var_cols, r).collection()).collect();
+                        Rendered::Collection(B::host(scope, inputs, operator))
+                    },
                     // Named, so that a new kind of node is a compile error here.
-                    (st::Node::Linear { .. } | st::Node::Join { .. } | st::Node::HalfJoin { .. } | st::Node::Reduce { .. }, _) =>
+                    (st::Node::Linear { .. } | st::Node::Join { .. } | st::Node::HalfJoin { .. } | st::Node::Reduce { .. } | st::Node::Host { .. }, _) =>
                         unreachable!("validation compiles each operator's lambdas"),
                 };
                 items.push(RItem::Op(rendered.with_rows(rows.contains(&st::Ref::Local(index)))));

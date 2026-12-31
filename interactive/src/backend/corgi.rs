@@ -339,6 +339,10 @@ impl Backend for CorgiBackend {
             .as_collection()
     }
 
+    fn host<'s>(scope: Scope<'s, Time>, inputs: Vec<Collection<'s, Time, CC>>, operator: crate::operator::Use) -> Collection<'s, Time, CC> {
+        crate::runtime::host::operator(scope, inputs, operator)
+    }
+
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r> {
         Arr { arranged: a.arranged.enter_region(region), since: a.since }
     }

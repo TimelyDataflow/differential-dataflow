@@ -48,6 +48,8 @@ pub enum Expr {
     /// Replace each row by a list of `(row, time, diff)`. See `LinearOp::JoinFunction`.
     JoinFunction(Box<Expr>, Lambda),
     Inspect(Box<Expr>, String),
+    /// `first | name(rest, ..)`: the registered operator `name`. See `scope_ir::Node::Host`.
+    Host(String, Vec<Expr>),
     Concat(Vec<Expr>),
     Arrange(Box<Expr>),
 }

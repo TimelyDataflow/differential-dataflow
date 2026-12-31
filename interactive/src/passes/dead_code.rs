@@ -67,7 +67,7 @@ fn analyze(scope: &Scope, exports: Option<&[bool]>) -> Live {
                     | Node::Reduce { input, .. } | Node::Inspect { input, .. } => live.mark(input),
                     Node::Join { left, right, .. } => { live.mark(left); live.mark(right); }
                     Node::HalfJoin { stream, arrangement, .. } => { live.mark(stream); live.mark(arrangement); }
-                    Node::Concat(refs) => for r in refs { live.mark(r); },
+                    Node::Concat(refs) | Node::Host { inputs: refs, .. } => for r in refs { live.mark(r); },
                 }
             }
         }

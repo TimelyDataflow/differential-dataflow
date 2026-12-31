@@ -89,6 +89,7 @@ fn clone_node(node: &Node, m: impl Fn(&Ref) -> Ref) -> Node {
         Node::HalfJoin { stream, arrangement, strict, projection } => Node::HalfJoin { stream: m(stream), arrangement: m(arrangement), strict: *strict, projection: projection.clone() },
         Node::Reduce { input, reducer, limit } => Node::Reduce { input: m(input), reducer: reducer.clone(), limit: *limit },
         Node::Inspect { input, label } => Node::Inspect { input: m(input), label: label.clone() },
+        Node::Host { operator, inputs } => Node::Host { operator: operator.clone(), inputs: inputs.iter().map(&m).collect() },
     }
 }
 
@@ -774,7 +775,7 @@ fn pad_rows(scope: &mut Scope, shapes: &crate::shapes::ScopeShapes) {
                 }
             }
             Node::Join { projection, .. } | Node::HalfJoin { projection, .. } => wrap(projection, false, "(rows, ())"),
-            Node::Concat(_) | Node::Arrange(_) | Node::Reduce { .. } | Node::Inspect { .. } => {}
+            Node::Concat(_) | Node::Arrange(_) | Node::Reduce { .. } | Node::Inspect { .. } | Node::Host { .. } => {}
         }
     }
 }
@@ -1135,6 +1136,8 @@ impl<'a> Reverse<'a> {
             }
             // It reads its stream's whole times, as `lift` does.
             Node::HalfJoin { .. } => panic!("explain: half_join is not supported"),
+            // Only the operator knows which of its inputs an output came from.
+            Node::Host { operator, .. } => panic!("explain: the host operator `{operator}` is not supported"),
             Node::Join { left, right, projection } => {
                 let lt = resolve(self.orig, path, left);
                 let rt = resolve(self.orig, path, right);

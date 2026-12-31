@@ -115,6 +115,9 @@ fn check_body(scope: &st::Scope, name: &str) -> Result<(), String> {
                     "function `{name}`: `half_join` uses the caller's timestamp order to decide which updates match. Move it to the caller."
                 ));
             }
+            st::Item::Op(st::Node::Host { operator, .. }) => {
+                return Err(format!("function `{name}`: the operator `{operator}` needs concrete shapes. Move it to the caller."));
+            }
             st::Item::Op(st::Node::Linear { ops, .. }) => {
                 for op in ops {
                     let reason = match op {

@@ -48,6 +48,8 @@ pub struct Valid<'a> {
 pub(crate) enum Code {
     /// An operator without lambdas.
     None,
+    /// A host operator, at the shapes of its inputs.
+    Host(crate::operator::Use),
     /// One per op of the chain; `None` for the ops without a lambda.
     Linear(Vec<Option<Kernel>>),
     /// A join's or half join's projection.
@@ -259,6 +261,10 @@ fn compile(node: &Node, shapes: &ScopeShapes, level: Level) -> Result<Code, Stri
             let input = row(input);
             let (key, val) = input.pair()?;
             Code::Reduce(reduce_kernel(lambda, [&key, &val, &input.diff], *limit)?)
+        }
+        Node::Host { operator, inputs } => {
+            let inputs = inputs.iter().map(|r| row(r).pair()).collect::<Result<_, _>>()?;
+            Code::Host(crate::operator::Use::new(operator, inputs)?)
         }
         Node::Arrange(_) | Node::Concat(_) | Node::Inspect { .. } => Code::None,
     })

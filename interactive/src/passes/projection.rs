@@ -557,6 +557,13 @@ fn build_scope(
                         let input = plan.at(input)?;
                         builder.opaque(&output, &[input]);
                     }
+                    Node::Host { inputs, .. } => {
+                        // What the operator reads is its own affair, whatever
+                        // is read of its output.
+                        for input in inputs {
+                            builder.graph.seeds.extend(plan.at(input)?.all());
+                        }
+                    }
                     Node::Inspect { input, .. } => {
                         // Inspection is observable even if its collection has
                         // no downstream consumer.
@@ -712,6 +719,11 @@ fn rewrite_scope(scope: &mut st::Scope, plan: &PlannedScope, live: &[bool]) -> u
                 } => {
                     remap_ref(stream, &remap);
                     remap_ref(arrangement, &remap);
+                }
+                Node::Host { inputs, .. } => {
+                    for r in inputs {
+                        remap_ref(r, &remap);
+                    }
                 }
                 Node::Concat(refs) => {
                     for r in refs.iter_mut() {

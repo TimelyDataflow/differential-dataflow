@@ -207,7 +207,7 @@ fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
             resolve_expr(l, here, item, scopes, plan);
             resolve_expr(r, here, item, scopes, plan);
         }
-        Expr::Concat(parts) => for part in parts { resolve_expr(part, here, item, scopes, plan); },
+        Expr::Concat(parts) | Expr::Host(_, parts) => for part in parts { resolve_expr(part, here, item, scopes, plan); },
         Expr::Name(_) | Expr::ResolvedPath { .. } => {},
     }
 }
@@ -266,7 +266,7 @@ fn expr_free_names(expr: &Expr, out: &mut BTreeSet<RefName>) {
             | Expr::FlatMap(e, _) | Expr::Lift(e) | Expr::JoinFunction(e, _)
             | Expr::Inspect(e, _) | Expr::Arrange(e) => expr_free_names(e, out),
         Expr::Join(l, r, _) | Expr::HalfJoin(l, r, _, _) => { expr_free_names(l, out); expr_free_names(r, out); },
-        Expr::Concat(es) => { for e in es { expr_free_names(e, out); } },
+        Expr::Concat(es) | Expr::Host(_, es) => { for e in es { expr_free_names(e, out); } },
     }
 }
 
@@ -451,6 +451,10 @@ impl ScopeLower {
                 let left = self.lower_expr(l);
                 let right = self.lower_expr(r);
                 self.push(st::Node::Join { left, right, projection: p.clone() })
+            },
+            Expr::Host(operator, inputs) => {
+                let inputs = inputs.iter().map(|e| self.lower_expr(e)).collect();
+                self.push(st::Node::Host { operator: operator.clone(), inputs })
             },
             // A half join reads its stream as updates and only its second input arranged.
             Expr::HalfJoin(s, r, strict, p) => {

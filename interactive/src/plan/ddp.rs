@@ -220,6 +220,7 @@ impl Names {
                 Item::Op(Node::Reduce { .. }) => "reduce",
                 Item::Op(Node::Concat(_)) => "rows",
                 Item::Op(Node::Inspect { .. }) => "inspect",
+                Item::Op(Node::Host { operator, .. }) => operator,
                 Item::Sub(_) => unreachable!(),
             };
             fresh(&format!("{}_{role}", scope.labels.get(i).map(String::as_str).unwrap_or("item")), &mut used, &mut next)
@@ -474,6 +475,7 @@ impl Printer<'_> {
             Node::Inspect { input, label } => {
                 format!("{} | inspect({})", names.of(input), quoted(label)?)
             }
+            Node::Host { operator, inputs } => host_text(operator, inputs.iter().map(|r| names.of(r))),
         };
         writeln!(out, "{indent}{head} = {expr};").unwrap();
         Ok(())
@@ -484,6 +486,13 @@ fn aliases(aliases: &[(&String, &Ref)], names: &Names, defined: &mut BTreeSet<St
     for &(name, r) in aliases {
         if defined.insert(name.clone()) { writeln!(out, "{indent}let {name} = {};", names.raw(r)).unwrap(); }
     }
+}
+
+/// A host operator as it is written: `first | operator(rest, ..)`.
+pub(super) fn host_text(operator: &str, mut inputs: impl Iterator<Item = String>) -> String {
+    let first = inputs.next().expect("a host operator has an input");
+    let rest: Vec<_> = inputs.collect();
+    if rest.is_empty() { format!("{first} | {operator}") } else { format!("{first} | {operator}({})", rest.join(", ")) }
 }
 
 /// A reduce's limit as DDP writes it, before its lambda: `limit 1, `.

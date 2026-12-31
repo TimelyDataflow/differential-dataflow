@@ -386,6 +386,26 @@ None of them is sugar.
 A loop's round is the last coordinate of `lift`'s time.
 `lift` with `delay` makes an input row count at its own time only ([`upsert`](examples/recipes/upsert.ddp)).
 
+### Host operators
+
+A program embedding DDIR can add operators that keep state, such as a text index.
+It registers them by name with `operator::register`, as it registers functions for lambdas.
+A name after `|` that is not a step of the language is a registered operator, and its other inputs are arguments:
+
+```
+output top = documents | text_search(queries);
+```
+
+The inputs are rows `(k, v)` with keys of one shape and integer diffs.
+Each key's rows go to one worker.
+When a time is complete, the operator gets the changes of every input at that time and gives the changes of its output.
+Its output must depend only on the rows present, key by key, and not on the times at which they arrived.
+DDIR cannot check that.
+
+A host operator can stand at the root of a program or in a `region` there, but not in a loop, in a collection function, or where times have more than one coordinate.
+DDIR reads nothing inside it: every field of its inputs counts as used, and `explain` refuses it.
+See `operator.rs` for the interface.
+
 ### Arrangements and inspection
 
 | Operator | Result |

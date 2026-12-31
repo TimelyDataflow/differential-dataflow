@@ -19,6 +19,8 @@ pub mod ir;
 pub mod lambda;
 // Crate-only: canonical reducer definitions and value projection composition.
 mod reducers;
+// `HostOperator` and its registry: collections that the embedding program computes.
+pub mod operator;
 // The scope tree: `Program`, `Scope`, `Item`, `Node`, `Ref`, `Source` and their parts. Plain data,
 // so every field is public.
 pub mod scope_ir;

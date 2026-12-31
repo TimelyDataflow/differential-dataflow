@@ -56,7 +56,7 @@ pub(super) fn use_counts(scope: &Scope, dead: &[bool]) -> Vec<usize> {
                 | Node::Reduce { input, .. } | Node::Inspect { input, .. } => tally(input),
                 Node::Join { left, right, .. } => { tally(left); tally(right); },
                 Node::HalfJoin { stream, arrangement, .. } => { tally(stream); tally(arrangement); },
-                Node::Concat(refs) => for r in refs { tally(r); },
+                Node::Concat(refs) | Node::Host { inputs: refs, .. } => for r in refs { tally(r); },
             },
             Item::Sub(child) => for imp in &child.imports {
                 if let Source::Parent(r) = &imp.from { tally(r); }
