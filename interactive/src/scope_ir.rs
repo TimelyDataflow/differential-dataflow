@@ -464,6 +464,15 @@ impl Scope {
     /// Walk parents first because moving an import can expose duplicates in a child.
     /// Returns whether any slot moved.
     pub(crate) fn intern_imports(&mut self) -> bool {
+        let mut changed = self.intern_local_imports();
+        for item in &mut self.items {
+            if let Item::Sub(child) = item { changed |= child.intern_imports(); }
+        }
+        changed
+    }
+
+    /// Intern this scope's imports only, for walks that already visit each child.
+    pub(crate) fn intern_local_imports(&mut self) -> bool {
         let mut imports: Vec<_> = std::mem::take(&mut self.imports).into_iter().enumerate().collect();
         // A program's own inputs stay in the order written.
         imports.sort_by_key(|(_, import)| if let Source::Parent(r) = &import.from { Some(r.clone()) } else { None });
@@ -474,11 +483,8 @@ impl Scope {
             remap[old] = *seen.entry((import.from.clone(), import.shape.clone())).or_insert(next);
             if remap[old] == next { self.imports.push(import); }
         }
-        let mut changed = remap.iter().enumerate().any(|(old, new)| old != *new);
+        let changed = remap.iter().enumerate().any(|(old, new)| old != *new);
         if changed { self.for_each_ref(|r| if let Ref::Import(i) = r { *i = remap[*i]; }); }
-        for item in &mut self.items {
-            if let Item::Sub(child) = item { changed |= child.intern_imports(); }
-        }
         changed
     }
 
@@ -486,6 +492,11 @@ impl Scope {
     /// import edges, binds, and exports.
     pub(crate) fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
         for item in self.items.iter_mut() { item.for_each_ref(&mut f); }
+        self.for_each_result_ref(f);
+    }
+
+    /// References outside the items, which may read any item in the scope.
+    pub(crate) fn for_each_result_ref(&mut self, mut f: impl FnMut(&mut Ref)) {
         for b in self.binds.iter_mut() { f(&mut b.value); }
         for e in self.exports.iter_mut() { f(&mut e.value); }
         for (_, r) in &mut self.names { f(r); }

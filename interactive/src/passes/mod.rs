@@ -260,7 +260,8 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
         }
         // Import slots name edges, not distinct computations. Keep them interned even
         // with optional rewrites off, including programs supplied directly as IR.
-        changed |= program.root.intern_imports();
+        // The structural pass already does this in dependency order.
+        if !config.structural { changed |= program.root.intern_imports(); }
         if !changed { break; }
     }
 }
