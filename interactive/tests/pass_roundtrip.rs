@@ -3,7 +3,7 @@
 use interactive::{explain, lower, parse, plan};
 use interactive::passes::Config;
 
-const REPROS: [(&str, &str); 10] = [
+const REPROS: [(&str, &str); 8] = [
     ("F1",
     r#"input 0 as rows : (int, ());
         s: { set x = rows; }
@@ -58,18 +58,6 @@ const REPROS: [(&str, &str); 10] = [
         let all = rows | collect | map((k, _) -> (k, ()));
         output a = sum;
         output b = all;"#),
-    ("child scopes agree on export order after merging x into z",
-    r#"input i : (int, int);
-        input j : (int, int);
-        p: { z: { let v = i; } y: { let v = j; } }
-        q: { z: { let v = i; } y: { let v = j; } x: { let v = i; } }
-        output out = p::z::v + p::y::v + q::z::v + q::y::v + q::x::v;"#),
-    ("merging child exports exposes a redundant alias",
-    r#"input i : (int, int);
-        s: { t: { let b = i; } let c = t::b; }
-        let x = s::c;
-        let y = s::t::b;
-        output out = x + y;"#),
 ];
 
 fn roundtrip(first: plan::Report, config: Config, context: &str) {

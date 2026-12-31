@@ -58,8 +58,6 @@ impl MovedNames {
     fn new(scope: &Scope) -> Self {
         let used = scope.names.iter().map(|(n, _)| n.clone())
             .chain(scope.vars.iter().map(|v| v.name.clone()))
-            // An export keeps its name when the item that had it moves out.
-            .chain(scope.exports.iter().map(|e| e.name.clone()))
             .chain(scope.items.iter().filter_map(|i| if let Item::Sub(c) = i { Some(c.name.clone()) } else { None })).collect();
         let mut bindings = std::collections::HashMap::new();
         for (name, r) in &scope.names { bindings.entry(r.clone()).or_insert_with(|| name.clone()); }

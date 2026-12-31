@@ -4,8 +4,8 @@ use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::scope_ir::{Item, Node, Ref, Scope, Source};
 use crate::shapes::{ItemShapes, ScopeShapes};
 
-/// Optimize this scope (and, recursively, its children) in place. Merge each child's identical
-/// exports, then iterate these rewrites to a fixed point:
+/// Optimize this scope (and, recursively, its children) in place, iterating
+/// these rewrites to a fixed point:
 ///
 /// - collapse an `Arrange` whose input is already an arrangement
 ///   (an `Arrange` or a `Reduce`);
@@ -17,53 +17,22 @@ use crate::shapes::{ItemShapes, ScopeShapes};
 /// All are *within-scope*: a scope boundary is a semantic barrier,
 /// so nothing merges or moves across one.
 /// Observations are made before items are removed or renumbered.
-pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super::Observe<'_>) -> bool {
-    // Items are in dependency order. Give each child its predecessors' final export
-    // slots before interning its imports, or a permutation travels one sibling per round.
-    let mut changed = scope.intern_local_imports();
-    let mut slots = vec![Vec::new(); scope.items.len()];
-    let redirect = |r: &mut Ref, remap: &[Vec<usize>]| {
-        if let Ref::ChildExport(i, e) = r { *e = remap[*i][*e]; }
-    };
-    for (i, item) in scope.items.iter_mut().enumerate() {
-        item.for_each_ref(|r| redirect(r, &slots));
+pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super::Observe<'_>) {
+    for item in scope.items.iter_mut() {
         if let Item::Sub(child) = item {
-            changed |= optimize_scope(child, &format!("{path}/{}", child.name), observe);
-            slots[i] = merge_exports(child);
-            changed |= slots[i].iter().enumerate().any(|(old, new)| old != *new);
+            optimize_scope(child, &format!("{path}/{}", child.name), observe);
         }
     }
-    scope.for_each_result_ref(|r| redirect(r, &slots));
     let ordinals = super::item_ordinals(scope);
     let mut note = |scope: &Scope, action: &'static str, from, to| observe(path, scope, &ordinals, action, from, to);
     let mut dead: Vec<bool> = vec![false; scope.items.len()];
     loop {
-        let again = collapse_arranges(scope, &mut dead, &mut note)
+        let changed = collapse_arranges(scope, &mut dead, &mut note)
             | dedup(scope, &mut dead, &mut note)
             | fuse(scope, &mut dead, &mut note);
-        if !again { break; }
-        changed = true;
+        if !changed { break; }
     }
     compact(scope, &dead);
-    changed
-}
-
-/// Read each value that a child exports through one slot. Deduplication in the child can leave
-/// several. They would keep readers here from looking identical, and two that pass on one
-/// grandchild's export have one spelling in DDP, so a printed plan could not tell them apart.
-/// Order slots by the surviving references because a scope's structural key includes export order.
-fn merge_exports(child: &mut Scope) -> Vec<usize> {
-    let mut exports: Vec<_> = std::mem::take(&mut child.exports).into_iter().enumerate().collect();
-    exports.sort_by(|(_, a), (_, b)| a.value.cmp(&b.value));
-    let mut slots = vec![0; exports.len()];
-    let mut seen = std::collections::HashMap::new();
-    for (old, export) in exports {
-        let next = child.exports.len();
-        let slot = *seen.entry((export.value.clone(), export.shape.clone())).or_insert(next);
-        if slot == next { child.exports.push(export); }
-        slots[old] = slot;
-    }
-    slots
 }
 
 /// Count, for each item, the references to it (`Local` or `ChildExport`)
@@ -148,11 +117,10 @@ impl KeySets {
         })
     }
 
-    pub(super) fn collapse(&self, scope: &mut Scope, shapes: &ScopeShapes, path: &str, observe: &mut super::Observe<'_>) -> bool {
-        let mut changed = false;
+    pub(super) fn collapse(&self, scope: &mut Scope, shapes: &ScopeShapes, path: &str, observe: &mut super::Observe<'_>) {
         for (item, shapes) in scope.items.iter_mut().zip(&shapes.items) {
             if let (Item::Sub(child), ItemShapes::Sub(shapes)) = (item, shapes) {
-                changed |= self.collapse(child, shapes, &format!("{path}/{}", child.name), observe);
+                self.collapse(child, shapes, &format!("{path}/{}", child.name), observe);
             }
         }
         let ordinals = super::item_ordinals(scope);
@@ -166,10 +134,9 @@ impl KeySets {
                 dead[i] = true;
             }
         }
-        if !dead.contains(&true) { return changed; }
+        if !dead.contains(&true) { return; }
         scope.for_each_ref(|r| if let Ref::Local(i) = r { *i = remap[*i]; });
         compact(scope, &dead);
-        true
     }
 }
 
@@ -302,7 +269,9 @@ fn dedup(scope: &mut Scope, dead: &mut [bool], note: &mut dyn FnMut(&Scope, &'st
         redirects[i] = *seen.entry(item.key()).or_insert(i);
         dead[i] = redirects[i] != i;
     }
-    scope.for_each_result_ref(|r| rewrite(r, &redirects));
+    for b in &mut scope.binds { rewrite(&mut b.value, &redirects); }
+    for e in &mut scope.exports { rewrite(&mut e.value, &redirects); }
+    for (_, r) in &mut scope.names { rewrite(r, &redirects); }
     let mut changed = false;
     for (i, &first) in redirects.iter().enumerate() {
         if i != first { note(scope, "merged", i, first); changed = true; }
@@ -337,27 +306,6 @@ pub(super) fn compact(scope: &mut Scope, dead: &[bool]) {
 mod tests {
     use super::*;
     use crate::{ir::LinearOp, scope_ir::{Bind, Export}};
-
-    /// Reordering s0's exports swaps s1's imports, then its exports, and so on.
-    /// Each sibling must see the preceding one's final slots in the same walk.
-    #[test]
-    fn forwarded_exports_settle_in_one_walk() {
-        let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(r#"
-            input i : (int, int);
-            input j : (int, int);
-            s0: { let a = j; let b = i; }
-            s1: { let a = s0::a; let b = s0::b; }
-            s2: { let a = s1::a; let b = s1::b; }
-            output a = s2::a;
-            output b = s2::b;
-        "#));
-        let root = &mut program.root;
-        assert!(optimize_scope(root, "root", &mut |_, _, _, _, _, _| {}));
-        assert!(!root.intern_imports());
-        assert!(!optimize_scope(root, "root", &mut |_, _, _, _, _, _| {}));
-        assert_eq!(root.exports[0].value, Ref::ChildExport(2, 1));
-        assert_eq!(root.exports[1].value, Ref::ChildExport(2, 0));
-    }
 
     #[test]
     fn dedup_chains_in_one_walk() {

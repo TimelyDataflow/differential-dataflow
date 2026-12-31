@@ -240,10 +240,14 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
         }
         if config.structural {
             // Redirects can leave redundant names for the next dead-code pass.
-            changed |= structural::optimize_scope(&mut program.root, "root", observe);
+            let mut observe = |path: &str, scope: &Scope, ordinals: &[usize], action: &'static str, from: usize, to: usize| {
+                changed = true;
+                observe(path, scope, ordinals, action, from, to);
+            };
+            structural::optimize_scope(&mut program.root, "root", &mut observe);
             if let Some(key_sets) = structural::KeySets::find(&program.root) {
                 let (shapes, _) = infer(program, source);
-                changed |= key_sets.collapse(&mut program.root, &shapes, "root", observe);
+                key_sets.collapse(&mut program.root, &shapes, "root", &mut observe);
             }
         }
         if config.collapse_parent_arranges || config.hoist_invariant {
@@ -260,8 +264,7 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
         }
         // Import slots name edges, not distinct computations. Keep them interned even
         // with optional rewrites off, including programs supplied directly as IR.
-        // The structural pass already does this in dependency order.
-        if !config.structural { changed |= program.root.intern_imports(); }
+        changed |= program.root.intern_imports();
         if !changed { break; }
     }
 }

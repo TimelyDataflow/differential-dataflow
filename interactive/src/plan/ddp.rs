@@ -608,11 +608,39 @@ mod tests {
         assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, text);
     }
 
+    // Compare the lowered graphs directly. Even with optional passes off, preparation
+    // interns imports and could hide duplicate scope crossings.
+    fn lowered(text: &str) -> Report {
+        let program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
+        crate::validate::validate(&program, &|_| None).unwrap();
+        Report {
+            stages: vec![super::super::stage("as lowered", program, &|_| None)],
+            unresolved: Vec::new(), exports: BTreeMap::new(), context: Context::new(text), as_of: vec![0],
+        }
+    }
+
+    #[test]
+    fn renaming_and_reordering_preserve_both_computations() {
+        let before = lowered(r#"input i : (int, int); input j : (int, int);
+            p: { let x = i | negate; let y = j | min; let v = x + y; }
+            q: { let x = i | negate; let y = j | min; let v = x + y; }
+            output out = p::v + q::v;"#);
+        let after = lowered(r#"input i as z : (int, int); input j : (int, int);
+            q: { let y = j | min; let x = z | negate; let v = x + y; }
+            p: { let a = z | negate; let b = j | min; let c = a + b; }
+            output out = p::c + q::v;"#);
+        assert_eq!(before.stages[0].program.root.items.iter().filter(|i| matches!(i, Item::Sub(_))).count(), 2);
+        assert_eq!(before.compare_final(&after), Vec::<String>::new());
+    }
+
     /// A nested export is written by a path that every reader can use: from beside the scope that
     /// holds it, from outside a scope around it, and inside a function's body.
     #[test]
     fn nested_exports_are_paths_from_their_readers() {
         for text in [
+            r#"input 0 as i : (int, int);
+               u: { q: { let a = i + ::i; } }
+               output out = u::q::a;"#,
             r#"input 0 as i : (int, int);
                u: { q: { s: { let a = i | negate; } } let b = q::s::a | negate; r: { let c = q::s::a | min; } }
                output out = u::b + u::r::c;"#,
@@ -628,8 +656,11 @@ mod tests {
                s: { let c = call f { p = i }; let d = call f { p = c::o }; }
                output out = s::c::o + s::d::o;"#,
         ] {
-            let first = plan(text).emit_ddp_at(DdpStage::Lowered).unwrap().text;
-            assert_eq!(plan(&first).emit_ddp_at(DdpStage::Lowered).unwrap().text, first);
+            let before = lowered(text);
+            let first = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+            let after = lowered(&first);
+            assert_eq!(before.compare_final(&after), Vec::<String>::new(), "{first}");
+            assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, first);
             roundtrip(text);
         }
     }

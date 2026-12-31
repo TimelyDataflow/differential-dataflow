@@ -6,6 +6,11 @@
 //! `let`s and child scopes by dependency (a cycle among `let`s is an error;
 //! use `set` for recursion), then lowers exports and the `set` bodies
 //! (each emitting a `Bind`).
+//!
+//! Renaming local bindings or reordering independent statements can change slot numbers
+//! and construction order. For example, child scopes collect free names in sorted order.
+//! Each parent reference enters a child once, even if several names refer to it.
+//! Distinct computations remain distinct. Only an optimizer may decide to share them.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -29,7 +34,7 @@ enum RefName {
     Path(PathKey),
 }
 
-/// The definition that a path reads, by the address of its scope. Every spelling has one key.
+/// The target identifies the definition. The anchor only tells us how to reach it.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct PathKey { target: Vec<String>, field: String }
 
@@ -659,8 +664,8 @@ fn lower_scope_tree(
                 let cidx = s.items.len();
                 s.items.push(st::Item::Sub(child));
                 s.labels.push(name.clone());
-                for (pos, key) in wanted.into_iter().enumerate() {
-                    s.env.insert(RefName::Path(key), st::Ref::ChildExport(cidx, pos));
+                for (slot, key) in wanted.into_iter().enumerate() {
+                    s.env.insert(RefName::Path(key), st::Ref::ChildExport(cidx, slot));
                 }
             },
         }
@@ -916,6 +921,39 @@ mod tree_tests {
             let err = std::panic::catch_unwind(|| lower_tree(parse(src))).unwrap_err();
             let message = err.downcast_ref::<String>().expect("string panic");
             assert!(message.contains(expected), "{src}: {message}");
+        }
+    }
+
+    /// An alias or a second spelling can change the slot order, but each source enters once.
+    #[test]
+    fn one_import_per_parent_reference() {
+        let p = lower_tree(parse(r#"
+            input 0 as rows : (int, int);
+            let z = rows | negate;
+            let a = z;
+            s: { t: { let v = rows + ::rows + a + z; } let o = t::v; }
+            output out = s::o;"#));
+        let s = child(&p.root, "s");
+        assert_eq!(s.imports.len(), 2);
+        for source in [Source::Parent(Ref::Local(0)), Source::Parent(Ref::Import(0))] {
+            assert!(s.imports.iter().any(|i| i.from == source));
+        }
+        assert_eq!(child(s, "t").imports.len(), 2);
+    }
+
+    #[test]
+    fn calls_share_repeated_arguments_across_nested_scopes() {
+        for (args, count) in [("a = rows, b = rows", 1), ("a = a, b = z", 1), ("a = rows, b = z", 2)] {
+            let p = lower_tree(parse(&format!(r#"
+                input 0 as rows : (int, int);
+                func pair {{ input a : (int, int); input b : (int, int); t: {{ let v = a + b; }} output o = t::v; }}
+                let z = rows | negate;
+                let a = z;
+                let s = call pair {{ {args} }};
+                output out = s::o;"#)));
+            let s = child(&p.root, "s");
+            assert_eq!(s.imports.len(), count, "{args}");
+            assert_eq!(child(s, "t").imports.len(), count, "{args}");
         }
     }
 
@@ -1254,34 +1292,6 @@ mod optimize_tests {
             labels.sort_by_key(|(name, _)| name.to_string());
             use crate::scope_ir::InputId::{Name, Number};
             assert_eq!(labels, vec![("1", st::Source::Input(Number(1))), ("a", st::Source::Input(Name("a".into()))), ("b", st::Source::Input(Name("b".into())))]);
-        }
-    }
-
-    /// A scope has one import for each definition it reads, in the order of the definitions. The
-    /// names it reads them by, and how many, do not show.
-    #[test]
-    fn imports_do_not_depend_on_names() {
-        let imports = |body: &str| {
-            let p = lower_tree(parse(&format!(r#"
-                input 0 as rows : (int, int);
-                func pair {{ input a : (int, int); input b : (int, int); t: {{ let v = a + b; }} output o = t::v; }}
-                let z = rows | negate;
-                let a = z;
-                {body}
-                output out = s::o;"#)));
-            let Some(st::Item::Sub(s)) = p.root.items.last() else { panic!("expected a scope") };
-            let inner = s.items.iter().find_map(|i| if let st::Item::Sub(t) = i { Some(t.imports.len()) } else { None });
-            (s.imports.iter().map(|i| i.from.clone()).collect::<Vec<_>>(), inner)
-        };
-        use st::{Ref, Source::Parent};
-        for body in ["s: { let o = z - rows; }", "s: { let o = a - rows; }", "s: { let o = z + a - ::z + rows - ::rows; }"] {
-            assert_eq!(imports(body), (vec![Parent(Ref::Local(0)), Parent(Ref::Import(0))], None), "{body}");
-        }
-        let nested = "s: { t: { let v = rows + ::rows + a + z; } let o = t::v; }";
-        assert_eq!(imports(nested), (vec![Parent(Ref::Local(0)), Parent(Ref::Import(0))], Some(2)));
-        for (args, count) in [("a = rows, b = rows", 1), ("a = a, b = z", 1), ("a = rows, b = z", 2)] {
-            let (outer, inner) = imports(&format!("let s = call pair {{ {args} }};"));
-            assert_eq!((outer.len(), inner), (count, Some(count)), "{args}");
         }
     }
 
