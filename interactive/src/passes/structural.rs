@@ -17,40 +17,53 @@ use crate::shapes::{ItemShapes, ScopeShapes};
 /// All are *within-scope*: a scope boundary is a semantic barrier,
 /// so nothing merges or moves across one.
 /// Observations are made before items are removed or renumbered.
-pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super::Observe<'_>) {
+pub(super) fn optimize_scope(scope: &mut Scope, path: &str, observe: &mut super::Observe<'_>) -> bool {
+    let mut changed = false;
     for item in scope.items.iter_mut() {
         if let Item::Sub(child) = item {
-            optimize_scope(child, &format!("{path}/{}", child.name), observe);
+            changed |= optimize_scope(child, &format!("{path}/{}", child.name), observe);
         }
     }
-    merge_exports(scope);
+    changed |= merge_exports(scope);
     let ordinals = super::item_ordinals(scope);
     let mut note = |scope: &Scope, action: &'static str, from, to| observe(path, scope, &ordinals, action, from, to);
     let mut dead: Vec<bool> = vec![false; scope.items.len()];
     loop {
-        let changed = collapse_arranges(scope, &mut dead, &mut note)
+        let again = collapse_arranges(scope, &mut dead, &mut note)
             | dedup(scope, &mut dead, &mut note)
             | fuse(scope, &mut dead, &mut note);
-        if !changed { break; }
+        if !again { break; }
+        changed = true;
     }
     compact(scope, &dead);
+    changed
 }
 
 /// Read each value that a child exports through one slot. Deduplication in the child can leave
 /// several. They would keep readers here from looking identical, and two that pass on one
 /// grandchild's export have one spelling in DDP, so a printed plan could not tell them apart.
-fn merge_exports(scope: &mut Scope) {
+/// Order slots by the surviving references because a scope's structural key includes export order.
+fn merge_exports(scope: &mut Scope) -> bool {
+    let mut changed = false;
     let remap: Vec<Vec<usize>> = scope.items.iter_mut().map(|item| {
         let Item::Sub(child) = item else { return Vec::new() };
+        let mut exports: Vec<_> = std::mem::take(&mut child.exports).into_iter().enumerate().collect();
+        exports.sort_by(|(_, a), (_, b)| a.value.cmp(&b.value));
+        let mut slots = vec![0; exports.len()];
         let mut seen = std::collections::HashMap::new();
-        std::mem::take(&mut child.exports).into_iter().map(|export| {
+        for (old, export) in exports {
             let next = child.exports.len();
             let slot = *seen.entry((export.value.clone(), export.shape.clone())).or_insert(next);
             if slot == next { child.exports.push(export); }
-            slot
-        }).collect()
+            slots[old] = slot;
+            changed |= old != slot;
+        }
+        slots
     }).collect();
-    scope.for_each_ref(|r| if let Ref::ChildExport(i, e) = r { *e = remap[*i][*e]; });
+    if changed {
+        scope.for_each_ref(|r| if let Ref::ChildExport(i, e) = r { *e = remap[*i][*e]; });
+    }
+    changed
 }
 
 /// Count, for each item, the references to it (`Local` or `ChildExport`)
@@ -135,10 +148,11 @@ impl KeySets {
         })
     }
 
-    pub(super) fn collapse(&self, scope: &mut Scope, shapes: &ScopeShapes, path: &str, observe: &mut super::Observe<'_>) {
+    pub(super) fn collapse(&self, scope: &mut Scope, shapes: &ScopeShapes, path: &str, observe: &mut super::Observe<'_>) -> bool {
+        let mut changed = false;
         for (item, shapes) in scope.items.iter_mut().zip(&shapes.items) {
             if let (Item::Sub(child), ItemShapes::Sub(shapes)) = (item, shapes) {
-                self.collapse(child, shapes, &format!("{path}/{}", child.name), observe);
+                changed |= self.collapse(child, shapes, &format!("{path}/{}", child.name), observe);
             }
         }
         let ordinals = super::item_ordinals(scope);
@@ -152,9 +166,10 @@ impl KeySets {
                 dead[i] = true;
             }
         }
-        if !dead.contains(&true) { return; }
+        if !dead.contains(&true) { return changed; }
         scope.for_each_ref(|r| if let Ref::Local(i) = r { *i = remap[*i]; });
         compact(scope, &dead);
+        true
     }
 }
 

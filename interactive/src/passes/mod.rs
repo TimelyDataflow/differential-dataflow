@@ -240,14 +240,10 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
         }
         if config.structural {
             // Redirects can leave redundant names for the next dead-code pass.
-            let mut observe = |path: &str, scope: &Scope, ordinals: &[usize], action: &'static str, from: usize, to: usize| {
-                changed = true;
-                observe(path, scope, ordinals, action, from, to);
-            };
-            structural::optimize_scope(&mut program.root, "root", &mut observe);
+            changed |= structural::optimize_scope(&mut program.root, "root", observe);
             if let Some(key_sets) = structural::KeySets::find(&program.root) {
                 let (shapes, _) = infer(program, source);
-                key_sets.collapse(&mut program.root, &shapes, "root", &mut observe);
+                changed |= key_sets.collapse(&mut program.root, &shapes, "root", observe);
             }
         }
         if config.collapse_parent_arranges || config.hoist_invariant {
