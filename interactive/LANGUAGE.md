@@ -383,6 +383,15 @@ None of them is sugar.
 | `half_join(other, strict, f)` | `half_join(other, strict) \| map(f)`, without building the joined rows |
 
 `half_join` is the building block of delta joins, which never build the intermediate results of a multiway join; see the [`triangles`](examples/recipes/triangles.ddp) recipe.
+With several root coordinates, `half_join` compares times lexicographically.
+At `(revision, tick)`, a row from `(0, 5)` comes before an update at `(1, 3)`, so a single half join can read a later tick than its own.
+Two complementary half joins still give the ordinary join when each pair is delayed to the coordinatewise maximum of its times.
+
+A half join can wait for updates that precede its input in this order, even when the input time is closed.
+Sealing to `[[2,0],[0,5]]` closes `[1,0]` but leaves revision 0 open at ticks 5 and later.
+A half join at `[1,0]` can then block `spin` until revision 0 closes at every tick.
+One way to avoid this is to feed only the current revision and seal to `[revision+1,0]` before calling `spin`.
+
 A loop's round is the last coordinate of `lift`'s time.
 `lift` with `delay` makes an input row count at its own time only ([`upsert`](examples/recipes/upsert.ddp)).
 
