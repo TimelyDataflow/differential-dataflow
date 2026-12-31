@@ -95,7 +95,7 @@ fn node(a: &Node, b: &Node, map: &Mapping, scalar: bool, inputs: &[corgi::Shape]
     match (a, b) {
         (Node::Linear { input: a, ops: x }, Node::Linear { input: b, ops: y }) => map.same(a, b) && (!scalar || (x.len() == y.len() && x.iter().zip(y).enumerate().all(|(i, (a, b))| linear(a, b, inputs.get(i))))),
         (Node::Concat(a), Node::Concat(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| map.same(a, b)),
-        (Node::Host { operator: x, inputs: a }, Node::Host { operator: y, inputs: b }) => x == y && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| map.same(a, b)),
+        (Node::Host { operator: x, reduce: r, inputs: a }, Node::Host { operator: y, reduce: s, inputs: b }) => x == y && r == s && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| map.same(a, b)),
         (Node::Arrange(a), Node::Arrange(b)) => map.same(a, b),
         (Node::Join { left: a, right: b, projection: p }, Node::Join { left: c, right: d, projection: q }) => map.same(a, c) && map.same(b, d) && (!scalar || lambda(p, q, inputs.first())),
         (Node::HalfJoin { stream: a, arrangement: b, strict: s, projection: p }, Node::HalfJoin { stream: c, arrangement: d, strict: t, projection: q }) => map.same(a, c) && map.same(b, d) && s == t && (!scalar || lambda(p, q, inputs.first())),

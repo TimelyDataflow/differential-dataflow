@@ -262,9 +262,9 @@ fn compile(node: &Node, shapes: &ScopeShapes, level: Level) -> Result<Code, Stri
             let (key, val) = input.pair()?;
             Code::Reduce(reduce_kernel(lambda, [&key, &val, &input.diff], *limit)?)
         }
-        Node::Host { operator, inputs } => {
+        Node::Host { operator, reduce, inputs } => {
             let inputs = inputs.iter().map(|r| row(r).pair()).collect::<Result<_, _>>()?;
-            Code::Host(crate::operator::Use::new(operator, inputs)?)
+            Code::Host(crate::operator::Use::new(operator, *reduce, inputs)?)
         }
         Node::Arrange(_) | Node::Concat(_) | Node::Inspect { .. } => Code::None,
     })

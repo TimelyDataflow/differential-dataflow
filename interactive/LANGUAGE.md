@@ -388,23 +388,28 @@ A loop's round is the last coordinate of `lift`'s time.
 
 ### Host operators
 
-A program embedding DDIR can add operators that keep state, such as a text index.
+A program embedding DDIR can add reductions of its own, with its own way to maintain them.
 It registers them by name with `operator::register`, as it registers functions for lambdas.
-A name after `|` that is not a step of the language is a registered operator, and its other inputs are arguments:
+
+| Operator | Result |
+|---|---|
+| `host f(other, ..)` | for each key, what the operator `f` defines for the key's rows in this collection and the others, maintained by `f` |
+| `host reduce f(other, ..)` | the same rows, computed as `reduce` would: from all of a key's rows whenever one of them changes |
 
 ```
-output top = documents | text_search(queries);
+output top = documents | host text_search(queries);
 ```
 
-The inputs are rows `(k, v)` with keys of one shape and integer diffs.
-Each key's rows go to one worker.
-When a time is complete, the operator gets the changes of every input at that time and gives the changes of its output.
-Its output must depend only on the rows present, key by key, and not on the times at which they arrived.
-DDIR cannot check that.
+The inputs are rows `(k, v)` with keys of one shape and integer diffs, and the output has the same keys.
+As with `reduce`, a result depends only on the rows present for its key, and not on when they arrived.
 
-A host operator can stand at the root of a program or in a `region` there, but not in a loop, in a collection function, or where times have more than one coordinate.
-DDIR reads nothing inside it: every field of its inputs counts as used, and `explain` refuses it.
-See `operator.rs` for the interface.
+`host f` can stand at the root of a program or in a `region` there, but not in a loop or where times have more than one coordinate.
+`host reduce f` can stand wherever `reduce` can.
+It may do far more work, so DDIR never chooses it for you, except in the programs that `explain` makes.
+Neither can stand in a collection function.
+
+A program can be parsed and printed without its operators, but not validated or run.
+See `operator.rs` for the interface, and `operator::check` to test an operator.
 
 ### Arrangements and inspection
 

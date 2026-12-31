@@ -62,8 +62,9 @@
 //!   Write `(t)` for one coordinate.
 //!   A zero leaves a coordinate unchanged.
 //!   Inside one loop at root width one, `delay((_, n) -> (0, (256, n call bit_length) mul))` schedules by integer bit length.
-//! - `| name(other, ..)` — the host operator registered as `name`, over this collection and the
-//!   others: see [`crate::operator`]. Without others, `| name`.
+//! - `| host name(other, ..)` — the operator registered as `name`, over this collection and the
+//!   others: see [`crate::operator`]. Without others, `| host name`. `| host reduce name(other, ..)`
+//!   computes the same by evaluating the operator's definition in a reduce.
 //! - `a + b` (concat), `a - b` (concat with `b` negated). `+ b` and `- b` are stages like `| op`,
 //!   and each stage applies to everything to its left: `a | map(f) + b | distinct` is
 //!   `((a | map(f)) + b) | distinct`. To add a pipeline, parenthesize it or put it first.
@@ -958,8 +959,12 @@ impl Parser {
                 self.expect(&Token::RParen);
                 Expr::Inspect(Box::new(lhs), tag)
             },
-            Token::Ident(name) if crate::operator::lookup(&name).is_some() => {
+            Token::Ident(word) if word == "host" => {
                 self.next();
+                let mut name = self.parse_ident();
+                // `host reduce f` runs `f` by reduce; `host reduce(..)` is an operator of that name.
+                let reduce = name == "reduce" && matches!(self.peek(), Token::Ident(_));
+                if reduce { name = self.parse_ident(); }
                 let mut inputs = vec![lhs];
                 if *self.peek() == Token::LParen {
                     self.next();
@@ -972,9 +977,9 @@ impl Parser {
                         }
                     }
                 }
-                Expr::Host(name, inputs)
+                Expr::Host(name, reduce, inputs)
             },
-            other => panic!("expected a step or a registered operator after `|`, got {other}"),
+            other => panic!("expected a step after `|`, got {other}"),
         }
     }
 
@@ -1256,7 +1261,7 @@ mod tests {
             ("let b = a\n  | map((k, v) -> (k, \"x));\noutput c = b | inspect(\"b)]\") | map((k, v) -> (k, \"y\"));", "the `\"` on line 2 is not closed on that line"),
             ("let b = a\noutput c = b;", "expected `;`, got `output`"),
             ("output b = a | map((k, v) -> (k, v)));", "expected `;`, got `)`"),
-            ("output b = a | mpa((k, v) -> (k, v));", "expected a step or a registered operator after `|`, got `mpa`"),
+            ("output b = a | mpa((k, v) -> (k, v));", "expected a step after `|`, got `mpa`"),
             ("output b = a", "expected `;`, got the end of the program"),
         ] {
             let message = panic_text(text);

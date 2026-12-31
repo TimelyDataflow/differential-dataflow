@@ -154,6 +154,25 @@ impl Updates {
         Updates { keys, vals, diffs: sums.into() }
     }
 
+    /// The updates of each key, in order. Updates of one key must be adjacent, as consolidated
+    /// ones are.
+    pub fn by_key(&self) -> Vec<Self> {
+        let mut h = Heap::new();
+        let keys = self.keys.import(&mut h);
+        let mut start = 0;
+        h.group_bounds(&keys).into_iter().map(|end| self.select(&(std::mem::replace(&mut start, end)..end).collect::<Vec<_>>())).collect()
+    }
+
+    /// Whether the columns have one length and these shapes.
+    pub(crate) fn check(&self, shape: &(corgi::Shape, corgi::Shape)) -> Result<(), String> {
+        let rows = self.len();
+        if self.keys.len() != rows || self.vals.len() != rows {
+            return Err(format!("an output of {} keys, {} values and {rows} diffs", self.keys.len(), self.vals.len()));
+        }
+        let own = (self.keys.root().shape(), self.vals.root().shape());
+        if own == *shape { Ok(()) } else { Err(format!("an output of shape ({}, {}), declared as ({}, {})", own.0, own.1, shape.0, shape.1)) }
+    }
+
     /// The updates as text: each key and value as a feed writes it ([`print`]), and its diff.
     pub fn rows(&self) -> Vec<(String, String, Diff)> {
         print(&self.keys).into_iter().zip(print(&self.vals)).zip(self.diffs.ints().iter()).map(|((k,v), &d)| (k,v,d)).collect()
