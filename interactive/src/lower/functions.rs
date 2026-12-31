@@ -65,14 +65,14 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
         let (params, body) = pending.remove(&name).unwrap();
         let (mut program, work) = lower_body(body, &funcs, width);
         program.root.name = name.clone();
-        let root = &mut program.root;
+        let root = &program.root;
         if root.exports.is_empty() {
             return Err(format!("function `{name}` declares no outputs"));
         }
         if let Some(var) = root.root_feedback() {
             return Err(format!("function `{name}` needs an explicit loop for feedback variable `{}`", var.name));
         }
-        prepare_body(root, &name)?;
+        check_body(root, &name)?;
         let (inferred, problems) = shapes::infer(&program, &|_| None);
         work.check(&funcs, &inferred, &problems, &params).map_err(|e| format!("function `{name}`: {e}"))?;
         if let Some(issue) = problems.conflicts.first().or(problems.unknown.first()) {
@@ -101,24 +101,15 @@ fn name_shapes(text: &str, params: &[String]) -> String {
     out
 }
 
-fn prepare_body(scope: &mut st::Scope, name: &str) -> Result<(), String> {
+fn check_body(scope: &st::Scope, name: &str) -> Result<(), String> {
     for var in &scope.vars {
         if var.shape.as_ref().is_some_and(|row| !row.is_concrete()) {
             return Err(format!("function `{name}`: omit the generic type annotation on variable `{}`", var.name));
         }
     }
-    for item in &mut scope.items {
+    for item in &scope.items {
         match item {
-            st::Item::Sub(child) => {
-                // Absolute paths through this child would point into the caller.
-                // Use internal labels that the DDP printer gives fresh local names.
-                for (i, export) in child.exports.iter_mut().enumerate() {
-                    if export.name.contains("::") {
-                        export.name = format!("private:{i}");
-                    }
-                }
-                prepare_body(child, name)?;
-            }
+            st::Item::Sub(child) => check_body(child, name)?,
             st::Item::Op(st::Node::HalfJoin { .. }) => {
                 return Err(format!(
                     "function `{name}`: `half_join` uses the caller's timestamp order to decide which updates match. Move it to the caller."
@@ -167,15 +158,12 @@ impl Template {
             input.from = st::Source::Parent(parent.lower_expr(expr));
             input.shape = None;
         }
-        // Several paths can name the same output. Keep the parent's slot order.
-        child.exports.clear();
-        for (key, slot) in wanted.iter().zip(export_slots(wanted, path)) {
-            if slot == child.exports.len() {
-                let mut export = self.root.exports.iter().find(|e| e.name == key.field).unwrap().clone();
-                export.shape = None;
-                child.exports.push(export);
-            }
-        }
+        // Keep the parent's slot order.
+        child.exports = wanted.iter().map(|key| {
+            let mut export = self.root.exports.iter().find(|e| e.name == key.field).unwrap().clone();
+            export.shape = None;
+            export
+        }).collect();
         let mut indices = work.path.clone();
         indices.push(parent.items.len());
         work.calls.push((indices, path.join("::"), func.clone()));

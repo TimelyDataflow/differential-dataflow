@@ -458,6 +458,26 @@ impl Scope {
         self.for_each_ref(|r| if let Ref::Local(i) | Ref::ChildExport(i, _) = r { *i = remap[*i]; });
     }
 
+    /// One import per source edge and declared shape, keeping the first name for provenance.
+    /// Visit parents first because redirecting an import can expose duplicates in a child.
+    pub(crate) fn intern_imports(&mut self) -> bool {
+        let imports = std::mem::take(&mut self.imports);
+        let mut remap = Vec::with_capacity(imports.len());
+        let mut seen = std::collections::HashMap::new();
+        for import in imports {
+            let next = self.imports.len();
+            let index = *seen.entry((import.from.clone(), import.shape.clone())).or_insert(next);
+            if index == next { self.imports.push(import); }
+            remap.push(index);
+        }
+        let mut changed = remap.len() != self.imports.len();
+        if changed { self.for_each_ref(|r| if let Ref::Import(i) = r { *i = remap[*i]; }); }
+        for item in &mut self.items {
+            if let Item::Sub(child) = item { changed |= child.intern_imports(); }
+        }
+        changed
+    }
+
     /// Apply `f` to every `Ref` in this scope: operator inputs, child-scope
     /// import edges, binds, and exports.
     pub(crate) fn for_each_ref(&mut self, mut f: impl FnMut(&mut Ref)) {

@@ -28,6 +28,5 @@
 +    let again_filter = inner::reached | filter((k, ()) -> 0);
 +    set again = again_filter;
  };
--output out = outer::inner::reached;
 +-- Renderer: build an export arrangement.
-+output out = ::outer::inner::reached;
+ output out = outer::inner::reached;

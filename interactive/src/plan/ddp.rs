@@ -6,7 +6,7 @@ use std::fmt::Write;
 use corgi::Shape;
 use crate::ir::{Lambda, LinearOp, Reducer};
 use crate::names::identifier;
-use crate::scope_ir::{Item, Node, Ref, Scope, Source};
+use crate::scope_ir::{Export, Item, Node, Ref, Scope, Source};
 use crate::shapes::{self, ItemShapes, ScopeShapes};
 use super::Report;
 use crate::parse::{Expr, Stmt};
@@ -126,6 +126,31 @@ fn fresh(base: &str, used: &mut BTreeSet<String>, next: &mut BTreeMap<String, us
     name
 }
 
+/// Lowering names an export by its path when it only passes on a child's export. Readers spell
+/// that path, so the scope needs no binding for it.
+fn passes_on(export: &Export) -> Option<(usize, usize)> {
+    match export.value {
+        Ref::ChildExport(i, e) if export.name.contains("::") => Some((i, e)),
+        _ => None,
+    }
+}
+
+/// Each export of a child scope, as the scope that holds the child writes it. The path starts at
+/// the child: one from the root could descend into a scope that encloses the reader.
+fn export_paths(child: &Scope) -> Vec<String> {
+    let mut nested = BTreeMap::new();
+    child.exports.iter().zip(export_names(child)).map(|(export, name)| {
+        let name = match passes_on(export) {
+            Some((i, e)) => nested.entry(i).or_insert_with(|| {
+                let Item::Sub(inner) = &child.items[i] else { panic!("a child export reads a scope") };
+                export_paths(inner)
+            })[e].clone(),
+            None => name,
+        };
+        format!("{}::{name}", child.name)
+    }).collect()
+}
+
 // IR producers can use export names that are not identifiers. Nested exports
 // need local DDP bindings; a root export needs its own name, or the plan is not printed.
 fn export_names(scope: &Scope) -> Vec<String> {
@@ -137,7 +162,7 @@ fn export_names(scope: &Scope) -> Vec<String> {
         .collect();
     let mut next = BTreeMap::new();
     scope.exports.iter().map(|e| {
-        if e.name.contains("::") || identifier(&e.name) == e.name { e.name.clone() }
+        if passes_on(e).is_some() || identifier(&e.name) == e.name { e.name.clone() }
         else { fresh(&e.name, &mut used, &mut next) }
     }).collect()
 }
@@ -200,9 +225,7 @@ impl Names {
             fresh(&format!("{}_{role}", scope.labels.get(i).map(String::as_str).unwrap_or("item")), &mut used, &mut next)
         }).collect();
         let exports = scope.items.iter().map(|item| match item {
-            Item::Sub(child) => export_names(child).into_iter().map(|name| {
-                if name.contains("::") { name } else { format!("{}::{name}", child.name) }
-            }).collect(),
+            Item::Sub(child) => export_paths(child),
             _ => Vec::new(),
         }).collect();
         Self { items, imports, vars: scope.vars.iter().map(|v| v.name.clone()).collect(), exports, aliases, root: parent.is_none() }
@@ -310,7 +333,7 @@ impl Printer<'_> {
         let children: BTreeSet<_> = scope.items.iter().filter_map(|i| if let Item::Sub(s) = i { Some(&s.name) } else { None }).collect();
         let vars: Vec<_> = scope.vars.iter().enumerate().map(|(i, v)| (&v.name, Ref::Var(i))).collect();
         let mut bound = BTreeMap::new();
-        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).chain(vars.iter().map(|(n, r)| (*n, r))).chain(scope.exports.iter().map(|e| (&e.name, &e.value))) {
+        for (name, r) in scope.names.iter().map(|(n, r)| (n, r)).chain(vars.iter().map(|(n, r)| (*n, r))).chain(scope.exports.iter().filter(|e| passes_on(e).is_none()).map(|e| (&e.name, &e.value))) {
             if children.contains(name) || *bound.entry(name).or_insert(r) != r { return clash(name); }
         }
         // An output defines its name, so it cannot have the name even of the variable it publishes.
@@ -351,7 +374,7 @@ impl Printer<'_> {
         // Schedule aliases at their defining item, preserving authored-then-export order.
         let mut aliases_at = vec![Vec::new(); scope.items.len() + 1];
         let exports = scope.exports.iter().zip(&local_exports)
-            .filter(|(_, name)| !names.root && !name.contains("::"))
+            .filter(|(export, _)| !names.root && passes_on(export).is_none())
             .map(|(export, name)| (name, &export.value));
         let unread = unread_imports(scope, &names);
         // An output that names an item is printed as that item's definition.
@@ -400,7 +423,7 @@ impl Printer<'_> {
             let value = names.of(&export.value);
             if depth == 0 {
                 if let Some(output) = outputs.get(&export.name) { writeln!(out, "{indent}{output}").unwrap(); }
-            } else if !local.contains("::") && !defined.contains(&local) {
+            } else if passes_on(export).is_none() && !defined.contains(&local) {
                 writeln!(out, "{indent}let {local} = {value};").unwrap();
                 defined.insert(local);
             }
@@ -583,6 +606,63 @@ mod tests {
         let after = super::super::report(&text, &|_| None, &crate::passes::Config::none()).unwrap();
         assert!(before.compare_final(&after).is_empty(), "{text}");
         assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, text);
+    }
+
+    // Compare the lowered graphs directly. Even with optional passes off, preparation
+    // interns imports and could hide duplicate scope crossings.
+    fn lowered(text: &str) -> Report {
+        let program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
+        crate::validate::validate(&program, &|_| None).unwrap();
+        Report {
+            stages: vec![super::super::stage("as lowered", program, &|_| None)],
+            unresolved: Vec::new(), exports: BTreeMap::new(), context: Context::new(text), as_of: vec![0],
+        }
+    }
+
+    #[test]
+    fn renaming_and_reordering_preserve_both_computations() {
+        let before = lowered(r#"input i : (int, int); input j : (int, int);
+            p: { let x = i | negate; let y = j | min; let v = x + y; }
+            q: { let x = i | negate; let y = j | min; let v = x + y; }
+            output out = p::v + q::v;"#);
+        let after = lowered(r#"input i as z : (int, int); input j : (int, int);
+            q: { let y = j | min; let x = z | negate; let v = x + y; }
+            p: { let a = z | negate; let b = j | min; let c = a + b; }
+            output out = p::c + q::v;"#);
+        assert_eq!(before.stages[0].program.root.items.iter().filter(|i| matches!(i, Item::Sub(_))).count(), 2);
+        assert_eq!(before.compare_final(&after), Vec::<String>::new());
+    }
+
+    /// A nested export is written by a path that every reader can use: from beside the scope that
+    /// holds it, from outside a scope around it, and inside a function's body.
+    #[test]
+    fn nested_exports_are_paths_from_their_readers() {
+        for text in [
+            r#"input 0 as i : (int, int);
+               u: { q: { let a = i + ::i; } }
+               output out = u::q::a;"#,
+            r#"input 0 as i : (int, int);
+               u: { q: { s: { let a = i | negate; } } let b = q::s::a | negate; r: { let c = q::s::a | min; } }
+               output out = u::b + u::r::c;"#,
+            r#"input 0 as i : (int, int);
+               u: { q: { s: { t: { let a = i | negate; } } } let b = q::s::t::a | negate; }
+               output out = u::q::s::t::a + u::b;"#,
+            r#"input 0 as i : (int, int);
+               func f {
+                   input p : (int, int);
+                   u: { q: { s: { let b = p | min; let a = p | negate; } } let c = q::s::a + q::s::b; }
+                   output o = u::c + u::q::s::a;
+               }
+               s: { let c = call f { p = i }; let d = call f { p = c::o }; }
+               output out = s::c::o + s::d::o;"#,
+        ] {
+            let before = lowered(text);
+            let first = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+            let after = lowered(&first);
+            assert_eq!(before.compare_final(&after), Vec::<String>::new(), "{first}");
+            assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, first);
+            roundtrip(text);
+        }
     }
 
     /// Inputs print by their labels, and keep them, also when the program reads them in another order.

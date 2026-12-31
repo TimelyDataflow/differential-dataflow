@@ -120,13 +120,13 @@ fn identical_imports_merge_but_different_contracts_remain() {
     p.root.names.push(("alias".into(), Ref::Import(1)));
     let Item::Sub(child) = &mut p.root.items[0] else { panic!("expected child") };
     child.imports[0].from = Source::Parent(Ref::Import(1));
-    assert!(crate::passes::structural::merge_imports(&mut p.root) > 0);
+    assert!(p.root.intern_imports());
     assert_eq!(p.root.imports.len(), 2);
     assert_eq!(p.root.exports[0].value, Ref::Import(0));
     assert_eq!(p.root.names.last().unwrap().1, Ref::Import(0));
     let Item::Sub(child) = &p.root.items[0] else { panic!("expected child") };
     assert_eq!(child.imports[0].from, Source::Parent(Ref::Import(0)));
-    assert_eq!(crate::passes::structural::merge_imports(&mut p.root), 0);
+    assert!(!p.root.intern_imports());
 }
 
 #[test]
