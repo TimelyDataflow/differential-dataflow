@@ -38,7 +38,7 @@ A write frontier is the set of minimal times at which future writes are possible
 | `plan P from PATH` or `plan P begin` | Inspect the preparation stages using the live catalog. The program name labels the report only. |
 | `list` | Show installed programs, imports and exports. |
 | `diag` | Sample the worker logs and advance the diagnostic inputs. Requires diagnostics to be enabled. |
-| `drop P` | Remove a program and its outputs. Release dependent imports and tails first. |
+| `drop P` | Remove a program and its outputs, and any `diag.*` source that no other program reads. Release dependent imports and tails first. |
 | `exit` | Close the client session. On stdin this also shuts down the server, as does the end of stdin. |
 
 ### Replacing global tick
@@ -61,7 +61,9 @@ defaults. `DDIR_DIAGNOSTICS=1` turns on diagnostics: the server's own logging
 becomes the `diag.*` collections, sampled by `diag` (see `interactive/src/diag.rs`), and
 the views in [`diag.ddp`](diag.ddp) are installed as program `diag`, so
 `peek diag::time_by_statement` reads time by program statement like any other
-trace. `DDIR_WORKERS` selects the number of worker
+trace.
+The program names `diag.operator`, `diag.time`, `diag.time_retired` and `diag.records` are reserved even when diagnostics are off.
+`DDIR_WORKERS` selects the number of worker
 threads (default 1). `DDIR_PASSES` chooses the passes install runs on each program
 (default `all,-projection`; for example `none` or `all,-projection`, with names `dead-code`, `structural`,
 `collapse-parent-arranges`, `hoist-invariant`, `compose-maps`,

@@ -149,6 +149,11 @@ impl<Tr: TraceReader> TraceAgent<Tr> {
         reference
     }
 
+    /// This handle's own logical compaction frontier, as `get_logical_compaction` returns, through a shared reference.
+    ///
+    /// Other handles to the same trace may hold it back further.
+    pub fn logical_compaction(&self) -> &Antichain<Tr::Time> { &self.logical_compaction }
+
     /// The [OperatorInfo] of the underlying Timely operator
     pub fn operator(&self) -> &OperatorInfo {
         &self.operator

@@ -1,6 +1,7 @@
 //! Installing a program: shapes checked, imports bound, the dataflow built, exports published.
 
 use super::*;
+use timely::progress::frontier::AntichainRef;
 
 impl Server {
     /// Install `prog` under `name`: build its dataflow in `worker`, wiring each
@@ -49,6 +50,10 @@ impl Server {
         if name.is_empty() || name.contains("::") {
             return Err(format!("a program name must be non-empty and contain no `::`, got {:?}", name));
         }
+        // A diagnostic source is itself installed as a program, under its own name.
+        if crate::diag::is_source(name) {
+            return Err(format!("the program name {name:?} is reserved for a diagnostic source"));
+        }
         prog.check_root_width(name, |key| self.source_width(key))?;
         // An input is fed from outside, so it says what it holds, as a table declares its columns.
         for imp in &prog.root.imports {
@@ -63,12 +68,11 @@ impl Server {
         let invalid = |problems: Vec<String>| format!("program {name:?} is not valid: {}", problems.join("; "));
         crate::validate::structure(prog).map_err(invalid)?;
         // Validate every import before installing any diagnostic source.
-        let mut diagnostics = Vec::new();
         for imp in &prog.root.imports {
             if let st::Source::Trace(t) = &imp.from {
                 let key = t;
-                if let Some(output) = self.outputs.get(key) {
-                    if !output.since.less_equal(&as_of) || !self.traces.get_mut(key).unwrap().get_logical_compaction().less_equal(&as_of) {
+                if self.is_published(key) {
+                    if !self.trace_since(key).is_some_and(|since| since.less_equal(&as_of)) {
                         return Err(format!("as-of {} is before trace {key:?}'s compaction frontier", progress::coordinates(&as_of)));
                     }
                 } else {
@@ -87,7 +91,6 @@ impl Server {
                     if !HostTime::from(self.diagnostics_epoch).less_equal(&as_of) {
                         return Err(format!("as-of {} is before diagnostic source {key:?}'s compaction frontier", progress::coordinates(&as_of)));
                     }
-                    diagnostics.push(key.clone());
                 }
             }
         }
@@ -106,10 +109,7 @@ impl Server {
         let prog = &optimized;
         // What is rendered is what is validated: from here on nothing about the program can fail.
         let valid = crate::validate::validate(prog, &published).map_err(invalid)?;
-        let output_shapes: Vec<_> = valid.outputs().map(|(export, shape)| (output_name(name, export), crate::shapes::columns(&shape))).collect();
-        for key in diagnostics {
-            if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
-        }
+        let output_shapes: Vec<_> = valid.outputs().map(|(_, shape)| crate::shapes::columns(&shape)).collect();
 
         let import_names: Vec<String> = prog
             .root
@@ -121,8 +121,12 @@ impl Server {
             })
             .collect();
         let export_names: Vec<String> = prog.root.exports.iter().map(|e| output_name(name, &e.name)).collect();
+        // The passes may have removed an unread import, so install only the sources that remain.
+        // Every other import was found published above.
+        for key in &import_names {
+            if !self.is_published(key) { self.install_diagnostics(worker, key); }
+        }
 
-        let mut output_probes = HashMap::new();
         let root = &prog.root;
         let tapped = self.export_taps;
         let traces = &mut self.traces;
@@ -134,7 +138,7 @@ impl Server {
         }
 
         #[allow(clippy::type_complexity)]
-        let (published, inputs): (Vec<(String, crate::backend::corgi::ExportTrace, Option<crate::backend::corgi::ExportTap>)>, Vec<(InputId, ServerInput)>) =
+        let (published, inputs): (Vec<(String, Output, crate::backend::corgi::ExportTrace)>, Vec<(InputId, ServerInput)>) =
             host_dataflow(worker, |scope| {
                 use timely::dataflow::operators::core::UnorderedInput as _;
                 use timely::dataflow::operators::Probe;
@@ -175,7 +179,8 @@ impl Server {
                     .exports
                     .iter()
                     .zip(exports)
-                    .map(|(e, arranged)| {
+                    .zip(output_shapes)
+                    .map(|((e, arranged), shape)| {
                         let tap: Option<crate::backend::corgi::ExportTap> = tapped.then(Default::default);
                         let stream = match &tap {
                             Some(t) => crate::backend::corgi::tap_export(&arranged, t.clone()),
@@ -183,23 +188,23 @@ impl Server {
                         };
                         let probe = ProbeHandle::new();
                         stream.probe_with(&probe);
-                        let published = output_name(name, &e.name);
-                        output_probes.insert(published.clone(), probe);
-                        (published, arranged.trace, tap)
+                        let output = Output { width: root_width, owner: name.to_string(), shape, probe, tap, importers: 0 };
+                        (output_name(name, &e.name), output, arranged.trace)
                     })
                     .collect();
 
                 (published, inputs)
             });
 
-        self.shapes.extend(output_shapes);
-        for (export_name, trace, tap) in published {
-            self.outputs.insert(export_name.clone(), Output { width: root_width, owner: name.to_string(), probe: output_probes.remove(&export_name).unwrap(), since: Antichain::from_elem(as_of.clone()) });
-            if let Some(tap) = tap { self.taps.insert(export_name.clone(), tap); }
+        for (export_name, output, mut trace) in published {
+            // The program reads its imports from `as_of`, so its outputs mean nothing before it.
+            // A re-exported trace brings its producer's hold, which can be earlier: release that history.
+            trace.set_logical_compaction(AntichainRef::new(std::slice::from_ref(&as_of)));
+            self.outputs.insert(export_name.clone(), output);
             self.traces.insert(export_name, trace);
         }
         for t in &import_names {
-            *self.importers.entry(t.clone()).or_insert(0) += 1;
+            self.outputs.get_mut(t).expect("validated above").importers += 1;
         }
         let mut by_label: HashMap<InputId, ServerInput> = HashMap::new();
         for (label, mut handle) in inputs {
