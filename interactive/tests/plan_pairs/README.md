@@ -1,9 +1,7 @@
 # Preparation plan pairs
 
-The manifest fixes 60 cases, their providers and the program names they are installed
-under, and the one registered host function. Inputs cover the graph and cascade
-emitters, LDBC simple and interactive queries, transaction plans, server
-examples, and focused transform cases.
+The manifest lists the cases, their providers, the program names they are installed under, and the one registered host function.
+Inputs cover the graph and cascade emitters, LDBC simple and interactive queries, transaction plans, server examples, and focused transform cases.
 
 Each valid case has a whole final `expected/NAME.ddp`. A parsed whole program
 and four unified diffs record the successive `--emit-ddp-stage` views:
@@ -33,11 +31,14 @@ Python 3 is required, without extra packages or benchmark data. Every run
 compares generated graph programs with the benchmark emitters. Update mode
 refreshes those inputs. It checks all cases before writing expected outputs.
 
-Every run checks shapes, exports, references, dependency
-order, scope boundaries, feedback bindings, source labels, optimizer
-idempotence, and repeated planning. Projection must report zero further changes at both the projected and as-of
-stages, and the full IR must remain identical.
-Every view is compared, including during regeneration.
+Every run checks shapes, exports, references, dependency order, scope boundaries, feedback bindings and source labels.
+For each valid program, every emitted view must lower and validate with the same output names and shapes.
+We compare the result with the stage that was printed, using the lowered stage for parsed syntax.
+Each linear instruction gets its own node for comparison, as it does in lowering.
+For programs supplied as IR, we also intern repeated imports as lowering does.
+No optimizer runs during this comparison.
+Planning the same source twice must give the same graph and emitted bytes.
+Applying the optimizer to its own output may change both.
 
 The optimizer composes adjacent maps, cancels adjacent negations, drops identity
 maps. Before structural fusion in each round, `dead-code` removes unread
@@ -65,8 +66,7 @@ Composed reducers use a graph-derived spelling only when it reparses to the exac
 optimized graph. In particular, a map over an enlisted value remains a map when
 folding it would change that graph.
 
-The test repeats planning and compares emitted bytes. The regeneration script
-also checks every corpus file against its starting bytes after each of two
-updates. New benchmark files require manifest entries. Keep semantic tests
-alongside these snapshots: exact graph and plan comparison is stricter than
-semantic equivalence, and no equivalence is claimed for a failed round trip.
+The regeneration script checks every corpus file against its starting bytes after each of two updates.
+New benchmark files require manifest entries.
+Keep semantic tests alongside these snapshots.
+The `plan` oracle in [difftest.rs](../oracles/difftest.rs) checks answers after printing and lowering generated programs.

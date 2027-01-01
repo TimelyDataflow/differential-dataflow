@@ -1,9 +1,13 @@
-//! Minimized optional-pass round trips: compare topology, scalar graphs, and printed text.
+//! Check that each emitted program lowers to the graph that produced it.
 
+use std::collections::BTreeMap;
 use interactive::{explain, lower, parse, plan};
 use interactive::passes::Config;
 
-const REPROS: [(&str, &str); 8] = [
+const REPROS: [(&str, &str); 9] = [
+    ("as-of filter on a half join",
+    r#"input a : (int, ()); input b : (int, ());
+        output out = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#),
     ("F1",
     r#"input 0 as rows : (int, ());
         s: { set x = rows; }
@@ -60,13 +64,15 @@ const REPROS: [(&str, &str); 8] = [
         output b = all;"#),
 ];
 
-fn roundtrip(first: plan::Report, config: Config, context: &str) {
+fn roundtrip(first: plan::Report, context: &str) {
     let printed = first.emit_ddp().unwrap();
     assert_eq!(printed.lambdas.graph_changed, 0, "{context}");
-    let second = plan::report(&printed.text, &|_| None, &config).unwrap();
-    let differences = first.compare_final(&second);
+    let program = lower::lower_tree(parse::pipe::parse(&printed.text));
+    let valid = interactive::validate::validate(&program, &|_| None).unwrap_or_else(|e| panic!("{context}: {e:?}"));
+    let outputs: BTreeMap<_, _> = valid.outputs().map(|(name, shape)| (name.to_owned(), shape)).collect();
+    assert_eq!(first.exports, outputs, "{context}");
+    let differences = first.compare_lowered(plan::ddp::DdpStage::AsOf, program, &|_| None);
     assert!(differences.is_empty(), "{context}: {differences:?}");
-    assert_eq!(printed.text, second.emit_ddp().unwrap().text, "{context}");
 }
 
 #[test]
@@ -78,12 +84,12 @@ fn minimized_findings_roundtrip_with_every_pass_subset() {
         let config = Config::parse(&names).unwrap();
         for (finding, text) in REPROS {
             let report = plan::report(text, &|_| None, &config).unwrap();
-            roundtrip(report, config, &format!("{finding}: {names}"));
+            roundtrip(report, &format!("{finding}: {names}"));
         }
         let text = r#"input 0 as rows : (int,int); output out = rows | arrange;"#;
         let program = lower::lower_tree(parse::pipe::parse(text));
         let report = plan::report_program(explain::explain(&program), &|_| None, &config).unwrap();
-        roundtrip(report, config, &format!("F4 explanation: {names}"));
+        roundtrip(report, &format!("F4 explanation: {names}"));
     }
 }
 
@@ -99,7 +105,7 @@ fn variable_declarations_remain_distinct_from_inferred_shapes() {
         assert_eq!(printed.contains("var x : (int, int);"), !declaration.is_empty());
         assert_eq!(printed.contains("var x;"), declaration.is_empty());
         assert!(report.stages.iter().all(|s| s.problems.is_empty()));
-        roundtrip(report, config, declaration);
+        roundtrip(report, declaration);
     }
 }
 
@@ -119,7 +125,7 @@ fn loop_and_region_remain_distinct_without_feedback() {
         assert!(printed.contains("let timed = loop {"), "{printed}");
         assert!(printed.contains("let plain = region {"), "{printed}");
         assert_ne!(plan.exports["one"], plan.exports["two"]);
-        roundtrip(plan, Config::none(), "different clocks");
+        roundtrip(plan, "different clocks");
     }
 }
 
@@ -149,7 +155,7 @@ fn feedback_breaks_cycles_in_its_own_scope() {
         let next = x + r::s;
         output previous = r::s;
     "#;
-    roundtrip(plan::report(parent, &|_| None, &Config::none()).unwrap(), Config::none(), "parent feedback");
+    roundtrip(plan::report(parent, &|_| None, &Config::none()).unwrap(), "parent feedback");
     let error = plan::report(nested, &|_| None, &Config::none()).err().unwrap();
     assert!(error.contains("cycle between scopes or lets in `root`") && error.contains("r::s"), "{error}");
 }

@@ -132,7 +132,7 @@ fn switches_and_unlabelled_ir() {
     let Item::Sub(child) = first.stages.last().unwrap().program.root.items.last().unwrap() else { panic!() };
     assert!(child.imports.iter().any(|i| i.from == Source::Parent(Ref::Import(0))));
     let printed = first.emit_ddp().unwrap().text;
-    let second = crate::plan::report(&printed, &|_| None, &hoist()).unwrap();
+    let second = crate::plan::report(&printed, &|_| None, &Config::none()).unwrap();
     assert!(first.compare_final(&second).is_empty());
     assert_eq!(printed, second.emit_ddp().unwrap().text);
 }

@@ -80,7 +80,7 @@ fn printers_roundtrip_named_arms() {
     let report = plan::report_at(PROGRAM, &|_| None, &config, 0).unwrap();
     let text = report.emit_ddp().unwrap().text;
     assert!(text.contains("flatmap("), "{text}");
-    let again = plan::report_at(&text, &|_| None, &config, 0).unwrap();
+    let again = plan::report_at(&text, &|_| None, &passes::Config::none(), 0).unwrap();
     assert!(report.compare_final(&again).is_empty());
 }
 

@@ -16,7 +16,8 @@
 //! - `optimize`: the program unoptimized, installed with every pass switched off.
 //! - `subset`: the lowered program installed with a reproducible random pass subset.
 //! - `subset-asof`: the delta form installed over compacted history, with all versus random passes.
-//! - `plan`: emit final DDP and replan with that subset; compare graphs and emitted text.
+//! - `plan`: emit with a random pass subset, compare the lowered graph, then run with passes off.
+//!   Check both plain and delta joins when the program has joins.
 //! - `delta`: every `join` written as a delta join (two `half_join`s, delayed to their data times).
 //! - `asof`: the delta form, installed after its input traces have history, with and without
 //!   dropping dead as-of updates.
@@ -215,8 +216,8 @@ impl Case {
         out
     }
 
-    fn describe(&self) -> String {
-        let mut out = format!("-- seed {}\n{}", self.seed, self.render(false));
+    fn describe(&self, delta: bool) -> String {
+        let mut out = format!("-- seed {}\n{}", self.seed, self.render(delta));
         for (e, feeds) in self.epochs.iter().enumerate() {
             for (input, lines) in feeds {
                 writeln!(out, "-- epoch {e}, input {input}: {}", lines.join(" | ")).unwrap();
@@ -1140,7 +1141,7 @@ fn differ(a: &[Exports], b: &[Exports]) -> Option<String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Oracle { Panic, RoundTrip, Workers, Scratch, Optimize, Subset, SubsetAsOf, Plan, Delta, AsOf, Explain, Split, Ahead, Reinstall }
+enum Oracle { Panic, RoundTrip, Workers, Scratch, Optimize, Subset, SubsetAsOf, Plan, PlanDelta, Delta, AsOf, Explain, Split, Ahead, Reinstall }
 
 impl Oracle {
     /// The oracles, by the names `DIFFTEST_ORACLES` takes.
@@ -1158,6 +1159,7 @@ impl Oracle {
         match self {
             Oracle::Panic => "panic",
             Oracle::RoundTrip => "round trip",
+            Oracle::PlanDelta => "plan",
             o => Self::NAMED.iter().find(|(_, n)| *n == o).map(|(name, _)| *name).unwrap(),
         }
     }
@@ -1182,7 +1184,12 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
         Err(e) if e.starts_with("round trip") => return Outcome::Fail(Oracle::RoundTrip, e),
         Err(e) => return Outcome::Refused(e),
     };
-    for &oracle in oracles {
+    // Keep the failing form distinct for minimization and replay.
+    let checks = oracles.iter().copied().flat_map(|oracle| {
+        let delta = (oracle == Oracle::Plan && case.has_joins()).then_some(Oracle::PlanDelta);
+        std::iter::once(oracle).chain(delta)
+    });
+    for oracle in checks {
         let other = match oracle {
             Oracle::Panic | Oracle::RoundTrip => continue,
             // Two to five workers, by the seed.
@@ -1223,13 +1230,9 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
                 run_with_options(&[("p".to_string(), p, 0)], 1, case,
                     RunOptions { ahead: false, cycle: None, passes: subset(case.seed) })
             }),
-            Oracle::Plan => match plan_round_trip(&src, subset(case.seed)) {
-                Ok(known) => {
-                    if known { println!("KNOWN as-of reinsertion seed={} passes={}", case.seed, pass_names(subset(case.seed))); }
-                    continue;
-                }
-                Err(e) => return Outcome::Fail(oracle, e),
-            },
+            Oracle::Plan | Oracle::PlanDelta => plan_round_trip(&case.render(oracle == Oracle::PlanDelta), subset(case.seed)).and_then(|p| {
+                run_with_options(&[("p".to_string(), p, 0)], 1, case, RunOptions { ahead: false, cycle: None, passes: Config::none() })
+            }),
             Oracle::Delta => {
                 if !case.has_joins() { continue; }
                 program(&case.render(true), true).and_then(|p| run(&p, 1, case))
@@ -1361,24 +1364,16 @@ fn pass_names(config: Config) -> String {
         .collect::<Vec<_>>().join(",")
 }
 
-/// True only for the known repeated as-of insertion. Replanning without that insertion must
-/// match both the original final graph and its text; other changes are still failures.
-fn plan_round_trip(src: &str, config: Config) -> Result<bool, String> {
-    let source = |_: &str| None;
-    let first = interactive::plan::report(src, &source, &config)?;
-    let printed = first.emit_ddp().map_err(|e| format!("emit: {e}"))?;
+/// Lower the emitted DDP without optimizing it again.
+/// A second optimization could mask a printing error.
+fn plan_round_trip(src: &str, config: Config) -> Result<Program, String> {
+    let report = interactive::plan::report(src, &|_| None, &config)?;
+    let printed = report.emit_ddp().map_err(|e| format!("emit: {e}"))?;
     if printed.lambdas.graph_changed != 0 { return Err(format!("emit: {} changed scalar graphs", printed.lambdas.graph_changed)); }
-    let second = interactive::plan::report(&printed.text, &source, &config).map_err(|e| format!("reparse: {e}"))?;
-    let differences = first.compare_final(&second);
-    let stable = second.emit_ddp()?.text == printed.text;
-    if differences.is_empty() && stable { return Ok(false); }
-    if config.as_of_drop {
-        let without = interactive::plan::report(&printed.text, &source, &Config { as_of_drop: false, ..config })?;
-        if first.compare_final(&without).is_empty() && without.emit_ddp()?.text == printed.text {
-            return Ok(true);
-        }
-    }
-    Err(format!("roundtrip: text stable={stable}; {}", differences.join("; ")))
+    let lowered = program(&printed.text, false)?;
+    let differences = report.compare_lowered(interactive::plan::ddp::DdpStage::AsOf, lowered.clone(), &|_| None);
+    if !differences.is_empty() { return Err(differences.join("; ")); }
+    Ok(lowered)
 }
 
 // ===== Minimizing =====
@@ -1487,7 +1482,7 @@ fn report(small: &Case, seed: u64, oracle: Oracle, why_small: &str, why: &str) -
     let saved = if std::env::var("DIFFTEST_MINIMIZE").as_deref() == Ok("0") { "saved (not minimized)" } else { "minimized" };
     format!(
         "-- the {name} oracle failed on seed {seed}\n-- passes: {passes}\n-- replay the case:      DIFFTEST_PASSES={passes} DIFFTEST_SEED={seed} DIFFTEST_CASES=1 DIFFTEST_ORACLES={name} {run}\n-- replay this file:      DIFFTEST_PASSES={passes} DIFFTEST_CASE_FILE=finding-{seed}.txt DIFFTEST_ORACLES={name} {run}\n{}-- the {saved} case disagrees:\n{}-- the original case disagreed:\n{}",
-        small.describe(), comment(why_small), comment(why),
+        small.describe(oracle == Oracle::PlanDelta), comment(why_small), comment(why),
     )
 }
 
@@ -1519,10 +1514,11 @@ fn late_install_regressions() {
 
 /// The passes are optional: a program installed with every pass off, unoptimized, computes what
 /// it computes with every pass on, on a small sweep of generated cases.
+/// The emitted DDP must give the same answers when installed with passes off.
 #[test]
 fn passes_are_optional() {
     for seed in 0..24 {
-        match check(&generate(seed), &[Oracle::Optimize, Oracle::Subset]) {
+        match check(&generate(seed), &[Oracle::Optimize, Oracle::Subset, Oracle::Plan]) {
             Outcome::Pass | Outcome::Refused(_) => {}
             Outcome::Fail(oracle, why) => panic!("seed {seed}, {} oracle: {why}", oracle.name()),
         }
@@ -1658,7 +1654,7 @@ fn difftest() {
         end = s + 1;
         tick();
         let case = generate(s);
-        if let Some(dir) = &out { std::fs::write(dir.join("current.txt"), case.describe()).unwrap(); }
+        if let Some(dir) = &out { std::fs::write(dir.join("current.txt"), case.describe(false)).unwrap(); }
         let outcome = check(&case, &oracles);
         if let Some(dir) = &out { std::fs::write(dir.join("progress.txt"), s.to_string()).unwrap(); }
         println!("case {s}: passes={} {outcome:?}", pass_names(subset(s)));

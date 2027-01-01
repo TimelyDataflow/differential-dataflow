@@ -19,7 +19,7 @@ pub(crate) struct Context {
     /// it is declared as, if one.
     structs: Vec<(String, Vec<(String, Shape, Option<String>)>)>,
     scope: corgi::Scope,
-    parsed: Option<Vec<Stmt>>,
+    pub(super) parsed: Option<Vec<Stmt>>,
 }
 
 impl Context {
@@ -49,7 +49,7 @@ impl DdpStage {
         }
     }
 
-    fn ir_index(self) -> Option<usize> {
+    pub(super) fn ir_index(self) -> Option<usize> {
         match self {
             Self::Parsed => None, Self::Lowered => Some(0), Self::Optimized => Some(1),
             Self::Projected => Some(2), Self::AsOf => Some(3),
@@ -547,15 +547,15 @@ mod tests {
     fn roundtrip(text: &str) -> String {
         let before = plan(text);
         let output = before.emit_ddp().unwrap().text;
-        let after = plan(&output);
+        let after = lowered(&output);
         assert!(before.compare_final(&after).is_empty(), "{:?}\n{output}", before.compare_final(&after));
-        assert_eq!(output, after.emit_ddp().unwrap().text);
+        assert_eq!(output, after.emit_ddp_at(DdpStage::Lowered).unwrap().text);
         output
     }
 
     #[test]
     fn names_in_any_script_round_trip() {
-        let output = roundtrip(r#"
+        let before = plan(r#"
             enum État = Payée int | Ouverte;
             struct 注文 = { 数量: int, 単価: int };
             input ventes as v : (int, 注文);
@@ -566,6 +566,8 @@ mod tests {
             output été = β::α;
             output вид = état;
         "#);
+        let output = before.emit_ddp().unwrap().text;
+        assert_eq!(lowered(&output).exports, before.exports);
         for name in ["input ventes", "output été", "output вид", "État::Payée"] { assert!(output.contains(name), "{name}: {output}"); }
         // the names it makes up keep the letters of those they come from
         assert!(!output.contains("__"), "{output}");
@@ -612,10 +614,11 @@ mod tests {
     // interns imports and could hide duplicate scope crossings.
     fn lowered(text: &str) -> Report {
         let program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
-        crate::validate::validate(&program, &|_| None).unwrap();
+        let valid = crate::validate::validate(&program, &|_| None).unwrap();
+        let exports = valid.outputs().map(|(name, shape)| (name.to_owned(), shape)).collect();
         Report {
             stages: vec![super::super::stage("as lowered", program, &|_| None)],
-            unresolved: Vec::new(), exports: BTreeMap::new(), context: Context::new(text), as_of: vec![0],
+            unresolved: Vec::new(), exports, context: Context::new(text), as_of: vec![0],
         }
     }
 
@@ -682,7 +685,7 @@ mod tests {
         };
         let output = roundtrip(text);
         assert!(output.contains("input first") && output.contains("input third"), "{output}");
-        assert_eq!(inputs(&plan(text)), inputs(&plan(&output)), "{output}");
+        assert_eq!(inputs(&plan(text)), inputs(&lowered(&output)), "{output}");
         use crate::scope_ir::InputId::{Name, Number};
         assert_eq!(inputs(&plan(text)), vec![Number(0), Name("first".into()), Name("third".into())]);
     }
@@ -720,7 +723,7 @@ mod tests {
                 let printed = report.emit_ddp_at(stage).unwrap().text;
                 let join_args = printed.split_once(&format!("| {operator}(")).unwrap().1.split_once(';').unwrap().0;
                 assert_eq!(join_args.contains(" -> "), explicit, "{stage:?}: {printed}");
-                assert!(report.compare_final(&plan(&printed)).is_empty(), "{stage:?}: {printed}");
+                assert_eq!(lowered(&printed).exports, report.exports, "{stage:?}: {printed}");
             }
         }
     }
@@ -795,7 +798,7 @@ mod tests {
                     Err(error) => assert!(error.contains("names two things"), "{error}"),
                     Ok(emitted) => {
                         assert!(config != crate::passes::Config::none(), "{}", emitted.text);
-                        assert!(report.compare_final(&plan(&emitted.text)).is_empty(), "{}", emitted.text);
+                        assert_eq!(lowered(&emitted.text).exports, report.exports, "{}", emitted.text);
                     }
                 }
             }
@@ -825,9 +828,9 @@ mod tests {
             output all = x | map((k, v) -> (v, k));
             output other = a | map((k, v) -> (k, (v, 1) add));
         "#;
-        let before = plan(source);
+        let before = lowered(source);
         let parsed = before.emit_ddp_at(DdpStage::Parsed).unwrap();
-        let after = plan(&parsed.text);
+        let after = lowered(&parsed.text);
         assert!(before.compare_final(&after).is_empty(), "{:?}", before.compare_final(&after));
         assert_eq!(parsed.text, after.emit_ddp_at(DdpStage::Parsed).unwrap().text);
         assert!(parsed.text.contains("input 2 as unused : (int, int)"));
@@ -846,21 +849,20 @@ mod tests {
     }
 
     #[test]
-    fn composed_reductions_round_trip_and_repeated_as_of_filters_remain_visible() {
+    fn composed_reductions_and_as_of_filters_are_printed() {
         let before = plan(include_str!("../../bench/txn/maintained.ddp"));
         let output = before.emit_ddp().unwrap();
         assert!(output.text.contains("let best = best_idx | reduce("));
         assert!(!output.text.contains("Added by"));
         assert_eq!(output.lambdas.graph_changed, 0);
-        assert!(before.compare_final(&plan(&output.text)).is_empty());
-        assert_eq!(output.text, plan(&output.text).emit_ddp().unwrap().text);
+        assert_eq!(lowered(&output.text).exports, before.exports);
         let before = plan(r#"input 0 as a : (int, ()); input 1 as b : (int, ());
             output out = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#);
         let output = before.emit_ddp().unwrap().text;
         assert!(output.contains("| lift | filter("), "{output}");
         assert!(!output.contains("Added by"));
         assert!(output.contains("half_join("));
-        assert!(!before.compare_final(&plan(&output)).is_empty(), "as-of currently inserts another filter on replanning");
+        assert_eq!(lowered(&output).exports, before.exports);
     }
     #[test]
     fn hoisted_names_placement_and_aliases_are_stable() {

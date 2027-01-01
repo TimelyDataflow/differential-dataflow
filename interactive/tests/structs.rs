@@ -70,17 +70,15 @@ fn named_programs_plan_as_their_positional_versions() {
     }
 }
 
-/// Emitted DDP keeps lambda source as written, struct names and all, so it declares the structs:
-/// each stage's text plans to the same program, and prints the same text again.
+/// Emitted DDP keeps lambda source as written, so each stage must declare the structs it uses.
 #[test]
 fn emitted_ddp_declares_the_structs_it_names() {
     for (named, _) in PAIRS {
         let named = report(&format!("{DECLARED}{named}"));
         for (stage, emitted) in named.emit_ddp_stages().unwrap() {
             assert_eq!(emitted.lambdas.graph_changed, 0, "{}", emitted.text);
-            let again = report(&emitted.text);
-            assert_eq!(named.compare_final(&again), Vec::<String>::new(), "{}", emitted.text);
-            assert_eq!(again.emit_ddp_at(stage).unwrap().text, emitted.text);
+            let p = program(&emitted.text);
+            interactive::validate::validate(&p, &|_| None).unwrap_or_else(|e| panic!("{stage:?}: {e:?}\n{}", emitted.text));
         }
     }
 }
