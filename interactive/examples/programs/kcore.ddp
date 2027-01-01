@@ -7,7 +7,7 @@ let back = edges | map((a, b) -> (b, a));
 let symm = edges + back;
 
 peel: {
-    let active = symm + removals;
+    let active = ::symm + removals;
 
     -- Count degree of each node among active edges.
     let deg = active | map((n, _) -> n) | count;

@@ -7,8 +7,8 @@
  let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> ((wid, k), v));
  let wid = wr_all | map(((wid, k), v) -> (wid, (k, v)));
  let res = loop {
--    let wr_bad = wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
--    let writes = wid + (wr_bad | negate);
+-    let wr_bad = ::wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
+-    let writes = ::wid + (wr_bad | negate);
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var rollback;
 +    let wid_idx = ::wid | arrange;
@@ -17,21 +17,19 @@
 +    let writes_neg = wr_bad | negate;
 +    let writes = ::wid + writes_neg;
      let wk = writes | map((wid, (k, v)) -> (k, (wid, v)));
--    let rk = reads | map(((rid, k), e) -> (k, (rid, e)));
+     let rk = ::reads | map(((rid, k), e) -> (k, (rid, e)));
 -    let pairs = rk | join(wk, (k, ((rid, e), (wid, v))) -> ((k, rid, e), (wid, v))) | filter(((_, rid, _), (wid, _)) -> (wid, rid) lt);
 -    let best = pairs | map((kre, (wid, v)) -> (kre, (wid neg, v))) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
-+    let rk = ::reads | map(((rid, k), e) -> (k, (rid, e)));
 +    let rk_idx = rk | arrange;
 +    let wk_idx = wk | arrange;
 +    let pairs = rk_idx | join(wk_idx, (k, ((rid, e), (wid, v))) -> ((k, rid, e), (wid, v))) | filter(((_, rid, _), (wid, _)) -> (wid, rid) lt);
 +    let best = pairs | map((kre, (wid, v)) -> (kre, (wid neg, v))) | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
      let bad_seen = best | filter(((_, _, e), (_, v)) -> (v, e) ne) | map(((_, rid, _), _) -> (rid, ()));
      let seen = best | map(((k, rid, _), _) -> ((rid, k), ()));
--    let rkk = reads | map((rk, _) -> (rk, ()));
+     let rkk = ::reads | map((rk, _) -> (rk, ()));
 -    let unseen = rkk + (seen | negate);
--    let bad_absent = unseen | join(reads, ((rid, _), ((), e)) -> ((rid, e), ())) | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
+-    let bad_absent = unseen | join(::reads, ((rid, _), ((), e)) -> ((rid, e), ())) | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
 -    set rollback = bad_seen + bad_absent | distinct;
-+    let rkk = ::reads | map((rk, _) -> (rk, ()));
 +    let unseen_neg = seen | negate;
 +    let unseen = rkk + unseen_neg;
 +    let unseen_idx = unseen | arrange;

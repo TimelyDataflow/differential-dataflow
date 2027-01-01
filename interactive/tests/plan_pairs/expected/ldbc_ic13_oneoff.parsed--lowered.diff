@@ -23,8 +23,8 @@
      let met = best | map((rid, _) -> (rid, ()));
 -    let open = by_rid + (by_rid | join(met, (rid, (row, ())) -> (rid, row)) | negate);
 -    let near = by_rid | join(best, (rid, ((side, node, d), b)) -> (rid, (side, node, d, b))) | filter((_, (_, _, d, b)) -> ((d, d) add, b) lt) | map((rid, (side, node, d, _)) -> (rid, (side, node, d)));
--    let grow = open + near | map((rid, (side, node, d)) -> (node, (rid, side, d))) | join(friend, (_, ((rid, side, d), (next, _))) -> ((rid, side, next, (d, 1) add), ()));
--    set search = starts + search + grow | map(((rid, side, node, d), ()) -> ((rid, side, node), d)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | map(((rid, side, node), d) -> ((rid, side, node, d), ()));
+-    let grow = open + near | map((rid, (side, node, d)) -> (node, (rid, side, d))) | join(::friend, (_, ((rid, side, d), (next, _))) -> ((rid, side, next, (d, 1) add), ()));
+-    set search = ::starts + search + grow | map(((rid, side, node, d), ()) -> ((rid, side, node), d)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | map(((rid, side, node), d) -> ((rid, side, node, d), ()));
 +    let by_rid_idx = by_rid | arrange;
 +    let met_idx = met | arrange;
 +    let open_neg = by_rid_idx | join(met_idx, (rid, (row, ())) -> (rid, row)) | negate;

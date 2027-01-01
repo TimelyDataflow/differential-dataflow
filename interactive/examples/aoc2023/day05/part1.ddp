@@ -11,13 +11,13 @@ let entries = entries_in | map(((stage, dst, src, len), _) -> (stage, (dst, src,
 chain: {
     let cur = active | filter(((stage, _), _) -> (stage, 6) le);
     let cands = cur | map(((stage, idx), _) -> (stage, idx))
-        | join(entries, (stage, (idx, (dst, src, len))) -> ((stage, idx, dst, src, len), ()))
+        | join(::entries, (stage, (idx, (dst, src, len))) -> ((stage, idx, dst, src, len), ()))
         | filter(((_, idx, _, src, len), _) -> ((src, idx) le, (idx, (src, len) add) lt) all);
     -- key (stage, idx, dst, src, len)
     let mapped  = cands | map(((stage, idx, dst, src, _), _) -> (((stage, 1) add, ((idx, dst) add, src) sub), ()));
     let covered = cands | map(((stage, idx, _, _, _), _) -> ((stage, idx), ())) | distinct;
     let unmapped = (cur - covered) | map(((stage, idx), _) -> (((stage, 1) add, idx), ()));
-    set active = seeds + mapped + unmapped | distinct;
+    set active = ::seeds + mapped + unmapped | distinct;
 }
 
 output result = chain::active | filter(((stage, _), _) -> (stage, 7) eq)

@@ -4,8 +4,8 @@ func reach<K> {
     input edges : (K, K);
 
     let traversal = loop {
-        let next = seen | join(edges, (_, (_, dst)) -> (dst, ()));
-        set seen = seeds + next | distinct;
+        let next = seen | join(::edges, (_, (_, dst)) -> (dst, ()));
+        set seen = ::seeds + next | distinct;
     };
     output vertices = traversal::seen;
 }

@@ -24,24 +24,24 @@ let base = rk | join(store, (k, ((rid, e), (sw, v))) -> ((k, rid, e), (sw neg, v
 
 res: {
     -- this epoch's writes of transactions not (currently) rolled back.
-    let wr_bad = wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
-    let writes = wid + (wr_bad | negate);
+    let wr_bad = ::wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
+    let writes = ::wid + (wr_bad | negate);
 
     -- each read paired with every surviving prior write to its key, the store's
     -- among them; the LATEST wins: min over (-wid, v).
     let wk = writes | map((wid, (k, v)) -> (k, (wid, v)));
-    let pairs = rk | join(wk, (k, ((rid, e), (wid, v))) -> ((k, rid, e), (wid neg, v)))
+    let pairs = ::rk | join(wk, (k, ((rid, e), (wid, v))) -> ((k, rid, e), (wid neg, v)))
               | filter(((_, rid, _), (nw, _)) -> (nw neg, rid) lt);
-    let best = (pairs + base) | min;
+    let best = (pairs + ::base) | min;
 
     -- a read fails if the latest prior value mismatches ...
     let bad_seen = best | filter(((_, _, e), (_, v)) -> (v, e) ne) | map(((_, rid, _), _) -> (rid, ()));
 
     -- ... or if no prior write exists and it did not expect absence (-1).
     let seen   = best | map(((k, rid, _), _) -> ((rid, k), ()));
-    let rkk    = reads | map((rk, _) -> (rk, ()));
+    let rkk    = ::reads | map((rk, _) -> (rk, ()));
     let unseen = rkk + (seen | negate);
-    let bad_absent = unseen | join(reads, ((rid, _), ((), e)) -> ((rid, e), ()))
+    let bad_absent = unseen | join(::reads, ((rid, _), ((), e)) -> ((rid, e), ()))
                    | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
 
     set rollback = (bad_seen + bad_absent) | distinct;

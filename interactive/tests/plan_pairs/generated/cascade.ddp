@@ -38,8 +38,8 @@ let seeds = (del_message | map(((id, _), ()) -> (id, ())))
           + (message_in | filter(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (kind, 0) eq) | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (forum, id)) | join(dead_f, (_, (id, ())) -> (id, ())));
 let children = message_in | filter(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (kind, 1) eq) | map(((id, kind, created, creator, country, content, image, length, language, forum, parent, year, month, day), ()) -> (parent, id));
 dead_m: {
-    let kids   = dead_m | join(children, (_, ((), child)) -> (child, ()));
-    set dead_m = (seeds + kids) | distinct;
+    let kids   = dead_m | join(::children, (_, ((), child)) -> (child, ()));
+    set dead_m = (::seeds + kids) | distinct;
 }
 let dead_msg = dead_m::dead_m;
 let gone_knows  = del_knows  | map(((a, b, _), ()) -> ((a, b), ())) | distinct;
@@ -113,8 +113,8 @@ let replies = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, 
                       | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
 thread: {
     let below  = thread | map(((mid, root), ()) -> (mid, root))
-                        | join(replies, (_, (root, child)) -> ((child, root), ()));
-    set thread = (posts + below) | distinct;
+                        | join(::replies, (_, (root, child)) -> ((child, root), ()));
+    set thread = (::posts + below) | distinct;
 }
 output message_root = thread::thread | map(((mid, root), ()) -> (mid, root)) | arrange;
 output message_by_root = thread::thread | map(((mid, root), ()) -> (root, mid)) | arrange;

@@ -20,8 +20,8 @@ let ovl = bu | join(bu, (_, ((r1, xl1, yl1, zl1, xh1, yh1, zh1), (r2, xl2, yl2, 
 
 -- resting z per brick, stored negated (mz = BIG - z) so `min` computes max
 rests: {
-    let lifted = rest | join(ovl, (_, (mz, (up, h))) -> (up, (mz, h) sub));
-    set rest = (bricks | map((r, _) -> (r, 999999))) + lifted | min;
+    let lifted = rest | join(::ovl, (_, (mz, (up, h))) -> (up, (mz, h) sub));
+    set rest = (::bricks | map((r, _) -> (r, 999999))) + lifted | min;
 }
 let rest = rests::rest;
 -- (r, BIG - resting z), BIG = 1000000
@@ -41,13 +41,13 @@ let seed = sup | map(((lo, up), _) -> (up, lo)) | join(uniq2, (b, (a, ())) -> ((
 -- (a, b): b uniquely supported by a
 
 trans: {
-    let fell = st | map(((a, b), _) -> (b, a)) | join(supL, (_, (a, c)) -> ((a, c), ()))
+    let fell = st | map(((a, b), _) -> (b, a)) | join(::supL, (_, (a, c)) -> ((a, c), ()))
         | map((k, _) -> k) | count;
     -- ((a, b), #supporters of b falling with a)
     let full = fell | map(((a, b), n) -> (b, (a, n)))
-        | join(supcnt, (b, ((a, n), m)) -> ((a, b, (n, m) eq), ()))
+        | join(::supcnt, (b, ((a, n), m)) -> ((a, b, (n, m) eq), ()))
         | filter(((_, _, hit), _) -> (hit, 1) eq) | map(((a, b, _), _) -> ((a, b), ()));
-    set st = seed + full | distinct;
+    set st = ::seed + full | distinct;
 }
 
 output result = trans::st | map(_ -> ()) | count | arrange | inspect("part2");

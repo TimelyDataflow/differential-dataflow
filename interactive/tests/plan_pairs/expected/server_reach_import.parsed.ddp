@@ -1,7 +1,7 @@
 input edges : (int, int);
 feed roots : (int, ());
 let reach = loop {
-    let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-    set reach = roots + proposals | distinct;
+    let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+    set reach = ::roots + proposals | distinct;
 };
 output result = reach::reach | inspect("reach");

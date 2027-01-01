@@ -38,8 +38,8 @@ output uniq    = edges | map((a, _) -> (a, ())) | distinct | arrange | inspect("
 
 -- Iteration: reach, with concat (+) and distinct.
 search: {
-    let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-    set reach = roots + proposals | distinct;
+    let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+    set reach = ::roots + proposals | distinct;
 }
 
 output floats = floated | arrange | inspect("total");

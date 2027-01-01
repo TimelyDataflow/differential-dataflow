@@ -16,8 +16,8 @@ let instr = instr_in | map(((line, _, _, h1, h2, h3, h4, h5, h6), ()) ->
 
 path: {
     let step = p | map(((i, r, c), ()) -> (i, (r, c)))
-        | join(instr, (i, ((r, c), (dr, dc, n))) -> (((i, 1) add, (r, (dr, n) mul) add, (c, (dc, n) mul) add), ()));
-    set p = (instr | filter((line, _) -> (line, 1) eq) | map(_ -> ((1, 0, 0), ()))) + step | distinct;
+        | join(::instr, (i, ((r, c), (dr, dc, n))) -> (((i, 1) add, (r, (dr, n) mul) add, (c, (dc, n) mul) add), ()));
+    set p = (::instr | filter((line, _) -> (line, 1) eq) | map(_ -> ((1, 0, 0), ()))) + step | distinct;
 }
 
 let terms = path::p | map(((i, r, c), ()) -> ((i, 1) add, (r, c)))
@@ -34,11 +34,11 @@ let powtab = instr | map(_ -> ((), ())) | distinct
 
 halve: {
     let next = st | map(((i, r, q), ()) -> (i, (r, q)))
-        | join(powtab, (i, ((r, q), p)) ->
+        | join(::powtab, (i, ((r, q), p)) ->
             let t = (2, p) mul in
             let ge = (r, t) ge in
             (((i, 1) add, (ge, (r, t) sub, r) select, (ge, (q, p) add, q) select), ()));
-    set st = (n | map((_, x) -> ((0, x, 0), ()))) + next | distinct;
+    set st = (::n | map((_, x) -> ((0, x, 0), ()))) + next | distinct;
 }
 
 output result = halve::st | filter(((i, _, _), _) -> (i, 40) eq) | map(((_, _, q), _) -> ((), (q, 1) add))

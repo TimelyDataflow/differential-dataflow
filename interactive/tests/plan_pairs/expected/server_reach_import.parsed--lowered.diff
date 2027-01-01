@@ -7,8 +7,8 @@
 +input edges : (int, int); -- Reuse the bound trace's index.
  feed roots : (int, ());
  let reach = loop {
--    let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
--    set reach = roots + proposals | distinct;
+-    let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+-    set reach = ::roots + proposals | distinct;
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var reach;
 +    let proposals = reach | arrange | join(::edges, (_, (_, dst)) -> (dst, ()));

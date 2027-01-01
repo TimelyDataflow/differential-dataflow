@@ -20,8 +20,8 @@ let linked = links + (links | map((a, b) -> (b, a)));   -- a link works both way
 
 let spread = loop {
     var held : (int, ());
-    let caught = held | join(linked, (_card, ((), other)) -> (other, ()));
-    set held = reports + caught | distinct;
+    let caught = held | join(::linked, (_card, ((), other)) -> (other, ()));
+    set held = ::reports + caught | distinct;
 };
 
 let risky = purchases

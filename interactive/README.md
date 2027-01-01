@@ -129,8 +129,8 @@ To see what a variable is about to become, bind the `set` value with a `let` and
 let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
 barring: {
    var barred : (Member, int);     -- member -> doc: expanded blocked list.
-   let beyond = barred | join(members, (_grp, (doc, who)) -> (who, doc));
-   set barred = blocks | map((doc, who) -> (who, doc)) + beyond | distinct;
+   let beyond = barred | join(::members, (_grp, (doc, who)) -> (who, doc));
+   set barred = ::blocks | map((doc, who) -> (who, doc)) + beyond | distinct;
 }
 ```
 
@@ -159,15 +159,15 @@ output access = sharing::allowed;
 sharing: {
    var allowed : ((Member, int), Access);  -- (member, doc) -> strongest
    set allowed = offered
-               - (offered | join(barred, (pair, (acc, ())) -> (pair, acc)))
+               - (offered | join(::barred, (pair, (acc, ())) -> (pair, acc)))
                | min;
 
-   let offered = grants | map((doc, (who, acc)) -> ((who, doc), acc))
+   let offered = ::grants | map((doc, (who, acc)) -> ((who, doc), acc))
                + inherited;
 
    let inherited = allowed
          | map(((who, doc), acc) -> (who, (doc, acc)))
-         | join(members, (_grp, ((doc, acc), who)) -> ((who, doc), acc));
+         | join(::members, (_grp, ((doc, acc), who)) -> ((who, doc), acc));
 }
 ```
 

@@ -21,8 +21,8 @@ feed home : (Text, ());
 
 let search = loop {
     var seen : (Text, ());
-    let next = seen | join(routes, (from, ((), to)) -> (to, ()));
-    set seen = home + next | distinct;
+    let next = seen | join(::routes, (from, ((), to)) -> (to, ()));
+    set seen = ::home + next | distinct;
 };
 
 output reached = search::seen;

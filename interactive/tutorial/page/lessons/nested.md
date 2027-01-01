@@ -19,8 +19,8 @@ func same_label {
     input links : (int, int);    -- the links to test
     input along : (int, int);    -- the links to follow
     let spread = loop {
-        let start = links | map((_, to) -> (to, to));
-        set label = start + (label | join(along, (_, (l, to)) -> (to, l))) | min;
+        let start = ::links | map((_, to) -> (to, to));
+        set label = start + (label | join(::along, (_, (l, to)) -> (to, l))) | min;
     };
     let from_end = links | join(spread::label, (from, (to, l)) -> (to, (from, l)));
     let both     = from_end | join(spread::label, (to, ((from, l), m)) -> (to, (from, l, m)));
@@ -28,10 +28,10 @@ func same_label {
 }
 
 let trimming = loop {
-    let kept = links + dropped;
-    let there = call same_label { links = links, along = kept };
-    let back  = call same_label { links = links | map((a, b) -> (b, a)), along = there::turned };
-    set dropped = back::turned - links;
+    let kept = ::links + dropped;
+    let there = call same_label { links = ::links, along = kept };
+    let back  = call same_label { links = ::links | map((a, b) -> (b, a)), along = there::turned };
+    set dropped = back::turned - ::links;
 };
 
 output on_a_circle = trimming::kept;
@@ -66,8 +66,8 @@ func same_label {
     input links : (int, int);    -- the links to test
     input along : (int, int);    -- the links to follow
     let spread = loop {
-        let start = links | map((_, to) -> (to, to));
-        set label = start + (label | join(along, (_, (l, to)) -> (to, l))) | min;
+        let start = ::links | map((_, to) -> (to, to));
+        set label = start + (label | join(::along, (_, (l, to)) -> (to, l))) | min;
     };
     let from_end = links | join(spread::label, (from, (to, l)) -> (to, (from, l)));
     let both     = from_end | join(spread::label, (to, ((from, l), m)) -> (to, (from, l, m)));
@@ -75,10 +75,10 @@ func same_label {
 }
 
 let trimming = loop {
-    let kept = links + dropped;
-    let there = call same_label { links = links, along = kept };
-    let back  = call same_label { links = links | map((a, b) -> (b, a)), along = there::turned };
-    set dropped = back::turned - links;
+    let kept = ::links + dropped;
+    let there = call same_label { links = ::links, along = kept };
+    let back  = call same_label { links = ::links | map((a, b) -> (b, a)), along = there::turned };
+    set dropped = back::turned - ::links;
 };
 
 output on_a_circle = trimming::kept;

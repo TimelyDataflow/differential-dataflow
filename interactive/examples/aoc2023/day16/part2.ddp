@@ -28,10 +28,10 @@ let seeds = (rows | map((r, _) -> ((), r)) | join(minc, (_, (r, m)) -> ((r, m, 0
 
 beam: {
     let onsym = l | map(((r, c, d, sd, si), _) -> ((r, c), (d, sd, si)))
-        | join(cells, ((r, c), ((d, sd, si), s)) -> ((d, s), (r, c, sd, si)));
+        | join(::cells, ((r, c), ((d, sd, si), s)) -> ((d, s), (r, c, sd, si)));
     -- ((dir, sym), (r, c, sd, si))
-    let next = onsym | join(shift, (_, ((r, c, sd, si), (dr, dc, nd))) -> (((r, dr) add, (c, dc) add, nd, sd, si), ()));
-    set l = seeds + next | distinct;
+    let next = onsym | join(::shift, (_, ((r, c, sd, si), (dr, dc, nd))) -> (((r, dr) add, (c, dc) add, nd, sd, si), ()));
+    set l = ::seeds + next | distinct;
 }
 
 let energized = beam::l | map(((r, c, _, sd, si), _) -> ((r, c), (sd, si)))

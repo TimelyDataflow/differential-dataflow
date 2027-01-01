@@ -9,7 +9,7 @@ let rules = rules_in | map(((st, prio, f, cmp, v, nx), ()) -> ((st, prio), (f, c
 
 flow: {
     let cur = reg | map(((st, prio, xl, xh, ml, mh, al, ah, sl, sh), ()) -> ((st, prio), (xl, xh, ml, mh, al, ah, sl, sh)));
-    let b1 = cur | join(rules, (_, ((xl, xh, ml, mh, al, ah, sl, sh), (f, cmp, v, nx))) ->
+    let b1 = cur | join(::rules, (_, ((xl, xh, ml, mh, al, ah, sl, sh), (f, cmp, v, nx))) ->
           let isgt = (cmp, 1) eq in
           let islt = (cmp, 0) eq in
           let up = (v, 1) add in
@@ -23,7 +23,7 @@ flow: {
             (((f, 2) eq, islt) all, (dn, ah) min, ah) select,
             (((f, 3) eq, isgt) all, (up, sl) max, sl) select,
             (((f, 3) eq, islt) all, (dn, sh) min, sh) select), ()));
-    let b2 = cur | join(rules, ((st, prio), ((xl, xh, ml, mh, al, ah, sl, sh), (f, cmp, v, _))) ->
+    let b2 = cur | join(::rules, ((st, prio), ((xl, xh, ml, mh, al, ah, sl, sh), (f, cmp, v, _))) ->
           let isgt = (cmp, 1) eq in
           let islt = (cmp, 0) eq in
           ((st, (prio, 1) add,
@@ -35,7 +35,7 @@ flow: {
             (((f, 2) eq, isgt) all, (v, ah) min, ah) select,
             (((f, 3) eq, islt) all, (v, sl) max, sl) select,
             (((f, 3) eq, isgt) all, (v, sh) min, sh) select), ()));
-    set reg = (rules | map(_ -> ((), ())) | distinct | map(_ -> ((0, 1, 1, 4000, 1, 4000, 1, 4000, 1, 4000), ())))
+    set reg = (::rules | map(_ -> ((), ())) | distinct | map(_ -> ((0, 1, 1, 4000, 1, 4000, 1, 4000, 1, 4000), ())))
         + b1 + b2 | arrange;
 }
 

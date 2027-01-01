@@ -16,8 +16,8 @@ feed links : (int, (int, int));   -- from -> (to, length)
 feed starts : (int, ());
 
 let search = loop {
-    let longer = dist | join(links, (from, (d, (to, length))) -> (to, (d, length) add));
-    set dist = (starts | map((place, _) -> (place, 0))) + longer | min;
+    let longer = dist | join(::links, (from, (d, (to, length))) -> (to, (d, length) add));
+    set dist = (::starts | map((place, _) -> (place, 0))) + longer | min;
     let changes = dist | lift | map((place, (d, time)) -> (place, d, time)) | distinct;
 };
 
@@ -59,9 +59,9 @@ feed starts : (int, ());
 
 let search = loop {
     let longer = dist
-        | join(links, (from, (d, (to, length))) -> (to, (d, length) add))
+        | join(::links, (from, (d, (to, length))) -> (to, (d, length) add))
         | delay((_, d) -> (0, d));
-    set dist = (starts | map((place, _) -> (place, 0))) + longer | min;
+    set dist = (::starts | map((place, _) -> (place, 0))) + longer | min;
     let changes = dist | lift | map((place, (d, time)) -> (place, d, time)) | distinct;
 };
 
