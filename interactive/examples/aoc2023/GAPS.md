@@ -1,4 +1,8 @@
-# Language gaps, from the AoC 2023 survey
+# Language gaps in the original AoC 2023 survey
+
+This is a historical record of workarounds.
+DDIR has since gained features including integer division, scalar bindings and collection functions.
+See the [language reference](../../LANGUAGE.md) for current support.
 
 Thirteen recurring gaps hit while expressing the 33 parts in this suite,
 ranked by how many days each would have unlocked or simplified. They are

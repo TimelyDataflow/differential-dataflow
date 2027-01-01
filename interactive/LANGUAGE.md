@@ -1,7 +1,8 @@
 # The DDIR language
 
 DDIR programs describe collections that change over time, and the server keeps every collection up to date as its inputs change.
-This page is the reference: what a program is made of, every collection operator, the scalar language inside operators, time, iteration, and the positions the language takes on purpose.
+This reference describes the current language.
+The [decision log](DECISIONS.md) records why the language and runtime work this way.
 For worked examples of the idioms that make programs fast or correct, see the [recipes](examples/recipes/README.md).
 For the commands that load programs, feed them and read them, see the [server reference](server/README.md#server-command-reference).
 
