@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,15 +1,46 @@
+@@ -1,15 +1,45 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  feed 0 as request : ((int, int, int), ());
@@ -59,5 +59,4 @@
 +let answer_join = answer_idx | join(message, (id, ((rid, rank, created, f), (_, _, _, _, content, image, _, _, _, _, _, _, _))) -> (f, (rid, rank, id, ((content len, 0) gt, content, image) select, created)));
 +let answer_idx2 = answer_join | arrange;
 +let answer_join2 = answer_idx2 | join(person, (f, ((rid, rank, id, body, created), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, rank), (f, first, last, id, body, created)));
-+-- Renderer: publish the existing arrangement.
 +output answer = answer_join2 | arrange;

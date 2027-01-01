@@ -91,8 +91,8 @@ fn an_index_needs_pairs_and_says_so() {
             Server::new().install(worker, "p", &program).unwrap_err()
         }))).expect("a refusal, not a panic")
     };
-    // Each error names the operator as the program does, not the `arrange` that lowering adds.
-    for (op, name) in [("arrange", "arrange"), ("min", "min"), ("collect", "collect"),
+    // Each error names the reader as the program does, not the `arrange` that lowering adds.
+    for (op, name) in [("arrange", "output `out`"), ("min", "min"), ("collect", "collect"),
         ("reduce((k, vs) -> vs)", "reduce"), ("join(x)", "join"), ("lift", "lift"), ("scale", "scale"), ("map(x -> x)", "output `out`")] {
         let error = refused(&format!("feed 0 as x : int; output out = x | {op};"));
         let expected = format!("{name} needs rows of (key, val), and these are Int");
@@ -188,7 +188,7 @@ fn scale_and_count_make_a_sum() {
     // The input holds 1, 0, 3, 3 and 5. The total for 0 is zero, so its row is absent.
     let expected = [(1, 1), (3, 6), (5, 5)].map(|(x, n)| (x.to_string(), n.to_string(), 1));
     for config in [Config::none(), Config::default(), Config::all()] { assert_eq!(run(text, config, 2), expected); }
-    // One index, whose key is the row `scale` makes, and no map after it.
+    // One index, whose key is the row `scale` makes, and no map after it. The output publishes the count's.
     let plan = plan::report("feed 0 as rows : (int, int); output out = rows | scale | count;", &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text;
     assert_eq!((plan.matches("| arrange;").count(), plan.matches("| map(").count()), (1, 1), "{plan}");
 }
@@ -205,25 +205,26 @@ fn a_distinct_is_the_index_its_readers_use() {
         };
         (count(Config { compose_maps: false, ..Config::default() }).0, count(Config::default()))
     };
-    // The index of `edges`, and one before each `distinct`. The maps left make `nodes` and flip `edges`.
+    // The index of `edges`, one before each `distinct`, and one for each output.
+    // The maps left make `nodes` and flip `edges`.
     let one = "output a = nodes | map(k -> (k, ())) | join(edges);";
-    assert_eq!(indexes(one), (3, (2, 1)));
+    assert_eq!(indexes(one), (4, (3, 1)));
     let two = format!("{one} output b = nodes | map(k -> (k, ())) | join(edges | map((a, b) -> (b, a)));");
-    assert_eq!(indexes(&two), (4, (3, 2)));
+    assert_eq!(indexes(&two), (6, (5, 2)));
     let sum = "let both = nodes + (edges | map((_, b) -> b)) | distinct; output a = both | map(k -> (k, ())) | join(edges);";
-    assert_eq!(indexes(sum), (4, (3, 4)));
+    assert_eq!(indexes(sum), (5, (4, 4)));
     // The loop's variable is not an index, so its reader builds one.
     let reach = "r: { set seen = nodes + (seen | map(k -> (k, ())) | join(edges, (_, ((), b)) -> b)) | distinct; }
         output a = r::seen | map(k -> (k, ()));";
-    assert_eq!(indexes(reach), (4, (4, 6)));
+    assert_eq!(indexes(reach), (5, (5, 6)));
     // A key that is itself a pair, with a reader that wants it so, and one that wants its fields.
     let pairs = "let d = edges | distinct; let w = d | map((a, b) -> ((a, b), ()));
         output a = w | join(edges | map(e -> (e, 1))); output b = d | map((a, b) -> (b, a)) | join(edges);";
-    assert_eq!(indexes(pairs), (5, (4, 3)));
+    assert_eq!(indexes(pairs), (7, (6, 3)));
     let region = "let r = region { let a = nodes | map(k -> (k, ())) | join(edges); }; output a = r::a;";
-    assert_eq!(indexes(region), (3, (2, 1)));
+    assert_eq!(indexes(region), (4, (3, 1)));
     let nested = "let r = region { let s = region { let a = ::nodes | map(k -> (k, ())) | join(::edges); }; let a = s::a; }; output a = r::a; output b = nodes | map(k -> (k, k));";
-    assert_eq!(indexes(nested).1.0, 2);
+    assert_eq!(indexes(nested).1.0, 4);
 }
 
 /// Rows that are pairs and rows that are not, wrapped and read as they are, give the same answers

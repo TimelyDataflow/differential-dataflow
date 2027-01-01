@@ -4,8 +4,15 @@ use interactive::server::host_time;
 use timely::progress::Antichain;
 use corgi::Shape;
 use interactive::{ir::{LinearOp, Reducer}, lower, parse, passes::projection};
-use interactive::scope_ir::{Item, Node, Ref};
+use interactive::scope_ir::{Item, Node, Program, Ref};
 use interactive::server::Server;
+
+/// What the first output's `arrange` reads immediately after projection, before structural cleanup.
+fn published(program: &Program) -> &Item {
+    let Ref::Local(index) = program.root.exports[0].value else { panic!("a local index") };
+    let Item::Op(Node::Arrange(Ref::Local(rows))) = program.root.items[index] else { panic!("the output's arrange") };
+    &program.root.items[rows]
+}
 
 #[test]
 fn latest_write_stores_only_the_payload_and_suppresses_unchanged_payloads() {
@@ -19,8 +26,7 @@ fn latest_write_stores_only_the_payload_and_suppresses_unchanged_payloads() {
     interactive::passes::optimize(&mut original);
     let mut projected = original.clone();
     assert!(projection::pushdown(&mut projected, &|_| None).unwrap() > 0);
-    let Ref::Local(index) = projected.root.exports[0].value else { panic!("a local reduce") };
-    assert!(matches!(&projected.root.items[index], Item::Op(Node::Reduce { reducer: Reducer::Expr(_), .. })));
+    assert!(matches!(published(&projected), Item::Op(Node::Reduce { reducer: Reducer::Expr(_), .. })));
     assert_eq!(projection::pushdown(&mut projected, &|_| None).unwrap(), 0);
     original.root.exports[0].name = "before".into();
     projected.root.exports[0].name = "after".into();
@@ -105,8 +111,7 @@ fn fusion_requires_one_reader_an_unchanged_key_and_a_value_projection() {
         let mut program = lower::lower_tree(parse::pipe::parse(&text));
         interactive::passes::optimize(&mut program);
         projection::pushdown(&mut program, &|_| None).unwrap();
-        let Ref::Local(index) = program.root.exports[0].value else { panic!("local output") };
-        assert_eq!(matches!(&program.root.items[index], Item::Op(Node::Reduce { .. })), fused, "{map}; {extra}");
-        if !fused { assert!(matches!(&program.root.items[index], Item::Op(Node::Linear { ops, .. }) if matches!(ops.last(), Some(LinearOp::Project(_))))); }
+        assert_eq!(matches!(published(&program), Item::Op(Node::Reduce { .. })), fused, "{map}; {extra}");
+        if !fused { assert!(matches!(published(&program), Item::Op(Node::Linear { ops, .. }) if matches!(ops.last(), Some(LinearOp::Project(_))))); }
     }
 }

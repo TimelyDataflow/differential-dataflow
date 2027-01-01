@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,15 +1,33 @@
+@@ -1,15 +1,31 @@
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input friend : (int, (int, int));
@@ -40,9 +40,7 @@
 -output below_hl = below::below | map(((low, high), ()) -> (high, low)) | arrange;
 -output reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent))) | arrange;
 +let below_hl_map = below::below | map(((low, high), ()) -> (high, low));
-+-- Renderer: publish the existing arrangement.
 +output below_hl = below_hl_map | arrange;
 +let reply_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);
 +let reply_map = reply_filter | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
-+-- Renderer: publish the existing arrangement.
 +output reply = reply_map | arrange;

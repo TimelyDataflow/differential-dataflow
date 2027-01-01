@@ -31,6 +31,34 @@ fn composition_discards_arithmetic_and_uses_graphs() {
 }
 
 #[test]
+fn a_join_reuses_the_index_behind_a_published_distinct() {
+    let join = "seen | map((a, b) -> ((a, b), ())) | join(marks, (k, ((), m)) -> (k, m))";
+    for reader in [format!("output hits = {join};"),
+                   format!("let r = region {{ let found = {join}; }}; output hits = r::found;")] {
+        let p = optimized(&format!("
+            feed edges : (int, int);
+            feed marks : ((int, int), int);
+            output seen = edges | distinct;
+            {reader}
+        "));
+        let root = &p.root;
+        let distinct = root.items.iter().position(|item| matches!(item, Item::Op(Node::Reduce { .. }))).unwrap();
+        let left = |scope: &Scope| scope.items.iter().find_map(|item| match item {
+            Item::Op(Node::Join { left, .. }) => Some(left.clone()),
+            _ => None,
+        });
+        let input = left(root).or_else(|| root.items.iter().find_map(|item| {
+            let Item::Sub(child) = item else { return None };
+            let Ref::Import(i) = left(child)? else { return None };
+            let Source::Parent(r) = &child.imports[i].from else { return None };
+            Some(r.clone())
+        }));
+        assert_eq!(input, Some(Ref::Local(distinct)), "{reader}");
+        root.check_indexes(None).unwrap();
+    }
+}
+
+#[test]
 fn shared_edges_and_rejected_shapes_stay() {
     let p = optimized(r#"feed 0 as x : (int, int);
         let shared = x | map((k, v) -> (k, (v, 1) add));
@@ -97,7 +125,8 @@ fn dead_child_exports_remap_parent_and_sibling_readers() {
     assert!(dead_code::run(&mut p.root) > 0);
     let Item::Sub(s) = &p.root.items[0] else { panic!("expected s") };
     assert_eq!(s.exports.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["b", "c"]);
-    assert_eq!(p.root.exports[0].value, Ref::ChildExport(0, 0));
+    let Ref::Local(out) = p.root.exports[0].value else { panic!("expected an index") };
+    assert!(matches!(p.root.items[out], Item::Op(Node::Arrange(Ref::ChildExport(0, 0)))));
     let Item::Sub(t) = &p.root.items[1] else { panic!("expected t") };
     assert_eq!(t.imports[0].from, Source::Parent(Ref::ChildExport(0, 0)));
     assert_eq!(t.imports[1].from, Source::Parent(Ref::ChildExport(0, 1)));

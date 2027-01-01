@@ -327,7 +327,7 @@ impl Printer<'_> {
         Ok(printed.text)
     }
 
-    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
+    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names)>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
         // A printed name must be of one thing, or the text would not parse, or would read the other.
         let clash = |name: &str| Err(format!("`{name}` names two things in scope `{}`", scope.name));
         let children: BTreeSet<_> = scope.items.iter().filter_map(|i| if let Item::Sub(s) = i { Some(&s.name) } else { None }).collect();
@@ -338,7 +338,7 @@ impl Printer<'_> {
         }
         // An output defines its name, so it cannot have the name even of the variable it publishes.
         if let Some(e) = scope.exports.iter().find(|e| parent.is_none() && matches!(e.value, Ref::Var(i) if scope.vars[i].name == e.name)) { return clash(&e.name); }
-        let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
+        let names = Names::new(scope, parent);
         let indent = "    ".repeat(depth);
         if scope.kind == crate::scope_ir::ScopeKind::Loop {
             writeln!(out, "{indent}-- Loop depth {}. The new coordinate starts at zero.", level.depth).unwrap();
@@ -347,7 +347,6 @@ impl Printer<'_> {
         } else if depth == 0 {
             writeln!(out, "-- Root time width: {}.", level.width()).unwrap();
         }
-        let imports = scope.import_indexes(parent.map(|(s, _, indexes)| (s.items.as_slice(), indexes)));
         if depth == 0 && scope.imports.iter().any(|i| matches!(i.from, Source::Trace(_))) {
             writeln!(out, "-- Imported histories advance to G = {:?}.", self.as_of).unwrap();
         }
@@ -358,7 +357,7 @@ impl Printer<'_> {
                 Source::Feed(_) | Source::Input(_) | Source::Trace(_) => {
                     // An input is written by its label; a bound input's binding belongs to the load.
                     let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| s.row.clone())).ok_or("source shape unknown")?;
-                    let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
+                    let index = if imp.from.indexed(None) { " -- Reuse the bound trace's index." } else { "" };
                     let keyword = if matches!(imp.from, Source::Feed(_)) { "feed" } else { "input" };
                     writeln!(out, "{indent}{} : {};{index}", input(keyword, &imp.name, name)?, self.shape(&shape)?).unwrap();
                     defined.insert(name.clone());
@@ -383,13 +382,8 @@ impl Printer<'_> {
         let mut outputs = BTreeMap::new();
         for export in scope.exports.iter().filter(|_| names.root) {
             if !crate::scope_ir::InputId::is_name(&export.name) { return Err(format!("output {:?} is not a DDP identifier", export.name)); }
-            let storage = if crate::scope_ir::indexed(&scope.items, &imports, &export.value) {
-                "publish the existing arrangement"
-            } else {
-                "build an export arrangement"
-            };
             let shape = export.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
-            let head = format!("-- Renderer: {storage}.\n{indent}output {}{shape}", export.name);
+            let head = format!("output {}{shape}", export.name);
             match &export.value {
                 Ref::Local(i) if names.items[*i] == export.name => heads[*i] = Some(head),
                 value => { outputs.insert(&export.name, format!("{head} = {};", names.raw(value))); }
@@ -405,7 +399,7 @@ impl Printer<'_> {
                 Item::Sub(child) => {
                     let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
                     writeln!(out, "{indent}let {} = {} {{", child.name, child.kind.keyword()).unwrap();
-                    self.scope(child, child_shapes, Some((scope, &names, &imports)), depth + 1, level.enter(child.kind), out)?;
+                    self.scope(child, child_shapes, Some((scope, &names)), depth + 1, level.enter(child.kind), out)?;
                     writeln!(out, "{indent}}};").unwrap();
                 }
                 Item::Op(node) => {
@@ -586,7 +580,7 @@ mod tests {
         let stage = report.stages.last().unwrap().print();
         assert!(stage.contains("as index: reuse arrangement"), "{stage}");
         let ddp = report.emit_ddp().unwrap().text;
-        assert!(ddp.contains("publish the existing arrangement"), "{ddp}");
+        assert!(ddp.contains("output relay = x;"), "{ddp}");
         assert!(ddp.contains("Reuse the bound trace's index."), "{ddp}");
         assert!(!ddp.contains("| arrange;"), "{ddp}");
     }

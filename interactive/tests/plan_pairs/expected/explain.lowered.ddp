@@ -119,5 +119,5 @@ let explain = loop {
     let item_map57 = item_reduce16 | map((k, v) -> (k.0, k.1));
     set demand_set_0 = item_map57;
 };
--- Renderer: build an export arrangement.
-output demand_0 = explain::demand_0;
+let item_idx2 = explain::demand_0 | arrange;
+output demand_0 = item_idx2;

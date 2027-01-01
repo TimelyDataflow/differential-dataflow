@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -1,10 +1,6 @@
+@@ -1,9 +1,5 @@
  -- Time lanes: epoch.
  -- Imported histories advance to G = [0].
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
@@ -9,5 +9,4 @@
 -input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
 -input place_by_name as by_name : (List(int), int); -- Reuse the bound trace's index.
  let sent_from_map = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created)));
- -- Renderer: publish the existing arrangement.
  output sent_from = sent_from_map | arrange;

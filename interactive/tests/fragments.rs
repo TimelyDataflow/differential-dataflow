@@ -434,7 +434,7 @@ fn test_free_chain_has_no_flatmap_or_layout_stage_after_the_last_join() {
     let src = "feed 0 as a : (int,int); let b=a; let c=a; output out=a(x,y)*b(y,z)*c(z,w) |- ((x,y,z,w),());";
     let p = program(src);
     assert!(!p.root.items.iter().any(|i| matches!(i, Item::Op(Node::Linear { ops, .. }) if ops.iter().any(|op| matches!(op, LinearOp::FlatMap(_))))));
-    assert!(matches!(p.root.items.last(), Some(Item::Op(Node::Join { .. }))));
+    assert!(matches!(p.root.items.as_slice(), [.., Item::Op(Node::Join { .. }), Item::Op(Node::Arrange(_))]));
     assert_eq!(rows(src, vec![(0, "1 val=2\n2 val=3\n3 val=4".into())]),
         vec![("tuple(1,2,3,4)".into(), "tuple()".into(), 1)]);
 }
@@ -485,7 +485,9 @@ fn variants_rekey_before_pending_plain_payload_tests() {
     let mut p = program(src);
     let flatmap = p.root.items.iter().position(|i| matches!(i, Item::Op(Node::Linear { ops, .. }) if matches!(ops.as_slice(), [LinearOp::FlatMap(_)]))).unwrap();
     // Observe the variant stage before its plain filter: its key is already g.
-    p.root.exports.push(Export { name: "keyed".into(), value: Ref::Local(flatmap), shape: None });
+    p.root.items.push(Item::Op(Node::Arrange(Ref::Local(flatmap))));
+    p.root.labels.push("keyed".into());
+    p.root.exports.push(Export { name: "keyed".into(), value: Ref::Local(p.root.items.len() - 1), shape: None });
     timely::execute_directly(move |worker| {
         let mut s = Server::new();
         s.set_passes(Config::all());
@@ -573,7 +575,7 @@ fn a_final_join_emits_the_head_directly() {
         feed 1 as b : (int,int);
         output out = a(x,y) * b(y,z) |- (z, (x,y) add);
     "#;
-    assert!(matches!(program(src).root.items.last(), Some(Item::Op(Node::Join { .. }))));
+    assert!(matches!(program(src).root.items.as_slice(), [.., Item::Op(Node::Join { .. }), Item::Op(Node::Arrange(_))]));
     assert_eq!(rows(src, vec![(0, "1 val=2".into()), (1, "2 val=3".into())]),
         vec![("3".into(), "3".into(), 1)]);
 }
@@ -604,7 +606,7 @@ fn absence_keeps_bag_weights_and_reuses_the_first_key_arrangement() {
     "#;
     let p = program(src);
     let items = &p.root.items;
-    assert!(matches!(items.last(), Some(Item::Op(Node::Concat(_)))));
+    assert!(matches!(items.as_slice(), [.., Item::Op(Node::Concat(_)), Item::Op(Node::Arrange(_))]));
     let left = items.iter().find_map(|item| match item {
         Item::Op(Node::Join { left: Ref::Local(i), .. }) => Some(*i),
         _ => None,

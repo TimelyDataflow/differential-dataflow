@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,23 +1,72 @@
+@@ -1,23 +1,71 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  feed 0 as request : ((int, int, int), ());
@@ -85,5 +85,4 @@
 +let answer_idx2 = answer_join | arrange;
 +let best_idx3 = best | arrange;
 +let answer_join2 = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-+-- Renderer: publish the existing arrangement.
 +output answer = answer_join2 | arrange;

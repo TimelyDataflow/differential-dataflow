@@ -6,5 +6,5 @@
 -let merged = rows + rows;
 +let merged_map = rows | map(arg -> let _call0 = let input = arg in input in ((_call0.0.0, ()), ()));
 +let merged = merged_map + merged_map;
- -- Renderer: build an export arrangement.
- output out = merged | map(((a, _), ()) -> (a, ()));
+ let out_map = merged | map(((a, _), ()) -> (a, ()));
+ output out = out_map | arrange;

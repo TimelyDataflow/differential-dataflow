@@ -13,8 +13,8 @@
 //! 2. **Feedback.** Every variable is bound exactly once, and has a time coordinate to advance.
 //! 3. **Names.** No two outputs share a name. An input imported twice has one shape.
 //! 4. **Limits.** Every `reduce(limit n, ..)` has `n` at least one.
-//! 5. **Indexes.** Every join, reduce, and arranged side of a half join reads an index. None is
-//!    built on its behalf.
+//! 5. **Indexes.** Joins, reductions, the lookup side of a half join and program outputs require indexes.
+//!    The renderer builds none on their behalf.
 //!    Each root `input` must be bound to a trace before rendering.
 //! 6. **Shapes.** Every collection has a known, concrete shape, and all uses of it agree: with
 //!    each other, with declarations, and with what the program's sources supply.

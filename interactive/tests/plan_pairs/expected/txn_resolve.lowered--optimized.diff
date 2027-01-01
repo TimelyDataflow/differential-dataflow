@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -2,50 +2,40 @@
+@@ -2,52 +2,42 @@
  -- Imported histories advance to G = [0].
  input store : (int, (int, int)); -- Reuse the bound trace's index.
  feed 0 as intents : ((int, int, int), int);
@@ -62,6 +62,18 @@
  };
  let rb = res::rollback;
 -let wid_idx = wid | arrange;
- let rb_idx = rb | arrange;
- let wbad = wid_idx | join(rb_idx, (wid, (kv, ())) -> (wid, kv));
+-let rb_idx = rb | arrange;
+-let wbad = wid_idx | join(rb_idx, (wid, (kv, ())) -> (wid, kv));
++output rollback = rb | arrange;
++let wbad = wid_idx | join(rollback, (wid, (kv, ())) -> (wid, kv));
  let committed_neg = wbad | negate;
+ let committed = wid + committed_neg;
+ let latest_map = committed | map((wid, (k, v)) -> (k, (wid neg, v)));
+@@ -55,7 +45,6 @@
+ let latest = latest_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
+ let new_rows = latest | map((k, (nw, v)) -> (k, (nw neg, v)));
+ let old_rows = latest | join(store, (k, (_, (sw, sv))) -> (k, (sw, sv)));
+-output rollback = rb | arrange;
+ let delta_neg = old_rows | negate;
+ let delta_rows = new_rows + delta_neg;
+ output delta = delta_rows | arrange;

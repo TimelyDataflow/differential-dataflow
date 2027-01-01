@@ -58,8 +58,8 @@ fn outputs_infer_independently_and_reuse_indexes() {
         &Config::none(),
     )
     .unwrap();
-    // The remaining index is the one for count.
-    assert_eq!(p.emit_ddp().unwrap().text.matches("| arrange").count(), 1);
+    // The remaining indexes are the one for count, and the one that publishes the joined rows.
+    assert_eq!(p.emit_ddp().unwrap().text.matches("| arrange").count(), 2);
 }
 
 #[test]

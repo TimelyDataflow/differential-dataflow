@@ -63,7 +63,7 @@ pub(super) fn definitions(stmts: &mut Vec<Stmt>, width: usize) -> Result<Functio
             return Err(format!("recursive function calls involving {:?}: use a loop with set", pending.keys()));
         };
         let (params, body) = pending.remove(&name).unwrap();
-        let (mut program, work) = lower_body(body, &funcs, width);
+        let (mut program, work) = lower_body(body, &funcs, width, super::Body::Function);
         program.root.name = name.clone();
         let root = &program.root;
         if root.exports.is_empty() {

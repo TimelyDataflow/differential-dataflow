@@ -1,4 +1,3 @@
 -- Time lanes: epoch.
 feed 0 as fed : (int, int);
--- Renderer: build an export arrangement.
-output rows = fed;
+output rows = fed | arrange;

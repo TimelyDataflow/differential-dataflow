@@ -31,5 +31,4 @@ let ranked_join = marked_idx | join(person, (who, (((rid, id, text, created), k)
 let ranked_idx = ranked_join | arrange;
 let ranked_reduce = ranked_idx | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist);
 let answer_rows = ranked_reduce | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list) | map((rid, (rank, ((neg, who), (id, text, first, last, k)))) -> ((rid, rank), (id, text, neg neg, who, first, last, k)));
--- Renderer: publish the existing arrangement.
 output answer = answer_rows | arrange;

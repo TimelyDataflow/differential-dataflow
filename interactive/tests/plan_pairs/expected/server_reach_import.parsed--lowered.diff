@@ -20,5 +20,6 @@
 +    let reach_map2 = reach_reduce | map((x, ()) -> x);
 +    set reach = reach_map2;
  };
-+-- Renderer: build an export arrangement.
- output result = reach::reach | inspect("reach");
+-output result = reach::reach | inspect("reach");
++let result_inspect = reach::reach | inspect("reach");
++output result = result_inspect | arrange;

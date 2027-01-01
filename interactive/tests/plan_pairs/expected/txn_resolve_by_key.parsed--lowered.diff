@@ -35,7 +35,7 @@
          let ws = (entries map ((t, _, _) -> (t, 0) eq), entries) zip filter in
          let rs = (entries map ((t, _, _) -> (t, 1) eq), entries) zip filter in
          let judged = (ws, rs) cap_list map ((ws, (_, i, x)) ->
-@@ -18,13 +30,26 @@
+@@ -18,13 +30,25 @@
              let (bid, bv) = best in
              (((bid, -1) eq, (x, -1) ne, (bv, x) ne) select, (i, 1))) in
          (judged map ((b, _) -> b), judged map ((_, o) -> o)) zip filter);
@@ -63,8 +63,7 @@
  let old_rows = latest | join(store, (k, (_, (sw, sv))) -> (k, (sw, sv)));
 -output rollback = rb;
 -output delta = new_rows + (old_rows | negate);
++output rollback = rb | arrange;
 +let delta_neg = old_rows | negate;
-+-- Renderer: build an export arrangement.
-+output delta = new_rows + delta_neg;
-+-- Renderer: build an export arrangement.
-+output rollback = res::rollback;
++let delta_rows = new_rows + delta_neg;
++output delta = delta_rows | arrange;

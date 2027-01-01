@@ -69,19 +69,29 @@ fn drop_in_scope(s: &mut Scope, level: Level, as_of: &Time) -> usize {
     // move onto the filter).
     let mut in_place: Vec<(usize, usize)> = Vec::new();
     let mut on_edges: Vec<(usize, Vec<Use>)> = Vec::new();
+    // Can an edge filter read the time that `lift` wrote into the row value?
+    let mut lifted = vec![false; s.items.len()];
     for (i, item) in s.items.iter().enumerate() {
-        let Item::Op(Node::Linear { ops, .. }) = item else { continue };
-        let Some(at) = ops.iter().rposition(|op| matches!(op, LinearOp::Lift)) else { continue };
-        if !ops[at + 1..].iter().all(keeps_times) || uses[i].is_empty() { continue; }
-        let dead: Vec<Use> = uses[i].iter().copied().filter(|u| dead_on(*u, &covered)).collect();
-        // The edge filter reads the time from the row value written by `lift`. Filter and Negate
-        // leave that value intact. Project, FlatMap and other tails may move or drop it;
-        // handling them needs tracking time through lambdas or splitting the node and duplicating
-        // its tail on dead edges, adding work every tick and losing the "never worse" property.
-        if dead.len() == uses[i].len() {
-            in_place.push((i, at + 1));
-        } else if !dead.is_empty() && ops[at + 1..].iter().all(|op| matches!(op, LinearOp::Filter(_) | LinearOp::Negate)) {
-            on_edges.push((i, dead));
+        match item {
+            Item::Op(Node::Linear { ops, .. }) => {
+                let Some(at) = ops.iter().rposition(|op| matches!(op, LinearOp::Lift)) else { continue };
+                let tail = &ops[at + 1..];
+                if covered[i] && tail.iter().all(keeps_times) {
+                    in_place.push((i, at + 1));
+                    continue;
+                }
+                // Project and FlatMap may move or drop the time. Following it through lambdas
+                // or duplicating the tail on dead edges could add work every tick.
+                lifted[i] = tail.iter().all(|op| matches!(op, LinearOp::Filter(_) | LinearOp::Negate));
+            }
+            // An index preserves the lifted row. Filter only downstream edges so
+            // publication and other readers keep the full collection.
+            Item::Op(Node::Arrange(Ref::Local(j))) => lifted[i] = lifted[*j],
+            _ => continue,
+        }
+        if lifted[i] {
+            let dead: Vec<_> = uses[i].iter().copied().filter(|u| dead_on(*u, &covered)).collect();
+            if !dead.is_empty() { on_edges.push((i, dead)); }
         }
     }
     for &(i, at) in &in_place {
@@ -208,6 +218,14 @@ mod tests {
         }).collect()
     }
 
+    /// The item whose rows the output `name` arranges to publish.
+    fn published_rows(s: &Scope, name: &str) -> usize {
+        let export = s.exports.iter().find(|e| e.name == name).unwrap();
+        let Ref::Local(i) = export.value else { panic!("a local index") };
+        let Item::Op(Node::Arrange(Ref::Local(rows))) = s.items[i] else { panic!("an arrange of a local item") };
+        rows
+    }
+
     /// The half join reading item `i`'s output as its stream, and whether it is strict.
     fn stream_reader(s: &Scope, i: usize) -> Vec<bool> {
         s.items.iter().filter_map(|item| match item {
@@ -247,6 +265,24 @@ mod tests {
     }
 
     #[test]
+    fn a_published_lift_filters_only_the_edge_to_its_strict_reader() {
+        let (p, inserted) = rewrite(r#"
+            input rows : (int, int);
+            output lifted = rows | lift;
+            output strict = lifted | half_join(rows, 1);
+            output inclusive = lifted | half_join(rows, 0);
+        "#);
+        assert_eq!(inserted, 1);
+        let s = &p.root;
+        let [(filter, _)] = filters(s)[..] else { panic!("one edge filter") };
+        let Ref::Local(index) = s.exports[0].value else { panic!("published index") };
+        assert!(matches!(&s.items[filter], Item::Op(Node::Linear { input: Ref::Local(i), .. }) if *i == index));
+        assert_eq!(stream_reader(s, index), vec![false]);
+        assert_eq!(stream_reader(s, filter), vec![true]);
+        s.check_indexes(None).unwrap();
+    }
+
+    #[test]
     fn a_shared_lift_filters_only_the_edge_to_its_strict_reader() {
         let (prog, inserted) = rewrite(r#"
             input p : ((int, int), ());
@@ -279,7 +315,7 @@ mod tests {
         let Item::Op(Node::Linear { ops: shared_ops, .. }) = &prog.root.items[*shared] else { panic!("shared lift") };
         assert!(matches!(shared_ops.as_slice(), [.., LinearOp::Lift, LinearOp::Filter(_), LinearOp::Negate]));
         assert_eq!(stream_reader(&prog.root, filtered), vec![true]);
-        assert!(matches!(prog.root.exports.iter().find(|e| e.name == "live").unwrap().value, Ref::Local(i) if i == *shared));
+        assert_eq!(published_rows(&prog.root, "live"), *shared);
     }
 
     #[test]
@@ -292,9 +328,7 @@ mod tests {
             output lifted = la;
         "#);
         assert_eq!(inserted, 1, "the edge to the strict half join is filtered");
-        let lifted = prog.root.exports.iter().find(|e| e.name == "lifted").unwrap();
-        let Ref::Local(i) = lifted.value else { panic!("a local") };
-        let Item::Op(Node::Linear { ops, .. }) = &prog.root.items[i] else { panic!("the lift") };
+        let Item::Op(Node::Linear { ops, .. }) = &prog.root.items[published_rows(&prog.root, "lifted")] else { panic!("the lift") };
         assert!(matches!(ops.last(), Some(LinearOp::Lift)), "the export reads the lift unfiltered");
         let (_, live) = rewrite(r#"
             input a : ((int, int), ());

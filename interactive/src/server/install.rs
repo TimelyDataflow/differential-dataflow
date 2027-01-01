@@ -169,7 +169,7 @@ impl Server {
                     })
                     .collect();
 
-                // Each export is published as the arrangement the program built, or arranged once.
+                // Each export is published as the arrangement the program names.
                 let exports = crate::backend::corgi::render_program(valid, scope, imports);
                 let published: Vec<_> = root
                     .exports

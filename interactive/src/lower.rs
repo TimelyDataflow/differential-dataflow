@@ -26,7 +26,10 @@ enum Child<'a> {
 
 
 #[derive(Clone, Copy)]
-enum ItemKind { Let, Scope }
+enum ItemKind { Let { publish: bool }, Scope }
+
+/// Programs publish indexes. Functions and nested scopes return the values they compute.
+enum Body<'a> { Program, Function, Nested(st::ScopeKind, &'a [PathKey]) }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum RefName {
@@ -348,7 +351,7 @@ pub fn lower_tree_at_width<'a>(
     width: usize,
 ) -> Result<st::Program, String> {
     let funcs = functions::definitions(&mut stmts, width)?;
-    let (mut program, pending) = lower_body(stmts, &funcs, width);
+    let (mut program, pending) = lower_body(stmts, &funcs, width, Body::Program);
     // Only a call's signature and a declared `let` need shapes.
     if !pending.is_empty() {
         let (shapes, problems) = crate::shapes::infer(&program, &|_| None);
@@ -398,7 +401,7 @@ fn arrange_inputs(scope: &mut st::Scope, parent: Option<(&[st::Item], &[bool])>)
 
 // A function body uses the same lowering as a program, up to the point where
 // the caller's indexes determine the final arrangements.
-fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions, width: usize) -> (st::Program, Pending) {
+fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions, width: usize, body: Body<'_>) -> (st::Program, Pending) {
     let mut scopes = HashMap::new();
     // The program root has no source-level name; `::` is its only explicit anchor.
     let mut visible = HashMap::new();
@@ -407,7 +410,7 @@ fn lower_body(mut stmts: Vec<Stmt>, funcs: &Functions, width: usize) -> (st::Pro
     resolve_body(&mut stmts, &[], &scopes, &mut plan);
     let empty = HashMap::new();
     let mut pending = Pending::default();
-    let root = lower_scope_tree(&[], &stmts, &empty, &[], &plan, st::ScopeKind::Region, funcs, &mut pending);
+    let root = lower_scope_tree(&[], &stmts, &empty, &plan, body, funcs, &mut pending);
     (st::Program::new(root, width), pending)
 }
 
@@ -485,13 +488,15 @@ fn lower_scope_tree(
     address: &[String],
     body: &[Stmt],
     parent_env: &HashMap<RefName, st::Ref>,
-    exports_wanted: &[PathKey],
     plan: &PathPlan,
-    kind: st::ScopeKind,
+    role: Body<'_>,
     funcs: &Functions,
     work: &mut Pending,
 ) -> st::Scope {
-    let is_root = address.is_empty();
+    let kind = match role {
+        Body::Program | Body::Function => st::ScopeKind::Region,
+        Body::Nested(kind, _) => kind,
+    };
     let scope_name = scope_label(address);
     let mut s = ScopeLower {
         items: Vec::new(),
@@ -505,7 +510,7 @@ fn lower_scope_tree(
     // here or in a descendant but not defined here). Doing it up front handles
     // cross-level references: an outer name a grandchild needs is imported into
     // every scope on the path.
-    if !is_root {
+    if let Body::Nested(..) = role {
         let mut free = BTreeSet::new();
         collect_body_free_names(body, &mut free);
         free.extend(plan.imports.get(address).into_iter().flatten().cloned().map(RefName::Path));
@@ -537,7 +542,8 @@ fn lower_scope_tree(
                 // An export keeps its own declared shape.
                 let shape = if let Stmt::Let(_, shape, _) = stmt { shape.as_ref() } else { None };
                 assert!(lets.insert(n.clone(), (shape, e)).is_none(), "`{n}` defined twice: `let` and `output` both name a collection");
-                order.push((ItemKind::Let, n.clone()));
+                let publish = matches!(role, Body::Program) && matches!(stmt, Stmt::Output(..));
+                order.push((ItemKind::Let { publish }, n.clone()));
             },
             Stmt::Var(n, s) => { assert!(declarations.insert(n, s).is_none(), "var `{n}` declared twice"); },
             Stmt::Set(n, e) => {
@@ -618,6 +624,12 @@ fn lower_scope_tree(
     }
     drop(defined);
 
+    // Only program outputs need an index before we bind their names.
+    let indexes = match role {
+        Body::Program => s.imports.iter().map(|i| i.from.indexed(None)).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+
     // Kahn's algorithm, taking the earliest ready item in `order` each step: the same order as
     // repeatedly scanning for the first item with no pending deps, in O((n + e) log n).
     let mut pending: Vec<Option<(ItemKind, String)>> = order.into_iter().map(Some).collect();
@@ -640,10 +652,14 @@ fn lower_scope_tree(
         }
         let (kind, name) = pending[pos].take().unwrap();
         match kind {
-            ItemKind::Let => {
+            ItemKind::Let { publish } => {
                 let (shape, e) = lets.remove(&name).unwrap();
                 s.statement = name.clone();
-                let r = s.lower_expr(e);
+                let mut r = s.lower_expr(e);
+                // Bind the published index here, before any reference to this name is lowered.
+                if publish && !st::indexed(&s.items, &indexes, &r) {
+                    r = s.push(st::Node::Arrange(r));
+                }
                 if let Some(shape) = shape { work.lets.push((work.path.clone(), name.clone(), r.clone(), shape.clone())); }
                 names.push((name.clone(), r.clone()));
                 s.env.insert(RefName::Plain(name.clone()), r.clone());
@@ -656,7 +672,7 @@ fn lower_scope_tree(
                 let child = match child_bodies.remove(&name).unwrap() {
                     Child::Body(kind, b) => {
                         work.path.push(s.items.len());
-                        let child = lower_scope_tree(&child_address, b, &s.env, &wanted, plan, kind, funcs, work);
+                        let child = lower_scope_tree(&child_address, b, &s.env, plan, Body::Nested(kind, &wanted), funcs, work);
                         work.path.pop();
                         child
                     }
@@ -696,19 +712,19 @@ fn lower_scope_tree(
     // Exports: the root takes its `output` statements; a child surrenders the
     // fields its parent asked for.
     let mut exports: Vec<st::Export> = Vec::new();
-    if is_root {
-        for stmt in body {
-            // Outputs have already been computed, as lets, in dependency order.
-            let Stmt::Output(name, shape, _) = stmt else { continue };
-            let value = s.env[&RefName::Plain(name.clone())].clone();
-            exports.push(st::Export { name: name.clone(), value, shape: shape.clone() });
-        }
-    } else {
+    if let Body::Nested(_, exports_wanted) = role {
         for key in exports_wanted {
             let r = s.env.get(&export_lookup(key, address)).cloned()
                 .unwrap_or_else(|| panic!("path `{}` is unavailable in scope `{scope_name}`", key.display()));
             let name = if key.target == address { key.field.clone() } else { key.display() };
             exports.push(st::Export { name, value: r, shape: None });
+        }
+    } else {
+        for stmt in body {
+            // The names were bound in dependency order. Publish them in declaration order.
+            let Stmt::Output(name, shape, _) = stmt else { continue };
+            let value = s.env[&RefName::Plain(name.clone())].clone();
+            exports.push(st::Export { name: name.clone(), value, shape: shape.clone() });
         }
     }
 
@@ -739,6 +755,7 @@ mod tree_tests {
         let check = |p: &st::Program| assert!(matches!(p.root.items.as_slice(), [
             Op(Arrange(Ref::Import(0))),
             Op(Join { left: Ref::Local(0), right: Ref::Import(1), .. }),
+            Op(Arrange(Ref::Local(1))),
         ]));
         check(&later);
         let bindings = [("0", "graph::edges")];
@@ -747,6 +764,30 @@ mod tree_tests {
         check(&lower_tree_with_bindings(parse(text), bindings).unwrap());
         let error = later.bind([("roots", "graph::edges")]).unwrap_err();
         assert!(error.contains("cannot bind feed"), "{error}");
+    }
+
+    #[test]
+    fn references_to_an_output_read_its_published_index() {
+        use st::{Item::Op, Node::*};
+        let text = "
+            feed rows : (int, int);
+            output low = first | min;
+            output first = rows;
+            output alias = first;
+            output independent = rows;
+        ";
+        let p = lower_tree(parse(text));
+        assert!(matches!(p.root.items.as_slice(), [
+            Op(Arrange(Ref::Import(0))),
+            Op(Reduce { input: Ref::Local(0), .. }),
+            Op(Arrange(Ref::Import(0))),
+        ]));
+        let outputs: Vec<_> = p.root.exports.iter().map(|e| e.value.clone()).collect();
+        assert_eq!(outputs, [Ref::Local(1), Ref::Local(0), Ref::Local(0), Ref::Local(2)]);
+        let plan = crate::plan::report(text, &|_| None, &crate::passes::Config::none()).unwrap();
+        let emitted = plan.emit_ddp().unwrap().text;
+        let diff = plan.compare_lowered(crate::plan::ddp::DdpStage::Lowered, lower_tree(parse(&emitted)), &|_| None);
+        assert!(diff.is_empty(), "{emitted} {diff:?}");
     }
 
     #[test]
@@ -761,8 +802,9 @@ mod tree_tests {
             output distinct = rows | distinct;
         "#);
         let program = lower_tree(parse(&text));
-        // One for the input, and one for `distinct`, which groups whole rows.
-        assert_eq!(program.root.items.iter().filter(|item| matches!(item, st::Item::Op(st::Node::Arrange(_)))).count(), 2, "{producer}");
+        // One for the input, and one for `distinct`, which groups whole rows. One for each output
+        // but `reduce`, which is an index already.
+        assert_eq!(program.root.items.iter().filter(|item| matches!(item, st::Item::Op(st::Node::Arrange(_)))).count(), 5, "{producer}");
         let passes = crate::passes::Config::none();
         let report = crate::plan::report(&text, &|_| None, &passes).unwrap();
         let printed = report.emit_ddp().unwrap().text;
@@ -794,7 +836,7 @@ mod tree_tests {
             assert!(matches!(program.root.items.as_slice(), [
                 Op(Linear { input: Ref::Import(0), .. }), Op(Arrange(Ref::Local(0))),
                 Op(Reduce { input: Ref::Local(1), .. }), Op(Linear { input: Ref::Local(2), .. }),
-                Op(Linear { input: Ref::Local(3), .. }),
+                Op(Linear { input: Ref::Local(3), .. }), Op(Arrange(Ref::Local(4))),
             ]), "{text}");
         }
     }
@@ -802,7 +844,7 @@ mod tree_tests {
     /// Rows of `(k, ())` are grouped by `k` when passes run, so a reader by `k` shares the index.
     #[test]
     fn a_distinct_of_unit_values_is_an_index() {
-        for (row, arranges) in [("(int, ())", 2), ("(int, int)", 3)] {
+        for (row, arranges) in [("(int, ())", 3), ("(int, int)", 4)] {
             let text = format!(r#"
                 feed 0 as rows_in : {row};
                 let rows = rows_in | distinct;
@@ -840,6 +882,7 @@ mod tree_tests {
         assert!(matches!(program.root.items.as_slice(), [
             Op(Linear { .. }), Op(Arrange(Ref::Import(1))),
             Op(HalfJoin { stream: Ref::Local(0), arrangement: Ref::Local(1), .. }),
+            Op(Arrange(Ref::Local(2))), // to publish
         ]));
     }
 
@@ -1136,7 +1179,9 @@ mod tree_tests {
             output out = ::a::b::c::value;";
         let prog = lower_tree(parse(src));
         assert_eq!(child(child(child(&prog.root, "a"), "b"), "c").exports[0].name, "value");
-        assert!(matches!(prog.root.exports[0].value, Ref::ChildExport(..)));
+        // The scope's rows are indexed at the root, to publish.
+        let Ref::Local(i) = prog.root.exports[0].value else { panic!("a local index") };
+        assert!(matches!(prog.root.items[i], st::Item::Op(st::Node::Arrange(Ref::ChildExport(..)))));
     }
 
     #[test]
@@ -1242,9 +1287,9 @@ mod optimize_tests {
     fn fuses_linear_chains() {
         let src = "feed 0 as a_in : ((int, int), ()); let a = a_in | map(((a, b), ()) -> (a, b)) | filter((a, b) -> (a, b) ne) | negate;\noutput result = a;";
         let mut p = lower_tree(parse(src));
-        assert_eq!(p.op_count(), 3); // three single-op Linears
+        assert_eq!(p.op_count(), 4); // three single-op Linears and an output index
         crate::passes::optimize(&mut p);
-        assert_eq!(p.op_count(), 1, "chain should fuse to one Linear");
+        assert_eq!(p.op_count(), 2, "chain should fuse to one Linear before the index");
         let Node::Linear { ops, .. } = ops(&p.root)[0] else { panic!("expected a Linear") };
         assert_eq!(ops.len(), 3, "fused Linear carries all three ops in order");
         assert!(matches!(ops[0], LinearOp::Project(_)));
@@ -1264,7 +1309,7 @@ mod optimize_tests {
         let mut p = lower_tree(parse(src));
         crate::passes::optimize(&mut p);
         let arranges = ops(&p.root).iter().filter(|n| matches!(n, Node::Arrange(_))).count();
-        assert_eq!(arranges, 2, "one shared arrangement per distinct input (a, b)");
+        assert_eq!(arranges, 3, "one shared arrangement per distinct input (a, b), and the output's");
     }
 
     #[test]

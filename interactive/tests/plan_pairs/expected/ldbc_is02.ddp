@@ -21,5 +21,4 @@ let answer_idx2 = answer_join | arrange;
 let answer_join2 = answer_idx2 | join(message, (root, ((rid, rank, id, body, created), (_, _, op, _, _, _, _, _, _, _, _, _, _))) -> (op, (rid, rank, id, body, created, root)));
 let answer_idx3 = answer_join2 | arrange;
 let answer_join3 = answer_idx3 | join(person, (op, ((rid, rank, id, body, created, root), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, rank), (id, body, created, root, op, first, last)));
--- Renderer: publish the existing arrangement.
 output answer = answer_join3 | arrange;

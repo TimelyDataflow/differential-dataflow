@@ -26,8 +26,7 @@
 //! - **`Source::Feed(label)`** opens a private port for `feed` and `seal`.
 //! - **`Source::Trace(name)`** imports the producer's arrangement.
 //!   [`Program::bind`](crate::scope_ir::Program::bind) resolves each `Source::Input` to a trace before installation.
-//! - **`Export(name, _)`** — arrange the output collection and register its
-//!   trace under `<program>::<name>` ([`output_name`]), so a later install can import it.
+//! - **`Export(name, _)`** registers the output's index under `<program>::<name>` ([`output_name`]) so a later install can import it.
 //!
 //! # Lifecycle
 //!
