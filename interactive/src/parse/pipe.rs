@@ -53,7 +53,7 @@
 //!   total order on times (strictly when `strict` is 1, or also equal when 0), giving
 //!   `(k, ((v, v1), time ∨ t2))`. `half_join(other, strict, f)` projects this whole row.
 //!   The output retains the stream update's timestamp. `other`'s changes produce nothing.
-//! - `| delay((k, v) -> time)` — `join_function` with the list `[((key, val), time, 1)]`: advance
+//! - `| delay(x -> time)` — `join_function` with the list `[(x, time, 1)]`: advance
 //!   each row to at least the time the lambda gives.
 //!   The tuple names the root coordinates and then each enclosing loop from outermost to innermost.
 //!   Write `(t)` for one coordinate.
@@ -948,7 +948,7 @@ impl Parser {
             Token::Ident(name) if name == "delay" => {
                 self.next();
                 let time = self.slot();
-                Expr::JoinFunction(Box::new(lhs), Lambda::compose("(k, v)", &[(&time, "(k, v)".into())], |r| format!("((k, v), {}, 1) enlist", r[0])))
+                Expr::JoinFunction(Box::new(lhs), Lambda::compose("x", &[(&time, "x".into())], |r| format!("(x, {}, 1) enlist", r[0])))
             },
             Token::Ident(name) if name == "inspect" => {
                 self.next(); self.expect(&Token::LParen);

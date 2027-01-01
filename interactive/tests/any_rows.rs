@@ -84,6 +84,15 @@ fn printed_plans_replay() {
 }
 
 #[test]
+fn delay_keeps_the_whole_row() {
+    let src = "feed 0 as lists : List(int); output out = lists | flatmap(xs -> xs) | delay(x -> (x)) | count;";
+    // Only the zero is visible at time zero.
+    for config in [Config::none(), Config::default(), Config::all()] {
+        assert_eq!(run(src, config, 1), [("0".into(), "1".into(), 1)]);
+    }
+}
+
+#[test]
 fn an_index_needs_pairs_and_says_so() {
     let refused = |text: &str| {
         let program = lower::lower_tree(parse::pipe::parse(text));
