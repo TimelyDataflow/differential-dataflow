@@ -231,21 +231,28 @@ impl Node {
 
 /// A region preserves indexes in both directions. Follow just the selected
 /// export, resolving a forwarded import in its parent. Loop exits retime rows.
-pub(crate) fn indexed(items: &[Item], imports: &[bool], r: &Ref) -> bool {
-    fn supplies(items: &[Item], r: &Ref, imported: &dyn Fn(usize) -> bool) -> bool {
-        match r {
-            Ref::Local(i) => matches!(items.get(*i), Some(Item::Op(n)) if n.indexed()),
-            Ref::Import(i) => imported(*i),
-            Ref::Var(_) => false,
+pub(crate) fn indexed<'a>(mut items: &'a [Item], imports: &[bool], mut r: &'a Ref) -> bool {
+    // A chain of sibling regions can be arbitrarily long. Keep only the open regions.
+    let mut parents = smallvec::SmallVec::<[(&[Item], &Scope); 1]>::new();
+    loop {
+        match *r {
+            Ref::Local(i) => return matches!(items.get(i), Some(Item::Op(n)) if n.indexed()),
+            Ref::Var(_) => return false,
+            Ref::Import(i) => {
+                let Some((parent, child)) = parents.pop() else { return imports.get(i).copied().unwrap_or(false) };
+                let Source::Parent(input) = &child.imports[i].from else { return false };
+                items = parent;
+                r = input;
+            }
             Ref::ChildExport(i, e) => {
-                let Some(Item::Sub(child)) = items.get(*i) else { return false };
-                child.kind == ScopeKind::Region && supplies(&child.items, &child.exports[*e].value, &|k| {
-                    matches!(&child.imports[k].from, Source::Parent(r) if supplies(&items[..*i], r, imported))
-                })
+                let Some(Item::Sub(child)) = items.get(i) else { return false };
+                if child.kind == ScopeKind::Loop { return false; }
+                parents.push((&items[..i], child));
+                items = &child.items;
+                r = &child.exports[e].value;
             }
         }
     }
-    supplies(items, r, &|i| imports.get(i).copied().unwrap_or(false))
 }
 
 impl Scope {

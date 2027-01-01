@@ -303,27 +303,26 @@ fn scope_at<'a>(root: &'a Scope, path: &[usize]) -> (&'a Scope, usize) {
 
 /// Resolve `r`, a reference within the scope at `path`, to its target,
 /// chasing import edges upward and child-export edges downward.
-fn resolve(root: &Scope, path: &[usize], r: &Ref) -> Target {
-    match r {
-        Ref::Local(i) => Target::Site(Addr { path: path.to_vec(), site: Site::Op(*i) }),
-        Ref::Var(v) => Target::Site(Addr { path: path.to_vec(), site: Site::Var(*v) }),
-        Ref::Import(k) => {
-            if path.is_empty() {
-                Target::Source(*k)
-            } else {
-                let parent_path = &path[..path.len() - 1];
-                let (scope, _) = scope_at(root, path);
-                match &scope.imports[*k].from {
-                    Source::Parent(pr) => resolve(root, parent_path, pr),
-                    _ => unreachable!("non-root scope with external source"),
-                }
+fn resolve<'a>(root: &'a Scope, path: &[usize], mut r: &'a Ref) -> Target {
+    let mut path = path.to_vec();
+    loop {
+        match *r {
+            Ref::Local(i) => return Target::Site(Addr { path, site: Site::Op(i) }),
+            Ref::Var(v) => return Target::Site(Addr { path, site: Site::Var(v) }),
+            Ref::Import(k) => {
+                if path.is_empty() { return Target::Source(k); }
+                let (scope, _) = scope_at(root, &path);
+                let Source::Parent(parent) = &scope.imports[k].from else {
+                    unreachable!("non-root scope with external source")
+                };
+                path.pop();
+                r = parent;
             }
-        }
-        Ref::ChildExport(c, j) => {
-            let mut child_path = path.to_vec();
-            child_path.push(*c);
-            let (child, _) = scope_at(root, &child_path);
-            resolve(root, &child_path, &child.exports[*j].value.clone())
+            Ref::ChildExport(c, j) => {
+                path.push(c);
+                let (child, _) = scope_at(root, &path);
+                r = &child.exports[j].value;
+            }
         }
     }
 }
@@ -1168,6 +1167,27 @@ mod tests {
 
     fn vars_total(s: &Scope) -> usize {
         s.vars.len() + s.items.iter().map(|i| match i { Item::Sub(c) => vars_total(c), _ => 0 }).sum::<usize>()
+    }
+
+    #[test]
+    fn resolve_a_long_chain_of_sibling_regions() {
+        let mut root = Sb::new(ScopeKind::Region, "root");
+        let mut value = root.import("x".into(), Source::Trace("p::x".into()));
+        for i in 0..8192 {
+            let mut region = Sb::new(ScopeKind::Region, &format!("r{i}"));
+            let input = region.import("x".into(), Source::Parent(value));
+            let slot = region.export("x".into(), input);
+            root.s.items.push(Item::Sub(region.s));
+            value = Ref::ChildExport(i, slot);
+        }
+        assert!(crate::scope_ir::indexed(&root.s.items, &[true], &value));
+        assert_eq!(resolve(&root.s, &[], &value), Target::Source(0));
+
+        // A loop exit loses the index while the explanation still follows the same source.
+        let Item::Sub(first) = &mut root.s.items[0] else { unreachable!() };
+        first.kind = ScopeKind::Loop;
+        assert!(!crate::scope_ir::indexed(&root.s.items, &[true], &value));
+        assert_eq!(resolve(&root.s, &[], &value), Target::Source(0));
     }
 
     #[test]
