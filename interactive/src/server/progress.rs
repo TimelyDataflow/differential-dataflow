@@ -173,14 +173,25 @@ mod tests {
                 let mut server = Server::new();
                 server.set_passes(passes);
                 let program = crate::lower::lower_tree(crate::parse::pipe::parse("
+                    func lowest<K> { input data : (K, int); output low = data | min; }
                     feed rows : (int, int);
                     let low = rows | min;
+                    let r = region { let low = rows | min; };
+                    let f = call lowest { data = rows | negate };
                     output direct = low;
                     output copy = low | arrange;
+                    output region_direct = r::low;
+                    output region_copy = r::low | arrange;
+                    output call_direct = f::low;
+                    output call_copy = f::low | arrange;
                 "));
                 server.install(worker, "p", &program).unwrap();
                 let trace = |name: &str| server.traces[name].trace_box_unstable();
-                assert_eq!(Rc::ptr_eq(&trace("p::direct"), &trace("p::copy")), shared);
+                for prefix in ["", "region_", "call_"] {
+                    let direct = trace(&format!("p::{prefix}direct"));
+                    let copy = trace(&format!("p::{prefix}copy"));
+                    assert_eq!(Rc::ptr_eq(&direct, &copy), shared, "{prefix}copy");
+                }
             });
         }
     }

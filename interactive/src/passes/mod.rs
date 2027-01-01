@@ -51,7 +51,7 @@ pub struct Config {
     /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators,
     /// group a `distinct` of unit values by key.
     pub structural: bool,
-    /// Remove arranges of imports that already carry arrangements.
+    /// Remove arranges of indexed imports and region exports.
     pub collapse_parent_arranges: bool,
     /// Move statements whose inputs are outside the scope, preserving time and effect barriers.
     pub hoist_invariant: bool,

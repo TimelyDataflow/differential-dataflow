@@ -249,21 +249,24 @@ fn cluster_statements(scope: &Scope, order: &[usize], groups: &[std::ops::Range<
 }
 
 /// An arrangement remains one on entry, including entry into an iterative scope.
-/// Only imports are cleaned up here; the existing structural rule owns local ones.
+/// It also survives leaving a region. The structural pass handles local indexes.
 fn collapse_parent_arranges(scope: &mut Scope, imports: &[bool], path: &str, observe: &mut Observe<'_>) -> bool {
     let mut changed = false;
     let mut dead = vec![false; scope.items.len()];
     let ordinals = item_ordinals(scope);
     let mut remap: Vec<_> = (0..scope.items.len()).map(Ref::Local).collect();
     for i in 0..scope.items.len() {
-        if let Item::Op(Node::Arrange(Ref::Import(k))) = &scope.items[i] {
-            if imports[*k] {
-                let to = Ref::Import(*k);
-                observe(path, scope, &ordinals, "removed arrange of imported arrangement", i, i);
-                remap[i] = to;
-                dead[i] = true;
-                changed = true;
-            }
+        let Item::Op(Node::Arrange(input)) = &scope.items[i] else { continue };
+        let reason = match input {
+            Ref::Import(_) => "removed arrange of imported arrangement",
+            Ref::ChildExport(..) => "removed arrange of indexed region export",
+            _ => continue,
+        };
+        if crate::scope_ir::indexed(&scope.items, imports, input) {
+            observe(path, scope, &ordinals, reason, i, i);
+            remap[i] = input.clone();
+            dead[i] = true;
+            changed = true;
         }
     }
     scope.for_each_ref(|r| if let Ref::Local(i) = r { *r = remap[*i].clone(); });
