@@ -179,9 +179,8 @@ pub enum Node {
     /// the key's first `k` values of non-zero net, in value order, whatever their sums.
     Reduce { input: Ref, reducer: Reducer, limit: Option<usize> },
     Inspect { input: Ref, label: String },
-    /// The registered operator of this name over `inputs`, maintained by its own steps, or by DDIR's
-    /// reduce when `reduce`: see [`crate::operator`].
-    Host { operator: String, reduce: bool, inputs: Vec<Ref> },
+    /// The registered host operator of this name: see [`crate::operator`].
+    Host { input: Ref, operator: String },
 }
 
 /// Only Index demands an indexed predecessor. Ensure is the Arrange boundary
@@ -195,12 +194,12 @@ macro_rules! inputs {
     ($node:expr) => {{
         use Access::*;
         let (first, second, rest) = match $node {
-            Node::Linear { input, .. } | Node::Inspect { input, .. } => (Some((input, Rows)), None, None),
+            Node::Linear { input, .. } | Node::Inspect { input, .. } | Node::Host { input, .. } => (Some((input, Rows)), None, None),
             Node::Arrange(input) => (Some((input, Ensure)), None, None),
             Node::Reduce { input, .. } => (Some((input, Index)), None, None),
             Node::Join { left, right, .. } => (Some((left, Index)), Some((right, Index)), None),
             Node::HalfJoin { stream, arrangement, .. } => (Some((stream, Rows)), Some((arrangement, Index)), None),
-            Node::Concat(rs) | Node::Host { inputs: rs, .. } => (None, None, Some(rs)),
+            Node::Concat(rs) => (None, None, Some(rs)),
         };
         first.into_iter().chain(second).chain(rest.into_iter().flatten().map(|r| (r, Rows)))
     }};
@@ -547,7 +546,7 @@ fn dump_scope_body(s: &Scope, indent: usize) {
                     Node::HalfJoin { stream, arrangement, strict, .. } => format!("{} | half_join({}, {})", fmt_ref(stream), fmt_ref(arrangement), *strict as u8),
                     Node::Reduce { input, reducer, limit } => format!("{} | {:?} limit={limit:?}", fmt_ref(input), reducer),
                     Node::Inspect { input, label } => format!("{} | inspect(\"{}\")", fmt_ref(input), label),
-                    Node::Host { operator, reduce, inputs } => format!("Host{} {operator}({})", if *reduce { "Reduce" } else { "" }, inputs.iter().map(fmt_ref).collect::<Vec<_>>().join(", ")),
+                    Node::Host { input, operator } => format!("{} | host {operator}", fmt_ref(input)),
                 };
                 println!("{}n{} = {};", pad2, i, desc);
             }

@@ -62,9 +62,8 @@
 //!   Write `(t)` for one coordinate.
 //!   A zero leaves a coordinate unchanged.
 //!   Inside one loop at root width one, `delay((_, n) -> (0, (256, n call bit_length) mul))` schedules by integer bit length.
-//! - `| host name(other, ..)` — the operator registered as `name`, over this collection and the
-//!   others: see [`crate::operator`]. Without others, `| host name`. `| host reduce name(other, ..)`
-//!   computes the same by evaluating the operator's definition in a reduce.
+//! - `| host name` — the operator registered as `name`: see [`crate::operator`]. It gives the same
+//!   rows as `| reduce((k, vs) -> (k, vs) call name)`, and keeps them current in its own way.
 //! - `a + b` (concat), `a - b` (concat with `b` negated). `+ b` and `- b` are stages like `| op`,
 //!   and each stage applies to everything to its left: `a | map(f) + b | distinct` is
 //!   `((a | map(f)) + b) | distinct`. To add a pipeline, parenthesize it or put it first.
@@ -961,23 +960,7 @@ impl Parser {
             },
             Token::Ident(word) if word == "host" => {
                 self.next();
-                let mut name = self.parse_ident();
-                // `host reduce f` runs `f` by reduce; `host reduce(..)` is an operator of that name.
-                let reduce = name == "reduce" && matches!(self.peek(), Token::Ident(_));
-                if reduce { name = self.parse_ident(); }
-                let mut inputs = vec![lhs];
-                if *self.peek() == Token::LParen {
-                    self.next();
-                    loop {
-                        inputs.push(self.parse_pipe_expr());
-                        match self.next() {
-                            Token::Comma => {}
-                            Token::RParen => break,
-                            other => panic!("{name}: expected `,` or `)`, got {other}"),
-                        }
-                    }
-                }
-                Expr::Host(name, reduce, inputs)
+                Expr::Host(Box::new(lhs), self.parse_ident())
             },
             other => panic!("expected a step after `|`, got {other}"),
         }

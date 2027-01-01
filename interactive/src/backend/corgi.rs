@@ -339,12 +339,8 @@ impl Backend for CorgiBackend {
             .as_collection()
     }
 
-    fn host<'s>(scope: Scope<'s, Time>, inputs: Vec<Collection<'s, Time, CC>>, operator: crate::operator::Use, level: Level) -> Collection<'s, Time, CC> {
-        if !operator.reduce { return crate::runtime::host::operator(scope, inputs, operator); }
-        // The inputs as one collection, each value tagged with the input it is from.
-        let tagged = inputs.into_iter().enumerate().map(|(i, input)| crate::runtime::host::tag(input, i, operator.inputs.clone()));
-        let tagged = differential_dataflow::collection::concatenate(scope, tagged);
-        Self::as_collection(Self::reduce(Self::arrange(tagged, level), crate::runtime::host::reducer(operator), level))
+    fn host<'s>(c: Collection<'s, Time, CC>, operator: std::sync::Arc<crate::runtime::host::Registered>) -> Collection<'s, Time, CC> {
+        crate::runtime::host::operator(c, operator)
     }
 
     fn enter_region<'s, 'r>(a: Self::Arr<'s>, region: Scope<'r, Time>) -> Self::Arr<'r> {

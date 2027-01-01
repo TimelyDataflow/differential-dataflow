@@ -1,22 +1,27 @@
 //! Host operators: a registered operator gives, after every tick, what a calculation over the inputs
-//! gives, however the inputs arrive and wherever it runs, by its own steps and by reduce. The
+//! gives, however the inputs arrive and wherever it runs, by its steps and by its function. The
 //! `host` oracle of `oracles/difftest.rs` puts operators in random programs.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
-use corgi::{build, Root, Shape};
-use interactive::operator::{self, register, HostOperator, HostState};
+use corgi::{build, Shape};
+use interactive::operator::{self, HostOperator, HostState};
 use interactive::passes::Config;
 use interactive::plan::ddp::DdpStage;
 use interactive::runtime::container::Updates;
-use interactive::runtime::diffs::Diffs;
 use interactive::scope_ir::{Program, Source};
 use interactive::server::{evaluate, evaluate_labelled, host_time, InputId, Server};
 use interactive::{lower, parse, plan};
 use timely::progress::Antichain;
 
-/// The greatest `n` values of each key, where `n` is the sum of the key's rows in the second input.
+/// Once in this process, for every test.
+fn register() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| { operator::register(Arc::new(Best)); operator::register(Arc::new(Scattered)); });
+}
+
+/// The greatest `n` values of each key, where `n` is the sum of the key's limits.
 struct Best;
 
 #[derive(Default)]
@@ -31,15 +36,8 @@ fn best(values: &BTreeMap<i64, i64>, n: i64) -> Vec<i64> {
 
 impl HostOperator for Best {
     fn name(&self) -> &str { "best" }
-    fn output(&self, key: &Shape, inputs: &[Shape]) -> Result<Shape, String> {
-        if *key != Shape::Int || inputs != [Shape::Int, Shape::Int] { return Err("needs two inputs of (Int, Int)".into()); }
-        Ok(Shape::Int)
-    }
-    fn reduce(&self, inputs: &[Updates]) -> (Root, Diffs) {
-        let values = ints(&inputs[0]).into_iter().map(|(_, v, d)| (v, d)).collect();
-        let found = best(&values, ints(&inputs[1]).into_iter().map(|(_, v, d)| v * d).sum());
-        (build(|h| h.i64(found.clone())).unwrap(), vec![1; found.len()].into())
-    }
+    fn input(&self) -> (Shape, Shape) { (Shape::Int, Shape::Sum(vec![Shape::Int, Shape::Int])) }
+    fn output(&self) -> Shape { Shape::Int }
     fn start(&self) -> Box<dyn HostState> { Box::new(Kept::default()) }
 }
 
@@ -53,8 +51,20 @@ fn updates(rows: &[(i64, i64, i64)]) -> Updates {
     Updates { keys: column(|r| r.0), vals: column(|r| r.1), diffs: rows.iter().map(|r| r.2).collect::<Vec<_>>().into() }
 }
 
+/// Rows that `Best` reads: values, and limits.
+fn tagged(values: &[(i64, i64, i64)], limits: &[(i64, i64, i64)]) -> Updates {
+    let all = updates(&[values, limits].concat());
+    let tags = [vec![0; values.len()], vec![1; limits.len()]].concat();
+    let vals = build(|h| {
+        let lanes = [values, limits].map(|rows| h.i64(rows.iter().map(|r| r.1).collect()));
+        h.sum_from_tags(tags, lanes.into()).unwrap()
+    });
+    Updates { vals: vals.unwrap(), ..all }
+}
+
 impl HostState for Kept {
-    fn step(&mut self, changes: &[Updates]) -> Updates {
+    fn step(&mut self, changes: &Updates) -> Updates {
+        let changes = changes.by_variant();
         let mut touched = std::collections::BTreeSet::new();
         for (k, v, d) in ints(&changes[0]) {
             *self.keys.entry(k).or_default().0.entry(v).or_default() += d;
@@ -79,16 +89,23 @@ impl HostState for Kept {
 /// The rows the operator reads and gives both pass through other operators, so that every pass has
 /// something to do on either side of it.
 const PROGRAM: &str = r#"
+    enum Row = Value int | Limit int;
     input rows : (int, (int, int));
     input limits : (int, int);
     let sums = rows | map((k, (x, y)) -> (k, (x, y) add));
-    let top = sums | host best(limits);
+    let both = (sums | map((k, v) -> (k, v inject Value))) + (limits | map((k, n) -> (k, n inject Limit)));
+    let top = both | host best;
     output found = top | map((k, v) -> (k, (v, 1) add));
     output joined = top | join(limits);
 "#;
 
-/// The program with the operator's definition in place of its steps.
-fn by_reduce() -> String { PROGRAM.replace("host best", "host reduce best") }
+/// What an operator computes, as an ordinary reduce.
+const BY_REDUCE: &str = "reduce((k, vs) -> (k, vs) call best)";
+fn by_reduce() -> String { PROGRAM.replace("host best", BY_REDUCE) }
+
+/// The start of a program with two inputs as one.
+const BOTH: &str = "enum Row = Value int | Limit int; input 0 as a : (int, int); input 1 as b : (int, int);
+    let both = (a | map((k, v) -> (k, v inject Value))) + (b | map((k, v) -> (k, v inject Limit)));";
 
 type Row = (i64, i64, i64, i64);
 
@@ -136,7 +153,7 @@ const TICKS: u64 = 24;
 /// One worker or several, with passes and without, each tick alone or several released together.
 #[test]
 fn every_tick_agrees_with_a_calculation() {
-    register(Arc::new(Best));
+    register();
     for (source, workers, every, passes) in [PROGRAM.to_owned(), by_reduce()].iter().flat_map(|source| {
         [(1, 1, true), (1, 1, false), (3, 1, true), (1, 5, true), (3, 5, false)].map(|(w, e, p)| (source.clone(), w, e, p))
     }) {
@@ -168,7 +185,7 @@ fn every_tick_agrees_with_a_calculation() {
 /// A program installed late reads the history of its imports as one step.
 #[test]
 fn a_late_install_agrees() {
-    register(Arc::new(Best));
+    register();
     for source in [PROGRAM.to_owned(), by_reduce()] { timely::execute_directly(|worker| {
         let text = source;
         let mut server = Server::new();
@@ -193,12 +210,12 @@ fn a_late_install_agrees() {
 /// Every printed form reads back as the same program.
 #[test]
 fn printed_programs_plan_alike() {
-    register(Arc::new(Best));
-    for (source, step) in [(PROGRAM, "host best("), (&by_reduce(), "host reduce best(")] {
+    register();
+    for (source, step) in [(PROGRAM, "host best"), (&by_reduce(), "call best")] {
         for config in [Config::none(), Config::all()] {
             let first = plan::report(source, &|_| None, &config).unwrap();
             let parsed = first.emit_ddp_at(DdpStage::Parsed).unwrap().text;
-            assert!(parsed.contains(&format!("sums | {step}limits)")), "{parsed}");
+            assert!(parsed.contains(step), "{parsed}");
             assert!(first.compare_final(&plan::report(&parsed, &|_| None, &config).unwrap()).is_empty(), "{parsed}");
             let explicit = first.emit_ddp().unwrap().text;
             assert!(explicit.contains(step), "{explicit}");
@@ -214,7 +231,7 @@ fn an_operator_that_is_not_registered() {
     let source = PROGRAM.replace("best", "missing");
     let print = |text: &str| plan::report(text, &|_| None, &Config::all()).unwrap().emit_ddp_at(DdpStage::Parsed).unwrap().text;
     let printed = print(&source);
-    assert!(printed.contains("sums | host missing(limits)"), "{printed}");
+    assert!(printed.contains("both | host missing"), "{printed}");
     assert_eq!(print(&printed), printed);
     refused(&source, "no operator `missing` is registered");
 }
@@ -223,19 +240,27 @@ fn an_operator_that_is_not_registered() {
 /// own output.
 #[test]
 fn unread_output_does_not_change_the_input() {
-    register(Arc::new(Best));
-    let src = r#"
-        input 0 as rows : (int, int);
-        input 1 as limits : (int, int);
-        let doubled = rows | map((k, v) -> (k, (v, v) add));
-        output keys = doubled | host best(limits | map((k, n) -> (k, (n, 1) add))) | map((k, _) -> (k, ()));
-    "#;
+    register();
+    let src = format!("{BOTH} output keys = both | host best | map((k, _) -> (k, ()));");
     let inputs: Vec<Vec<String>> = vec![(0..9).map(|v| format!("1 val={v}")).collect(), vec!["1 val=3".into()]];
     for config in [Config::none(), Config::all()] {
-        let program = plan::report(src, &|_| None, &config).unwrap().stages.pop().unwrap().program;
+        let program = plan::report(&src, &|_| None, &config).unwrap().stages.pop().unwrap().program;
         let rows = evaluate(timely::Config::process(2), &program, &inputs)["keys"].rows();
-        assert_eq!(rows.iter().map(|(k, _, d)| (k.as_str(), *d)).collect::<Vec<_>>(), [("1", 4)]);
+        assert_eq!(rows.iter().map(|(k, _, d)| (k.as_str(), *d)).collect::<Vec<_>>(), [("1", 3)]);
     }
+}
+
+/// An operator keeps every field of its input, and the rest of the program still loses those that
+/// nothing reads.
+#[test]
+fn unread_fields_elsewhere_are_dropped() {
+    register();
+    let src = format!("{BOTH} output keys = both | host best | map((k, _) -> (k, ()));
+        let wide = a | map((k, v) -> (k, (v, (v, 77) mul)));
+        output narrow = wide | join(b, (k, ((v, _), w)) -> (k, (v, w)));");
+    let planned = |config: Config| plan::report(&src, &|_| None, &config).unwrap().emit_ddp().unwrap().text;
+    let whole = "wide = a | map((k, v) -> (k, (v, (v, 77) mul)));";
+    assert!(planned(Config::none()).contains(whole) && !planned(Config::all()).contains(whole), "{}", planned(Config::all()));
 }
 
 fn refused(src: &str, why: &str) {
@@ -246,29 +271,28 @@ fn refused(src: &str, why: &str) {
 
 #[test]
 fn misuse_is_refused_before_rendering() {
-    register(Arc::new(Best));
-    let inputs = "input a : (int, int); input b : (int, int); input c : ((int, int), int);";
-    refused(&format!("{inputs} output x = a | host best;"), "best: needs two inputs");
-    refused(&format!("{inputs} output x = a | host best(c);"), "best keys");
-    refused(&format!("{inputs} output x = a | map((k, v) -> (k, v, v)) | host best(b);"), "needs rows of (key, val)");
-    refused(&format!("{inputs} l: {{ let x = a | host best(b); }} output x = l::x;"), "`host reduce best` computes the same");
+    register();
+    refused("input a : (int, int); output x = a | host best;", "host best reads (");
+    refused(&format!("{BOTH} output x = both | map((k, v) -> (k, v, v)) | host best;"), "needs rows of (key, val)");
+    refused(&format!("{BOTH} l: {{ let x = both | host best; }} output x = l::x;"), "`reduce((k, vs) -> (k, vs) call best)` computes the same");
 }
 
 /// A region keeps its parent's times.
 #[test]
 fn a_region_can_hold_one() {
-    register(Arc::new(Best));
+    register();
     let program = lower::lower_tree(parse::pipe::parse(
-        "input a : (int, int); input b : (int, int); let s = region { let kept = a | host best(b); }; output x = s::kept;"));
+        &format!("{BOTH} let s = region {{ let kept = both | host best; }}; output x = s::kept;")));
     interactive::validate::validate(&program, &|_| None).unwrap();
 }
 
-/// In a loop, an operator's definition takes part in the fixed point, as edges come and go. Each
+/// In a loop, an operator's function takes part in the fixed point, as edges come and go. Each
 /// node passes on the greatest label that has reached it.
 #[test]
 fn a_loop_can_reduce_by_one() {
-    register(Arc::new(Best));
+    register();
     let source = |greatest: &str| format!(r#"
+        enum Row = Value int | Limit int;
         input edges : (int, int);
         input labels : (int, int);
         input one : (int, int);
@@ -281,7 +305,7 @@ fn a_loop_can_reduce_by_one() {
     "#);
     let native = source("map((k, v) -> (k, v neg)) | min | map((k, v) -> (k, v neg))");
     for workers in [1, 3] {
-        let seen = [native.clone(), source("host reduce best(one)")].map(|text| {
+        let seen = [native.clone(), source(&format!("map((k, v) -> (k, v inject Value)) + (one | map((k, n) -> (k, n inject Limit))) | {BY_REDUCE}"))].map(|text| {
             timely::execute(timely::Config::process(workers), move |worker| {
                 let mut server = Server::new();
                 server.install(worker, "p", &lower::lower_tree(parse::pipe::parse(&text))).unwrap();
@@ -303,18 +327,30 @@ fn a_loop_can_reduce_by_one() {
     }
 }
 
+/// A collection function can use one. Its shapes and its caller's times are checked as anywhere.
 #[test]
-#[should_panic(expected = "needs concrete shapes. Move it to the caller")]
-fn a_function_cannot_use_one() {
-    register(Arc::new(Best));
-    lower::lower_tree(parse::pipe::parse("func f<T> { input x : (T, int); output y = x | host best(x); } input a : (int, int); let r = call f { x = a }; output x = r::y;"));
+fn a_function_can_use_one() {
+    register();
+    let source = |call: &str| format!("enum Row = Value int | Limit int; func best_of {{ input x : (int, Row); output y = x | host best; }}
+        input 0 as a : (int, int); let rows = a | map((k, v) -> (k, v inject Value)) + (a | map((k, _) -> (k, 1 inject Limit))); {call}");
+    let program = lower::lower_tree(parse::pipe::parse(&source("let r = call best_of { x = rows }; output x = r::y;")));
+    let rows = evaluate(timely::Config::thread(), &program, &vec![vec!["1 val=4".into(), "1 val=5".into(), "1 val=3".into()]])["x"].rows();
+    assert_eq!(rows.len(), 3);
+    refused(&source("l: { let r = call best_of { x = rows }; let y = r::y; } output x = l::y;"), "needs times of one coordinate");
 }
 
-/// An output is explained by its key's rows in every input.
+#[test]
+#[should_panic(expected = "function `f`: root/n0: host best reads")]
+fn a_function_checks_the_shapes() {
+    register();
+    lower::lower_tree(parse::pipe::parse("func f<T> { input x : (T, int); output y = x | host best; } input a : (int, int); let r = call f { x = a }; output x = r::y;"));
+}
+
+/// An output is explained by its key's rows, wherever they are from.
 #[test]
 fn an_explanation_has_the_rows_of_the_key() {
-    register(Arc::new(Best));
-    let program = lower::lower_tree(parse::pipe::parse("input 0 as a : (int, int); input 1 as b : (int, int); output x = a | host best(b);"));
+    register();
+    let program = lower::lower_tree(parse::pipe::parse(&format!("{BOTH} output x = both | host best;")));
     let mut explained = interactive::explain::explain(&program);
     interactive::passes::optimize(&mut explained);
     let inputs = [
@@ -327,30 +363,21 @@ fn an_explanation_has_the_rows_of_the_key() {
     assert_eq!((demanded(0), demanded(1)), (vec!["1".to_string(); 2], vec!["1".to_string()]));
 }
 
-/// The present values of either input, in no order and as several updates each.
+/// The present values of each key, in no order and as several updates each.
 struct Scattered;
 struct ScatteredState(BTreeMap<(i64, i64), i64>);
 impl HostOperator for Scattered {
     fn name(&self) -> &str { "scattered" }
-    fn output(&self, _: &Shape, inputs: &[Shape]) -> Result<Shape, String> {
-        if inputs == [Shape::Int, Shape::Int] { Ok(Shape::Int) } else { Err("needs two inputs of ints".into()) }
-    }
-    fn reduce(&self, inputs: &[Updates]) -> (Root, Diffs) {
-        let read = inputs.iter().map(ints).collect::<Vec<_>>();
-        for rows in &read { assert!(rows.windows(2).all(|w| w[0].1 < w[1].1) && rows.iter().all(|r| r.2 != 0), "{rows:?}"); }
-        let mut sums = BTreeMap::new();
-        for (_, v, d) in read.iter().flatten() { *sums.entry(*v).or_insert(0) += d; }
-        let present: Vec<i64> = sums.into_iter().filter(|s| s.1 > 0).map(|s| s.0).rev().collect();
-        let vals: Vec<i64> = present.iter().chain(&present).copied().chain([7, 7]).collect();
-        let diffs: Vec<i64> = present.iter().map(|_| 3).chain(present.iter().map(|_| -2)).chain([1, -1]).collect();
-        (build(|h| h.i64(vals)).unwrap(), diffs.into())
-    }
+    fn input(&self) -> (Shape, Shape) { (Shape::Int, Shape::Int) }
+    fn output(&self) -> Shape { Shape::Int }
     fn start(&self) -> Box<dyn HostState> { Box::new(ScatteredState(BTreeMap::new())) }
 }
 impl HostState for ScatteredState {
-    fn step(&mut self, changes: &[Updates]) -> Updates {
+    fn step(&mut self, changes: &Updates) -> Updates {
+        let read = ints(changes);
+        assert!(!read.is_empty() && read.windows(2).all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1)) && read.iter().all(|r| r.2 != 0), "{read:?}");
         let mut out = vec![];
-        for (k, v, d) in changes.iter().rev().flat_map(ints) {
+        for (k, v, d) in read.into_iter().rev() {
             let sum = self.0.entry((k, v)).or_default();
             let was = *sum > 0;
             *sum += d;
@@ -360,15 +387,15 @@ impl HostState for ScatteredState {
     }
 }
 
-/// Definitions read rows in order, and neither they nor steps need to consolidate what they give.
+/// An operator reads rows in order, each once, and need not consolidate what it gives.
 #[test]
 fn output_need_not_be_consolidated() {
-    register(Arc::new(Scattered));
-    let rows = |of: fn(i64) -> i64| updates(&(0..24).map(|i| (i % 3, of(i / 3), 1)).collect::<Vec<_>>());
-    operator::check(&Scattered, &[rows(|v| v), rows(|v| 10 - v)], 0..100).unwrap();
-    let inputs: Vec<Vec<String>> = vec![(0..9).rev().map(|v| format!("{} val={v}", v % 2)).collect(), (5..12).map(|v| format!("{} val={v}", v % 2)).collect()];
-    for step in ["host", "host reduce"] {
-        let src = format!("input 0 as a : (int, int); input 1 as b : (int, int); output x = a | {step} scattered(b);");
+    register();
+    let rows = updates(&(0..24).map(|i| (i % 3, i / 3, 1)).collect::<Vec<_>>());
+    operator::check(&Scattered, &rows, &|_, _| Ok(()), 0..100).unwrap();
+    let inputs: Vec<Vec<String>> = vec![(0..9).rev().chain(5..12).map(|v| format!("{} val={v}", v % 2)).collect()];
+    for step in ["host scattered", "reduce((k, vs) -> (k, vs) call scattered)"] {
+        let src = format!("input 0 as a : (int, int); output x = a | {step};");
         let seen = evaluate(timely::Config::process(2), &lower::lower_tree(parse::pipe::parse(&src)), &inputs)["x"].rows();
         let mut wanted: Vec<_> = (0..12).map(|v| ((v % 2).to_string(), v.to_string(), 1)).collect();
         wanted.sort_by_key(|r| (r.0.clone(), r.1.parse::<i64>().unwrap()));
@@ -376,8 +403,43 @@ fn output_need_not_be_consolidated() {
     }
 }
 
+/// An operator's function is an ordinary one: it reads any list, in any order, also an empty one.
 #[test]
-fn the_steps_add_up_to_the_definition() {
-    let rows = |values: std::ops::Range<i64>| updates(&values.flat_map(|v| [(1, v, 1), (2, v, 1), (3, v, 1)]).collect::<Vec<_>>());
-    operator::check(&Best, &[rows(0..6), rows(-1..4)], 0..200).unwrap();
+fn the_function_reads_any_list() {
+    register();
+    let src = "input 0 as a : (int, int);
+        output some = a | map((k, v) -> (v, (k, ((((5, 1) enlist, (3, 1) enlist) append, ((5, 1) enlist, (4, 1) enlist) append) append, (4, -1) enlist) append) call scattered len));
+        output none = a | map((k, v) -> (v, (k, ((5, 1) enlist, (5, -1) enlist) append) call scattered len));";
+    let out = evaluate(timely::Config::thread(), &lower::lower_tree(parse::pipe::parse(src)), &vec![vec!["1 val=9".into()]]);
+    assert_eq!(out["some"].rows(), [("9".to_string(), "2".to_string(), 1)]);
+    assert_eq!(out["none"].rows(), [("9".to_string(), "0".to_string(), 1)]);
+}
+
+#[test]
+fn the_steps_agree_with_the_rows() {
+    let some = |values: std::ops::Range<i64>| values.flat_map(|v| [(1, v, 1), (2, v, 1), (3, v, 1)]).collect::<Vec<_>>();
+    operator::check(&Best, &tagged(&some(0..6), &some(-1..4)), &|rows, given| {
+        let rows = rows.by_variant();
+        let wanted = best(&ints(&rows[0]).into_iter().map(|(_, v, d)| (v, d)).collect(), ints(&rows[1]).into_iter().map(|(_, n, d)| n * d).sum());
+        let given: Vec<_> = ints(given).into_iter().rev().map(|r| r.1).collect();
+        if given == wanted { Ok(()) } else { Err(format!("not {wanted:?}")) }
+    }, 0..200).unwrap();
+}
+
+/// A name keeps its operator, and the function that goes with it.
+#[test]
+fn a_name_is_registered_once() {
+    register();
+    struct Function;
+    impl corgi::HostKernel for Function {
+        fn name(&self) -> &str { "best" }
+        fn input(&self) -> &Shape { static S: std::sync::OnceLock<Shape> = std::sync::OnceLock::new(); S.get_or_init(|| Shape::Prod(vec![Shape::Int, Shape::Int])) }
+        fn output(&self) -> &Shape { &Shape::Int }
+        fn eval(&self, _: &mut corgi::Heap<'_>, _: corgi::Handle) -> corgi::Handle { unreachable!() }
+    }
+    for again in [|| operator::register(Arc::new(Best)), || interactive::lambda::register(Arc::new(Function))] {
+        let e = std::panic::catch_unwind(again).unwrap_err();
+        assert!(e.downcast_ref::<String>().unwrap().contains("`best` is registered"));
+    }
+    interactive::validate::validate(&lower::lower_tree(parse::pipe::parse(&by_reduce())), &|_| None).unwrap();
 }

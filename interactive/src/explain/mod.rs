@@ -89,7 +89,7 @@ fn clone_node(node: &Node, m: impl Fn(&Ref) -> Ref) -> Node {
         Node::HalfJoin { stream, arrangement, strict, projection } => Node::HalfJoin { stream: m(stream), arrangement: m(arrangement), strict: *strict, projection: projection.clone() },
         Node::Reduce { input, reducer, limit } => Node::Reduce { input: m(input), reducer: reducer.clone(), limit: *limit },
         Node::Inspect { input, label } => Node::Inspect { input: m(input), label: label.clone() },
-        Node::Host { operator, reduce, inputs } => Node::Host { operator: operator.clone(), reduce: *reduce, inputs: inputs.iter().map(&m).collect() },
+        Node::Host { input, operator } => Node::Host { input: m(input), operator: operator.clone() },
     }
 }
 
@@ -113,8 +113,13 @@ fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], 
             Item::Op(node) => {
                 let mut cloned = clone_node(node, |r| map_ref(r, &locals, &subs, import_map, var_base));
                 if forward {
-                    // The copy is inside a loop, where the steps of an operator cannot run.
-                    if let Node::Host { reduce, .. } = &mut cloned { *reduce = true; }
+                    // The copy is inside a loop, where the steps of an operator cannot run. A reduce
+                    // by its function gives the same.
+                    if let Node::Host { input, operator } = &cloned {
+                        let reducer = Reducer::Expr(crate::lambda::operator_lambda(operator));
+                        out.items.push(Item::Op(Node::Arrange(input.clone())));
+                        cloned = Node::Reduce { input: Ref::Local(out.items.len() - 1), reducer, limit: None };
+                    }
                     if let Node::Linear { ops, .. } = &mut cloned {
                         for op in ops {
                             if let LinearOp::JoinFunction(lambda) = op {
@@ -1116,7 +1121,7 @@ impl<'a> Reverse<'a> {
             Node::Arrange(input) | Node::Inspect { input, .. } => {
                 self.push(ex, path, input, dep_this);
             }
-            Node::Reduce { input, limit: None, .. } => {
+            Node::Reduce { input, limit: None, .. } | Node::Host { input, .. } => {
                 let target = resolve(self.orig, path, input);
                 let side = self.side(&target);
                 let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
@@ -1138,14 +1143,6 @@ impl<'a> Reverse<'a> {
             }
             // It reads its stream's whole times, as `lift` does.
             Node::HalfJoin { .. } => panic!("explain: half_join is not supported"),
-            // A reduce over several inputs: an output may depend on any of its key's rows.
-            Node::Host { inputs, .. } => for input in inputs {
-                let target = resolve(self.orig, path, input);
-                let side = self.side(&target);
-                let (dep, out_len) = align(self.orig, ex, dep_this.clone(), path, target_path(&target));
-                let contrib = ex.emit_lookup_keyed(dep, &side, out_len);
-                self.contribs.entry(target).or_default().push(contrib);
-            },
             Node::Join { left, right, projection } => {
                 let lt = resolve(self.orig, path, left);
                 let rt = resolve(self.orig, path, right);

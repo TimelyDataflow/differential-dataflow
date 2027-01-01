@@ -458,20 +458,18 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
                 Err(e) => fail(format!("join: {e}. The projection takes (key, (left, right)) as its input.")),
             }
         }
-        st::Node::Host { operator, reduce, inputs } => {
+        st::Node::Host { input, operator } => {
+            let c = shapes.of(input)?;
+            let Some(used) = crate::lambda::lookup_operator(operator) else { return fail(format!("no operator `{operator}` is registered")) };
             // A step answers for one time after another, so times must be totally ordered.
-            if !reduce && level.width() != 1 {
-                return fail(format!("{operator}: its steps need times of one coordinate, and these have {}. `host reduce {operator}` computes the same at any times, by evaluating a key's rows whenever one changes", level.width()));
+            if level.width() != 1 {
+                return fail(format!("host {operator} needs times of one coordinate, and these have {}. `reduce((k, vs) -> (k, vs) call {operator})` computes the same at any times, by evaluating all of a key's rows whenever one changes", level.width()));
             }
-            let mut rows = Vec::new();
-            for r in inputs {
-                let c = shapes.of(r)?;
-                if c.diff != Shape::Int { return fail(format!("{operator} requires integer diffs")); }
-                match c.pair() { Ok(row) => rows.push(row), Err(e) => return fail(format!("{operator} {e}")) }
-            }
-            match crate::operator::Use::new(operator, *reduce, rows) {
-                Ok(used) => Some(CollShape::new(Shape::Prod(vec![used.key, used.output]), level)),
-                Err(e) => fail(e),
+            if c.diff != Shape::Int { return fail(format!("host {operator} requires integer diffs")); }
+            match c.pair() {
+                Ok(row) if row == used.input => Some(CollShape::new(Shape::Prod(vec![used.output.0.clone(), used.output.1.clone()]), level)),
+                Ok((key, val)) => fail(format!("host {operator} reads ({}, {}), not ({key}, {val})", used.input.0, used.input.1)),
+                Err(e) => fail(format!("host {operator} {e}")),
             }
         }
         st::Node::HalfJoin { stream, arrangement, projection, .. } => {

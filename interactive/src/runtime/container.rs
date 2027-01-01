@@ -163,6 +163,22 @@ impl Updates {
         h.group_bounds(&keys).into_iter().map(|end| self.select(&(std::mem::replace(&mut start, end)..end).collect::<Vec<_>>())).collect()
     }
 
+    /// The updates whose value is each variant of an enum, in order, with the variant's payload as
+    /// their value.
+    pub fn by_variant(&self) -> Vec<Self> {
+        let vals = self.vals.root();
+        let corgi::Shape::Sum(variants) = vals.shape() else { panic!("values of shape {} have no variants", vals.shape()) };
+        let tags = vals.tags();
+        (0..variants.len()).map(|variant| {
+            let rows: Vec<_> = (0..self.len()).filter(|row| usize::from(tags[*row]) == variant).collect();
+            let mut h = Heap::new();
+            let (keys, diffs) = (self.keys.import(&mut h), self.diffs.frame().import(&mut h));
+            let keys = h.gather_rows(&keys, &rows);
+            let payloads = vals.child(variant).unwrap().import(&mut h);
+            Updates { keys: publish(&mut h, keys).unwrap(), vals: publish(&mut h, payloads).unwrap(), diffs: Diffs::gather(&mut h, &diffs, &rows) }
+        }).collect()
+    }
+
     /// Whether the columns have one length and these shapes.
     pub(crate) fn check(&self, shape: &(corgi::Shape, corgi::Shape)) -> Result<(), String> {
         let rows = self.len();

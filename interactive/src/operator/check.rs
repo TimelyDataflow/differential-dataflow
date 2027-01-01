@@ -1,79 +1,81 @@
-//! Checks that an operator's steps add up to its `reduce`.
+//! Checks that what an operator gives depends on its rows alone, by comparing it with itself.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use corgi::Shape;
+use corgi::{build, Heap, Shape};
 
 use super::{HostOperator, HostState};
 use crate::runtime::container::Updates;
+use crate::runtime::host::at_once;
 
-/// The changes of each input, step by step.
-type History = Vec<Vec<Updates>>;
+/// What is right for an operator to give: whether the second, a key's output, answers the first, all
+/// of its rows. Both are consolidated.
+type Rule<'a> = &'a dyn Fn(&Updates, &Updates) -> Result<(), String>;
 
-/// Check `operator` on a random history for each seed. `rows` has the rows that each input may
-/// hold; their diffs are ignored. A history adds and removes them with diffs of either sign and any
-/// small size, and ends by removing everything. The error has the smallest history found to fail.
-///
-/// This shows that the steps and `reduce` agree. It does not show that either is what was meant.
+/// Check `operator` on a random history for each seed, as [`check_history`] does. `rows` has the
+/// rows that the input may hold; their diffs are ignored. A history adds and removes them with diffs
+/// of either sign and any small size, and ends by removing everything. The error has the smallest
+/// history found to fail.
 ///
 /// Choose rows that collide: few keys, and values that differ in one part only.
-pub fn check(operator: &dyn HostOperator, rows: &[Updates], seeds: Range<u64>) -> Result<(), String> {
+pub fn check(operator: &dyn HostOperator, rows: &Updates, rule: Rule, seeds: Range<u64>) -> Result<(), String> {
     for seed in seeds {
         let history = random(rows, seed);
-        if let Err(why) = check_history(operator, &history) {
-            let (small, why) = shrink(operator, history, why);
-            let steps: Vec<_> = small.iter().enumerate().map(|(t, inputs)| {
-                let inputs: Vec<_> = inputs.iter().enumerate().filter(|(_, u)| !u.is_empty()).map(|(i, u)| format!("input {i}: {:?}", u.rows())).collect();
-                format!("  step {t}: {}", inputs.join("; "))
-            }).collect();
+        if let Err(why) = check_history(operator, &history, rule) {
+            let (small, why) = shrink(operator, history, rule, why);
+            let steps: Vec<_> = small.iter().enumerate().map(|(t, rows)| format!("  step {t}: {:?}", rows.rows())).collect();
             return Err(format!("{}, seed {seed}: {why}\n{}", operator.name(), steps.join("\n")));
         }
     }
     Ok(())
 }
 
-/// Check `operator` on this history: at each step, the changes of each input.
+/// Check `operator` on this history of changes, one step after another.
 ///
-/// After every step, the output so far must be what `reduce` gives for the input so far,
-/// - for a state that read every step,
-/// - for states that began late, and read the input up to then as one step,
-/// - and for two states that shared the keys between them.
-pub fn check_history(operator: &dyn HostOperator, history: &[Vec<Updates>]) -> Result<(), String> {
-    let Some(first) = history.first() else { return Ok(()) };
-    let shapes: Vec<_> = first.iter().map(|u| (u.keys.root().shape(), u.vals.root().shape())).collect();
-    let output = operator.output(&shapes[0].0, &shapes.iter().map(|s| s.1.clone()).collect::<Vec<_>>())?;
-    let output = (shapes[0].0.clone(), output);
+/// What a key's rows mean is what a new state gives for them alone, in one step. After every step,
+/// that must be what is given so far by
+/// - a state that read every step,
+/// - states that began late, and read the input up to then as one step,
+/// - and two states that shared the keys between them.
+///
+/// An operator that is always wrong in the same way passes this. `rule` is to catch that: it looks
+/// at every key's rows and what they mean. It can compare them with an example, a simpler
+/// calculation, or properties that every answer has. `&|_, _| Ok(())` asks for nothing.
+pub fn check_history(operator: &dyn HostOperator, history: &[Updates], rule: Rule) -> Result<(), String> {
+    let input = operator.input();
+    let output = (input.0.clone(), operator.output());
     quietly(|| {
         let mut whole = Running::new(operator, &output);
         let mut halves = [Running::new(operator, &output), Running::new(operator, &output)];
         let mut late: Vec<(usize, Running)> = Vec::new();
-        let mut so_far: Vec<Updates> = shapes.iter().map(Updates::empty).collect();
+        let mut so_far = Updates::empty(&input);
         for (t, changes) in history.iter().enumerate() {
-            let changes: Vec<_> = changes.iter().zip(&shapes).map(|(u, s)| Updates::consolidate(vec![u.clone()], s)).collect();
-            so_far = so_far.into_iter().zip(&changes).zip(&shapes).map(|((a, b), s)| Updates::consolidate(vec![a, b.clone()], s)).collect();
-            let wanted = by_reduce(operator, &so_far, &shapes, &output)?;
-            let agree = |state: &Running, who: &str| if state.output == wanted { Ok(()) } else {
-                Err(format!("after step {t}, {who} gave {:?}, and reduce gives {:?}", state.output.rows(), wanted.rows()))
+            changes.check(&input).map_err(|e| format!("step {t} of the history: {e}"))?;
+            let changes = Updates::consolidate(vec![changes.clone()], &input);
+            so_far = Updates::consolidate(vec![so_far, changes.clone()], &input);
+            let mut wanted = Vec::new();
+            for rows in so_far.by_key() {
+                let given = at_once(operator, &rows, &output)?;
+                rule(&rows, &given).map_err(|e| format!("after step {t}, {:?} gives {:?}: {e}", rows.rows(), given.rows()))?;
+                wanted.push(given);
+            }
+            let wanted = Updates::consolidate(wanted, &output);
+            let agree = |given: &Updates, who: &str| if *given == wanted { Ok(()) } else {
+                Err(format!("after step {t}, {who} gave {:?}, and a new state for each key gives {:?}", given.rows(), wanted.rows()))
             };
             whole.step(&changes)?;
-            agree(&whole, "the steps")?;
-            for (half, state) in halves.iter_mut().enumerate() {
-                state.step(&changes.iter().map(|u| share(u, half)).collect::<Vec<_>>())?;
-            }
-            let both = halves.iter().map(|s| s.output.clone()).collect();
-            if Updates::consolidate(both, &output) != wanted {
-                return Err(format!("after step {t}, two workers gave {:?} and {:?}, and reduce gives {:?}", halves[0].output.rows(), halves[1].output.rows(), wanted.rows()));
-            }
+            agree(&whole.output, "the steps")?;
+            for (half, state) in halves.iter_mut().enumerate() { state.step(&share(&changes, half as u64))?; }
+            agree(&Updates::consolidate(halves.iter().map(|s| s.output.clone()).collect(), &output), "two workers")?;
             for (start, state) in &mut late {
                 state.step(&changes)?;
-                agree(state, &format!("a state that began after step {start}"))?;
+                agree(&state.output, &format!("a state that began after step {start}"))?;
             }
             if t % (history.len() / 4 + 1) == 0 {
                 let mut state = Running::new(operator, &output);
                 state.step(&so_far)?;
-                agree(&state, "one step for the whole input")?;
+                agree(&state.output, "one step for the whole input")?;
                 late.push((t, state));
             }
         }
@@ -101,45 +103,32 @@ impl<'a> Running<'a> {
         Self { state: operator.start(), output: Updates::empty(shape), shape }
     }
 
-    fn step(&mut self, changes: &[Updates]) -> Result<(), String> {
-        if changes.iter().all(Updates::is_empty) { return Ok(()); }
+    fn step(&mut self, changes: &Updates) -> Result<(), String> {
+        if changes.is_empty() { return Ok(()); }
         let given = self.state.step(changes);
         given.check(self.shape)?;
         let given = Updates::consolidate(vec![given], self.shape);
-        let keys: std::collections::BTreeSet<_> = changes.iter().flat_map(|u| u.rows()).map(|r| r.0).collect();
-        if let Some(row) = given.rows().into_iter().find(|r| !keys.contains(&r.0)) {
-            return Err(format!("a step gave {row:?}, whose key is not among its changes"));
+        let known = keys(&[changes]);
+        if keys(&[changes, &given]) != known {
+            let strange = (0..given.len()).map(|i| given.select(&[i])).find(|row| keys(&[changes, row]) != known);
+            return Err(format!("a step gave {:?}, whose key is not among its changes", strange.expect("a new key is in some row").rows()));
         }
         self.output = Updates::consolidate(vec![std::mem::replace(&mut self.output, Updates::empty(self.shape)), given], self.shape);
         Ok(())
     }
 }
 
-/// What `reduce` gives for consolidated inputs, key by key.
-fn by_reduce(operator: &dyn HostOperator, inputs: &[Updates], shapes: &[(Shape, Shape)], output: &(Shape, Shape)) -> Result<Updates, String> {
-    let mut keys = BTreeMap::<String, Vec<Updates>>::new();
-    for (i, input) in inputs.iter().enumerate() {
-        for rows in input.by_key() {
-            let key = rows.rows()[0].0.clone();
-            keys.entry(key).or_insert_with(|| shapes.iter().map(Updates::empty).collect())[i] = rows;
-        }
-    }
-    let mut parts = Vec::new();
-    for inputs in keys.values() {
-        let (vals, diffs) = operator.reduce(inputs);
-        let any = inputs.iter().find(|u| !u.is_empty()).expect("a key has a row");
-        let keys = any.select(&vec![0; diffs.len()]).keys;
-        let part = Updates { keys, vals, diffs };
-        part.check(output).map_err(|e| format!("reduce: {e}"))?;
-        parts.push(part);
-    }
-    Ok(Updates::consolidate(parts, output))
+/// How many keys there are among `parts`. Keys that print alike may differ.
+fn keys(parts: &[&Updates]) -> usize {
+    let only = |part: &&Updates| Updates { keys: part.keys.clone(), vals: build(|h| h.unit(part.len())).unwrap(), diffs: vec![1; part.len()].into() };
+    Updates::consolidate(parts.iter().map(only).collect(), &(parts[0].keys.root().shape(), Shape::Unit)).len()
 }
 
-/// One of two shares of the keys.
-fn share(updates: &Updates, half: usize) -> Updates {
-    let of = |key: &str| key.bytes().fold(7u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)) >> 20 & 1;
-    let mine: Vec<_> = updates.rows().iter().enumerate().filter(|(_, r)| of(&r.0) == half as u64).map(|(i, _)| i).collect();
+/// One of two shares of the keys, split as DDIR splits them among workers.
+fn share(updates: &Updates, half: u64) -> Updates {
+    let mut h = Heap::new();
+    let keys = updates.keys.import(&mut h);
+    let mine: Vec<_> = h.row_hashes(&keys).iter().enumerate().filter(|(_, hash)| *hash & 1 == half).map(|(i, _)| i).collect();
     updates.select(&mine)
 }
 
@@ -150,7 +139,7 @@ fn rows_with(rows: &Updates, which: &[(usize, i64)]) -> Updates {
     picked
 }
 
-fn random(rows: &[Updates], seed: u64) -> History {
+fn random(rows: &Updates, seed: u64) -> Vec<Updates> {
     let mut state = seed;
     let mut below = |n: usize| {
         state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -160,33 +149,28 @@ fn random(rows: &[Updates], seed: u64) -> History {
     };
     // Some histories hold sets, as most programs do. The others have any diffs.
     let sets = below(2) == 0;
-    let mut held: Vec<Vec<i64>> = rows.iter().map(|r| vec![0; r.len()]).collect();
-    let mut history: History = (0..3 + below(20)).map(|t| {
+    let mut held = vec![0; rows.len()];
+    let mut history: Vec<_> = (0..3 + below(20)).map(|t| {
         let size = if t == 0 || below(8) == 0 { 12 } else { 1 + below(3) };
-        let mut picked: Vec<Vec<(usize, i64)>> = vec![Vec::new(); rows.len()];
-        for _ in 0..size {
-            let input = below(rows.len());
-            if rows[input].is_empty() { continue; }
-            let row = below(rows[input].len());
-            let held = &mut held[input][row];
+        let picked: Vec<_> = (0..size).map(|_| {
+            let row = below(rows.len());
+            let held = &mut held[row];
             let diff = if sets { 1 - 2 * *held } else { [1, 1, 2, -1, -1, -2, -*held][below(7)] };
             *held += diff;
-            picked[input].push((row, diff));
-        }
-        rows.iter().zip(&picked).map(|(rows, which)| rows_with(rows, which)).collect()
+            (row, diff)
+        }).collect();
+        rows_with(rows, &picked)
     }).collect();
-    history.push(rows.iter().zip(&held).map(|(rows, held)| {
-        rows_with(rows, &held.iter().enumerate().filter(|(_, d)| **d != 0).map(|(i, d)| (i, -d)).collect::<Vec<_>>())
-    }).collect());
+    history.push(rows_with(rows, &held.iter().enumerate().filter(|(_, d)| **d != 0).map(|(i, d)| (i, -d)).collect::<Vec<_>>()));
     history
 }
 
 /// Drop steps and then rows for as long as the history still fails.
-fn shrink(operator: &dyn HostOperator, mut history: History, mut why: String) -> (History, String) {
+fn shrink(operator: &dyn HostOperator, mut history: Vec<Updates>, rule: Rule, mut why: String) -> (Vec<Updates>, String) {
     // Each attempt may panic.
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let mut attempt = |smaller: History, history: &mut History| match check_history(operator, &smaller) {
+    let mut attempt = |smaller: Vec<Updates>, history: &mut Vec<Updates>| match check_history(operator, &smaller, rule) {
         Err(e) => { *history = smaller; why = e; true }
         Ok(()) => false,
     };
@@ -197,14 +181,12 @@ fn shrink(operator: &dyn HostOperator, mut history: History, mut why: String) ->
         if !attempt(smaller, &mut history) { step += 1; }
     }
     for step in 0..history.len() {
-        for input in 0..history[step].len() {
-            let mut row = 0;
-            while row < history[step][input].len() {
-                let mut smaller = history.clone();
-                let rows: Vec<_> = (0..history[step][input].len()).filter(|r| *r != row).collect();
-                smaller[step][input] = history[step][input].select(&rows);
-                if !attempt(smaller, &mut history) { row += 1; }
-            }
+        let mut row = 0;
+        while row < history[step].len() {
+            let mut smaller = history.clone();
+            let rows: Vec<_> = (0..history[step].len()).filter(|r| *r != row).collect();
+            smaller[step] = history[step].select(&rows);
+            if !attempt(smaller, &mut history) { row += 1; }
         }
     }
     std::panic::set_hook(hook);
@@ -214,39 +196,32 @@ fn shrink(operator: &dyn HostOperator, mut history: History, mut why: String) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::Diffs;
-    use corgi::{build, Root};
+    use corgi::Root;
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// The number of a key's values that are present, with one of these mistakes.
     #[derive(Clone, Copy, PartialEq, Debug)]
-    enum Mistake { None, ReadsAChangeAsARow, ForgetsAKey, MixesKeys, StrangeKey, Panics }
+    enum Mistake { None, ReadsAChangeAsARow, ForgetsAKey, MixesKeys, StrangeKey, Panics, CountsOneTooMany }
     struct Present(Mistake);
-    #[derive(Default)]
-    struct Kept { held: BTreeMap<(i64, i64), i64>, mistake: Option<Mistake> }
+    struct Kept { held: BTreeMap<(i64, i64), i64>, mistake: Mistake }
 
     fn ints(values: Vec<i64>) -> Root { build(|h| h.i64(values)).unwrap() }
 
     impl HostOperator for Present {
         fn name(&self) -> &str { "present" }
-        fn output(&self, _: &Shape, inputs: &[Shape]) -> Result<Shape, String> {
-            if inputs == [Shape::Int] { Ok(Shape::Int) } else { Err("needs one input of (Int, Int)".into()) }
-        }
-        fn reduce(&self, inputs: &[Updates]) -> (Root, Diffs) {
-            let n = inputs[0].diffs.ints().iter().filter(|d| **d > 0).count() as i64;
-            let given: Vec<_> = (n > 0).then_some(n).into_iter().collect();
-            (ints(given.clone()), vec![1; given.len()].into())
-        }
-        fn start(&self) -> Box<dyn HostState> { Box::new(Kept { mistake: Some(self.0), ..Kept::default() }) }
+        fn input(&self) -> (Shape, Shape) { (Shape::Int, Shape::Int) }
+        fn output(&self) -> Shape { Shape::Int }
+        fn start(&self) -> Box<dyn HostState> { Box::new(Kept { held: BTreeMap::new(), mistake: self.0 }) }
     }
 
     impl HostState for Kept {
-        fn step(&mut self, changes: &[Updates]) -> Updates {
-            let mistake = self.mistake.unwrap();
-            let (keys, vals) = (changes[0].keys.root().ints(), changes[0].vals.root().ints());
+        fn step(&mut self, changes: &Updates) -> Updates {
+            let mistake = self.mistake;
+            let (keys, vals) = (changes.keys.root().ints(), changes.vals.root().ints());
             let count = |held: &BTreeMap<(i64, i64), i64>, key: i64| held.iter().filter(|(k, d)| (k.0 == key || mistake == Mistake::MixesKeys) && **d > 0).count() as i64;
-            let touched: std::collections::BTreeSet<i64> = keys.iter().copied().collect();
+            let touched: BTreeSet<i64> = keys.iter().copied().collect();
             let old: Vec<_> = touched.iter().map(|k| (*k, count(&self.held, *k))).collect();
-            for (i, diff) in changes[0].diffs.ints().iter().enumerate() {
+            for (i, diff) in changes.diffs.ints().iter().enumerate() {
                 let held = self.held.entry((keys[i], vals[i])).or_default();
                 if mistake == Mistake::ReadsAChangeAsARow { *held = diff.signum(); } else { *held += diff; }
                 assert!(mistake != Mistake::Panics || *held >= 0, "a negative count");
@@ -256,7 +231,8 @@ mod tests {
                 if mistake == Mistake::ForgetsAKey && k == 1 && old > 0 { continue; }
                 let new = count(&self.held, k);
                 let named = if mistake == Mistake::StrangeKey { k + 100 } else { k };
-                rows.extend([(named, old, -1), (named, new, 1)].into_iter().filter(|r| r.1 > 0));
+                let more = i64::from(mistake == Mistake::CountsOneTooMany);
+                rows.extend([(named, old, -1), (named, new, 1)].into_iter().filter(|r| r.1 > 0).map(|r| (r.0, r.1 + more, r.2)));
             }
             Updates { keys: ints(rows.iter().map(|r| r.0).collect()), vals: ints(rows.iter().map(|r| r.1).collect()), diffs: rows.iter().map(|r| r.2).collect::<Vec<_>>().into() }
         }
@@ -264,15 +240,60 @@ mod tests {
 
     #[test]
     fn mistakes_are_found_and_shown_small() {
-        let rows = [Updates { keys: ints((0..12).map(|i| i % 3).collect()), vals: ints((0..12).map(|i| i / 3).collect()), diffs: vec![1; 12].into() }];
-        check(&Present(Mistake::None), &rows, 0..100).unwrap();
+        let rows = Updates { keys: ints((0..12).map(|i| i % 3).collect()), vals: ints((0..12).map(|i| i / 3).collect()), diffs: vec![1; 12].into() };
+        check(&Present(Mistake::None), &rows, &|_, _| Ok(()), 0..100).unwrap();
         for (mistake, why) in [
             (Mistake::ReadsAChangeAsARow, "after step"), (Mistake::ForgetsAKey, "after step"), (Mistake::MixesKeys, "after step"),
             (Mistake::StrangeKey, "is not among its changes"), (Mistake::Panics, "a negative count"),
         ] {
-            let found = check(&Present(mistake), &rows, 0..100).unwrap_err();
+            let found = check(&Present(mistake), &rows, &|_, _| Ok(()), 0..100).unwrap_err();
             assert!(found.contains(why), "{mistake:?}: {found}");
             assert!(found.lines().count() <= 4, "{mistake:?}: {found}");
         }
+    }
+
+    /// An operator that is always wrong agrees with itself. Only a rule can tell.
+    #[test]
+    fn a_rule_says_what_is_right() {
+        let rows = Updates { keys: ints(vec![1, 1, 2]), vals: ints(vec![1, 2, 1]), diffs: vec![1; 3].into() };
+        let at_most = |rows: &Updates, given: &Updates| {
+            let given: Vec<_> = given.vals.root().ints().to_vec();
+            if given.iter().all(|n| *n <= rows.len() as i64) { Ok(()) } else { Err("more than there are".into()) }
+        };
+        check(&Present(Mistake::None), &rows, &at_most, 0..50).unwrap();
+        check(&Present(Mistake::CountsOneTooMany), &rows, &|_, _| Ok(()), 0..50).unwrap();
+        let found = check(&Present(Mistake::CountsOneTooMany), &rows, &at_most, 0..50).unwrap_err();
+        assert!(found.contains("more than there are") && found.lines().count() == 2, "{found}");
+    }
+
+    /// Gives back what it reads, but not for one key if `drops`.
+    struct Same { drops: bool }
+    /// Two NaNs, which print alike and are not one key.
+    const NANS: [u64; 2] = [0x7ff8_0000_0000_0001, 0x7ff8_0000_0000_0002];
+
+    impl HostOperator for Same {
+        fn name(&self) -> &str { "same" }
+        fn input(&self) -> (Shape, Shape) { (Shape::Float, Shape::Int) }
+        fn output(&self) -> Shape { Shape::Int }
+        fn start(&self) -> Box<dyn HostState> { Box::new(Same { drops: self.drops }) }
+    }
+    impl HostState for Same {
+        fn step(&mut self, changes: &Updates) -> Updates {
+            let keys = changes.keys.root().floats();
+            // It has every key of a new state alone, and loses one when it reads both.
+            let both = NANS.iter().all(|nan| keys.iter().any(|k| k.to_bits() == *nan));
+            let kept: Vec<_> = (0..keys.len()).filter(|i| !(self.drops && both && keys[*i].to_bits() == NANS[1])).collect();
+            changes.select(&kept)
+        }
+    }
+
+    #[test]
+    fn keys_that_print_alike_are_apart() {
+        let keys = NANS.iter().cycle().take(6).map(|bits| f64::from_bits(*bits)).collect();
+        let rows = Updates { keys: build(|h| h.f64(keys)).unwrap(), vals: ints(vec![0, 0, 1, 1, 2, 2]), diffs: vec![1; 6].into() };
+        let printed = rows.rows();
+        assert!(printed.iter().all(|r| r.0 == printed[0].0));
+        check(&Same { drops: false }, &rows, &|_, _| Ok(()), 0..50).unwrap();
+        check(&Same { drops: true }, &rows, &|_, _| Ok(()), 0..50).unwrap_err();
     }
 }

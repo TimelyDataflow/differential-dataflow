@@ -388,25 +388,26 @@ A loop's round is the last coordinate of `lift`'s time.
 
 ### Host operators
 
-A program embedding DDIR can add reductions of its own, with its own way to maintain them.
-It registers them by name with `operator::register`, as it registers functions for lambdas.
+A program embedding DDIR can add reductions that it keeps current in its own way.
+It registers them by name with `operator::register`, which also registers the function each one computes.
 
 | Operator | Result |
 |---|---|
-| `host f(other, ..)` | for each key, what the operator `f` defines for the key's rows in this collection and the others, maintained by `f` |
-| `host reduce f(other, ..)` | the same rows, computed as `reduce` would: from all of a key's rows whenever one of them changes |
+| `host f` | the same rows as `reduce((k, vs) -> (k, vs) call f)`, kept current by the operator `f` |
+
+An operator reads one collection of rows `(k, v)` with integer diffs, at the shapes it was made for.
+One that is about several collections reads their union, tagged:
 
 ```
-output top = documents | host text_search(queries);
+enum Row = Document (int, List(int)) | Query (int, (List(int), int));
+let rows = (documents | map((k, v) -> (k, v inject Document))) + (queries | map((k, v) -> (k, v inject Query)));
+output top = rows | host text_search;
 ```
-
-The inputs are rows `(k, v)` with keys of one shape and integer diffs, and the output has the same keys.
-As with `reduce`, a result depends only on the rows present for its key, and not on when they arrived.
 
 `host f` can stand at the root of a program or in a `region` there, but not in a loop or where times have more than one coordinate.
-`host reduce f` can stand wherever `reduce` can.
-It may do far more work, so DDIR never chooses it for you, except in the programs that `explain` makes.
-Neither can stand in a collection function.
+The `reduce` can stand anywhere.
+It may do far more work, as it starts again from all of a key's rows whenever one of them changes.
+DDIR never exchanges one for the other, except in the programs that `explain` makes.
 
 A program can be parsed and printed without its operators, but not validated or run.
 See `operator.rs` for the interface, and `operator::check` to test an operator.

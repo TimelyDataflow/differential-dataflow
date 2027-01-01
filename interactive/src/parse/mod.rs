@@ -48,9 +48,8 @@ pub enum Expr {
     /// Replace each row by a list of `(row, time, diff)`. See `LinearOp::JoinFunction`.
     JoinFunction(Box<Expr>, Lambda),
     Inspect(Box<Expr>, String),
-    /// `first | host name(rest, ..)`: the registered operator `name`, by DDIR's reduce when the bool
-    /// is set (`host reduce name`). See `scope_ir::Node::Host`.
-    Host(String, bool, Vec<Expr>),
+    /// The registered host operator of this name. See `scope_ir::Node::Host`.
+    Host(Box<Expr>, String),
     Concat(Vec<Expr>),
     Arrange(Box<Expr>),
 }

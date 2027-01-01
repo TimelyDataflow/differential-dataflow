@@ -475,7 +475,7 @@ impl Printer<'_> {
             Node::Inspect { input, label } => {
                 format!("{} | inspect({})", names.of(input), quoted(label)?)
             }
-            Node::Host { operator, reduce, inputs } => host_text(operator, *reduce, inputs.iter().map(|r| names.of(r))),
+            Node::Host { input, operator } => format!("{} | host {operator}", names.of(input)),
         };
         writeln!(out, "{indent}{head} = {expr};").unwrap();
         Ok(())
@@ -486,14 +486,6 @@ fn aliases(aliases: &[(&String, &Ref)], names: &Names, defined: &mut BTreeSet<St
     for &(name, r) in aliases {
         if defined.insert(name.clone()) { writeln!(out, "{indent}let {name} = {};", names.raw(r)).unwrap(); }
     }
-}
-
-/// A host operator as it is written: `first | host operator(rest, ..)`.
-pub(super) fn host_text(operator: &str, reduce: bool, mut inputs: impl Iterator<Item = String>) -> String {
-    let first = inputs.next().expect("a host operator has an input");
-    let rest: Vec<_> = inputs.collect();
-    let rest = if rest.is_empty() { String::new() } else { format!("({})", rest.join(", ")) };
-    format!("{first} | host {}{operator}{rest}", if reduce { "reduce " } else { "" })
 }
 
 /// A reduce's limit as DDP writes it, before its lambda: `limit 1, `.

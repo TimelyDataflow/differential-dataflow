@@ -92,11 +92,8 @@ impl Printer<'_> {
                 let word = match expr { Expr::Negate(_) => "negate", Expr::Scale(_) => "scale", Expr::Lift(_) => "lift", _ => "arrange" };
                 format!("{} | {word}", self.expression(input)?)
             }
-            Expr::Host(operator, reduce, inputs) => {
-                let inputs = inputs.iter().map(|e| self.expression(e)).collect::<Result<Vec<_>, _>>()?;
-                super::host_text(operator, *reduce, inputs.into_iter())
-            }
             Expr::Inspect(input, label) => format!("{} | inspect({})", self.expression(input)?, quoted(label)?),
+            Expr::Host(input, operator) => format!("{} | host {operator}", self.expression(input)?),
             Expr::Concat(parts) => parts.iter().map(|part| self.atom(part)).collect::<Result<Vec<_>, _>>()?.join(" + "),
         })
     }
