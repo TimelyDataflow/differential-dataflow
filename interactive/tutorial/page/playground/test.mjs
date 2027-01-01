@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const read = file => String(fs.readFileSync(new URL(file, import.meta.url)));
-const { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit, isHtml, propertyOf } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\n${read('html.js')}\nreturn { Session, readLog, tapeEvents, labels, namesOf, connect, isScene, Scene, fit, isHtml, propertyOf };`)();
+const { Session, readLog, tapeEvents, labels, upgradeFeeds, namesOf, connect, isScene, Scene, fit, isHtml, propertyOf } = new Function(`${read('../engine.js')}\n${read('session.js')}\n${read('scene.js')}\n${read('html.js')}\nreturn { Session, readLog, tapeEvents, labels, upgradeFeeds, namesOf, connect, isScene, Scene, fit, isHtml, propertyOf };`)();
 const module = new WebAssembly.Module(fs.readFileSync(new URL('../ddir.wasm', import.meta.url)));
 const names = namesOf(connect(module));
 const projects = JSON.parse(read('projects/projects.json'));
@@ -38,7 +38,7 @@ for (const id of Object.keys(projects)) {
 // Check both a bound output and an output read only by the page.
 {
   const text = 'input rows : (int, ()); output copy = rows;';
-  const s = new Session(module, [{ name: 'a', text }, { name: 'b', text, bindings: { rows: 'a::copy' } }]);
+  const s = new Session(module, [{ name: 'a', text: 'feed rows : (int, ()); output copy = rows;' }, { name: 'b', text, bindings: { rows: 'a::copy' } }]);
   for (const output of ['a::copy', 'b::copy']) {
     assert.throws(() => s.call('load', `late\trows=${output}\n${text}`, 1), /compaction frontier/);
   }
@@ -91,7 +91,7 @@ assert.deepEqual(lit('lantern::stone', 4), [...walls, ...cells([2, 2], [3, 2], [
 assert.deepEqual(lit('lantern::stone', 5), [...walls, ...cells([2, 2], [4, 2])].sort());
 
 // Rows that no longer fit are left out and noted. Mistakes name their program and line.
-const { notes, changes } = new Session(module, [{ name: 'p', text: 'input a : (int, int); output b = a;' }]).more([...readLog(names, '0 p.a + (1, 2)\n0 p.gone + (1, 2)\n0 p.a + ("x", 2)').events], 0);
+const { notes, changes } = new Session(module, [{ name: 'p', text: 'feed a : (int, int); output b = a;' }]).more([...readLog(names, '0 p.a + (1, 2)\n0 p.gone + (1, 2)\n0 p.a + ("x", 2)').events], 0);
 assert.deepEqual([notes.map(n => n.line), at(changes, 'p::b', 0)], [[2, 3], ['(1, 2)']]);
 assert.deepEqual(readLog(names, 'nonsense\n\n3 p.a - 2 * (1, 2) -- why').notes.map(n => n.line), [1]);
 // A string may hold what would otherwise be a bracket or a comment.
@@ -100,18 +100,22 @@ assert.deepEqual(readLog(names, '0 p.a + (1, "x -- y") -- note "z"').events.map(
 const fails = programs => { try { new Session(module, programs); } catch (e) { return e; } assert.fail('should not install'); };
 const a = { name: 'a', text: 'input x : (int, ());\noutput y = x;', bindings: { x: 'b::y' } }, b = { ...a, name: 'b', bindings: { x: 'a::y' } };
 assert.match(fails([a, b]).message, /circle/);
-assert.match(fails([{ ...a, bindings: { x: 'b::z' } }, { ...b, bindings: {} }]).message, /no such output/);
+assert.match(fails([{ ...a, bindings: { x: 'b::z' } }, { name: 'b', text: 'feed x : (int, ()); output y = x;' }]).message, /no such output/);
 assert.match(fails([a]).message, /no such output/); // also when its whole program is gone
 assert.equal(fails([{ name: 'c', text: 'input x : (int, ());\n\noutput y = z;' }]).line, 3);
 
 // Names may be in any script, and `é` typed as one character or as two is one name.
 const e = '\u{e9}', ee = 'e\u{301}';
 const words = [
-  { name: `${e}t${e}`, text: `enum État = pay${ee} int | 未払い;\ninput v${ee}lo : (int, État); input 0 as n : (int, int);\noutput 数量 = v${e}lo;\noutput m = n;` },
+  { name: `${e}t${e}`, text: `enum État = pay${ee} int | 未払い;\nfeed v${ee}lo : (int, État); feed 0 as n : (int, int);\noutput 数量 = v${e}lo;\noutput m = n;` },
   { name: '図', text: `func f<K> { input left : (K, int); output right = left; }\ninput m${ee}t${ee} as x : (int, int);\noutput 高さ = x;`, bindings: { [`m${e}t${e}`]: `${e}t${e}::m` } },
 ];
 assert.deepEqual(labels(names, words[1].text), [`m${e}t${e}`]);
-assert.deepEqual(labels(names, words[0].text), [`v${e}lo`, '0']);
+assert.deepEqual(labels(names, words[0].text), []);
+assert.deepEqual(labels(names, words[0].text, 'feed'), [`v${e}lo`, '0']);
+const old = 'func f { input x : int; output y = x; }\n-- input x\ninput 0 as rows : int; input data : (int, ());';
+assert.equal(upgradeFeeds(old, names, { data: 'p::out' }), old.replace('input 0', 'feed 0'));
+assert.equal(upgradeFeeds(old), old.replace('input 0', 'feed 0').replace('input data', 'feed data'));
 const log = readLog(names, `0 ${ee}t${e}.v${ee}lo + (1, pay${ee}(3))\n0 ${e}t${e}.0 + (4, 5)`), said = new Session(module, words).more(log.events, 0);
 assert.deepEqual([log.notes, said.notes, at(said.changes, `${e}t${e}::数量`, 0), at(said.changes, '図::高さ', 0)], [[], [], [`(1, pay${e}(3))`], ['(4, 5)']]);
 assert.equal(fails([{ name: '図', text: 'input 数 : (int, ());\n\noutput y = 量;' }]).line, 3);
@@ -149,10 +153,10 @@ function viewer(changes, name, gpu = fakeGpu(), scene = new Scene(gpu)) {
 }
 
 // While the herd stands still, turning the camera sends no triangle and no instance, forward or back.
-const herd = programs.herd.find(p => p.name === 'herd'), { clock } = herd.bindings, turn = { 2: drag(0, [50, 50], [60, 50]), 3: drag(0, [60, 50], [70, 55]), 4: drag(2, [70, 55], [70, 45]) };
-delete herd.bindings.clock;
+const herd = programs.herd.find(p => p.name === 'herd'), { text } = herd, turn = { 2: drag(0, [50, 50], [60, 50]), 3: drag(0, [60, 50], [70, 55]), 4: drag(2, [70, 55], [70, 45]) };
+herd.text = text.replace('input clock', 'feed clock');
 const still = run('herd', 5, turn), look = viewer(still.changes, 'view::scene'), quietly = { sent: [0, 0], writes: 0, made: 0 };
-herd.bindings.clock = clock;
+herd.text = text;
 assert(isScene(still.s.collections.find(c => c.name === 'view::scene').is) && !isScene(still.s.collections.find(c => c.name === 'models::ground').is));
 assert(look(0).sent.every(bytes => bytes > 0));
 const views = [1, 2, 3, 4, 5, 0, 4].map(t => { assert.deepEqual(look(t), quietly); return `${look.scene.cameras.keys().next().value}`; });
@@ -171,7 +175,7 @@ let seed = 7; const random = n => (seed = seed * 48271 % 2147483647) % n;
 const mixture = [], counts = Array(200).fill(0);
 for (let t = 0; t < 60; t++) for (let i = random(4) ? random(12) : 0; i >= 0; i--) { const n = random(200), to = random(4) - 1; if (to !== counts[n]) mixture.push(`${t} p.parts ${to > counts[n] ? '+' : '-'} ${Math.abs(to - counts[n])} * (${part(n)})`); counts[n] = to; }
 counts.forEach((n, i) => { if (n) mixture.push(`60 p.parts ${n < 0 ? '+' : '-'} ${Math.abs(n)} * (${part(i)})`); });
-const kinds = 'type P = (int, int, int); enum Part = Triangle (P, P, P, P) | Instance (P, (P, P, P), P) | Camera (P, P, int, P); input parts : (int, Part); output scene = parts;';
+const kinds = 'type P = (int, int, int); enum Part = Triangle (P, P, P, P) | Instance (P, (P, P, P), P) | Camera (P, P, int, P); feed parts : (int, Part); output scene = parts;';
 const mixed3d = new Session(module, [{ name: 'p', text: kinds }]).more(readLog(names, mixture.join('\n')).events, 60), roam = viewer(mixed3d.changes, 'p::scene');
 assert.deepEqual(mixed3d.notes, []);
 for (let i = 0; i < 300; i++) roam(random(61));

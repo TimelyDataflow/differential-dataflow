@@ -9,7 +9,7 @@
 -- uses strictly before it (strict 1), so a change that touches two uses counts once.
 -- On the 1M-edge graph a single edge update went from 2.86 ms to 0.25 ms.
 
-input 0 as raw : (int, int);   -- an undirected edge, either way round
+feed 0 as raw : (int, int);   -- an undirected edge, either way round
 let down = raw
     | filter((a, b) -> (a, b) ne)
     | map((a, b) -> ((((a, b) gt, a, b) select, ((a, b) gt, b, a) select), ()))

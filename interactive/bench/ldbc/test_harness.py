@@ -56,8 +56,8 @@ class HarnessTests(unittest.TestCase):
         server = Server.__new__(Server)
         server.interfaces = {'graph': ([], ['person_by_city'])}
         command = server.load('q', '''
-            func swap<K> { input xs : (K, K); let r = region { let a = xs; }; output ys = r::a; }
-            input 3 as request : (int, int);
+            func swap<K> { input xs : (K, K); let r = region { let a = ::xs; }; output ys = r::a; }
+            feed 3 as request : (int, int);
             input person_by_city as people : (int, int);
             let s = call swap { xs = people };
             output answer = s::ys + request | inspect("{ -- output no = ys;");''')

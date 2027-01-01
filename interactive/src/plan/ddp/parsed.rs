@@ -15,8 +15,9 @@ impl Printer<'_> {
                     self.params = None;
                     writeln!(out, "}}").unwrap();
                 }
-                Stmt::Input(label, name, shape) => {
-                    writeln!(out, "{indent}{} : {};", input(&label.label(), name)?, self.shape(shape)?).unwrap();
+                Stmt::Feed(label, name, shape) | Stmt::Input(label, name, shape) => {
+                    let word = if matches!(stmt, Stmt::Feed(..)) { "feed" } else { "input" };
+                    writeln!(out, "{indent}{} : {};", input(word, &label.label(), name)?, self.shape(shape)?).unwrap();
                 }
                 Stmt::Call { name, func, args } => {
                     let args = args.iter().map(|(k,e)| Ok(format!("{k} = {}", self.expression(e)?)))

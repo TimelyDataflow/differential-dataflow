@@ -11,14 +11,17 @@ fn rejects(src: &str, expected: &str) {
     assert!(message.contains(expected), "expected {expected:?}, got {message:?} for {src}");
 }
 fn rows(src: &str, feeds: Vec<(usize, String)>) -> Vec<(String, String, i64)> {
+    rows_with_passes(src, feeds, Config::all())
+}
+fn rows_with_passes(src: &str, feeds: Vec<(usize, String)>, passes: Config) -> Vec<(String, String, i64)> {
     let p = program(src);
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
-        server.set_passes(Config::parse("all").unwrap());
+        server.set_passes(passes);
         server.install(worker, "p", &p).unwrap();
         for (i, text) in feeds { server.feed("p", &i.into(), &text, 0).unwrap(); }
         for imp in &p.root.imports {
-            if let interactive::scope_ir::Source::Input(i) = &imp.from {
+            if let interactive::scope_ir::Source::Feed(i) = &imp.from {
                 server.seal("p", &(i.clone()).into(), &Antichain::from_elem(host_time(1))).unwrap();
             }
         }
@@ -30,9 +33,9 @@ fn rows(src: &str, feeds: Vec<(usize, String)>) -> Vec<(String, String, i64)> {
 #[test]
 fn joins_multiply_weights_and_handle_retractions() {
     let src = r#"
-        input 0 as a : (int, int);
-        input 1 as b : (int, int);
-        input 2 as c : ((int, int), ());
+        feed 0 as a : (int, int);
+        feed 1 as b : (int, int);
+        feed 2 as c : ((int, int), ());
         output out = a(x, y) * b(y, z) * c((x, z), ())
             |- ((x, y, z), ());
     "#;
@@ -65,18 +68,18 @@ fn joins_multiply_weights_and_handle_retractions() {
 #[test]
 fn patterns_tests_and_output_order() {
     let src = r#"
-        input 0 as a : ((int, int), (List(int), int));
-        input 1 as b : (int, int);
+        feed 0 as a : ((int, int), (List(int), int));
+        feed 1 as b : (int, int);
         output out = a((x, x), ("hi", y)) * b(y, -7) |- ((x,y),());
     "#;
     assert_eq!(rows(src,vec![(0,"1,1 val=tuple(list(104,105),2)\n1,9 val=tuple(list(104,105),2)\n3,3 val=tuple(list(104),2)".into()),(1,"2 val=-7 diff=3\n2 val=7".into())]),vec![("tuple(1,2)".into(),"tuple()".into(),3)]);
-    assert_eq!(rows("input 0 as a : (int,int); output out = a(_, _) |- ((),());",vec![(0,"1 val=2 diff=4".into())]),vec![("tuple()".into(),"tuple()".into(),4)]);
-    assert_eq!(rows("input 0 as a : (int,int); output out = a(x, _) |- (x,());",vec![(0,"1 val=2".into())]),vec![("1".into(),"tuple()".into(),1)]);
+    assert_eq!(rows("feed 0 as a : (int,int); output out = a(_, _) |- ((),());",vec![(0,"1 val=2 diff=4".into())]),vec![("tuple()".into(),"tuple()".into(),4)]);
+    assert_eq!(rows("feed 0 as a : (int,int); output out = a(x, _) |- (x,());",vec![(0,"1 val=2".into())]),vec![("1".into(),"tuple()".into(),1)]);
 }
 
 #[test]
 fn empty_list_pattern_does_not_choose_an_element_shape() {
-    assert_eq!(rows("input 0 as a : (int,List((int,int))); output out = a(x, []) |- (x,());",
+    assert_eq!(rows("feed 0 as a : (int,List((int,int))); output out = a(x, []) |- (x,());",
         vec![(0,"1 val=list()\n2 val=list(tuple(3,4))".into())]),
         vec![("1".into(),"tuple()".into(),1)]);
 }
@@ -86,9 +89,9 @@ fn nested_open_variants_and_early_key_extraction() {
     let src = r#"
         enum A = Shared int | Empty;
         enum B = Shared int | Other;
-        input 0 as a : (int, Option(Result((int, List(int)), ())));
-        input 1 as b : (int, A);
-        input 2 as c : (A, int);
+        feed 0 as a : (int, Option(Result((int, List(int)), ())));
+        feed 1 as b : (int, A);
+        feed 2 as c : (A, int);
         output out = a(_, Some(Ok((x, text)))) * b(x, A::Shared(y)) * c(A::Shared(y), z) |- ((x,text,y,z),());
     "#;
     let got = rows(src,vec![
@@ -106,8 +109,8 @@ fn nested_open_variants_and_early_key_extraction() {
     let nested_key = r#"
         enum Inner = Leaf int | Other;
         enum Key = Wrap Inner | Empty;
-        input 0 as a : (int, ());
-        input 1 as b : (Key, int);
+        feed 0 as a : (int, ());
+        feed 1 as b : (Key, int);
         output out = a(y, ()) * b(Key::Wrap(Inner::Leaf(y)), z) |- ((y,z),());
     "#;
     assert_eq!(rows(nested_key, vec![(0, "1".into()),
@@ -121,9 +124,9 @@ fn nested_open_variants_and_early_key_extraction() {
 #[test]
 fn paths_feedback_pipeline_union_and_difference() {
     let src = r#"
-        input 0 as a : (int, int);
-        looped: { var x : (int,int); set x = a; }
-        let b = ::looped::x;
+        feed 0 as a : (int, int);
+        looped: { var x : (int,int); set x = ::a; }
+        let b = looped::x;
         output out = (looped::x(x,y) * b(x,z) |- (y,z))
             + (a(x,y) |- (x,y)) - a;
     "#;
@@ -139,19 +142,19 @@ fn key_restrictions_and_arity() {
         ("b((x,missing),z)", "fragment key variable `missing` is not bound by an earlier atom"),
         ("b(Some(_),z)", "a later fragment key cannot contain a wildcard"),
     ] {
-        let src=format!("input 0 as a : (int,int); let b = a; output out = a(x,y) * {atom} |- (x,y);");
+        let src=format!("feed 0 as a : (int,int); let b = a; output out = a(x,y) * {atom} |- (x,y);");
         rejects(&src, error);
     }
     for (bad, error) in [("a(x)", "expected `,`, got `)`"),
         ("a(x,y,z)", "expected `)`, got `,`"), ("a(x,[y])", "a list pattern is a literal")] {
-        rejects(&format!("input 0 as a : (int,int); output out={bad} |- ((),());"), error);
+        rejects(&format!("feed 0 as a : (int,int); output out={bad} |- ((),());"), error);
     }
 }
 
 #[test]
 fn constant_later_keys_explain_cross_joins() {
     for key in ["1", "-7", "\"ok\"", "[1,2]", "[]", "[[]]", "()", "(1,())", "Empty", "Empty()", "Group(7)", "(Empty(),[1,2])"] {
-        let src = format!("enum K=Group int | Empty; input 0 as a : (int,int); let b=a; output out=a(x,y)*b({key},z) |- (x,y);");
+        let src = format!("enum K=Group int | Empty; feed 0 as a : (int,int); let b=a; output out=a(x,y)*b({key},z) |- (x,y);");
         rejects(&src, "a constant fragment key would move every incoming row to one key; write a cross join as plain DDP");
     }
 }
@@ -160,10 +163,10 @@ fn constant_later_keys_explain_cross_joins() {
 fn later_keys_combine_bound_variables_with_constants() {
     let src = r#"
         enum K = Group (int,int) | Empty;
-        input 0 as a : (int,());
-        input 1 as b : ((int,int),int);
-        input 2 as c : (K,int);
-        input 3 as d : ((int,K,()),int);
+        feed 0 as a : (int,());
+        feed 1 as b : ((int,int),int);
+        feed 2 as c : (K,int);
+        feed 3 as d : ((int,K,()),int);
         output out = a(rid,()) * b((rid,7),v) * c(Group((rid,v)),w) * d((w,Empty,()),z) |- ((rid,v,w,z),());
     "#;
     assert_eq!(rows(src, vec![(0,"1\n2".into()), (1,"1,7 val=10\n2,8 val=20".into()),
@@ -173,40 +176,40 @@ fn later_keys_combine_bound_variables_with_constants() {
 
 #[test]
 fn bare_constructors_match_empty_payloads_and_do_not_bind_variables() {
-    assert_eq!(rows("input 0 as a : (int,Option(int)); output out=a(x,None) |- (x,());",
+    assert_eq!(rows("feed 0 as a : (int,Option(int)); output out=a(x,None) |- (x,());",
         vec![(0,"1 val=inject(0,tuple()) diff=3\n2 val=inject(1,7)".into())]),
         vec![("1".into(), "tuple()".into(), 3)]);
-    let src = "input 0 as a : (int,(Option(int),Option(int))); output out=a(x,(None,None)) |- (x,());";
+    let src = "feed 0 as a : (int,(Option(int),Option(int))); output out=a(x,(None,None)) |- (x,());";
     assert_eq!(rows(src, vec![(0,"1 val=tuple(inject(0,tuple()),inject(0,tuple()))\n2 val=tuple(inject(0,tuple()),inject(1,7))\n3 val=tuple(inject(1,7),inject(1,7))".into())]),
         vec![("1".into(), "tuple()".into(), 1)]);
     let text = plan::report(src, &|_| None, &Config::all()).unwrap().emit_ddp().unwrap().text;
     assert!(!text.contains("| filter("), "repeated None must not become equality: {text}");
-    assert_eq!(rows("enum K=Empty | Full int; input 0 as a : (K,int); output out=a(K::Empty,v) |- (v,());",
+    assert_eq!(rows("enum K=Empty | Full int; feed 0 as a : (K,int); output out=a(K::Empty,v) |- (v,());",
         vec![(0,"inject(0,tuple()) val=9\ninject(1,7) val=8".into())]),
         vec![("9".into(), "tuple()".into(), 1)]);
-    assert_eq!(rows("input 0 as a : (int,int); output out=a(x,Fresh) |- ((x,Fresh),());", vec![(0,"1 val=2".into())]),
+    assert_eq!(rows("feed 0 as a : (int,int); output out=a(x,Fresh) |- ((x,Fresh),());", vec![(0,"1 val=2".into())]),
         vec![("tuple(1,2)".into(), "tuple()".into(), 1)]);
 }
 
 #[test]
 fn bare_constructors_requiring_payloads_report_the_constructor() {
     for name in ["Some", "Group", "K::Group", "Ok"] {
-        let src = format!("enum K=Group int | Empty; input 0 as a : (int,K); output out=a(x,{name}) |- (x,());");
+        let src = format!("enum K=Group int | Empty; feed 0 as a : (int,K); output out=a(x,{name}) |- (x,());");
         rejects(&src, &format!("fragment constructor `{name}` requires a payload; write `{name}(pattern)`"));
     }
-    rejects("enum A=Shared; enum B=Shared; input 0 as a : (int,A); output out=a(x,Shared) |- (x,());",
+    rejects("enum A=Shared; enum B=Shared; feed 0 as a : (int,A); output out=a(x,Shared) |- (x,());",
         "fragment constructor `Shared`: 'Shared' is a variant of");
 }
 
 #[test]
 fn nested_empty_list_literals_report_a_ddir_error() {
     for literal in ["[[]]", "[[[]]]", "[([], 7)]"] {
-        let src = format!("input 0 as a : (int,List(List(int))); output out=a(x,{literal}) |- (x,());");
+        let src = format!("feed 0 as a : (int,List(List(int))); output out=a(x,{literal}) |- (x,());");
         rejects(&src, &format!("DDIR fragment list literal `{literal}` needs a complete element shape; use plain DDP with an explicit list shape"));
     }
     for (literal, value) in [("[[1],[2]]", "list(list(1),list(2))"),
         ("[[1],[]]", "list(list(1),list())"), ("[[],[1]]", "list(list(),list(1))")] {
-        let src = format!("input 0 as a : (int,List(List(int))); output out=a(x,{literal}) |- (x,());");
+        let src = format!("feed 0 as a : (int,List(List(int))); output out=a(x,{literal}) |- (x,());");
         assert_eq!(rows(&src, vec![(0,format!("1 val={value}\n2 val=list()"))]),
             vec![("1".into(), "tuple()".into(), 1)]);
     }
@@ -215,10 +218,10 @@ fn nested_empty_list_literals_report_a_ddir_error() {
 #[test]
 fn fragments_read_their_own_feedback_variable() {
     let src = r#"
-        input 0 as edges : (int,int);
-        input 1 as roots : (int,());
+        feed 0 as edges : (int,int);
+        feed 1 as roots : (int,());
         s: {
-            set x = roots + (x(src,()) * edges(src,dst) |- (dst,())) | distinct;
+            set x = ::roots + (x(src,()) * ::edges(src,dst) |- (dst,())) | distinct;
         }
         output out = s::x;
     "#;
@@ -229,7 +232,7 @@ fn fragments_read_their_own_feedback_variable() {
 #[test]
 fn fragments_are_absent_from_every_emitted_plan_stage() {
     use plan::ddp::DdpStage;
-    let src = "input 0 as a : (int,int); let b=a; output out=a(x,7)*b(x,y) |- ((x,y),());";
+    let src = "feed 0 as a : (int,int); let b=a; output out=a(x,7)*b(x,y) |- ((x,y),());";
     let report = plan::report(src, &|_| None, &Config::all()).unwrap();
     for stage in [DdpStage::Parsed, DdpStage::Lowered, DdpStage::Optimized, DdpStage::Projected, DdpStage::AsOf] {
         let text = report.emit_ddp_at(stage).unwrap().text;
@@ -242,7 +245,7 @@ fn fragments_are_absent_from_every_emitted_plan_stage() {
 #[test]
 fn parsed_shows_the_expansion_and_direct_first_tests_follow_the_first_join() {
     use plan::ddp::DdpStage;
-    let src="input 0 as a : (int,int); let b = a; let c = a; output out = a(x,7) * b(x,y) * c(y,9) |- ((x,y),());";
+    let src="feed 0 as a : (int,int); let b = a; let c = a; output out = a(x,7) * b(x,y) * c(y,9) |- ((x,y),());";
     let report=plan::report(src,&|_|None,&Config::parse("all").unwrap()).unwrap();
     let parsed=report.emit_ddp_at(DdpStage::Parsed).unwrap().text;
     assert!(!parsed.contains('*') && parsed.contains("| join("));
@@ -259,7 +262,7 @@ fn parsed_shows_the_expansion_and_direct_first_tests_follow_the_first_join() {
 
 #[test]
 fn open_result_constructor_key_exposes_corgis_missing_lane_shape() {
-    let src = "input 0 as a : (int,()); input 1 as b : (Result(int,()),int); output out=a(x,()) * b(Ok(x),y) |- ((x,y),());";
+    let src = "feed 0 as a : (int,()); feed 1 as b : (Result(int,()),int); output out=a(x,()) * b(Ok(x),y) |- ((x,y),());";
     let report=plan::report(src,&|_|None,&Config::parse("all").unwrap()).unwrap();
     assert!(report.stages[0].problems.iter().any(|s|s.contains("declares no payload shape")));
 }
@@ -267,7 +270,7 @@ fn open_result_constructor_key_exposes_corgis_missing_lane_shape() {
 #[test]
 fn direct_first_join_reads_the_key_and_carries_it_when_rekeyed() {
     use interactive::scope_ir::{Item, Node, Ref};
-    let src = "input 0 as a : (int,int); input 1 as b : (int,int); input 2 as c : (int,int); output out=a(x,y) * b(x,z) * c(y,w) |- ((x,y,z,w),());";
+    let src = "feed 0 as a : (int,int); feed 1 as b : (int,int); feed 2 as c : (int,int); output out=a(x,y) * b(x,z) * c(y,w) |- ((x,y,z,w),());";
     let report = plan::report(src, &|_| None, &Config::parse("all").unwrap()).unwrap();
     let root = &report.stages[0].program.root;
     let (left, projection) = root.items.iter().find_map(|item| match item {
@@ -296,9 +299,9 @@ fn direct_first_join_reads_the_key_and_carries_it_when_rekeyed() {
 fn first_atom_tests_do_not_prevent_direct_arrangement_reuse() {
     use interactive::scope_ir::{Item, Node, Ref};
     let src = r#"
-        input 0 as a : (int,(Option(int),int,int));
-        input 1 as b : (int,int);
-        input 2 as c : (int,int);
+        feed 0 as a : (int,(Option(int),int,int));
+        feed 1 as b : (int,int);
+        feed 2 as c : (int,int);
         output out=a(x,(Some(y),x,7)) * b(x,z) * c(z,w) |- ((x,y,z,w),());
     "#;
     let report = plan::report(src, &|_| None, &Config::parse("all").unwrap()).unwrap();
@@ -325,8 +328,8 @@ fn first_key_restrictions_are_tested_before_a_new_arrangement() {
     use interactive::scope_ir::{Item, Node, Ref};
     let src = r#"
         enum Key = Group (int,int) | User (int,int);
-        input 0 as a : (Key,int);
-        input 1 as b : (Key,int);
+        feed 0 as a : (Key,int);
+        feed 1 as b : (Key,int);
         output out=a(Group((x,x)),y) * b(Group((x,x)),z) |- ((x,y,z),());
     "#;
     let report=plan::report(src,&|_|None,&Config::parse("all").unwrap()).unwrap();
@@ -351,24 +354,24 @@ fn first_key_restrictions_are_tested_before_a_new_arrangement() {
 #[test]
 fn nested_variant_lists_and_equalities_build_only_survivors() {
     let src = r#"
-        input 0 as a : (int, Option(Result((int,int),())));
+        feed 0 as a : (int, Option(Result((int,int),())));
         output out = a(doc, Some(Ok((u,u)))) |- ((doc,u),());
     "#;
-    assert_eq!(rows(src, vec![(0, "1 val=inject(1,inject(0,tuple(2,2))) diff=3\n1 val=inject(1,inject(0,tuple(2,9)))\n2 val=inject(0,tuple())\n3 val=inject(1,inject(1,tuple()))".into())]),
-        vec![("tuple(1,2)".into(), "tuple()".into(), 3)]);
+    let feeds = vec![(0, "1 val=inject(1,inject(0,tuple(2,2))) diff=3\n1 val=inject(1,inject(0,tuple(2,9)))\n2 val=inject(0,tuple())\n3 val=inject(1,inject(1,tuple()))".into())];
+    let expected = vec![("tuple(1,2)".into(), "tuple()".into(), 3)];
+    assert_eq!(rows(src, feeds.clone()), expected);
     let report = plan::report(src, &|_| None, &Config::parse("all").unwrap()).unwrap();
     let text = report.emit_ddp().unwrap().text;
     assert_eq!(text.matches("| flatmap(").count(), 1, "{text}");
     assert!(!text.contains(" head") && !text.contains("[]") && !text.contains(" match ("), "{text}");
-    let again = plan::report(&text, &|_| None, &Config::parse("all").unwrap()).unwrap();
-    assert!(report.compare_final(&again).is_empty());
+    assert_eq!(rows_with_passes(&text, feeds, Config::none()), expected);
 }
 
 #[test]
 fn one_atom_variant_demux() {
     let src = r#"
         enum Member = User int | Group int;
-        input 0 as grants : (int, (Member, int));
+        feed 0 as grants : (int, (Member, int));
         output out = grants(doc, (User(u), level)) |- (u, (doc, level));
     "#;
     let feed = "100 val=tuple(inject(0,1),3)\n100 val=tuple(inject(1,10),2) diff=5\n200 val=tuple(inject(0,2),1) diff=2";
@@ -380,7 +383,7 @@ fn one_atom_variant_demux() {
 fn first_literal_precedes_the_first_rekey_and_arrangement() {
     use interactive::{ir::LinearOp, scope_ir::{Item, Node, Ref}};
     let src = r#"
-        input 0 as message : (int, (int,int,int));
+        feed 0 as message : (int, (int,int,int));
         output out = message(_, (1, who, parent)) * message(parent, (_, to, _)) |- ((who,parent,to),());
     "#;
     let p = program(src);
@@ -402,9 +405,9 @@ fn first_literal_precedes_the_first_rekey_and_arrangement() {
 fn later_literals_follow_their_join_and_leave_before_the_next_arrangement() {
     use interactive::{ir::LinearOp, scope_ir::{Item, Node, Ref}};
     let src = r#"
-        input 0 as asked : (int,(int,int));
-        input 1 as by_name : (int,int);
-        input 2 as place : (int,(int,int));
+        feed 0 as asked : (int,(int,int));
+        feed 1 as by_name : (int,int);
+        feed 2 as place : (int,(int,int));
         output out = asked(xname,(rid,yname)) * by_name(xname,x)
             * place(x,(7,_)) * by_name(yname,y) * place(y,(7,_)) |- ((xname,rid,yname,x,y),());
     "#;
@@ -428,10 +431,10 @@ fn later_literals_follow_their_join_and_leave_before_the_next_arrangement() {
 #[test]
 fn test_free_chain_has_no_flatmap_or_layout_stage_after_the_last_join() {
     use interactive::{ir::LinearOp, scope_ir::{Item, Node}};
-    let src = "input 0 as a : (int,int); let b=a; let c=a; output out=a(x,y)*b(y,z)*c(z,w) |- ((x,y,z,w),());";
+    let src = "feed 0 as a : (int,int); let b=a; let c=a; output out=a(x,y)*b(y,z)*c(z,w) |- ((x,y,z,w),());";
     let p = program(src);
     assert!(!p.root.items.iter().any(|i| matches!(i, Item::Op(Node::Linear { ops, .. }) if ops.iter().any(|op| matches!(op, LinearOp::FlatMap(_))))));
-    assert!(matches!(p.root.items.last(), Some(Item::Op(Node::Join { .. }))));
+    assert!(matches!(p.root.items.as_slice(), [.., Item::Op(Node::Join { .. }), Item::Op(Node::Arrange(_))]));
     assert_eq!(rows(src, vec![(0, "1 val=2\n2 val=3\n3 val=4".into())]),
         vec![("tuple(1,2,3,4)".into(), "tuple()".into(), 1)]);
 }
@@ -441,8 +444,8 @@ fn variant_payload_rekeys_before_its_join_without_head_or_tag_columns() {
     use interactive::{ir::LinearOp, scope_ir::{Item, Node, Ref}};
     let src = r#"
         enum Member = User int | Group int;
-        input 0 as members : (int, Member);
-        input 1 as groups : (int, Member);
+        feed 0 as members : (int, Member);
+        feed 1 as groups : (int, Member);
         output out = members(doc, Group(g)) * groups(g, m) |- ((doc,g,m),());
     "#;
     let p = program(src);
@@ -464,7 +467,7 @@ fn variant_payload_rekeys_before_its_join_without_head_or_tag_columns() {
 fn wildcard_payloads_still_check_their_tuple_shape() {
     for (val, error) in [("Some((_,_))", "wants a product of 2 fields, not Int"),
         ("Some((_))", "wants a product of 1 field, not Int")] {
-        let src = format!("input 0 as a : (int,Option(int)); output out=a(_, {val}) |- ((),());");
+        let src = format!("feed 0 as a : (int,Option(int)); output out=a(_, {val}) |- ((),());");
         let report = plan::report(&src, &|_| None, &Config::all()).unwrap();
         assert!(report.stages[0].problems.iter().any(|e| e.contains(error)), "{src}: {:?}", report.stages[0].problems);
     }
@@ -475,14 +478,16 @@ fn variants_rekey_before_pending_plain_payload_tests() {
     use interactive::{ir::LinearOp, scope_ir::{Export, Item, Node, Ref}};
     let src = r#"
         enum Member = User int | Group (int,int);
-        input 0 as members : (int,Member);
-        input 1 as groups : (int,int);
+        feed 0 as members : (int,Member);
+        feed 1 as groups : (int,int);
         output out = members(doc,Group((g,7))) * groups(g,m) |- ((doc,g,m),());
     "#;
     let mut p = program(src);
     let flatmap = p.root.items.iter().position(|i| matches!(i, Item::Op(Node::Linear { ops, .. }) if matches!(ops.as_slice(), [LinearOp::FlatMap(_)]))).unwrap();
     // Observe the variant stage before its plain filter: its key is already g.
-    p.root.exports.push(Export { name: "keyed".into(), value: Ref::Local(flatmap), shape: None });
+    p.root.items.push(Item::Op(Node::Arrange(Ref::Local(flatmap))));
+    p.root.labels.push("keyed".into());
+    p.root.exports.push(Export { name: "keyed".into(), value: Ref::Local(p.root.items.len() - 1), shape: None });
     timely::execute_directly(move |worker| {
         let mut s = Server::new();
         s.set_passes(Config::all());
@@ -509,7 +514,7 @@ fn identical_restricted_first_keys_keep_their_original_values() {
         ("Result(int,int)", "Err(x)", "inject(1,1)", "inject(0,2)"),
         ("(int,Option(int))", "(x,None)", "tuple(1,inject(0,tuple()))", "tuple(2,inject(1,7))"),
     ] {
-        let src = format!("input 0 as a : ({shape},int); input 1 as b : ({shape},int); output out=a({pattern},v)*b({pattern},w) |- ((x,v,w),());");
+        let src = format!("feed 0 as a : ({shape},int); feed 1 as b : ({shape},int); output out=a({pattern},v)*b({pattern},w) |- ((x,v,w),());");
         assert_eq!(rows(&src, vec![(0,format!("{kept} val=8 diff=2\n{dropped} val=7")),
             (1,format!("{kept} val=9 diff=3\n{dropped} val=5"))]),
             vec![("tuple(1,8,9)".into(), "tuple()".into(), 6)]);
@@ -522,7 +527,7 @@ fn identical_restricted_first_keys_keep_their_original_values() {
 #[test]
 fn empty_lists_and_strings_in_later_keys_report_a_ddir_error() {
     for literal in ["[]", "\"\"", "(7,[])", "Some((x,[]))"] {
-        let src = format!("input 0 as a : (int,int); input 1 as b : ((int,List(int)),int); output out=a(x,y)*b((x,{literal}),z) |- (x,y);");
+        let src = format!("feed 0 as a : (int,int); feed 1 as b : ((int,List(int)),int); output out=a(x,y)*b((x,{literal}),z) |- (x,y);");
         rejects(&src, "DDIR fragment key literal `[]` needs a complete element shape; use plain DDP with an explicit list shape");
     }
 }
@@ -531,8 +536,8 @@ fn empty_lists_and_strings_in_later_keys_report_a_ddir_error() {
 #[test]
 fn one_variable_is_not_a_tuple() {
     let src = r#"
-        input 0 as a : (int, int);
-        input 1 as b : (int, ());
+        feed 0 as a : (int, int);
+        feed 1 as b : (int, ());
         output out = a(x, y) * b(y, ()) |- (y, x);
         output one = a(x, ()) * b(x, ()) |- (x, ());
     "#;
@@ -540,8 +545,8 @@ fn one_variable_is_not_a_tuple() {
     let text = report.print();
     assert!(!text.contains("(Int)"), "a one-field product in the plan:\n{text}");
     let src = r#"
-        input 0 as a : (int, ());
-        input 1 as b : (int, ());
+        feed 0 as a : (int, ());
+        feed 1 as b : (int, ());
         output out = a(x, ()) * b(x, ()) |- (x, ());
     "#;
     assert_eq!(rows(src, vec![(0, "4".into()), (1, "4".into()), (1, "5".into())]), vec![("4".into(), "tuple()".into(), 1)]);
@@ -550,7 +555,7 @@ fn one_variable_is_not_a_tuple() {
 #[test]
 fn heads_are_raw_corgi_and_end_at_the_closing_paren() {
     let src = r#"
-        input 0 as a : (int, (int,int));
+        feed 0 as a : (int, (int,int));
         output out = (a(k, v) |- ((v.0), 2.5 # this ) is inside a comment
         ) |-- a comment directly after a pipe
         distinct) + (a(k, v) |- ((v.1), 2.5)) -- a line comment
@@ -566,18 +571,18 @@ fn heads_are_raw_corgi_and_end_at_the_closing_paren() {
 fn a_final_join_emits_the_head_directly() {
     use interactive::scope_ir::{Item, Node};
     let src = r#"
-        input 0 as a : (int,int);
-        input 1 as b : (int,int);
+        feed 0 as a : (int,int);
+        feed 1 as b : (int,int);
         output out = a(x,y) * b(y,z) |- (z, (x,y) add);
     "#;
-    assert!(matches!(program(src).root.items.last(), Some(Item::Op(Node::Join { .. }))));
+    assert!(matches!(program(src).root.items.as_slice(), [.., Item::Op(Node::Join { .. }), Item::Op(Node::Arrange(_))]));
     assert_eq!(rows(src, vec![(0, "1 val=2".into()), (1, "2 val=3".into())]),
         vec![("3".into(), "3".into(), 1)]);
 }
 
 #[test]
 fn malformed_heads_explain_the_error() {
-    let prefix = "input 0 as a : (int,int); output out = a(x,y)";
+    let prefix = "feed 0 as a : (int,int); output out = a(x,y)";
     for (tail, expected) in [
         ("|- (missing,x);", "unbound variable 'missing'"),
         ("|- (input,x);", "unbound variable 'input'"),
@@ -595,13 +600,13 @@ fn malformed_heads_explain_the_error() {
 fn absence_keeps_bag_weights_and_reuses_the_first_key_arrangement() {
     use interactive::scope_ir::{Item, Node, Ref};
     let src = r#"
-        input 0 as a : (int,int);
-        input 1 as b : (int,int);
+        feed 0 as a : (int,int);
+        feed 1 as b : (int,int);
         output out = a(k,v) * !b(k,_) |- (k,v);
     "#;
     let p = program(src);
     let items = &p.root.items;
-    assert!(matches!(items.last(), Some(Item::Op(Node::Concat(_)))));
+    assert!(matches!(items.as_slice(), [.., Item::Op(Node::Concat(_)), Item::Op(Node::Arrange(_))]));
     let left = items.iter().find_map(|item| match item {
         Item::Op(Node::Join { left: Ref::Local(i), .. }) => Some(*i),
         _ => None,
@@ -619,16 +624,16 @@ fn wildcards_match_any_row_so_projected_and_whole_key_tests_agree() {
     // Two rows under one key with opposite counts are both present, so the projected
     // `!b((x, _), _)` finds one, as the whole-key `?b((x, ()), _)` does.
     let src = r#"
-        input 0 as a : (int, ());
-        input 1 as b : ((int, ()), int);
+        feed 0 as a : (int, ());
+        feed 1 as b : ((int, ()), int);
         output out = a(x, ()) * ?b((x, ()), _) * !b((x, _), _) |- (x, ());
     "#;
     let feeds = vec![(0, "1".into()), (1, "tuple(1,tuple()) val=7\ntuple(1,tuple()) val=8 diff=-1".into())];
     assert_eq!(rows(src, feeds), Vec::<(String, String, i64)>::new());
     // Rows differing only under `_` are not summed: their counts cancel, but each is present.
     let src = r#"
-        input 0 as a : (int, ());
-        input 1 as b : (int, int);
+        feed 0 as a : (int, ());
+        feed 1 as b : (int, int);
         output out = a(x, ()) * ?b(_, x) |- (x, ());
     "#;
     let feeds = vec![(0, "7".into()), (1, "1 val=7\n2 val=7 diff=-1".into())];
@@ -639,31 +644,31 @@ fn wildcards_match_any_row_so_projected_and_whole_key_tests_agree() {
 fn antijoin_rows_take_names_the_source_does_not_write() {
     // An outer binding with the generated name is still what the child scope reads.
     let outer = r#"
-        input 0 as fragment_rows0 : (int, int);
-        input 1 as a : (int, int);
+        feed 0 as fragment_rows0 : (int, int);
+        feed 1 as a : (int, int);
         inner: {
-            let keep = a(k, v) * !a(v, _) |- (k, v);
-            let copied = fragment_rows0;
+            let keep = ::a(k, v) * !::a(v, _) |- (k, v);
+            let copied = ::fragment_rows0;
         }
         output out = inner::copied;
     "#;
     assert_eq!(rows(outer, vec![(0, "9 val=8".into()), (1, "1 val=2".into())]), vec![("9".into(), "8".into(), 1)]);
     // A program may bind the name itself.
     let local = r#"
-        input 0 as fragment_rows0 : (int, int);
+        feed 0 as fragment_rows0 : (int, int);
         output out = fragment_rows0(k, v) * !fragment_rows0(v, _) |- (k, v);
     "#;
     assert_eq!(rows(local, vec![(0, "1 val=2".into())]), vec![("1".into(), "2".into(), 1)]);
     // A name the program never binds stays unbound.
-    rejects(r#"input 0 as a : (int, int); let keep = a(k, v) * !a(v, _) |- (k, v); output out = fragment_rows0;"#, "fragment_rows0");
+    rejects(r#"feed 0 as a : (int, int); let keep = a(k, v) * !a(v, _) |- (k, v); output out = fragment_rows0;"#, "fragment_rows0");
 }
 
 #[test]
 fn tests_against_a_unit_distinct_join_it_without_a_key_set() {
     // `b` is a distinct of unit values, already one row per key; `c` is a min, which has values.
     let src = r#"
-        input 0 as a : (int,int);
-        input 1 as r : (int,int);
+        feed 0 as a : (int,int);
+        feed 1 as r : (int,int);
         let b = r | map((k, _) -> (k, ())) | distinct;
         let c = r | min;
         output out = a(k,v) * !b(k,_) |- (k,v);
@@ -684,8 +689,8 @@ fn tests_against_a_unit_distinct_join_it_without_a_key_set() {
 fn tests_against_a_valued_distinct_keep_their_key_set() {
     // `b` holds two rows at key 1, so joining it directly would count that key twice.
     let src = r#"
-        input 0 as a : (int,int);
-        input 1 as b_in : (int,int);
+        feed 0 as a : (int,int);
+        feed 1 as b_in : (int,int);
         let b = b_in | distinct;
         output out = a(k,v) * ?b(k,_) |- (k,v);
     "#;
@@ -710,7 +715,7 @@ fn absence_matches_literals_and_bound_variables_in_values() {
         let value = if atom.contains("Some") { "Option(int)" }
             else if atom.contains("(v,v)") { "(int,int)" }
             else if atom.contains("(v)") { "(int)" } else { "int" };
-        let src = format!("input 0 as a : (int,int); input 1 as b : (int,{value}); \
+        let src = format!("feed 0 as a : (int,int); feed 1 as b : (int,{value}); \
             output out = a(k,v) * !{atom} |- (k,());");
         assert_eq!(rows(&src, vec![(0, "1 val=8\n2 val=9".into()), (1, right.into())]),
             vec![(survivor.into(), "tuple()".into(), 1)], "{atom}");
@@ -720,12 +725,12 @@ fn absence_matches_literals_and_bound_variables_in_values() {
 #[test]
 fn absence_in_a_loop_can_test_the_feedback_collection() {
     let src = r#"
-        input 0 as seed : (int,());
-        input 1 as edges : (int,int);
-        input 2 as blocked : (int,int);
+        feed 0 as seed : (int,());
+        feed 1 as edges : (int,int);
+        feed 2 as blocked : (int,int);
         s: {
             var reached : (int,());
-            set reached = seed + (reached(x,()) * edges(x,y) * !blocked(y,_) |- (y,())) | distinct;
+            set reached = ::seed + (reached(x,()) * ::edges(x,y) * !::blocked(y,_) |- (y,())) | distinct;
         }
         output out = s::reached;
     "#;
@@ -741,14 +746,14 @@ fn absence_reports_invalid_patterns() {
         ("a(k,v) * !b(_,_) |- (k,v)", "a fragment test needs at least one matched variable"),
         ("a(k,v) * !b(k,fresh) |- (k,v)", "fragment test variable `fresh` is not bound by an earlier atom"),
     ] {
-        rejects(&format!("input 0 as a : (int,int); let b = a; output out = {fragment};"), expected);
+        rejects(&format!("feed 0 as a : (int,int); let b = a; output out = {fragment};"), expected);
     }
 }
 
 #[test]
 fn presence_ignores_duplicates_and_a_plain_atom_multiplies_them() {
     for (atom, weight) in [("?b(k,_)", 3), ("b(k,_)", 6), ("?b(k,v)", 3)] {
-        let src = format!("input 0 as a : (int,int); input 1 as b : (int,int); \
+        let src = format!("feed 0 as a : (int,int); feed 1 as b : (int,int); \
             output out = a(k,v) * {atom} |- (k,v);");
         assert_eq!(rows(&src, vec![(0, "1 val=8 diff=3\n2 val=4".into()),
             (1, "1 val=8 diff=2".into())]), vec![("1".into(), "8".into(), weight)]);
@@ -758,8 +763,8 @@ fn presence_ignores_duplicates_and_a_plain_atom_multiplies_them() {
 #[test]
 fn opposite_membership_tests_share_one_presence_plan() {
     let src = r#"
-        input 0 as a : (int,int);
-        input 1 as b : (int,(int,int));
+        feed 0 as a : (int,int);
+        feed 1 as b : (int,(int,int));
         output out = (a(k,v) * ?b(k,(v,7)) |- (k,v))
                      + (a(x,y) * !b(x,(y,7)) |- (x,y));
     "#;
@@ -778,7 +783,7 @@ fn comparisons_use_corgi_words_and_can_be_negated() {
         ("gt", &[3]), ("ge", &[2, 3]), ("!@eq", &[1, 3]),
     ] {
         let atom = if rel.starts_with('!') { rel.into() } else { format!("@{rel}") };
-        let src = format!("input 0 as a : (int,int); let eq = a; \
+        let src = format!("feed 0 as a : (int,int); let eq = a; \
             output out = eq(x,y) * {atom}(x,y) |- (x,y);");
         let expected = expected.iter().map(|x| (x.to_string(), "2".into(), if *x == 2 { 2 } else { 1 })).collect::<Vec<_>>();
         assert_eq!(rows(&src, vec![(0, feed.into())]), expected, "{rel}");
@@ -788,7 +793,7 @@ fn comparisons_use_corgi_words_and_can_be_negated() {
 #[test]
 fn arithmetic_relations_produce_and_test_a_result() {
     for (op, value, unexpected) in [("add", 9, 5), ("sub", 5, 9), ("mul", 14, 9)] {
-        let src = format!("input 0 as a : (int,int); input 1 as b : (int,int); \
+        let src = format!("feed 0 as a : (int,int); feed 1 as b : (int,int); \
             output out = a(x,y) * @{op}(x,y,z) * b(z,w) * @{op}(x,y,w) \
             * !@{op}(x,y,{unexpected}) |- (z,w);");
         assert_eq!(rows(&src, vec![(0, "7 val=2 diff=2".into()),
@@ -796,7 +801,7 @@ fn arithmetic_relations_produce_and_test_a_result() {
             vec![(value.to_string(), value.to_string(), 2)]);
     }
     let src = r#"
-        input 0 as a : (int,float);
+        feed 0 as a : (int,float);
         output out = a(k,v) * @add(v, -2.5e0, w) * @lt(w # post-argument comment with a )
             , 0.5) |- (k,w);
     "#;
@@ -808,9 +813,9 @@ fn arithmetic_relations_produce_and_test_a_result() {
 fn computed_tests_run_at_the_first_checkpoint_with_their_arguments() {
     use interactive::{ir::LinearOp, scope_ir::{Item, Node}};
     let src = r#"
-        input 0 as a : (int,int);
-        input 1 as b : (int,int);
-        input 2 as c : (int,int);
+        feed 0 as a : (int,int);
+        feed 1 as b : (int,int);
+        feed 2 as c : (int,int);
         output out = a(x,y) * b(y,z) * @add(y,z,w) * c(w,v) * @gt(w,x) * @gt(y,x) |- (x,v);
     "#;
     let p = program(src);
@@ -840,15 +845,15 @@ fn computed_relation_errors_name_arguments_and_modes() {
         ("a(x,y) * @add(x,z,w)", "unbound argument 2 `z`, argument 3 `w`"),
         ("a(x,y) * !@mul(x,y,z)", "Negation needs every argument bound"),
     ] {
-        rejects(&format!("input 0 as a : (int,int); output out = {fragment} |- (x,y);"), expected);
+        rejects(&format!("feed 0 as a : (int,int); output out = {fragment} |- (x,y);"), expected);
     }
 }
 
 #[test]
 fn a_relation_can_test_a_variant_payload_with_a_corgi_string_literal() {
     let src = r#"
-        input 0 as a : (int, Option(List(int)));
-        input 1 as b : (List(int),int);
+        feed 0 as a : (int, Option(List(int)));
+        feed 1 as b : (List(int),int);
         output out = a(k,Some(v)) * b(v,w) * @eq(v,"a#\") |- (k,w);
     "#;
     let report = plan::report(src, &|_| None, &Config::all()).unwrap();
@@ -864,7 +869,7 @@ fn a_relation_can_test_a_variant_payload_with_a_corgi_string_literal() {
 #[test]
 fn a_fragment_needs_a_head() {
     for fragment in ["a(x,y)", "a(x,y) * a(x,z)", "a(x,y) * !a(x,_)", "a(x,y) * @eq(x,y)"] {
-        rejects(&format!("input 0 as a : (int,int); output out = {fragment};"),
+        rejects(&format!("feed 0 as a : (int,int); output out = {fragment};"),
             "end the fragment with `|- (key, value)`");
     }
 }

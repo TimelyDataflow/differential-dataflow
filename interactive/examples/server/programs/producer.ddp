@@ -2,5 +2,5 @@
 -- keyed by source. A consumer installed later can bind an input to `prod::edges`, when it is installed as `prod`.
 -- input 0: ((src, dst), )
 
-input 0 as rows : ((int, int), ());
+feed 0 as rows : ((int, int), ());
 output edges = rows | map(((src, dst), ()) -> (src, dst));

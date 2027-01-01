@@ -64,8 +64,8 @@ def prefix(text, n):
 
 
 def cascade_program(export_live=False):
-    lines = [f"input {i} as {name}_in : ({shape(list(s), s)}, ());" for i, (name, s) in enumerate(SCHEMA.items())]
-    lines += [f"input {i} as {name} : ({sh}, ());" for i, (name, sh) in DELETES.items()]
+    lines = [f"feed {i} as {name}_in : ({shape(list(s), s)}, ());" for i, (name, s) in enumerate(SCHEMA.items())]
+    lines += [f"feed {i} as {name} : ({sh}, ());" for i, (name, sh) in DELETES.items()]
     walls = f"({prefix('title', 'Album ')}, {prefix('title', 'Wall ')}) any"
     group = prefix('title', 'Group ')
     m = binders(SCHEMA['message'])
@@ -87,8 +87,8 @@ let seeds = (del_message | map(((id, _), ()) -> (id, ())))
           + (message_in | filter({msg} -> ({m[1]}, 0) eq) | map({msg} -> ({m[9]}, {m[0]})) | join(dead_f, (_, (id, ())) -> (id, ())));
 let children = message_in | filter({msg} -> ({m[1]}, 1) eq) | map({msg} -> ({m[10]}, {m[0]}));
 dead_m: {{
-    let kids   = dead_m | join(children, (_, ((), child)) -> (child, ()));
-    set dead_m = (seeds + kids) | distinct;
+    let kids   = dead_m | join(::children, (_, ((), child)) -> (child, ()));
+    set dead_m = (::seeds + kids) | distinct;
 }}
 let dead_msg = dead_m::dead_m;
 let gone_knows  = del_knows  | map(((a, b, _), ()) -> ((a, b), ())) | distinct;
@@ -116,7 +116,7 @@ let gone_likes  = del_likes  | map(((p, x, _), ()) -> ((p, x), ())) | distinct;
             lines.append(f"let {name}_rows = {name}_in;")
         if export_live:
             lines.append(f'output live_{name} = {name}_rows | arrange;')
-    rest = [l for l in graph_program().splitlines() if not re.match(r'input \d+ as \w+ :', l)]
+    rest = [l for l in graph_program().splitlines() if not re.match(r'feed \d+ as \w+ :', l)]
     return '\n'.join(lines) + '\n' + '\n'.join(rest) + '\n'
 
 

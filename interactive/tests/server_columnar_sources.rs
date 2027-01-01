@@ -12,7 +12,7 @@ fn install(server: &mut Server, worker: &mut timely::worker::Worker, name: &str,
 
 /// A fed input, read through another program's bound input.
 const LOOSE: &str = r#"
-    input 0 as rows : ((int), ());
+    feed 0 as rows : ((int), ());
     output loose = rows;
 "#;
 

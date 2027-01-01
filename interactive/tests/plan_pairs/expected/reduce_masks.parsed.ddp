@@ -1,7 +1,7 @@
-input 0 as rows : ((int, int), ());
+feed 0 as rows : ((int, int), ());
 let counted_rows = rows | map((k, ()) -> k) | count;
 output out = counted_rows | map(((a, _), n) -> (a, n));
-input 1 as values : (int, (int, int));
+feed 1 as values : (int, (int, int));
 output minimum = values | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | map((k, (_, v)) -> (k, ((), v)));
 output unique = values | distinct | map((k, (_, v)) -> (k, ((), v)));
 output counted = values | map((k, _) -> k) | count | map((k, _) -> (k, ()));

@@ -27,7 +27,10 @@ reads the answer off the `[partN]` inspect line.
 
 All 33 parts pass.
 
-## Verdicts
+## Original survey
+
+These verdicts and the [gap list](GAPS.md) describe the language when the examples were written.
+See the [language reference](../../LANGUAGE.md) for current operators.
 
 CLEAN = direct expression; AWKWARD = right answer via a workaround idiom.
 
@@ -51,11 +54,5 @@ CLEAN = direct expression; AWKWARD = right answer via a workaround idiom.
 | 19 | clean | clean | first-match = min (priority, next) inside the fixpoint; p2 reproduces the slt's negative-product quirk |
 | 22 | clean | clean | interval overlap, no cell expansion; p2's count-inside-fixpoint converges fine |
 
-Days 08, 09, 12, 20, 21, 23, 24 are absent because their slt files carry no
-usable oracle (EXPLAIN-only, stubbed, or self-inconsistent); day 25's oracle
-is an artifact of floating-point spectral iteration, which DDIR (integers
-only) cannot chase.
-
-The survey behind this suite also produced a ranked catalogue of 13
-recurring language gaps (integer division/modulo, `max`/`sum` reducers,
-value-preserving `distinct`, scalar lets, ...): see [GAPS.md](GAPS.md).
+Days 08, 09, 12, 20, 21, 23 and 24 had no usable oracle.
+Day 25 relied on floating-point spectral iteration when DDIR supported only integers.

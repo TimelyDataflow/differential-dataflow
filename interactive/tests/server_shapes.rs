@@ -20,15 +20,15 @@ fn bound(src: &str, bindings: &[(&str, &str)]) -> Program {
 
 fn ints(n: usize) -> Shape { Shape::Prod(vec![Shape::Int; n]) }
 
-const PRODUCER: &str = r#"input 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> ((src), (dst)));"#;
+const PRODUCER: &str = r#"feed 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> ((src), (dst)));"#;
 
 #[test]
 fn aliases_erase_in_collection_shapes_and_enum_payloads() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
         let src = r#"
-            input 0 as rows : (Key, Named);
-            s: { var v : (Key, Named); set v = rows; }
+            feed 0 as rows : (Key, Named);
+            s: { var v : (Key, Named); set v = ::rows; }
             output out : (Key, Named) = s::v;
             type Named = Entry;
             enum Entry = Value Payload | Empty;
@@ -59,7 +59,7 @@ fn aliases_erase_in_collection_shapes_and_enum_payloads() {
 fn later_types_are_available_to_shapes_and_qualified_variants() {
     timely::execute_directly(|worker| {
         let src = r#"
-            input 0 as rows : (int, Inner);
+            feed 0 as rows : (int, Inner);
             output out = rows | map((k, v) -> (k, v inject Outer::Wrap));
             enum Outer = Wrap Inner;
             enum Other = Wrap int;
@@ -83,7 +83,8 @@ fn exports_publish_their_shapes() {
         let mut loose = lower::lower_tree(parse::pipe::parse(r#"input edges : (int, int); output loose = edges | distinct;"#));
         loose.root.imports[0].shape = None;
         assert_eq!(loose.bind([("edges", "producer::edges")]).unwrap_err(), "input \"edges\" declares no shape");
-        // An input must declare its shape.
+        // A feed must declare its shape too.
+        loose.root.imports[0].from = interactive::scope_ir::Source::Feed("edges".into());
         let err = server.install(worker, "loose", &loose).unwrap_err();
         assert!(err.contains("without declaring its shape"), "{err}");
         // Dropping a producer forgets its shapes.
@@ -110,7 +111,7 @@ fn conflicting_shapes_reject_the_install() {
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
         // Join keys of different shapes.
-        let join = r#"input 0 as a : ((int), ()); input 1 as b : ((int, int), ()); output j = a | join(b, (k, (_, _)) -> (k, ()));"#;
+        let join = r#"feed 0 as a : ((int), ()); feed 1 as b : ((int, int), ()); output j = a | join(b, (k, (_, _)) -> (k, ()));"#;
         let err = server.install(worker, "join", &program(join)).unwrap_err();
         assert!(err.contains("join keys"), "{err}");
         // A field of an integer, through a bound input.
@@ -127,7 +128,7 @@ fn declared_exports_publish_their_shapes() {
     timely::execute_directly(move |worker| {
         let mut server = Server::new();
         // An export may declare the shape it is inferred to have.
-        server.install(worker, "declared", &program(r#"input 0 as rows : ((int), ()); output d : ((int), ()) = rows;"#)).unwrap();
+        server.install(worker, "declared", &program(r#"feed 0 as rows : ((int), ()); output d : ((int), ()) = rows;"#)).unwrap();
         assert_eq!(server.trace_shape("declared::d"), Some((ints(1), Shape::Unit)));
         // A declaration that disagrees with the inferred shape rejects the install.
         let err = server.install(worker, "wrong", &program(&PRODUCER.replace("output edges =", "output w : ((int), ()) ="))).unwrap_err();
@@ -186,7 +187,7 @@ fn dead_bound_inputs_release_provider_dependencies_but_exports_keep_them() {
         // Exercise install's optimizer too: this tree has not been optimized by the caller.
         let mut unused = lower::lower_tree(parse::pipe::parse(r#"
             input edges as unused : ((int), (int));
-            input 7 as fed : (int, ());
+            feed 7 as fed : (int, ());
         "#));
         unused.bind([("edges", "producer::edges")]).unwrap();
         server.install(worker, "unused", &unused).unwrap();

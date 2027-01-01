@@ -5,7 +5,7 @@
 
 enum Size = Small int | Big int;
 
-input 0 as pairs_in : ((int, int), ());
+feed 0 as pairs_in : ((int, int), ());
 let pairs = pairs_in | map(((a, b), ()) -> (a, b));
 let tagged = pairs | map((a, b) -> (a, ((b, 15) lt, b inject Small, b inject Big) select));
 

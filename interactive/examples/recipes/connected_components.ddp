@@ -8,14 +8,14 @@
 -- The cost moves to some later edits: deleting and re-adding a bridge to a long path took
 -- longer with the delay than without (0.7 s and 3.4 s against 37 ms, for a 300-node path).
 
-input 0 as raw : (int, int);    -- an undirected edge, either way round
+feed 0 as raw : (int, int);    -- an undirected edge, either way round
 let edges = raw + (raw | map((a, b) -> (b, a))) | distinct;
 let nodes = edges | map((a, _) -> (a, ())) | distinct;
 
 cc: {
     -- The inner time is (epoch, round): `0` leaves the epoch alone and sets the round.
-    let seeds = nodes | map((n, _) -> (n, n)) | delay((_, n) -> (0, (256, n call bit_length) mul));
-    let proposals = labels | join(edges, (_, (label, dst)) -> (dst, label));
+    let seeds = ::nodes | map((n, _) -> (n, n)) | delay((_, n) -> (0, (256, n call bit_length) mul));
+    let proposals = labels | join(::edges, (_, (label, dst)) -> (dst, label));
     set labels = seeds + proposals | min;
 }
 

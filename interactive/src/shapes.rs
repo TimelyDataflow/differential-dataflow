@@ -181,10 +181,10 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             let shape = match item {
                 st::Item::Op(node) => {
                     if let st::Node::Arrange(r) = node {
-                        // Lowering arranges what an operator reads as an index, so name that
-                        // operator: the author may not have written an `arrange`.
+                        // Lowering arranges what an operator or a root output reads as an index, so
+                        // name that reader: the author may not have written an `arrange`.
                         if let Some(Err(e)) = shapes.of(r).map(|c| c.pair()) {
-                            pass.conflicts.push(format!("{here}: {} {e}", index_reader(s, i)));
+                            pass.conflicts.push(format!("{here}: {} {e}", index_reader(s, i, at == "root")));
                         }
                     }
                     ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass))
@@ -247,19 +247,24 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
     }
 }
 
-/// The word for the first operator in `s` that reads item `i` as an index, or `arrange` if none does.
-fn index_reader(s: &st::Scope, i: usize) -> &'static str {
+/// The word for the first operator in `s` that reads item `i` as an index, or the output that
+/// publishes it if `s` is the root, or `arrange` if neither does.
+fn index_reader(s: &st::Scope, i: usize, root: bool) -> String {
     use crate::parse::Reducer as Word;
     let reads = |node: &st::Node| node.inputs().any(|(r, access)| access == st::Access::Index && *r == st::Ref::Local(i));
     let reader = s.items.iter().find_map(|item| match item { st::Item::Op(node) if reads(node) => Some(node), _ => None });
-    match reader {
+    let word = match reader {
         Some(st::Node::Join { .. }) => "join",
         Some(st::Node::HalfJoin { .. }) => "half_join",
         Some(st::Node::Reduce { reducer: Reducer::Expr(lambda), .. }) =>
             [(Word::Min, "min"), (Word::Collect, "collect")]
                 .into_iter().find(|(word, _)| word.lambda() == *lambda).map_or("reduce", |(_, name)| name),
-        _ => "arrange",
-    }
+        _ => match s.exports.iter().find(|e| root && e.value == st::Ref::Local(i)) {
+            Some(export) => return format!("output `{}`", export.name),
+            None => "arrange",
+        },
+    };
+    word.to_string()
 }
 
 /// Propagate new shapes only to their readers. Rescanning the whole scope per
@@ -521,13 +526,13 @@ mod tests {
     }
 
     const REACH: &str = r#"
-        input 0 as edges_in : ((int, int), ());
+        feed 0 as edges_in : ((int, int), ());
         let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
-        input 1 as roots_in : ((int), ());
+        feed 1 as roots_in : ((int), ());
         let roots = roots_in | map(((n), ()) -> ((n), ()));
         reach: {
-            let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-            set reach = roots + proposals | distinct;
+            let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+            set reach = ::roots + proposals | distinct;
         }
         output result = reach::reach | map(_ -> ((), ())) | arrange;
     "#;
@@ -539,7 +544,7 @@ mod tests {
                 format!("set v{i} = {};", if i == 0 { "::x".into() } else { format!("v{}", i - 1) })
             }).collect();
             if reverse { bindings.reverse(); }
-            let text = format!("input 0 as x : (int, int); s: {{ {} }} output out = s::v127;", bindings.join(" "));
+            let text = format!("feed 0 as x : (int, int); s: {{ {} }} output out = s::v127;", bindings.join(" "));
             let (shapes, problems) = shapes_of(&text);
             assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
             assert_eq!(shapes.exports[0], Some(CollShape::new(Shape::Prod(vec![Shape::Int, Shape::Int]), Level::root(1))));
@@ -548,7 +553,7 @@ mod tests {
 
     #[test]
     fn old_join_pattern_reports_the_new_binder() {
-        let (_, problems) = shapes_of(r#"input 0 as a : (int, int);
+        let (_, problems) = shapes_of(r#"feed 0 as a : (int, int);
             output out = a | join(a, (k, l, r) -> (k, r));"#);
         assert!(problems.conflicts.iter().any(|e| e.contains("3 fields") && e.contains("(key, (left, right))")), "{problems:?}");
     }
@@ -602,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_declared_export_supplies_an_unknown_shape() {
-        let (shapes, problems) = undeclared(r#"input 0 as rows : ((int), ()); output out : ((int), ()) = rows;"#);
+        let (shapes, problems) = undeclared(r#"feed 0 as rows : ((int), ()); output out : ((int), ()) = rows;"#);
         assert!(problems.conflicts.is_empty(), "{problems:?}");
         let out = shapes.exports[0].clone().unwrap();
         assert_eq!(out.row, Shape::Prod(vec![Shape::Prod(vec![Shape::Int]), Shape::Unit]));

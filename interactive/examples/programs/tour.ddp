@@ -5,9 +5,9 @@
 
 enum Dir = Fwd int | Bwd int;
 
-input 0 as edges_in : ((int, int), ());
+feed 0 as edges_in : ((int, int), ());
 let edges = edges_in | map(((a, b), ()) -> (a, b));
-input 1 as roots_in : (int, ());
+feed 1 as roots_in : (int, ());
 let roots = roots_in | map((n, ()) -> (n, ()));
 
 -- Scalars: arithmetic, (signed) compares, unaries, `hash`, `select`.
@@ -38,8 +38,8 @@ output uniq    = edges | map((a, _) -> (a, ())) | distinct | arrange | inspect("
 
 -- Iteration: reach, with concat (+) and distinct.
 search: {
-    let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-    set reach = roots + proposals | distinct;
+    let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+    set reach = ::roots + proposals | distinct;
 }
 
 output floats = floated | arrange | inspect("total");

@@ -1,7 +1,7 @@
 -- BI19. The cheapest interaction-weighted paths from anyone in city 1 to anyone in
 -- city 2: every (person1, person2) pair at the least cost, ordered by the pair.
 
-input 0 as request : ((int, int, int), ());               -- (rid, city 1, city 2)
+feed 0 as request : ((int, int, int), ());               -- (rid, city 1, city 2)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input friend_pair as pals : ((int, int), ());   -- ((person, friend), ())
@@ -25,8 +25,8 @@ let starts = request | map(((rid, c1, _), ()) -> (c1, rid))
                      | join(person_by_city, (_, (rid, who)) -> ((rid, who, who, 0), ()));
 search: {
     let grow   = search | map(((rid, source, node, cost), ()) -> (node, (rid, source, cost)))
-                        | join(weighted, (_, ((rid, source, cost), (next, w))) -> ((rid, source, next, (cost, w) add), ()));
-    set search = (starts + grow) | map(((rid, source, node, cost), ()) -> ((rid, source, node), cost)) | min
+                        | join(::weighted, (_, ((rid, source, cost), (next, w))) -> ((rid, source, next, (cost, w) add), ()));
+    set search = (::starts + grow) | map(((rid, source, node, cost), ()) -> ((rid, source, node), cost)) | min
                                  | map(((rid, source, node), cost) -> ((rid, source, node, cost), ()));
 }
 

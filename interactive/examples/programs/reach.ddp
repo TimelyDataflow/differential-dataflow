@@ -2,14 +2,14 @@
 -- input 0: edges ((src, dst), ())
 -- input 1: roots (node, ())
 
-input 0 as edges_in : ((int, int), ());
+feed 0 as edges_in : ((int, int), ());
 let edges = edges_in | map(((src, dst), ()) -> (src, dst));
-input 1 as roots_in : (int, ());
+feed 1 as roots_in : (int, ());
 let roots = roots_in | map((n, ()) -> (n, ()));
 
 reach: {
-    let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-    set reach = roots + proposals | distinct;
+    let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+    set reach = ::roots + proposals | distinct;
 }
 
 output result = reach::reach | map(_ -> ((), ())) | arrange | inspect("total");

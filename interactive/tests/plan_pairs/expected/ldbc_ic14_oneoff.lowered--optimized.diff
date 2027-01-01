@@ -3,60 +3,46 @@
 @@ -1,8 +1,6 @@
  -- Time lanes: epoch.
  -- Imported histories advance to G = [0].
- input 0 as request : ((int, int, int), ());
+ feed 0 as request : ((int, int, int), ());
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 -input friend_pair as pals : ((int, int), ()); -- Reuse the bound trace's index.
  input weighted : (int, (int, int)); -- Reuse the bound trace's index.
  let starts = request | map(((rid, from, _), ()) -> ((rid, from), 0));
  let dist = loop {
-@@ -24,34 +22,28 @@
- let pred_idx2 = pred_join | arrange;
+@@ -15,23 +13,17 @@
+ let pred_idx2 = dist::dist | map(((rid, u, cost), ()) -> (u, (rid, cost))) | arrange | join(weighted, (u, ((rid, cost), (v, w))) -> ((rid, v), (u, (cost, w) add))) | arrange;
  let best_idx = best | arrange;
- let pred_join2 = pred_idx2 | join(best_idx, ((rid, v), ((u, via), least)) -> ((rid, v), (u, via, least)));
--let pred_filter = pred_join2 | filter((_, (_, via, least)) -> (via, least) eq);
--let pred = pred_filter | map((key, (u, _, _)) -> (key, u));
-+let pred = pred_join2 | filter((_, (_, via, least)) -> (via, least) eq) | map((key, (u, _, _)) -> (key, u));
-+let pred_idx3 = pred | arrange;
- let targets_map = request | map(((rid, _, to), ()) -> ((rid, to), ()));
- let targets_idx = targets_map | arrange;
+ let pred = pred_idx2 | join(best_idx, ((rid, v), ((u, via), least)) -> ((rid, v), (u, via, least))) | filter((_, (_, via, least)) -> (via, least) eq) | map((key, (u, _, _)) -> (key, u));
+-let targets_idx = request | map(((rid, _, to), ()) -> ((rid, to), ())) | arrange;
 -let best_idx2 = best | arrange;
 -let targets = targets_idx | join(best_idx2, (key, ((), _)) -> (key, ()));
-+let targets = targets_idx | join(best_idx, (key, ((), _)) -> (key, ()));
++let pred_idx3 = pred | arrange;
++let targets = request | map(((rid, _, to), ()) -> ((rid, to), ())) | arrange | join(best_idx, (key, ((), _)) -> (key, ()));
  let back = loop {
      -- Loop depth 1. The new coordinate starts at zero.
      var back;
-     let back_idx = back | arrange;
+-    let back_idx = back | arrange;
 -    let pred_idx = ::pred | arrange;
 -    let up = back_idx | join(pred_idx, ((rid, _), ((), u)) -> ((rid, u), ()));
-+    let up = back_idx | join(::pred_idx3, ((rid, _), ((), u)) -> ((rid, u), ()));
-     let back_rows = ::targets + up;
--    let back_map = back_rows | map(x -> (x, ()));
--    let back_idx2 = back_map | arrange;
-+    let back_idx2 = back_rows | arrange;
-     let back_reduce = back_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--    let back_map2 = back_reduce | map((x, ()) -> x);
--    set back = back_map2;
-+    set back = back_reduce;
+-    set back = ::targets + up | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x);
++    let up = back | arrange | join(::pred_idx3, ((rid, _), ((), u)) -> ((rid, u), ()));
++    set back = ::targets + up | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  };
 -let pred_idx3 = pred | arrange;
  let next_idx = back::back | arrange;
- let next_join = pred_idx3 | join(next_idx, ((rid, v), (u, ())) -> ((rid, u), v));
- let next_idx2 = next_join | arrange;
- let next = next_idx2 | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
- let first_map = request | map(((rid, from, _), ()) -> ((rid, from), ()));
- let first_idx = first_map | arrange;
+ let next = pred_idx3 | join(next_idx, ((rid, v), (u, ())) -> ((rid, u), v)) | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
+-let first_idx = request | map(((rid, from, _), ()) -> ((rid, from), ())) | arrange;
 -let first_idx2 = back::back | arrange;
 -let first = first_idx | join(first_idx2, ((rid, from), ((), ())) -> ((rid, from, from enlist), ()));
-+let first = first_idx | join(next_idx, ((rid, from), ((), ())) -> ((rid, from, from enlist), ()));
++let first = request | map(((rid, from, _), ()) -> ((rid, from), ())) | arrange | join(next_idx, ((rid, from), ((), ())) -> ((rid, from, from enlist), ()));
  let walk = loop {
      -- Loop depth 1. The new coordinate starts at zero.
      var walk;
-@@ -66,7 +58,6 @@
+@@ -40,6 +32,4 @@
+ };
+ let answer_idx = walk::walk | map(((rid, node, path), ()) -> ((rid, node), path)) | arrange;
  let targets_idx2 = targets | arrange;
- let answer_join = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path));
- let answer_idx2 = answer_join | arrange;
+-let answer_idx2 = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path)) | arrange;
 -let best_idx3 = best | arrange;
--let answer_join2 = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
-+let answer_join2 = answer_idx2 | join(best_idx, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
- -- Renderer: publish the existing arrangement.
- output answer = answer_join2 | arrange;
+-output answer = answer_idx2 | join(best_idx3, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost))) | arrange;
++output answer = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path)) | arrange | join(best_idx, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost))) | arrange;

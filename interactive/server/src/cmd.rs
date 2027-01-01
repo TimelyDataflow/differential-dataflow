@@ -90,8 +90,7 @@ pub enum Cmd {
     /// Install a dataflow.
     /// `id_hint` — the client-chosen name the dataflow is installed under.
     /// `bindings` — `label -> trace`, where the label is a root input's (`0` for `input 0`,
-    /// `edges` for `input edges`) and the trace a published one. A bound input reads the
-    /// trace instead of being fed.
+    /// `edges` for `input edges`) and the trace a published one. Each root `input` requires a binding.
     /// `program` — DDIR text, inline (`load … begin` … `end-load`) or read
     /// from a file (`load <name> from <path>`).
     /// `explain` — `explain` or `explain=debug`: apply the explanation rewrite,
@@ -213,7 +212,7 @@ impl Catalog {
             ServerCommand::Install { name, program } => {
                 let mut inputs = Inputs::new();
                 for import in &program.root.imports {
-                    if let (Source::Input(label), Some(shape)) = (&import.from, &import.shape) {
+                    if let (Source::Feed(label), Some(shape)) = (&import.from, &import.shape) {
                         inputs.insert(label.clone(), interactive::shapes::columns(shape));
                     }
                 }
@@ -1079,7 +1078,7 @@ mod tests {
         let catalog = Catalog::default();
         let load = |label| Cmd::Load {
             width: 1, id_hint: "p".into(), bindings: BTreeMap::new(), explain: None,
-            program: format!(r#"input {label} as rows : (int, ()); output out = rows;"#),
+            program: format!(r#"feed {label} as rows : (int, ()); output out = rows;"#),
         };
         let queue_drop = || {
             let request = Request {
@@ -1126,7 +1125,7 @@ mod tests {
                 let name = format!("p{i}");
                 send(Cmd::Load {
                     width: 1, id_hint: name.clone(), bindings: BTreeMap::new(), explain: None,
-                    program: r#"input 0 as rows : (int, ()); output out = rows;"#.into(),
+                    program: r#"feed 0 as rows : (int, ()); output out = rows;"#.into(),
                 });
                 send(Cmd::Drop { name });
             }
@@ -1150,13 +1149,13 @@ mod tests {
     fn world() -> LineParser {
         let program = r#"
             enum T = A int | B int | C (int, int);
-            input 0 as rows : ((int, int), ());
+            feed 0 as rows : ((int, int), ());
             output pairs = rows;
-            input 1 as rows1 : ((int, int), (int, int));
+            feed 1 as rows1 : ((int, int), (int, int));
             output both = rows1;
-            input 2 as rows2 : ((), T);
+            feed 2 as rows2 : ((), T);
             output tagged = rows2;
-            input 3 as rows3 : ((int), (int));
+            feed 3 as rows3 : ((int), (int));
             output ones = rows3;
         "#;
         let catalog = Catalog::default();
@@ -1314,7 +1313,7 @@ mod tests {
     fn commands_read_names_as_programs_do() {
         let mut p = LineParser::new(Catalog::default());
         let got = feed_all(&mut p, &[
-            "load e\u{301} begin", "input a as rows : (int, ()); output r = rows;", "e\u{301} end-load",
+            "load e\u{301} begin", "feed a as rows : (int, ()); output r = rows;", "e\u{301} end-load",
             "seal e\u{301} e\u{301} 3", "seal e\u{301}::e\u{301} 3", "peek e\u{301}::e\u{301} \"e\u{301}\"",
             "tail e\u{301}::e\u{301}", "trim e\u{301}::e\u{301} 3", "drop e\u{301}", "drop e\u{301}-1",
         ]);
@@ -1340,7 +1339,7 @@ mod tests {
     fn loads_and_seals_parse() {
         let mut p = LineParser::new(Catalog::default());
         let got = feed_all(&mut p, &[
-            "r1 load p e=other::rows begin", "input 0 as rows : ((int), ()); output r = rows;", "r1 end-load",
+            "r1 load p e=other::rows begin", "feed 0 as rows : ((int), ()); output r = rows;", "r1 end-load",
             "r2 seal p 0 7", "r3 seal p::rows 12", "seal p rows 3",
             "r5 seal p 0", "r6 seal p 0 soon", "r7 seal p 0 -1",
         ]);
@@ -1393,7 +1392,7 @@ mod tests {
     fn plan_is_read_only_and_uses_load_framing() {
         let mut p = LineParser::with_cap(256);
         let got = feed_all(&mut p, &[
-            "r0 plan preview begin", "input 0 as rows : (int, ()); output out = rows;", "r0 end-plan",
+            "r0 plan preview begin", "feed 0 as rows : (int, ()); output out = rows;", "r0 end-plan",
         ]);
         let [(_, Ok(Cmd::Plan { name, program, width, .. }))] = &got[..] else { panic!("expected Plan: {got:?}") };
         assert_eq!(name, "preview");
@@ -1411,7 +1410,7 @@ mod tests {
         assert!(matches!(p.feed("p end-plan"), Some((_, Ok(Cmd::Plan { bindings, .. }))) if bindings["explain"] == "prod::rows"));
         let mut p = LineParser::with_cap(8);
         assert!(p.feed("plan p begin").is_none());
-        assert!(p.feed("input 0 as rows : (int, int); output out = rows;").is_none());
+        assert!(p.feed("feed 0 as rows : (int, int); output out = rows;").is_none());
         assert!(matches!(p.feed("p end-plan"), Some((_, Err(e))) if e.starts_with("plan: program body exceeds")));
         assert!(matches!(p.feed("list"), Some((_, Ok(Cmd::List)))));
     }
@@ -1420,7 +1419,7 @@ mod tests {
     fn explain_reports_the_original_time_error() {
         let load = Cmd::Load {
             id_hint: "p".into(), width: 1, bindings: BTreeMap::new(), explain: Some(false),
-            program: "input 0 as rows : (int, int); output out = rows | delay((_, _) -> 5);".into(),
+            program: "feed 0 as rows : (int, int); output out = rows | delay((_, _) -> 5);".into(),
         };
         let error = prepare(load).unwrap_err();
         assert!(error.contains("one-coordinate time tuple"), "{error}");
@@ -1465,7 +1464,7 @@ mod tests {
     fn load_is_lowered_before_worker_admission() {
         let mut p = LineParser::new(Catalog::default());
         assert!(p.feed("r0 load world begin").is_none());
-        assert!(p.feed("input 0 as fed : (int, int);").is_none());
+        assert!(p.feed("feed 0 as fed : (int, int);").is_none());
         assert!(p.feed("output rows = fed;").is_none());
         let (_, parsed) = p.feed("r0 end-load").expect("load is complete");
         let prepared = prepare(parsed.expect("protocol parse succeeds"))
@@ -1485,9 +1484,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ddir-load-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ddp = dir.join("p.ddp");
-        std::fs::write(&ddp, "input 0 as rows : (int, int); output r = rows;\n").unwrap();
+        std::fs::write(&ddp, "feed 0 as rows : (int, int); output r = rows;\n").unwrap();
         let ddp2 = dir.join("q.ddp");
-        std::fs::write(&ddp2, "input 0 as rows : (int, int); output s = rows;\n").unwrap();
+        std::fs::write(&ddp2, "feed 0 as rows : (int, int); output s = rows;\n").unwrap();
         let mut p = LineParser::new(Catalog::default());
         let got = feed_all(&mut p, &[
             &format!("r1 load p from {} explain=debug e=graph::edges\n", ddp.display()),
@@ -1499,7 +1498,7 @@ mod tests {
         match &got[0].1 {
             Ok(Cmd::Load { id_hint, bindings, program, explain, width: 1 }) => {
                 assert_eq!(id_hint, "p");
-                assert_eq!(program, "input 0 as rows : (int, int); output r = rows;\n");
+                assert_eq!(program, "feed 0 as rows : (int, int); output r = rows;\n");
                 assert_eq!(*explain, Some(true));
                 assert_eq!(bindings.get("e").map(String::as_str), Some("graph::edges"));
             }
@@ -1672,7 +1671,7 @@ mod tests {
         // Push well past the cap; every body line is swallowed, none parse
         // as commands, and the terminator reports one clean error.
         for _ in 0..16 {
-            assert!(p.feed("input 0 as x : (int, int); -- padding padding padding").is_none());
+            assert!(p.feed("feed 0 as x : (int, int); -- padding padding padding").is_none());
         }
         let got = p.feed("r0 end-load").expect("end-load completes the upload");
         assert_eq!(got.0, "r0");
@@ -1704,7 +1703,7 @@ mod tests {
     #[test]
     fn inputs_are_fed_by_name() {
         let catalog = Catalog::default();
-        let program = "input edges as e : ((int), (int));\ninput roots as r : ((int), ());\noutput reach = r | join(e, (_, ((), d)) -> (d, ()));";
+        let program = "feed edges as e : ((int), (int));\nfeed roots as r : ((int), ());\noutput reach = r | join(e, (_, ((), d)) -> (d, ()));";
         let load = Cmd::Load { width: 1, id_hint: "g".into(), bindings: BTreeMap::new(), program: program.into(), explain: None };
         queue_load(load, &catalog);
         catalog.completed("g", true);
@@ -1722,7 +1721,7 @@ mod tests {
     #[test]
     fn loads_bind_inputs_to_traces() {
         let catalog = Catalog::default();
-        let text = "input edges : ((int), (int));\ninput roots : ((int), ());\noutput hop = roots | join(edges, (_, ((), d)) -> ((d), ()));";
+        let text = "input edges : ((int), (int));\nfeed roots : ((int), ());\noutput hop = roots | join(edges, (_, ((), d)) -> ((d), ()));";
         let bindings: BTreeMap<String, String> = [("edges".to_string(), "g::edges".to_string())].into();
         let load = Cmd::Load { width: 1, id_hint: "q".into(), bindings, program: text.into(), explain: None };
         let program = queue_load(load, &catalog);

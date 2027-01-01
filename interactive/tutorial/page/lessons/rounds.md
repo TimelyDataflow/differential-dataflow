@@ -10,12 +10,12 @@ One round later the way through 2 replaced it.
 The count of -1 marks the round when the old distance left.
 
 ```program
-input links : (int, (int, int));   -- from -> (to, length)
-input starts : (int, ());
+feed links : (int, (int, int));   -- from -> (to, length)
+feed starts : (int, ());
 
 let search = loop {
-    let longer = dist | join(links, (from, (d, (to, length))) -> (to, (d, length) add));
-    set dist = (starts | map((place, _) -> (place, 0))) + longer | min;
+    let longer = dist | join(::links, (from, (d, (to, length))) -> (to, (d, length) add));
+    set dist = (::starts | map((place, _) -> (place, 0))) + longer | min;
     let found = dist | lift;
 };
 
@@ -48,12 +48,12 @@ A row of `found` is `(place, (distance, (time, round)))`.
 One `map` takes it apart.
 
 ```solution
-input links : (int, (int, int));
-input starts : (int, ());
+feed links : (int, (int, int));
+feed starts : (int, ());
 
 let search = loop {
-    let longer = dist | join(links, (from, (d, (to, length))) -> (to, (d, length) add));
-    set dist = (starts | map((place, _) -> (place, 0))) + longer | min;
+    let longer = dist | join(::links, (from, (d, (to, length))) -> (to, (d, length) add));
+    set dist = (::starts | map((place, _) -> (place, 0))) + longer | min;
     let found = dist | lift;
 };
 

@@ -4,7 +4,7 @@
 -- Building that table walks every tag through the tag-to-message index and looks up
 -- each message's date in the message arrangement.
 
-input 0 as request : ((int, int, List(int)), ());        -- (rid, date, class name)
+feed 0 as request : ((int, int, List(int)), ());        -- (rid, date, class name)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 input tag : (int, (List(int), int));                     -- (id, (name, class))

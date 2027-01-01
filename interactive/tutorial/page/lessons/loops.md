@@ -3,7 +3,8 @@
 Some questions need repetition: whom can I reach, by any number of links?
 In a `loop`, a `var` starts empty.
 In each round its `set` line computes it again from the last round, until a round changes nothing.
-The result is read from outside with `::`.
+Inside the loop, `::links` and `::starts` read the two feeds at the root.
+Outside the loop, `search::seen` reads the result.
 
 Places 2, 3 and 4 link in a circle.
 The search goes around once and finds nothing new, so it stops.
@@ -15,13 +16,13 @@ This page gives up on it after a few seconds.
 Take out `| distinct` to see that happen.
 
 ```program
-input links : (int, int);   -- from -> to
-input starts : (int, ());
+feed links : (int, int);   -- from -> to
+feed starts : (int, ());
 
 let search = loop {
     var seen : (int, ());
-    let next = seen | join(links, (from, ((), to)) -> (to, ()));
-    set seen = starts + next | distinct;
+    let next = seen | join(::links, (from, ((), to)) -> (to, ()));
+    set seen = ::starts + next | distinct;
 };
 
 output reached = search::seen;
@@ -46,15 +47,15 @@ Before the loop, add the reversed links: `links + (links | map((a, b) -> (b, a))
 Then join with that.
 
 ```solution
-input links : (int, int);
-input starts : (int, ());
+feed links : (int, int);
+feed starts : (int, ());
 
 let both = links + (links | map((a, b) -> (b, a)));
 
 let search = loop {
     var seen : (int, ());
-    let next = seen | join(both, (from, ((), to)) -> (to, ()));
-    set seen = starts + next | distinct;
+    let next = seen | join(::both, (from, ((), to)) -> (to, ()));
+    set seen = ::starts + next | distinct;
 };
 
 output reached = search::seen;

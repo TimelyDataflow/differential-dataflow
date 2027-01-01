@@ -12,7 +12,7 @@ fn linears(scope: &Scope) -> Vec<&[LinearOp]> {
 
 #[test]
 fn composition_discards_arithmetic_and_uses_graphs() {
-    let mut p = program(r#"input 0 as x : (int, int);
+    let mut p = program(r#"feed 0 as x : (int, int);
         output out = x | map((k, v) -> (k, (v, 19) mul)) | map((k, _) -> (k, ()));
     "#);
     // A composed slot's diagnostic source is allowed to disagree with its graph.
@@ -31,14 +31,42 @@ fn composition_discards_arithmetic_and_uses_graphs() {
 }
 
 #[test]
+fn a_join_reuses_the_index_behind_a_published_distinct() {
+    let join = |path: &str| format!("{path}seen | map((a, b) -> ((a, b), ())) | join({path}marks, (k, ((), m)) -> (k, m))");
+    for reader in [format!("output hits = {};", join("")),
+                   format!("let r = region {{ let found = {}; }}; output hits = r::found;", join("::"))] {
+        let p = optimized(&format!("
+            feed edges : (int, int);
+            feed marks : ((int, int), int);
+            output seen = edges | distinct;
+            {reader}
+        "));
+        let root = &p.root;
+        let distinct = root.items.iter().position(|item| matches!(item, Item::Op(Node::Reduce { .. }))).unwrap();
+        let left = |scope: &Scope| scope.items.iter().find_map(|item| match item {
+            Item::Op(Node::Join { left, .. }) => Some(left.clone()),
+            _ => None,
+        });
+        let input = left(root).or_else(|| root.items.iter().find_map(|item| {
+            let Item::Sub(child) = item else { return None };
+            let Ref::Import(i) = left(child)? else { return None };
+            let Source::Parent(r) = &child.imports[i].from else { return None };
+            Some(r.clone())
+        }));
+        assert_eq!(input, Some(Ref::Local(distinct)), "{reader}");
+        root.check_indexes(None).unwrap();
+    }
+}
+
+#[test]
 fn shared_edges_and_rejected_shapes_stay() {
-    let p = optimized(r#"input 0 as x : (int, int);
+    let p = optimized(r#"feed 0 as x : (int, int);
         let shared = x | map((k, v) -> (k, (v, 1) add));
         output first = shared | map((k, v) -> (v, k));
         output second = shared | map((k, v) -> (k, (v, 2) mul));
     "#);
     assert!(p.root.names.iter().any(|(name, _)| name == "shared"));
-    let p = optimized(r#"input 0 as rows : (int, int); output bad = rows | map(((k, v), _) -> (k, v)) | map((k, _) -> (k, ()));
+    let p = optimized(r#"feed 0 as rows : (int, int); output bad = rows | map(((k, v), _) -> (k, v)) | map((k, _) -> (k, ()));
     "#);
     assert!(!crate::shapes::infer(&p, &|_| None).1.conflicts.is_empty());
 }
@@ -62,42 +90,43 @@ fn unprintable_composition_keeps_maps() {
 fn dead_imports_keep_contracts_inputs_inspects_and_nested_readers() {
     let mut p = program(r#"
         input unused : (int, int);
-        input 7 as fed : (int, int);
+        feed 7 as fed : (int, int);
         let alias = fed;
         input republished : (int, int);
         input observed as observed_in : (int, int);
         let observed = observed_in | inspect("observed");
         input nested : (int, int);
-        child_scope: { let result = nested; }
+        child_scope: { let result = ::nested; }
         output out = republished;
         output child = child_scope::result;
     "#);
     assert!(dead_code::run(&mut p.root) > 0);
-    assert!(p.root.imports.iter().any(|i| i.from == Source::Input(7.into())));
+    assert!(p.root.imports.iter().any(|i| i.from == Source::Feed(7.into())));
     assert!(!p.root.names.iter().any(|(n, _)| n == "alias" || n == "unused"));
     assert!(crate::shapes::infer(&p, &|_| None).1.conflicts.is_empty());
     assert_eq!(dead_code::run(&mut p.root), 0);
-    let report = crate::plan::report_bound(r#"input absent as dead : (int, ()); input 0 as rows : (int, ()); output out = rows;"#, &[("absent", "absent")], &|_| None, &crate::passes::Config::all()).unwrap();
+    let report = crate::plan::report_bound(r#"input absent as dead : (int, ()); feed 0 as rows : (int, ()); output out = rows;"#, &[("absent", "absent")], &|_| None, &crate::passes::Config::all()).unwrap();
     assert!(report.unresolved.is_empty());
     assert!(report.emit_ddp().is_ok());
 }
 
 #[test]
 fn dead_child_exports_remap_parent_and_sibling_readers() {
-    let mut p = program(r#"input 0 as rows : (int, int);
+    let mut p = program(r#"feed 0 as rows : (int, int);
         s: {
-            let a = rows | map((k,v) -> (v,k));
-            let b = rows | map((k,v) -> (k,(v,1) add));
-            let c = rows | map((k,v) -> (k,(v,2) add));
+            let a = ::rows | map((k,v) -> (v,k));
+            let b = ::rows | map((k,v) -> (k,(v,1) add));
+            let c = ::rows | map((k,v) -> (k,(v,2) add));
         }
         let unused = s::a;
-        t: { set x = s::b; let observed = s::c | inspect("observed"); }
+        t: { set x = ::s::b; let observed = ::s::c | inspect("observed"); }
         output out = s::b;
     "#);
     assert!(dead_code::run(&mut p.root) > 0);
     let Item::Sub(s) = &p.root.items[0] else { panic!("expected s") };
     assert_eq!(s.exports.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["b", "c"]);
-    assert_eq!(p.root.exports[0].value, Ref::ChildExport(0, 0));
+    let Ref::Local(out) = p.root.exports[0].value else { panic!("expected an index") };
+    assert!(matches!(p.root.items[out], Item::Op(Node::Arrange(Ref::ChildExport(0, 0)))));
     let Item::Sub(t) = &p.root.items[1] else { panic!("expected t") };
     assert_eq!(t.imports[0].from, Source::Parent(Ref::ChildExport(0, 0)));
     assert_eq!(t.imports[1].from, Source::Parent(Ref::ChildExport(0, 1)));
@@ -108,8 +137,8 @@ fn dead_child_exports_remap_parent_and_sibling_readers() {
 
 #[test]
 fn identical_imports_merge_but_different_contracts_remain() {
-    let mut p = program(r#"input 0 as rows : (int, int);
-        s: { let a = rows; }
+    let mut p = program(r#"feed 0 as rows : (int, int);
+        s: { let a = ::rows; }
         output out = rows;"#);
     let mut duplicate = p.root.imports[0].clone();
     duplicate.name = "alias".into();
@@ -131,7 +160,7 @@ fn identical_imports_merge_but_different_contracts_remain() {
 
 #[test]
 fn a_long_map_run_matches_pairwise_composition() {
-    let text = "input 0 as x : (int, int); output out = x | map((k, v) -> (k, (v, 1) add));";
+    let text = "feed 0 as x : (int, int); output out = x | map((k, v) -> (k, (v, 1) add));";
     let p = crate::lower::lower_tree(crate::parse::pipe::parse(text));
     let Item::Op(Node::Linear { ops, .. }) = &p.root.items[0] else { panic!() };
     let LinearOp::Project(map) = &ops[0] else { panic!() };

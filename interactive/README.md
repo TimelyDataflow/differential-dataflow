@@ -1,6 +1,6 @@
 # DDIR
 
-[Tutorial](tutorial/README.md) · [Playground](tutorial/page/playground/README.md) · [Language reference](LANGUAGE.md) · [Recipes](examples/recipes/README.md) · [Server command reference](server/README.md#server-command-reference)
+[Tutorial](tutorial/README.md) · [Playground](tutorial/page/playground/README.md) · [Language reference](LANGUAGE.md) · [Decision log](DECISIONS.md) · [Recipes](examples/recipes/README.md) · [Server command reference](server/README.md#server-command-reference)
 
 
 An interpreted language (and runtime) for computation over continually changing collections.
@@ -54,9 +54,9 @@ Enums are structural: variant names are for reading and erase, so two enums with
 enum Access = Owner | Edit | View;           -- decreasing levels of access
 enum Member = User int | Group int;          -- a user, or group of members
 
-input 0 as grants : (int, (Member, Access));   -- doc -> (member, access)
-input 1 as groups : (int, Member);             -- group id -> member
-input 2 as blocks : (int, Member);             -- doc -> blocked member
+feed 0 as grants : (int, (Member, Access));   -- doc -> (member, access)
+feed 1 as groups : (int, Member);             -- group id -> member
+feed 2 as blocks : (int, Member);             -- doc -> blocked member
 ```
 
 <details>
@@ -129,8 +129,8 @@ To see what a variable is about to become, bind the `set` value with a `let` and
 let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
 barring: {
    var barred : (Member, int);     -- member -> doc: expanded blocked list.
-   let beyond = barred | join(members, (_grp, (doc, who)) -> (who, doc));
-   set barred = blocks | map((doc, who) -> (who, doc)) + beyond | distinct;
+   let beyond = barred | join(::members, (_grp, (doc, who)) -> (who, doc));
+   set barred = ::blocks | map((doc, who) -> (who, doc)) + beyond | distinct;
 }
 ```
 
@@ -159,15 +159,15 @@ output access = sharing::allowed;
 sharing: {
    var allowed : ((Member, int), Access);  -- (member, doc) -> strongest
    set allowed = offered
-               - (offered | join(barred, (pair, (acc, ())) -> (pair, acc)))
+               - (offered | join(::barred, (pair, (acc, ())) -> (pair, acc)))
                | min;
 
-   let offered = grants | map((doc, (who, acc)) -> ((who, doc), acc))
+   let offered = ::grants | map((doc, (who, acc)) -> ((who, doc), acc))
                + inherited;
 
    let inherited = allowed
          | map(((who, doc), acc) -> (who, (doc, acc)))
-         | join(members, (_grp, ((doc, acc), who)) -> ((who, doc), acc));
+         | join(::members, (_grp, ((doc, acc), who)) -> ((who, doc), acc));
 }
 ```
 
@@ -301,7 +301,7 @@ The implementation has four parts.
    operator steps, reducers, and registered functions. `lambda.rs` is where the expression
    language plugs in: it parses, types, compiles and composes the lambdas in a program's slots.
    `operator.rs` is where an embedding program adds reductions that it maintains itself.
-2. **Rewrites** turn a program into another program. `passes/` holds the passes install runs,
+2. **Rewrites** turn a program into another program. `passes/` holds the passes used in preparation,
    through one entry point, `passes::run`: dead-code removal, structural optimization, map
    composition, arrangement sharing, invariant motion, projection (fields nothing reads
    become `()`), and the as-of drop. None is needed to run a program, and each can be switched off: `DDIR_PASSES` on the server and
@@ -320,24 +320,28 @@ The implementation has four parts.
 ### Where arrangements enter the program
 
 Consider `output pairs = x | join(y);` with two declared inputs.
-If the client feeds both inputs, lowering inserts an `arrange` on each side.
-If the load binds `y` to another program's output, the join uses that trace directly.
+With `feed x` and `input y`, lowering inserts an `arrange` on `x`.
+The join uses the index supplied by `y` directly.
+Changing `y` to a `feed` asks the client to supply its updates and makes lowering insert an `arrange` for `y` too.
 The same rule applies when a loop or region reads an index from its parent.
 An index can also leave a region intact.
 Leaving a loop drops the round coordinate and produces rows.
-The host publishes the join result by building a separate index.
+The join produces rows, so lowering inserts an `arrange` for `pairs`.
+A reader of `pairs` inside the program uses the same index the host publishes.
 
 1. Parsing expands join fragments into ordinary expressions.
-2. `lower_tree_at_width` resolves dependencies into an ordered scope tree and applies the load's bindings.
+2. `lower_tree_at_width` resolves dependencies into an ordered scope tree.
+   It supplies the indexes each reader needs before applying the load's bindings.
    The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
-   Its last step supplies the indexes each reader requires and does not already have.
    No step depends on the shapes of the data: `count` and `distinct` are each one reduce, by the whole row.
-3. The server checks the submitted tree, runs `passes::run`, and checks the result.
-   The optional passes may share or remove arrangements.
-   With all of them off, the lowered tree already supplies every required index.
+3. Preparation checks the submitted tree and applies the selected rewrites.
+   The structural pass can merge two inputs bound to the same trace.
+   Installation checks the chosen tree against the current catalog and renders it without further rewriting.
 4. The renderer reads each index where the tree supplies it.
    A row reader of an arrangement receives its updates.
-   The renderer may still build indexes for root publication and to net root feedback.
+   Each `arrange` left in the tree reads rows and builds a fresh index.
+   The renderer publishes each output's index directly.
+   Feedback advances the time of each update without building an index.
 
 Both checks in step 3 are in [`validate`](src/validate.rs), which lists what must hold for a program to render.
 The renderer takes only a program that has passed it, and uses the lambdas it compiled.
@@ -348,17 +352,16 @@ A program that fails is refused with its problems, before any operator is built.
 `Scope::check_indexes` follows these guarantees through imports and rejects a missing index.
 When introducing a new operator, record what its implementation actually produces, even if it computes the same collection as another operator.
 
-For example, with `p.ddp` publishing `edges` and `q.ddp` declaring an input of that name, compare the following views.
+For example, with `p.ddp` publishing `edges` and `q.ddp` declaring `input edges`, inspect the lowered program.
 
 ```sh
-ddir-plan --passes none --emit-ddp-stage lowered q.ddp
 ddir-plan --passes none --emit-ddp-stage lowered p=p.ddp --bind edges=p::edges q.ddp
 ```
 
-The second view marks `edges` as sharing the trace's index.
+The view marks `edges` as sharing the trace's index.
 Bindings belong to the load, so supply the same bindings when replaying emitted DDP.
 Calling `Program::bind` after lowering an unbound program also works.
-It leaves any existing `Arrange` nodes in place, and they reuse the trace at installation.
+The declarations alone determine where lowering inserts `Arrange` nodes.
 
 ### Optional rewrites
 
@@ -366,8 +369,7 @@ The `dead-code` pass runs before `structural` in each optimizer round, after the
 initial invariant-hoisting phase, so dead readers cannot inflate fusion's use
 counts. Its analysis walks each scope backward once; a separate transform removes
 unread operators, child scopes, child exports, imports, and redundant source aliases.
-Exports, inspections, and feedback bindings in retained scopes are roots. Root
-program inputs remain available to clients. The pass is on by default; use
+Exports, inspections, and feedback bindings in retained scopes are roots. Root feeds remain available to clients. The pass is on by default; use
 `--passes all,-projection,-dead-code` or the same list in `DDIR_PASSES` to disable
 this cleanup. Structural optimization performs no liveness pruning of its own.
 
@@ -418,7 +420,11 @@ traces, host operators in place of joins and reductions, and explanations. It is
 DIFFTEST_SEED=0 DIFFTEST_CASES=1000 cargo test --release -p interactive --test oracles -- difftest:: --ignored --nocapture
 ```
 
-Its module documentation lists the oracles, and how to pick them and replay a failure.
+The `plan` oracle checks generated joins both as plain joins and as pairs of half joins.
+It emits DDP with a seed-selected set of passes and checks that lowering the text reconstructs the graph.
+It then runs the emitted program with all optional passes off.
+It compares the exports at every epoch with those of the original program run with all passes on.
+The module documentation lists the oracles and how to pick them and replay a failure.
 
 ## Status
 
@@ -432,6 +438,12 @@ Run `cargo run -p interactive --bin ddir-plan -- file.ddp` to print the lowering
 `--passes LIST` switches passes off as the server's `DDIR_PASSES` does.
 A switched-off stage is shown unchanged.
 
+For DDP text the changes under `as lowered` list each `arrange` that lowering supplied.
+For example, `feed x : (int, int); output out = x;` reports an insertion for `output out`.
+Writing `output out = x | arrange;` produces the same graph with no insertion.
+This list covers arrangements only.
+Other shorthand, such as join fragments, can still expand.
+
 Earlier files supply their inferred output shapes and root widths to later files as `<name>::<output>`.
 Use `name=file.ddp` to override the file stem.
 `--bind label=trace` and `--width N` apply to the next file.
@@ -439,7 +451,10 @@ Each file defaults to one root coordinate.
 Use `--width 0` to plan a program whose only time outside loops is `()`.
 For example, `ddir-plan p=p.ddp --width 2 --bind edges=p::edges q.ddp` plans a two-coordinate consumer of a one-coordinate trace.
 A wider trace cannot be imported into a narrower program.
-A missing provider is unresolved even though the bound input declares a shape.
+You can inspect the lowered plan before choosing bindings.
+Each `input` supplies an index of its declared shape.
+A missing binding or an unresolved trace in the final plan leaves planning incomplete.
+An incomplete plan supplies no outputs to subsequent files.
 The tool prints the partial report and exits unsuccessfully.
 It installs no dataflow or generated source.
 
@@ -447,18 +462,43 @@ It installs no dataflow or generated source.
 It must fit every file.
 For example, `ddir-plan --width 2 --as-of '[7,3]' q.ddp` uses two coordinates.
 The declared width determines the shape of `lift` even when the floor ends in zeros.
-When reloading emitted DDP, supply the same width and bindings.
-`--check-roundtrip` does this automatically.
+When reloading emitted DDP, supply the same width, bindings and read floor.
+To inspect the emitted plan without further optimization, use `ddir-plan --passes none`.
+The printer keeps adjacent, unnamed, single-use steps of a statement together in a pipeline.
+A named intermediate or a result shared by several readers gets its own binding.
+These printing choices leave the operator graph unchanged.
 
-Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
+For an opt-in diagnostic, add `--check-roundtrip` to `--emit-ddp`.
+It plans the emitted text again with the same width, bindings, read floor and passes.
+It reports differences in the final graph or emitted text and exits unsuccessfully if either changes.
+A second optimization can find more work to do, so a difference alone does not establish a printing error.
+
+Use `plan::report` for a program with only feeds and `plan::report_bound` to supply trace bindings and a provider shape lookup.
 Both take an explicit pass configuration and default to one root coordinate and the as-of time of a fresh server.
 Use `plan::report_at_width` to choose the width and supply a read floor.
 
 In Rust, choose the root width once with `lower::lower_tree_at_width(stmts, bindings, width)`.
 The shorthand `lower_tree` and `lower_tree_with_bindings` use one coordinate.
 Inference, optimization, explanation, planning and installation read `Program::root_width()`.
-Use `Server::install` for the read floor implied by the imports or `Server::install_at` to supply a point.
 To run the same source at another width, lower it again.
+
+`Server::install` prepares and installs at the read floor implied by the imports.
+`Server::install_at` takes an explicit point.
+With all passes off, both install the submitted program directly.
+To inspect the choice first, split these steps.
+
+```rust,ignore
+let floor = server.install_read_floor(&program);
+let plan = server.prepare_at("q", &program, floor)?;
+println!("{:?}", plan.program());
+server.install_plan(worker, "q", &plan)?;
+```
+
+To choose the program yourself, use `server::InstallPlan::new(&program, floor)` in place of `prepare_at`.
+Either way, `install_plan` uses the chosen graph and read floor even if the pass settings change.
+A plan holds no trace handles.
+Preparation records the published shape of any trace whose shape the supplied IR omits.
+Installation fails if a trace has changed shape or compaction has advanced past the chosen floor.
 
 `Report::print` prints diagnostics for all stages and `Stage::print` prints one.
 Renderer notes describe known storage conversions.

@@ -2,7 +2,7 @@
 -- text and the repliers' names are fetched only for the 20.
 -- Reaches the replies through the author and parent indexes.
 
-input 0 as request : ((int, int), ());                    -- (rid, person)
+feed 0 as request : ((int, int), ());                    -- (rid, person)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input message_by_creator as wrote : (int, int);    -- (author, message)

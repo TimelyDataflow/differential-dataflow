@@ -96,11 +96,12 @@ pub(super) fn canonical_linear(scope: &mut Scope, shapes: &ScopeShapes, level: L
 /// Where one map undoes another, read what the first one reads. Fusion does this for a first map
 /// with one reader. With several, or one in a child scope, the first map stays for the others, and
 /// `map(x -> (x, ()))` after a `distinct` still finds the index the `distinct` has.
-pub(super) fn undo_shared(scope: &mut Scope, shapes: &ScopeShapes) -> usize { undo(scope, shapes, &[]) }
+pub(super) fn undo_shared(scope: &mut Scope, shapes: &ScopeShapes) -> usize { undo(scope, shapes, &[], false) }
 
 /// `entered` gives, for an import whose value is a map in the parent, that map, its input as an
 /// import, and the shape of that input.
-fn undo(scope: &mut Scope, shapes: &ScopeShapes, entered: &[Option<(Ref, Lambda, Shape)>]) -> usize {
+fn undo(scope: &mut Scope, shapes: &ScopeShapes, entered: &[Option<(Ref, Lambda, Shape)>], in_feedback: bool) -> usize {
+    let in_feedback = in_feedback || !scope.vars.is_empty();
     let mut changed = 0;
     let mut remap: Vec<_> = (0..scope.items.len()).map(Ref::Local).collect();
     for i in 0..scope.items.len() {
@@ -115,15 +116,26 @@ fn undo(scope: &mut Scope, shapes: &ScopeShapes, entered: &[Option<(Ref, Lambda,
             Ref::Import(k) => entered.get(*k)?.clone(),
             Ref::Var(_) | Ref::ChildExport(..) => None,
         };
+        // An output can index the first map's rows. Look through that index for
+        // both local and nested readers, leaving it in place for publication.
+        // A cycle through this scope can rely on that index to cancel updates.
+        // Its variable may belong to an enclosing scope.
+        let producer = |r: &Ref| {
+            if in_feedback { return map(r); }
+            if let Ref::Local(j) = r {
+                if let Item::Op(Node::Arrange(input)) = &scope.items[*j] { return map(input); }
+            }
+            map(r)
+        };
         if let Item::Sub(child) = &scope.items[i] {
-            let maps: Vec<_> = child.imports.iter().map(|import| match &import.from { Source::Parent(r) => map(r), _ => None }).collect();
+            let maps: Vec<_> = child.imports.iter().map(|import| match &import.from { Source::Parent(r) => producer(r), _ => None }).collect();
             let (Item::Sub(child), ItemShapes::Sub(inner)) = (&mut scope.items[i], &shapes.items[i]) else { unreachable!("a scope's shapes are a scope's") };
             let before = child.imports.len();
             let entered: Vec<_> = maps.into_iter().enumerate().map(|(k, map)| map.map(|(input, map, row)| {
                 child.imports.push(Import { name: child.imports[k].name.clone(), from: Source::Parent(input), shape: None });
                 (Ref::Import(child.imports.len() - 1), map, row)
             })).collect();
-            changed += undo(child, inner, &entered);
+            changed += undo(child, inner, &entered, in_feedback);
             // Keep only the inputs that some reader now uses.
             let mut used = vec![false; child.imports.len()];
             child.for_each_ref(|r| if let Ref::Import(k) = r { used[*k] = true; });
@@ -134,7 +146,7 @@ fn undo(scope: &mut Scope, shapes: &ScopeShapes, entered: &[Option<(Ref, Lambda,
             continue;
         }
         let Some((read, second, _)) = map(&Ref::Local(i)) else { continue };
-        let Some((source, first, row)) = map(&read) else { continue };
+        let Some((source, first, row)) = producer(&read) else { continue };
         if compose_run(&[&first, &second], &row).is_some_and(|both| identity(&both, &row)) {
             remap[i] = if let Ref::Local(k) = source { remap[k].clone() } else { source };
             changed += 1;

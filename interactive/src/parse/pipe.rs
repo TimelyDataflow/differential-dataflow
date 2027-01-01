@@ -6,22 +6,19 @@
 //!
 //! # Collection language
 //!
-//! Sources: `name` (an input, or a `let` or `set` in this or any enclosing scope), or a scope
-//! path such as `a::b::f` or `::a::b::f`.
-//! A label is the input's identity: a client feeds an input by its label, and a load may bind it
-//! to a published trace instead, as `load p from f.ddp edges=graph::edges`. A program does not
-//! name the traces it reads. The order inputs are written in never matters.
-//! A leading `::` reads the rest of the path in the root. Otherwise the first
-//! component names one visible scope: the current scope, an ancestor, or a child
-//! of one of these. Scope names cannot shadow one another, so that scope is unique.
-//! If it encloses the reference, the rest of the path is read in it; otherwise the
-//! whole path is read in its parent. Every component except the last descends into
-//! a child scope, and the last names a binding that scope exports. The binding is
-//! read as converged where the path is read, and carried down to the reference
-//! through ordinary import edges. Paths may have any depth. A path cannot descend
-//! into a scope that encloses the reference; use the local name there. A scope name
-//! cannot shadow an ancestor or a sibling of any ancestor, and a binding cannot
-//! share a name with a child scope. Disjoint subtrees may reuse scope names.
+//! A source is a local collection name or a path such as `a::b::f` or `::a::b::f`.
+//! A client writes to a `feed` by its label.
+//! A load binds each root `input` to a published trace, as `load p from f.ddp edges=graph::edges`.
+//! A program does not name the traces it reads.
+//! The order of declarations never matters.
+//! A path starts in the nearest scope enclosing both reader and definition.
+//! Omit that scope's name if the reader is already there.
+//! Otherwise write its name or `::` for the program or function root.
+//! Each remaining component descends into a child until the last names a binding.
+//! The binding is read as converged where the path starts, then carried down to the reader through ordinary imports.
+//! A scope name cannot shadow an ancestor or a sibling of any ancestor.
+//! A binding cannot share a name with a child scope.
+//! Disjoint subtrees may reuse scope names.
 //! An input declares its shape, using the shape syntax below, as a table
 //! declares its columns: the server refuses to install a program with an undeclared
 //! input. The shape is the column encoding, also for empty lists and inactive sum
@@ -105,6 +102,7 @@
 //! binds it to that name. `input edges as links : shape;` binds only `links`, and leaves the name
 //! `edges` free; clients, loads and calls still use the label. A program's numbered input needs a
 //! name, as `input 0 as links : shape;`. A label is declared once.
+//! A `feed` takes the same label, name and shape at the program root only.
 //! An `output` also binds its name, as a `let` does, so no other binding in the root may have it.
 //! Both `let name = region { … };` and `let name = loop { … };` nest scopes.
 //! Only a loop adds a coordinate. The spelling `name: { … }` also means loop.
@@ -171,7 +169,7 @@ mod fragment;
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Let, Var, Set, Output, Type, Enum, Struct,
-    Input, Import,
+    Input, Feed, Import,
     /// `_`, a pattern's wildcard, which is not a name.
     Wild,
     Ident(String), Int(i64), Str(String),
@@ -444,14 +442,14 @@ fn keyword(ident: &str) -> Option<Token> {
     Some(match ident {
         "let" => Token::Let, "var" => Token::Var, "set" => Token::Set, "output" => Token::Output,
         "type" => Token::Type, "enum" => Token::Enum, "struct" => Token::Struct,
-        "input" => Token::Input, "import" => Token::Import,
+        "input" => Token::Input, "feed" => Token::Feed, "import" => Token::Import,
         _ => return None,
     })
 }
 
 /// The label of `input n`. A target's `usize` may be narrower than the number.
-fn numbered(n: i64) -> crate::scope_ir::InputId {
-    crate::scope_ir::InputId::Number(n.try_into().unwrap_or_else(|_| panic!("input {n} is too large a number")))
+fn numbered(word: &str, n: i64) -> crate::scope_ir::InputId {
+    crate::scope_ir::InputId::Number(n.try_into().unwrap_or_else(|_| panic!("{word} {n} is too large a number")))
 }
 
 struct Parser {
@@ -682,6 +680,7 @@ impl Parser {
             "declare outputs at the program or function root");
         assert!(!body.iter().any(|s| matches!(s, Stmt::Input(..))),
             "declare inputs at the program or function root");
+        assert!(!body.iter().any(|s| matches!(s, Stmt::Feed(..))), "declare feeds at the program root");
         Stmt::Scope(name, kind, body)
     }
 
@@ -728,27 +727,31 @@ impl Parser {
     /// `input label as name : shape;`. The name is the label when it is left out.
     fn input(&mut self) -> Stmt {
         use crate::scope_ir::InputId;
-        self.next();
+        let feed = self.next() == Token::Feed;
+        assert!(!feed || self.params.is_none(), "declare feeds at the program root");
+        let word = if feed { "feed" } else { "input" };
         let label = match self.next() {
             Token::Ident(name) => InputId::Name(name),
-            Token::Int(n) if self.params.is_none() => numbered(n),
+            Token::Int(n) if self.params.is_none() => numbered(word, n),
+            Token::Str(name) if feed => panic!("a feed's declaration takes its name without quotes, as `feed {}`", identifier(&name)),
             Token::Str(name) => panic!("an input's declaration takes its name without quotes, as `input {}`", identifier(&name)),
+            other if feed => panic!("expected a feed's name, got {other}"),
             other => panic!("expected an input's name, got {other}"),
         };
         let name = match (&label, self.peek()) {
             (_, Token::Ident(word)) if word == "as" => { self.next(); self.parse_ident() }
             (InputId::Name(name), _) => name.clone(),
-            (InputId::Number(n), _) => panic!("input {n} needs a name, as `input {n} as name`"),
+            (InputId::Number(n), _) => panic!("{word} {n} needs a name, as `{word} {n} as name`"),
         };
-        let shape = self.declared_shape().unwrap_or_else(|| panic!("input `{}` needs a shape", label.label()));
+        let shape = self.declared_shape().unwrap_or_else(|| panic!("{word} `{}` needs a shape", label.label()));
         self.expect(&Token::Semi);
-        Stmt::Input(label, name, shape)
+        if feed { Stmt::Feed(label, name, shape) } else { Stmt::Input(label, name, shape) }
     }
 
     fn parse_stmt(&mut self) -> Stmt {
         use crate::scope_ir::ScopeKind;
         match self.peek().clone() {
-            Token::Input => self.input(),
+            Token::Input | Token::Feed => self.input(),
             Token::Let => {
                 self.next();
                 let name = self.parse_ident();
@@ -846,6 +849,7 @@ impl Parser {
 
     fn parse_atom(&mut self) -> Expr {
         match self.peek().clone() {
+            Token::Feed => panic!("declare the feed in its own statement at the program root"),
             Token::Input => panic!("declare the input in its own statement, as `input name : shape;`, and use its name here"),
             Token::Import => panic!("`import` is gone: write `input name : shape;`, and bind the name to a trace at load, as `name=prog::output`"),
             Token::Ident(_) | Token::ColonColon => {
@@ -1230,6 +1234,10 @@ mod tests {
     fn errors_quote_the_source() {
         for (text, expected) in [
             ("input a;", "input `a` needs a shape"),
+            ("feed a;", "feed `a` needs a shape"),
+            ("feed 0 : int;", "feed 0 needs a name, as `feed 0 as name`"),
+            ("func f { feed a : int; output b = a; }", "declare feeds at the program root"),
+            ("s: { feed a : int; }", "declare feeds at the program root"),
             ("let b = input a : int;", "declare the input in its own statement, as `input name : shape;`, and use its name here"),
             ("input 0 : int;", "input 0 needs a name, as `input 0 as name`"),
             ("input \"a\" : int;", "an input's declaration takes its name without quotes, as `input a`"),

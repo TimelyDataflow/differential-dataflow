@@ -10,8 +10,8 @@ An `enum` says which is which, and `x inject Known` builds one of its forms.
 type Text = List(int);
 enum Name = Known Text | Unknown;
 
-input orders : (int, int);   -- customer -> dollars
-input names : (int, Text);   -- customer -> name
+feed orders : (int, int);   -- customer -> dollars
+feed names : (int, Text);   -- customer -> name
 
 let matched   = orders(c, dollars) * names(c, name) |- (c, (dollars, name inject Known));
 let unmatched = orders(c, dollars) * !names(c, _)   |- (c, (dollars, () inject Unknown));
@@ -44,8 +44,8 @@ Then add up two rules, one with `names` and one with `!names`.
 type Text = List(int);
 enum Name = Known Text | Unknown;
 
-input orders : (int, int);
-input names : (int, Text);
+feed orders : (int, int);
+feed names : (int, Text);
 
 let matched   = orders(c, dollars) * names(c, name) |- (c, (dollars, name inject Known));
 let unmatched = orders(c, dollars) * !names(c, _)   |- (c, (dollars, () inject Unknown));

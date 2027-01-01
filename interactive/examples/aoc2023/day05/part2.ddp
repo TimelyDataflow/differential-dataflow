@@ -3,9 +3,9 @@
 -- input 0: seed ranges (start, len)
 -- input 1: map entries (stage, dst, src, len)
 
-input 0 as seeds_in : ((int, int), ());
+feed 0 as seeds_in : ((int, int), ());
 let seeds   = seeds_in | map(((start, len), _) -> ((0, start, (start, len) add), ()));
-input 1 as entries_in : ((int, int, int, int), ());
+feed 1 as entries_in : ((int, int, int, int), ());
 let entries = entries_in | map(((stage, dst, src, len), _) -> (stage, (dst, src, len)));
 
 ranges: {
@@ -13,7 +13,7 @@ ranges: {
     -- key (stage, s, e)
 
     let isect = cur | map(((stage, s, e), _) -> (stage, (s, e)))
-        | join(entries, (stage, ((s, e), (dst, src, len))) -> ((stage, s, e, dst, src, len), ()))
+        | join(::entries, (stage, ((s, e), (dst, src, len))) -> ((stage, s, e, dst, src, len), ()))
         | map(((stage, s, e, dst, src, len), _) -> ((stage, s, e,
               ((s, src) gt, s, src) select,
               ((e, (src, len) add) lt, e, (src, len) add) select,
@@ -43,7 +43,7 @@ ranges: {
     let nocs = cand - withcs;
     let holes_tail = nocs | filter(((_, _, e, h), _) -> (h, e) lt) | map(((stage, _, e, h), _) -> (((stage, 1) add, h, e), ()));
 
-    set active = seeds + mapped + holes_bounded + holes_tail | distinct;
+    set active = ::seeds + mapped + holes_bounded + holes_tail | distinct;
 }
 
 output result = ranges::active | filter(((stage, _, _), _) -> (stage, 7) eq)

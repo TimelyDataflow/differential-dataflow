@@ -1,12 +1,10 @@
 --- projected
 +++ as-of
-@@ -2,7 +2,8 @@
+@@ -2,5 +2,6 @@
  -- Imported histories advance to G = [0].
  input rows : (int, int); -- Reuse the bound trace's index.
  let lifted = rows | lift;
+-output strict = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t))) | arrange;
 +let lifted_filter = lifted | filter((_, (_, (t0))) -> (t0, 0) ne);
- -- Renderer: build an export arrangement.
--output strict = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
-+output strict = lifted_filter | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
- -- Renderer: build an export arrangement.
- output inclusive = lifted | half_join(rows, 0, (k, ((v, _), t)) -> (k, (v, t)));
++output strict = lifted_filter | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t))) | arrange;
+ output inclusive = lifted | half_join(rows, 0, (k, ((v, _), t)) -> (k, (v, t))) | arrange;

@@ -1,17 +1,12 @@
 --- lowered
 +++ optimized
-@@ -1,11 +1,10 @@
+@@ -1,6 +1,5 @@
  -- Time lanes: epoch.
- input 0 as rows_in : (int, (int, int));
+ feed 0 as rows_in : (int, (int, int));
 -let rows = rows_in | map((k, v) -> (k, v));
- -- Renderer: build an export arrangement.
--output first = rows | map((k, (a, _)) -> (k, a));
-+output first = rows_in | map((k, (a, _)) -> (k, a));
- -- Renderer: build an export arrangement.
--output second = rows | map((k, (_, b)) -> (k, b));
--let counts_map = rows | map(x -> (x, ()));
-+output second = rows_in | map((k, (_, b)) -> (k, b));
-+let counts_map = rows_in | map(x -> (x, ()));
- let counts_idx = counts_map | arrange;
- -- Renderer: publish the existing arrangement.
- output counts = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+-output first = rows | map((k, (a, _)) -> (k, a)) | arrange;
+-output second = rows | map((k, (_, b)) -> (k, b)) | arrange;
+-output counts = rows | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
++output first = rows_in | map((k, (a, _)) -> (k, a)) | arrange;
++output second = rows_in | map((k, (_, b)) -> (k, b)) | arrange;
++output counts = rows_in | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));

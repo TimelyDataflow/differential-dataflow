@@ -1,28 +1,17 @@
 --- parsed
 +++ lowered
-@@ -1,6 +1,19 @@
+@@ -1,6 +1,9 @@
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input friend_pair as pals : ((int, int), ());
 -let answered = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((_, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (parent, who)) | join(message, (_, (who, (_, _, to, _, _, _, _, _, _, _, _, _, _))) -> (who, to)) | filter((who, to) -> (who, to) ne);
 -let talks = answered + (answered | map((a, b) -> (b, a)));
 -output weighted = talks | count | join(pals, (pair, (n, ())) -> (pair, n)) | map(((a, b), n) -> (a, (b, (((0, n), (1, 40) range) fold (((acc, n), k) ->
--                           ((acc, ((((k, (k, 1) sub) mul, 1) add, n) gt, 1, 0) select) add, n)) .0, 1) add))) | arrange;
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
 +input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 +input friend_pair as pals : ((int, int), ()); -- Reuse the bound trace's index.
-+let answered_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq);
-+let answered_map = answered_filter | map((_, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (parent, who));
-+let answered_idx = answered_map | arrange;
-+let answered_join = answered_idx | join(message, (_, (who, (_, _, to, _, _, _, _, _, _, _, _, _, _))) -> (who, to));
-+let answered = answered_join | filter((who, to) -> (who, to) ne);
++let answered = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((_, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (parent, who)) | arrange | join(message, (_, (who, (_, _, to, _, _, _, _, _, _, _, _, _, _))) -> (who, to)) | filter((who, to) -> (who, to) ne);
 +let talks_map = answered | map((a, b) -> (b, a));
 +let talks = answered + talks_map;
-+let weighted_map = talks | map(x -> (x, ()));
-+let weighted_idx = weighted_map | arrange;
-+let weighted_reduce = weighted_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
-+let weighted_join = weighted_reduce | join(pals, (pair, (n, ())) -> (pair, n));
-+let weighted_map2 = weighted_join | map(((a, b), n) -> (a, (b, (((0, n), (1, 40) range) fold (((acc, n), k) ->
-+                           ((acc, ((((k, (k, 1) sub) mul, 1) add, n) gt, 1, 0) select) add, n)) .0, 1) add)));
-+-- Renderer: publish the existing arrangement.
-+output weighted = weighted_map2 | arrange;
++output weighted = talks | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1))) | join(pals, (pair, (n, ())) -> (pair, n)) | map(((a, b), n) -> (a, (b, (((0, n), (1, 40) range) fold (((acc, n), k) ->
+                            ((acc, ((((k, (k, 1) sub) mul, 1) add, n) gt, 1, 0) select) add, n)) .0, 1) add))) | arrange;

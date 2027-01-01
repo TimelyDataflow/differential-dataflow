@@ -8,8 +8,8 @@ input tagclass_by_name as classes : (List(int), int);
 input mtag_by_tag as mtag : (int, int);
 let selves = tagclass | map((id, _) -> ((id, id), ()));
 let below = loop {
-    let step = below | map(((low, high), ()) -> (high, low)) | join(tagclass, (_, (low, (_, parent))) -> (low, parent)) | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
-    set below = selves + step | distinct;
+    let step = below | map(((low, high), ()) -> (high, low)) | join(::tagclass, (_, (low, (_, parent))) -> (low, parent)) | filter((_, parent) -> (parent, 0) ge) | map((low, higher) -> ((low, higher), ()));
+    set below = ::selves + step | distinct;
 };
 output below_hl = below::below | map(((low, high), ()) -> (high, low)) | arrange;
 output reply = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent))) | arrange;

@@ -1,54 +1,27 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
-input 0 as request : ((int, int, int), ());
+feed 0 as request : ((int, int, int), ());
 input friend : (int, (int, int)); -- Reuse the bound trace's index.
 input mtag_by_message as tags_of : (int, int); -- Reuse the bound trace's index.
 input people : (int, (List(int), List(int), List(int), List(int), int, int)); -- Reuse the bound trace's index.
 input posts : (int, int); -- Reuse the bound trace's index.
 input likes : ((int, int), ()); -- Reuse the bound trace's index.
-let hop1_map = request | map(((rid, who, month), ()) -> (who, (rid, who, month)));
-let hop1_idx = hop1_map | arrange;
-let hop1 = hop1_idx | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
-let hop1_idx2 = hop1 | arrange;
-let hop2 = hop1_idx2 | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
-let twohop_rows = hop1 + hop2;
-let twohop_rows2 = twohop_rows | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d));
-let twohop_idx = twohop_rows2 | arrange;
-let twohop_reduce = twohop_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
-let cands_rows = twohop_reduce | filter((_, d) -> (d, 2) eq) | map(((rid, who, month, node), _) -> (node, (rid, who, month)));
-let cands_idx = cands_rows | arrange;
-let cands_join = cands_idx | join(people, (node, ((rid, who, month), (first, last, gender, town, bmonth, bday))) -> ((rid, who, node), (first, last, gender, town, month, bmonth, bday)));
-let cands = cands_join | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any) | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
-let wrote_map = cands | map(((rid, who, node), _) -> (node, (rid, who)));
-let wrote_idx = wrote_map | arrange;
-let wrote = wrote_idx | join(posts, (node, ((rid, who), m)) -> ((rid, who, node, m), ()));
-let liked_map = wrote | map(((rid, who, node, m), ()) -> (m, (rid, who, node)));
-let liked_idx = liked_map | arrange;
-let liked_join = liked_idx | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m)));
-let liked_idx2 = liked_join | arrange;
-let liked_join2 = liked_idx2 | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ()));
-let liked_idx3 = liked_join2 | arrange;
-let liked = liked_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+let hop1 = request | map(((rid, who, month), ()) -> (who, (rid, who, month))) | arrange | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
+let hop2 = hop1 | arrange | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
+let twohop_reduce = hop1 + hop2 | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d)) | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
+let cands = twohop_reduce | filter((_, d) -> (d, 2) eq) | map(((rid, who, month, node), _) -> (node, (rid, who, month))) | arrange | join(people, (node, ((rid, who, month), (first, last, gender, town, bmonth, bday))) -> ((rid, who, node), (first, last, gender, town, month, bmonth, bday))) | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any) | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
+let wrote = cands | map(((rid, who, node), _) -> (node, (rid, who))) | arrange | join(posts, (node, ((rid, who), m)) -> ((rid, who, node, m), ()));
+let liked = wrote | map(((rid, who, node, m), ()) -> (m, (rid, who, node))) | arrange | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m))) | arrange | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
 let points_map = liked | map(((rid, who, node, _), ()) -> ((rid, who, node), 1));
 let points_neg = liked | negate;
-let points_rows = wrote + points_neg;
-let points_map2 = points_rows | map(((rid, who, node, _), ()) -> ((rid, who, node), -1));
+let points_map2 = wrote + points_neg | map(((rid, who, node, _), ()) -> ((rid, who, node), -1));
 let points = points_map + points_map2;
-let summed_rows = points | scale | map(x -> (x, ()));
-let summed_idx = summed_rows | arrange;
-let summed = summed_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+let summed = points | scale | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
 let keys = cands | map((key, _) -> (key, ()));
-let keys_idx = keys | arrange;
-let score_join = keys_idx | join(summed, (key, ((), _)) -> (key, ()));
-let score_neg = score_join | negate;
-let score_rows = keys + score_neg;
-let score_map = score_rows | map((key, ()) -> (key, 0));
+let score_neg = keys | arrange | join(summed, (key, ((), _)) -> (key, ())) | negate;
+let score_map = keys + score_neg | map((key, ()) -> (key, 0));
 let score = summed + score_map;
 let score_idx = score | arrange;
 let cands_idx2 = cands | arrange;
-let ranked_join = score_idx | join(cands_idx2, ((rid, _, node), (s, (first, last, gender, town))) -> (rid, ((s neg, node), (first, last, s, gender, town))));
-let ranked_idx = ranked_join | arrange;
-let ranked = ranked_idx | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 10) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 10) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 10) min in let before = (end, count) sub in let keep = (((10, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
-let answer_map = ranked | map((rid, (rank, ((_, node), (first, last, s, gender, town)))) -> ((rid, rank), (node, first, last, s, gender, town)));
--- Renderer: publish the existing arrangement.
-output answer = answer_map | arrange;
+let ranked = score_idx | join(cands_idx2, ((rid, _, node), (s, (first, last, gender, town))) -> (rid, ((s neg, node), (first, last, s, gender, town)))) | arrange | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 10) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 10) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 10) min in let before = (end, count) sub in let keep = (((10, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+output answer = ranked | map((rid, (rank, ((_, node), (first, last, s, gender, town)))) -> ((rid, rank), (node, first, last, s, gender, town))) | arrange;

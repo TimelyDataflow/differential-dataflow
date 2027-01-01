@@ -28,11 +28,11 @@ let wanted = asked + window;
 -- What is in the shop or on its way, and not broken.
 let on_hand = shelf + coming - broken;
 
-input asked : (Text, ());
-input window : (Text, ());
-input shelf : (Text, ());
-input coming : (Text, ());
-input broken : (Text, ());
+feed asked : (Text, ());
+feed window : (Text, ());
+feed shelf : (Text, ());
+feed coming : (Text, ());
+feed broken : (Text, ());
 ```
 
 ```rows
@@ -52,7 +52,7 @@ check: to_order
 ## Task
 
 Some broken things get repaired, and then we have them again.
-Add an input `repaired`, and take it into account.
+Add a feed `repaired`, and take it into account.
 Then repair the lamp, and see that we order one less.
 
 ## Hint
@@ -72,12 +72,12 @@ let wanted = asked + window;
 -- What is in the shop or on its way, and not broken.
 let on_hand = shelf + coming - broken + repaired;
 
-input asked : (Text, ());
-input window : (Text, ());
-input shelf : (Text, ());
-input coming : (Text, ());
-input broken : (Text, ());
-input repaired : (Text, ());
+feed asked : (Text, ());
+feed window : (Text, ());
+feed shelf : (Text, ());
+feed coming : (Text, ());
+feed broken : (Text, ());
+feed repaired : (Text, ());
 ```
 
 ```solution-log

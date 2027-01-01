@@ -1,10 +1,8 @@
 --- projected
 +++ as-of
-@@ -1,6 +1,6 @@
+@@ -1,4 +1,4 @@
  -- Time lanes: epoch.
  -- Imported histories advance to G = [0].
  input rows : (int, int); -- Reuse the bound trace's index.
--let out_rows = rows | lift;
-+let out_rows = rows | lift | filter((_, (_, (t0))) -> (t0, 0) ne);
- -- Renderer: build an export arrangement.
- output out = out_rows | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
+-output out = rows | lift | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t))) | arrange;
++output out = rows | lift | filter((_, (_, (t0))) -> (t0, 0) ne) | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t))) | arrange;

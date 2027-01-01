@@ -6,9 +6,8 @@ const $ = id => document.getElementById(id);
 // {programs: [{name, text, bindings}], log, window: [wide, high], rate, views: {collection: 'picture' | 'rows' | 'hidden'}}
 const [samples, hostText] = await Promise.all([read('projects/projects.json').then(JSON.parse), read('host.ddp')]);
 const HOST = { name: 'host', text: hostText, bindings: {} };
-const KEY = 'ddir-playground-2'; // raise the number when projects saved before a change would no longer run
+const KEY = 'ddir-playground-3'; // raise the number when projects saved before a change would no longer run
 let saved = { open: 'glider', projects: {} };
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (s?.projects && samples[s.open]) saved = s; } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch {} };
 async function fetchProject(id) {
   const { programs, bindings, hidden, window, rate } = samples[id];
@@ -21,6 +20,14 @@ let project, style;
 // --- DDIR, in a worker, so that a loop that never ends can be stopped. Stopping it loses every run.
 const module = await get('../ddir.wasm').then(async reply => WebAssembly.compile(await reply.arrayBuffer()));
 const names = namesOf(connect(module, await WebAssembly.instantiate(module, {}))); // what DDIR takes for a name
+try {
+  const current = localStorage.getItem(KEY);
+  const s = JSON.parse(current ?? localStorage.getItem('ddir-playground-2'));
+  if (!current && s?.projects) for (const project of Object.values(s.projects)) {
+    for (const p of project.programs) p.text = upgradeFeeds(p.text, names, p.bindings);
+  }
+  if (s?.projects && samples[s.open]) saved = s;
+} catch {}
 let worker, waiting = new Map(), serial = 0;
 function startWorker() {
   const serve = `const runs = new Map(); let ddir;
@@ -447,8 +454,12 @@ function tabs() {
   const wrong = name => name === INPUTS ? notes().some(n => n.line) : fault?.program === name;
   const all = [HOST, ...project.programs], reads = new Map([[INPUTS, []]]); // program -> [[from, [names]]]
   for (const p of all) {
-    const bound = new Map(sources(names, p).map(([label, from]) => [label, from.split('::')])), by = new Map();
-    if (p !== HOST) for (const label of labels(names, p.text)) { const [from, what] = bound.get(label) ?? [INPUTS, label]; by.set(from, [...by.get(from) ?? [], what]); }
+    const by = new Map(), feeds = labels(names, p.text, 'feed');
+    if (p !== HOST && feeds.length) by.set(INPUTS, feeds);
+    for (const [, source] of sources(names, p)) {
+      const [from, what] = source.split('::');
+      by.set(from, [...by.get(from) ?? [], what]);
+    }
     reads.set(p.name, [...by].filter(([from]) => from === INPUTS || all.some(q => q.name === from)));
   }
   const column = (name, path = []) => path.includes(name) ? 0 : Math.max(0, ...reads.get(name).map(([from]) => 1 + column(from, [...path, name])));
@@ -477,28 +488,28 @@ $('add').onclick = () => {
   if (!typed) return;
   const [name, rest] = names.nameIn(typed);
   if (!name || rest || [INPUTS, 'host', ...project.programs.map(p => p.name)].includes(name)) return alert('Use letters, digits and _, and a name that is not taken.');
-  project.programs.push({ name, text: 'input rows : ((int, int), ());\n\noutput picture = rows;\n', bindings: {} });
+  project.programs.push({ name, text: 'feed rows : ((int, int), ());\n\noutput picture = rows;\n', bindings: {} });
   save(); open(name); build();
 };
 // Where the open program's inputs come from.
 function about() {
   const p = program();
-  if (!p) { $('about').innerHTML = tab === INPUTS ? '<span class="soft">The rows fed to inputs that no program supplies, by step. They stay when a program changes.</span>' : '<span class="soft">The page feeds this program what the mouse and keys do. Others bind their inputs to its outputs.</span>'; return; }
+  if (!p) { $('about').innerHTML = tab === INPUTS ? '<span class="soft">Rows for each <code>feed</code> declaration, by step. They stay when a program changes.</span>' : '<span class="soft">The page feeds this program what the mouse and keys do. Others bind their inputs to its outputs.</span>'; return; }
   const all = live?.collections ?? [], shapeOf = name => all.find(c => c.name === name)?.shape;
   const lines = labels(names, p.text).map(label => {
     const from = p.bindings[label] ?? '', shape = shapeOf(from) ?? shapeOf(`${p.name}.${label}`);
     const options = all.filter(c => !c.input && c.program !== p.name && (!shape || c.shape === shape)).map(c => c.name);
     if (from && !options.includes(from)) options.push(from);
-    return `<label>${label} <select data-input="${label}"><option value="">inputs tab</option>${options.map(o => `<option${o === from ? ' selected' : ''}>${o}</option>`).join('')}</select></label>`;
+    return `<label>${label} <select data-input="${label}"><option value="">choose an output</option>${options.map(o => `<option${o === from ? ' selected' : ''}>${o}</option>`).join('')}</select></label>`;
   });
   $('about').innerHTML = `${lines.length ? '<span class="soft">Reads</span> ' : ''}${lines.join('')}${project.programs.length > 1 ? `<button class="plain" id="remove">Remove ${p.name}</button>` : ''}`;
 }
 $('about').onchange = e => { const { input } = e.target.dataset; if (input) { program().bindings[input] = e.target.value; save(); tabs(); build(); } };
 $('about').onclick = e => {
   if (e.target.id !== 'remove') return;
-  // The inputs that read it are fed from the inputs tab instead, so say so first.
+  // Warn about the inputs that will need new bindings.
   const rest = project.programs.filter(p => p.name !== tab), cut = rest.flatMap(p => sources(names, p).filter(([, from]) => from.split('::')[0] === tab).map(([label]) => [p, label]));
-  if (!confirm(`Remove the program ${tab}?${cut.length ? ` These inputs read it, and would take their rows from the inputs tab instead: ${cut.map(([p, label]) => `${p.name}.${label}`).join(', ')}.` : ''}`)) return;
+  if (!confirm(`Remove the program ${tab}?${cut.length ? ` These inputs will need new bindings: ${cut.map(([p, label]) => `${p.name}.${label}`).join(', ')}.` : ''}`)) return;
   for (const p of rest) for (const [label, from] of Object.entries(p.bindings)) if (from.split('::')[0] === tab) delete p.bindings[label];
   project.programs = rest;
   save(); open(project.programs[0].name); build();
@@ -523,7 +534,8 @@ function noted() {
 $('text').addEventListener('input', () => {
   if (tab === INPUTS) { project.log = $('text').value; logged(); } else program().text = $('text').value;
   save(); if (fault?.program === tab) fault = { ...fault, line: 0 };
-  repaint(); tabs();
+  // A new input needs a binding before the program can run.
+  repaint(); tabs(); about();
   clearTimeout(resting); resting = setTimeout(() => { resting = 0; complain(fault); }, 1200);
   clearTimeout(soon); soon = setTimeout(build, 200);
 });

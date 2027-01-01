@@ -1,4 +1,4 @@
-input 0 as request : ((int, int, int), ());
+feed 0 as request : ((int, int, int), ());
 input friend : (int, (int, int));
 let starts = (request | map(((rid, from, _), ()) -> ((rid, 0, from, 0), ()))) + (request | map(((rid, _, to), ()) -> ((rid, 1, to, 0), ())));
 let search = loop {
@@ -9,8 +9,8 @@ let search = loop {
     let met = best | map((rid, _) -> (rid, ()));
     let open = by_rid + (by_rid | join(met, (rid, (row, ())) -> (rid, row)) | negate);
     let near = by_rid | join(best, (rid, ((side, node, d), b)) -> (rid, (side, node, d, b))) | filter((_, (_, _, d, b)) -> ((d, d) add, b) lt) | map((rid, (side, node, d, _)) -> (rid, (side, node, d)));
-    let grow = open + near | map((rid, (side, node, d)) -> (node, (rid, side, d))) | join(friend, (_, ((rid, side, d), (next, _))) -> ((rid, side, next, (d, 1) add), ()));
-    set search = starts + search + grow | map(((rid, side, node, d), ()) -> ((rid, side, node), d)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | map(((rid, side, node), d) -> ((rid, side, node, d), ()));
+    let grow = open + near | map((rid, (side, node, d)) -> (node, (rid, side, d))) | join(::friend, (_, ((rid, side, d), (next, _))) -> ((rid, side, next, (d, 1) add), ()));
+    set search = ::starts + search + grow | map(((rid, side, node, d), ()) -> ((rid, side, node), d)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | map(((rid, side, node), d) -> ((rid, side, node, d), ()));
 };
 let side0 = search::search | filter(((_, side, _, _), ()) -> (side, 0) eq) | map(((rid, _, node, d), ()) -> ((rid, node), d));
 let side1 = search::search | filter(((_, side, _, _), ()) -> (side, 1) eq) | map(((rid, _, node, d), ()) -> ((rid, node), d));

@@ -90,8 +90,8 @@ impl HostState for Kept {
 /// something to do on either side of it.
 const PROGRAM: &str = r#"
     enum Row = Value int | Limit int;
-    input rows : (int, (int, int));
-    input limits : (int, int);
+    feed rows : (int, (int, int));
+    feed limits : (int, int);
     let sums = rows | map((k, (x, y)) -> (k, (x, y) add));
     let both = (sums | map((k, v) -> (k, v inject Value))) + (limits | map((k, n) -> (k, n inject Limit)));
     let top = both | host best;
@@ -104,7 +104,7 @@ const BY_REDUCE: &str = "reduce((k, vs) -> (k, vs) call best)";
 fn by_reduce() -> String { PROGRAM.replace("host best", BY_REDUCE) }
 
 /// The start of a program with two inputs as one.
-const BOTH: &str = "enum Row = Value int | Limit int; input 0 as a : (int, int); input 1 as b : (int, int);
+const BOTH: &str = "enum Row = Value int | Limit int; feed 0 as a : (int, int); feed 1 as b : (int, int);
     let both = (a | map((k, v) -> (k, v inject Value))) + (b | map((k, v) -> (k, v inject Limit)));";
 
 type Row = (i64, i64, i64, i64);
@@ -186,10 +186,11 @@ fn every_tick_agrees_with_a_calculation() {
 #[test]
 fn a_late_install_agrees() {
     register();
-    for source in [PROGRAM.to_owned(), by_reduce()] { timely::execute_directly(|worker| {
-        let text = source;
+    for source in [PROGRAM.to_owned(), by_reduce()] { timely::execute_directly(move |worker| {
+        // Its inputs are bound to what the other program publishes.
+        let text = source.replace("feed ", "input ");
         let mut server = Server::new();
-        let source = "input rows : (int, (int, int)); input limits : (int, int); output r = rows; output l = limits;";
+        let source = "feed rows : (int, (int, int)); feed limits : (int, int); output r = rows; output l = limits;";
         server.install(worker, "source", &lower::lower_tree(parse::pipe::parse(source))).unwrap();
         for tick in 0..TICKS {
             if tick == 13 {
@@ -272,9 +273,9 @@ fn refused(src: &str, why: &str) {
 #[test]
 fn misuse_is_refused_before_rendering() {
     register();
-    refused("input a : (int, int); output x = a | host best;", "host best reads (");
+    refused("feed a : (int, int); output x = a | host best;", "host best reads (");
     refused(&format!("{BOTH} output x = both | map((k, v) -> (k, v, v)) | host best;"), "needs rows of (key, val)");
-    refused(&format!("{BOTH} l: {{ let x = both | host best; }} output x = l::x;"), "`reduce((k, vs) -> (k, vs) call best)` computes the same");
+    refused(&format!("{BOTH} l: {{ let x = ::both | host best; }} output x = l::x;"), "`reduce((k, vs) -> (k, vs) call best)` computes the same");
 }
 
 /// A region keeps its parent's times.
@@ -282,7 +283,7 @@ fn misuse_is_refused_before_rendering() {
 fn a_region_can_hold_one() {
     register();
     let program = lower::lower_tree(parse::pipe::parse(
-        &format!("{BOTH} let s = region {{ let kept = both | host best; }}; output x = s::kept;")));
+        &format!("{BOTH} let s = region {{ let kept = ::both | host best; }}; output x = s::kept;")));
     interactive::validate::validate(&program, &|_| None).unwrap();
 }
 
@@ -293,19 +294,19 @@ fn a_loop_can_reduce_by_one() {
     register();
     let source = |greatest: &str| format!(r#"
         enum Row = Value int | Limit int;
-        input edges : (int, int);
-        input labels : (int, int);
-        input one : (int, int);
+        feed edges : (int, int);
+        feed labels : (int, int);
+        feed one : (int, int);
         spread: {{
             var all : (int, int);
             let kept = all | {greatest};
-            set all = labels + (kept | join(edges, (_, (label, to)) -> (to, label)));
+            set all = ::labels + (kept | join(::edges, (_, (label, to)) -> (to, label)));
         }}
         output found = spread::kept;
     "#);
     let native = source("map((k, v) -> (k, v neg)) | min | map((k, v) -> (k, v neg))");
     for workers in [1, 3] {
-        let seen = [native.clone(), source(&format!("map((k, v) -> (k, v inject Value)) + (one | map((k, n) -> (k, n inject Limit))) | {BY_REDUCE}"))].map(|text| {
+        let seen = [native.clone(), source(&format!("map((k, v) -> (k, v inject Value)) + (::one | map((k, n) -> (k, n inject Limit))) | {BY_REDUCE}"))].map(|text| {
             timely::execute(timely::Config::process(workers), move |worker| {
                 let mut server = Server::new();
                 server.install(worker, "p", &lower::lower_tree(parse::pipe::parse(&text))).unwrap();
@@ -332,18 +333,18 @@ fn a_loop_can_reduce_by_one() {
 fn a_function_can_use_one() {
     register();
     let source = |call: &str| format!("enum Row = Value int | Limit int; func best_of {{ input x : (int, Row); output y = x | host best; }}
-        input 0 as a : (int, int); let rows = a | map((k, v) -> (k, v inject Value)) + (a | map((k, _) -> (k, 1 inject Limit))); {call}");
+        feed 0 as a : (int, int); let rows = a | map((k, v) -> (k, v inject Value)) + (a | map((k, _) -> (k, 1 inject Limit))); {call}");
     let program = lower::lower_tree(parse::pipe::parse(&source("let r = call best_of { x = rows }; output x = r::y;")));
     let rows = evaluate(timely::Config::thread(), &program, &vec![vec!["1 val=4".into(), "1 val=5".into(), "1 val=3".into()]])["x"].rows();
     assert_eq!(rows.len(), 3);
-    refused(&source("l: { let r = call best_of { x = rows }; let y = r::y; } output x = l::y;"), "needs times of one coordinate");
+    refused(&source("l: { let r = call best_of { x = ::rows }; let y = r::y; } output x = l::y;"), "needs times of one coordinate");
 }
 
 #[test]
 #[should_panic(expected = "function `f`: root/n0: host best reads")]
 fn a_function_checks_the_shapes() {
     register();
-    lower::lower_tree(parse::pipe::parse("func f<T> { input x : (T, int); output y = x | host best; } input a : (int, int); let r = call f { x = a }; output x = r::y;"));
+    lower::lower_tree(parse::pipe::parse("func f<T> { input x : (T, int); output y = x | host best; } feed a : (int, int); let r = call f { x = a }; output x = r::y;"));
 }
 
 /// An output is explained by its key's rows, wherever they are from.
@@ -395,7 +396,7 @@ fn output_need_not_be_consolidated() {
     operator::check(&Scattered, &rows, &|_, _| Ok(()), 0..100).unwrap();
     let inputs: Vec<Vec<String>> = vec![(0..9).rev().chain(5..12).map(|v| format!("{} val={v}", v % 2)).collect()];
     for step in ["host scattered", "reduce((k, vs) -> (k, vs) call scattered)"] {
-        let src = format!("input 0 as a : (int, int); output x = a | {step};");
+        let src = format!("feed 0 as a : (int, int); output x = a | {step};");
         let seen = evaluate(timely::Config::process(2), &lower::lower_tree(parse::pipe::parse(&src)), &inputs)["x"].rows();
         let mut wanted: Vec<_> = (0..12).map(|v| ((v % 2).to_string(), v.to_string(), 1)).collect();
         wanted.sort_by_key(|r| (r.0.clone(), r.1.parse::<i64>().unwrap()));
@@ -407,7 +408,7 @@ fn output_need_not_be_consolidated() {
 #[test]
 fn the_function_reads_any_list() {
     register();
-    let src = "input 0 as a : (int, int);
+    let src = "feed 0 as a : (int, int);
         output some = a | map((k, v) -> (v, (k, ((((5, 1) enlist, (3, 1) enlist) append, ((5, 1) enlist, (4, 1) enlist) append) append, (4, -1) enlist) append) call scattered len));
         output none = a | map((k, v) -> (v, (k, ((5, 1) enlist, (5, -1) enlist) append) call scattered len));";
     let out = evaluate(timely::Config::thread(), &lower::lower_tree(parse::pipe::parse(src)), &vec![vec!["1 val=9".into()]]);

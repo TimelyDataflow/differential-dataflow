@@ -16,7 +16,8 @@
 //! - `optimize`: the program unoptimized, installed with every pass switched off.
 //! - `subset`: the lowered program installed with a reproducible random pass subset.
 //! - `subset-asof`: the delta form installed over compacted history, with all versus random passes.
-//! - `plan`: emit final DDP and replan with that subset; compare graphs and emitted text.
+//! - `plan`: emit with a random pass subset, compare the lowered graph, then run with passes off.
+//!   Check both plain and delta joins when the program has joins.
 //! - `delta`: every `join` written as a delta join (two `half_join`s, delayed to their data times).
 //! - `asof`: the delta form, installed after its input traces have history, with and without
 //!   dropping dead as-of updates.
@@ -169,9 +170,9 @@ struct Case {
 impl Case {
     fn inputs(&self) -> Vec<(usize, Sh, Sh)> {
         if let Some(raw) = &self.raw {
-            // `input N as name : (K, V)`: the index, and whether the value is unit (all `row_text` needs).
-            return raw.match_indices("input ").filter_map(|(at, _)| {
-                let rest = &raw[at + "input ".len()..];
+            // `feed N as name : (K, V)`: the index, and whether the value is unit (all `row_text` needs).
+            return raw.match_indices("feed ").filter_map(|(at, _)| {
+                let rest = &raw[at + "feed ".len()..];
                 let (n, rest) = rest.split_once(" : (")?;
                 // The value follows the root separator: the `,` (or deprecated `;`) at depth zero.
                 let (mut depth, mut sep, mut end) = (0usize, None, None);
@@ -218,8 +219,8 @@ impl Case {
         out
     }
 
-    fn describe(&self) -> String {
-        let mut out = format!("-- seed {}\n{}", self.seed, self.render(false));
+    fn describe(&self, delta: bool) -> String {
+        let mut out = format!("-- seed {}\n{}", self.seed, self.render(delta));
         for (e, feeds) in self.epochs.iter().enumerate() {
             for (input, lines) in feeds {
                 writeln!(out, "-- epoch {e}, input {input}: {}", lines.join(" | ")).unwrap();
@@ -234,7 +235,7 @@ fn render_stmts(stmts: &[Stmt], delta: bool, indent: &str, out: &mut String) {
         match stmt {
             Stmt::Raw(line) => writeln!(out, "{indent}{line}").unwrap(),
             Stmt::Input { name, input, key, val } => {
-                writeln!(out, "{indent}input {input} as {name} : ({}, {});", key.text(), val.text()).unwrap();
+                writeln!(out, "{indent}feed {input} as {name} : ({}, {});", key.text(), val.text()).unwrap();
             }
             Stmt::Let(l) => writeln!(out, "{}", render_let(l, delta, indent)).unwrap(),
             Stmt::Scope { name, body } => {
@@ -467,7 +468,7 @@ fn host_operators_mean_the_same() {
         let case = generate(seed);
         rewritten += usize::from(hosted(&case, false).render(false) != case.render(false));
         match check(&case, &[Oracle::Host]) {
-            Outcome::Fail(_, why) => panic!("seed {seed}: {why}\n{}", hosted(&case, false).describe()),
+            Outcome::Fail(_, why) => panic!("seed {seed}: {why}\n{}", hosted(&case, false).describe(false)),
             Outcome::Pass | Outcome::Refused(_) => {}
         }
     }
@@ -866,19 +867,19 @@ impl Gen {
             (l, self.expr(&seed.val, &env, true))
         };
         let mut src = "x".to_string();
-        let mut seed_src = seed.name.clone();
+        let mut seed_src = format!("::{}", seed.name);
         if self.rng.chance(30) {
             // This op is one scope below the root: epoch, then the loop's coordinate.
             let mut e = Env::new();
             let input = format!("({}, {})", self.pattern(&seed.key, &mut e), self.pattern(&seed.val, &mut e));
             body.push(Stmt::Let(Let {
-                name: "seeds".into(), var: false, src: seed.name.clone(),
+                name: "seeds".into(), var: false, src: seed_src,
                 ops: vec![Op::Plain { text: format!("delay({input} -> (0, (256, ({}, 0) max call bit_length) mul))", self.int(&e, 1, true)), same_shape: true }],
                 key: seed.key.clone(), val: seed.val.clone(),
             }));
             seed_src = "seeds".into();
         }
-        let mut step_ops = vec![Op::Join { other: edge.name.clone(), k, l, r, body: format!("({new_key}, {new_val})") }];
+        let mut step_ops = vec![Op::Join { other: format!("::{}", edge.name), k, l, r, body: format!("({new_key}, {new_val})") }];
         if self.rng.chance(30) {
             // A `min` loop's filter reads the node or the label, not both. One that weighs a label
             // against the node it flows to lets a node hold a label it cannot pass on, in place of
@@ -920,9 +921,10 @@ impl Gen {
     /// Every op is monotone and keeps ints bounded, so the loops end.
     fn unit_step(&mut self, key: &Sh, edge: &Coll, scope: &str) -> Vec<Stmt> {
         let mut out = Vec::new();
-        let (mut edge_name, mut edge_val) = (edge.name.clone(), edge.val.clone());
+        let mut edge_val = edge.val.clone();
         let parents: Vec<Coll> = self.colls.iter().filter(|c| c.positive).cloned().collect();
-        if self.rng.chance(50) {
+        let derived = self.rng.chance(50);
+        if derived {
             let parent = self.rng.pick(&parents).clone();
             let mut ops = Vec::new();
             let (pk, mut pv) = (parent.key.clone(), parent.val.clone());
@@ -937,11 +939,15 @@ impl Gen {
             let input = format!("({}, {})", self.pattern(&pk, &mut env), self.pattern(&pv, &mut env));
             let val = self.rng.pick(&[Sh::Int, Sh::Unit, Sh::pair()]).clone();
             ops.push(Op::Plain { text: format!("map({input} -> ({}, {}))", self.expr(key, &env, true), self.expr(&val, &env, true)), same_shape: false });
-            out.push(Stmt::Let(Let { name: "e".into(), var: false, src: parent.name.clone(), ops, key: key.clone(), val: val.clone() }));
-            edge_name = "e".into();
+            out.push(Stmt::Let(Let { name: "e".into(), var: false, src: format!("::{}", parent.name), ops, key: key.clone(), val: val.clone() }));
             edge_val = val;
         }
         let nested = self.rng.chance(30);
+        let edge_name = match (derived, nested) {
+            (false, _) => format!("::{}", edge.name),
+            (true, false) => "e".into(),
+            (true, true) => format!("{scope}::e"),
+        };
         let reader = if nested { "y" } else { "x" };
         let mut env = Env::new();
         let k = self.pattern(key, &mut env);
@@ -966,7 +972,7 @@ impl Gen {
             let inner = format!("{scope}n");
             out.push(Stmt::Scope { name: inner.clone(), body: vec![
                 Stmt::Let(Let { name: "st".into(), var: false, src: reader.into(), ops, key: key.clone(), val: Sh::Unit }),
-                Stmt::Let(Let { name: "y".into(), var: true, src: "(x + st)".into(), ops: vec![Op::Plain { text: "distinct".into(), same_shape: true }], key: key.clone(), val: Sh::Unit }),
+                Stmt::Let(Let { name: "y".into(), var: true, src: format!("({scope}::x + st)"), ops: vec![Op::Plain { text: "distinct".into(), same_shape: true }], key: key.clone(), val: Sh::Unit }),
             ]});
             out.push(Stmt::Let(Let { name: "step".into(), var: false, src: format!("{inner}::y"), ops: vec![], key: key.clone(), val: Sh::Unit }));
         } else {
@@ -1349,7 +1355,7 @@ fn differ(a: &[Exports], b: &[Exports]) -> Option<String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Oracle { Panic, RoundTrip, Workers, Scratch, Optimize, Subset, SubsetAsOf, Plan, Delta, AsOf, Explain, Split, Ahead, Reinstall, Host }
+enum Oracle { Panic, RoundTrip, Workers, Scratch, Optimize, Subset, SubsetAsOf, Plan, PlanDelta, Delta, AsOf, Explain, Split, Ahead, Reinstall, Host }
 
 impl Oracle {
     /// The oracles, by the names `DIFFTEST_ORACLES` takes.
@@ -1367,6 +1373,7 @@ impl Oracle {
         match self {
             Oracle::Panic => "panic",
             Oracle::RoundTrip => "round trip",
+            Oracle::PlanDelta => "plan",
             o => Self::NAMED.iter().find(|(_, n)| *n == o).map(|(name, _)| *name).unwrap(),
         }
     }
@@ -1391,7 +1398,12 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
         Err(e) if e.starts_with("round trip") => return Outcome::Fail(Oracle::RoundTrip, e),
         Err(e) => return Outcome::Refused(e),
     };
-    for &oracle in oracles {
+    // Keep the failing form distinct for minimization and replay.
+    let checks = oracles.iter().copied().flat_map(|oracle| {
+        let delta = (oracle == Oracle::Plan && case.has_joins()).then_some(Oracle::PlanDelta);
+        std::iter::once(oracle).chain(delta)
+    });
+    for oracle in checks {
         let other = match oracle {
             Oracle::Panic | Oracle::RoundTrip => continue,
             // Two to five workers, by the seed.
@@ -1432,13 +1444,9 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
                 run_with_options(&[("p".to_string(), p, 0)], 1, case,
                     RunOptions { ahead: false, cycle: None, passes: subset(case.seed) })
             }),
-            Oracle::Plan => match plan_round_trip(&src, subset(case.seed)) {
-                Ok(known) => {
-                    if known { println!("KNOWN as-of reinsertion seed={} passes={}", case.seed, pass_names(subset(case.seed))); }
-                    continue;
-                }
-                Err(e) => return Outcome::Fail(oracle, e),
-            },
+            Oracle::Plan | Oracle::PlanDelta => plan_round_trip(&case.render(oracle == Oracle::PlanDelta), subset(case.seed)).and_then(|p| {
+                run_with_options(&[("p".to_string(), p, 0)], 1, case, RunOptions { ahead: false, cycle: None, passes: Config::none() })
+            }),
             Oracle::Delta => {
                 if !case.has_joins() { continue; }
                 program(&case.render(true), true).and_then(|p| run(&p, 1, case))
@@ -1508,7 +1516,7 @@ fn explain_check(case: &Case, opt: &Program, base: &[Exports]) -> Result<(), Str
     let lowered = program(&case.render(false), false)?;
     let ex = quietly(|| { let mut ex = explain::explain(&lowered); interactive::passes::optimize(&mut ex); ex }).map_err(|e| format!("explain panicked: {e}"))?;
     let used: Vec<usize> = lowered.root.imports.iter().filter_map(|imp| match imp.from {
-        interactive::scope_ir::Source::Input(server::InputId::Number(i)) => Some(i),
+        interactive::scope_ir::Source::Feed(server::InputId::Number(i)) => Some(i),
         _ => None,
     }).collect();
     let feed_of = |rows: &BTreeMap<String, i64>| -> Vec<String> {
@@ -1586,24 +1594,16 @@ fn pass_names(config: Config) -> String {
         .collect::<Vec<_>>().join(",")
 }
 
-/// True only for the known repeated as-of insertion. Replanning without that insertion must
-/// match both the original final graph and its text; other changes are still failures.
-fn plan_round_trip(src: &str, config: Config) -> Result<bool, String> {
-    let source = |_: &str| None;
-    let first = interactive::plan::report(src, &source, &config)?;
-    let printed = first.emit_ddp().map_err(|e| format!("emit: {e}"))?;
+/// Lower the emitted DDP without optimizing it again.
+/// A second optimization could mask a printing error.
+fn plan_round_trip(src: &str, config: Config) -> Result<Program, String> {
+    let report = interactive::plan::report(src, &|_| None, &config)?;
+    let printed = report.emit_ddp().map_err(|e| format!("emit: {e}"))?;
     if printed.lambdas.graph_changed != 0 { return Err(format!("emit: {} changed scalar graphs", printed.lambdas.graph_changed)); }
-    let second = interactive::plan::report(&printed.text, &source, &config).map_err(|e| format!("reparse: {e}"))?;
-    let differences = first.compare_final(&second);
-    let stable = second.emit_ddp()?.text == printed.text;
-    if differences.is_empty() && stable { return Ok(false); }
-    if config.as_of_drop {
-        let without = interactive::plan::report(&printed.text, &source, &Config { as_of_drop: false, ..config })?;
-        if first.compare_final(&without).is_empty() && without.emit_ddp()?.text == printed.text {
-            return Ok(true);
-        }
-    }
-    Err(format!("roundtrip: text stable={stable}; {}", differences.join("; ")))
+    let lowered = program(&printed.text, false)?;
+    let differences = report.compare_lowered(interactive::plan::ddp::DdpStage::AsOf, lowered.clone(), &|_| None);
+    if !differences.is_empty() { return Err(differences.join("; ")); }
+    Ok(lowered)
 }
 
 // ===== Minimizing =====
@@ -1690,7 +1690,10 @@ fn prune(c: &mut Case) {
             Stmt::Export { value, .. } => value.clone(),
             Stmt::Input { .. } | Stmt::Raw(_) => String::new(),
         }).collect();
-        let mentions = |name: &str, from: usize| texts.iter().skip(from + 1).any(|t| t.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == ':')).any(|w| w == name || w.starts_with(&format!("{name}::"))));
+        let mentions = |name: &str, from: usize| texts.iter().skip(from + 1).any(|t| t.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == ':')).any(|w| {
+            let w = w.strip_prefix("::").unwrap_or(w);
+            w == name || w.starts_with(&format!("{name}::"))
+        }));
         let dead = c.stmts.iter().enumerate().position(|(i, s)| match s {
             Stmt::Let(l) => !mentions(&l.name, i),
             Stmt::Scope { name, .. } => !mentions(name, i),
@@ -1712,7 +1715,7 @@ fn report(small: &Case, seed: u64, oracle: Oracle, why_small: &str, why: &str) -
     let saved = if std::env::var("DIFFTEST_MINIMIZE").as_deref() == Ok("0") { "saved (not minimized)" } else { "minimized" };
     format!(
         "-- the {name} oracle failed on seed {seed}\n-- passes: {passes}\n-- replay the case:      DIFFTEST_PASSES={passes} DIFFTEST_SEED={seed} DIFFTEST_CASES=1 DIFFTEST_ORACLES={name} {run}\n-- replay this file:      DIFFTEST_PASSES={passes} DIFFTEST_CASE_FILE=finding-{seed}.txt DIFFTEST_ORACLES={name} {run}\n{}-- the {saved} case disagrees:\n{}-- the original case disagreed:\n{}",
-        small.describe(), comment(why_small), comment(why),
+        small.describe(oracle == Oracle::PlanDelta), comment(why_small), comment(why),
     )
 }
 
@@ -1744,10 +1747,11 @@ fn late_install_regressions() {
 
 /// The passes are optional: a program installed with every pass off, unoptimized, computes what
 /// it computes with every pass on, on a small sweep of generated cases.
+/// The emitted DDP must give the same answers when installed with passes off.
 #[test]
 fn passes_are_optional() {
     for seed in 0..24 {
-        match check(&generate(seed), &[Oracle::Optimize, Oracle::Subset]) {
+        match check(&generate(seed), &[Oracle::Optimize, Oracle::Subset, Oracle::Plan]) {
             Outcome::Pass | Outcome::Refused(_) => {}
             Outcome::Fail(oracle, why) => panic!("seed {seed}, {} oracle: {why}", oracle.name()),
         }
@@ -1759,8 +1763,8 @@ fn passes_are_optional() {
 #[test]
 fn shared_arrangements_across_scopes() {
     let text = r#"
-input 0 as edges_in : (int, int);
-input 1 as roots_in : (int, ());
+feed 0 as edges_in : (int, int);
+feed 1 as roots_in : (int, ());
 left: {
     var reached : (int, ());
     let edges_idx = ::edges_in | arrange;
@@ -1783,7 +1787,7 @@ let edges_idx = edges_in | arrange;
 let reduced = roots_in | distinct;
 reader: { let reduced_idx = ::reduced | arrange; }
 output result = left::reached;
-output nested = ::outer::right::reached;
+output nested = outer::right::reached;
 output rows = left::rows;
 output edges = edges_idx;
 output roots = reader::reduced_idx;
@@ -1804,8 +1808,8 @@ output roots = reader::reduced_idx;
 #[test]
 fn invariant_statements_across_nested_feedback() {
     let mut case = parse_case(r#"
-input 0 as edges : (int, int);
-input 1 as roots : (int, ());
+feed 0 as edges : (int, int);
+feed 1 as roots : (int, ());
 outer: {
     var again : (int, ());
     inner: {
@@ -1822,8 +1826,8 @@ outer: {
     }
     set again = inner::reached | filter((_, ()) -> 0);
 }
-output result = ::outer::inner::reached;
-output invariant = ::outer::inner::reduced;
+output result = outer::inner::reached;
+output invariant = outer::inner::reduced;
 -- epoch 0, input 0: 1 val=2 diff=1 | 2 val=3 diff=1 | 3 val=4 diff=1
 -- epoch 0, input 1: 1 diff=1
 -- epoch 1, input 0: 2 val=3 diff=-1 | 2 val=5 diff=1
@@ -1883,7 +1887,7 @@ fn difftest() {
         end = s + 1;
         tick();
         let case = generate(s);
-        if let Some(dir) = &out { std::fs::write(dir.join("current.txt"), case.describe()).unwrap(); }
+        if let Some(dir) = &out { std::fs::write(dir.join("current.txt"), case.describe(false)).unwrap(); }
         let outcome = check(&case, &oracles);
         if let Some(dir) = &out { std::fs::write(dir.join("progress.txt"), s.to_string()).unwrap(); }
         println!("case {s}: passes={} {outcome:?}", pass_names(subset(s)));

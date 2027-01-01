@@ -100,9 +100,9 @@ def _encode_column(shape, values):
 
 def declared_inputs(program):
     """The declared shapes of a program's unit-valued inputs, by index, as the client takes
-    them to send frames: `input N as name : (shape, ())` becomes `{N: (parse_shape(shape), 'unit')}`."""
+    them to send frames: `feed N as name : (shape, ())` becomes `{N: (parse_shape(shape), 'unit')}`."""
     return {int(n): (parse_shape(shape), 'unit')
-            for n, shape in re.findall(r'input (\d+) as \w+ : \((.*)(?:,| ;) \(\)\)', program)}
+            for n, shape in re.findall(r'feed (\d+) as \w+ : \((.*)(?:,| ;) \(\)\)', program)}
 
 
 def encode_frame(shape, keys, diffs, vals=None, *, times=None):
@@ -370,7 +370,7 @@ class Server:
         # A function's inputs are given by its callers, so read only what is outside all braces.
         nested = 1
         while nested: source, nested = re.subn(r'\{[^{}]*\}', '', source)
-        inputs = sorted({int(number) for number in re.findall(r'\binput\s+(\d+)', source)})
+        inputs = sorted({int(number) for number in re.findall(r'\bfeed\s+(\d+)', source)})
         bindings = []
         for label in sorted(set(re.findall(r'\binput\s+([A-Za-z_]\w*)(?:\s+as\s+\w+)?\s*:', source))):
             found = [f'{p}::{label}' for p in providers if p in self.interfaces and label in self.interfaces[p][1]]

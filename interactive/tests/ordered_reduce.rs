@@ -53,7 +53,7 @@ fn ordered_min_collect_and_batched_reconciliation_match_their_definitions() {
     timely::execute_directly(|worker| {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(
             r#"
-            input 0 as x_in : ((int, int, List(int)), ());
+            feed 0 as x_in : ((int, int, List(int)), ());
             let x = x_in | map(((k, n, xs), ()) -> (k, (n, xs)));
             output keyed = x;
             output minimum = x | min;
@@ -117,7 +117,7 @@ fn ordered_min_collect_and_batched_reconciliation_match_their_definitions() {
 fn batched_equality_spans_windows_and_retracts_compound_keys() {
     timely::execute_directly(|worker| {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
-            input 0 as x_in : ((int, List(int)), ());
+            feed 0 as x_in : ((int, List(int)), ());
             let x = x_in | map(((k, xs), ()) -> ((k, (k, 7) mul), xs));
             output keyed = x;
             output minimum = x | min;
@@ -151,7 +151,7 @@ fn batched_equality_spans_windows_and_retracts_compound_keys() {
 fn lambdas_reading_part_of_their_input_match_their_definitions() {
     timely::execute_directly(|worker| {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
-            input 0 as x_in : ((int, int, List(int)), ());
+            feed 0 as x_in : ((int, int, List(int)), ());
             let x = x_in | map(((k, n, xs), ()) -> ((k, (k, 3) mul), (n, xs)));
             output keyed = x;
             output lengths = x | reduce((_, vals) -> (vals len, 1) enlist);
@@ -213,7 +213,7 @@ fn lambdas_reading_part_of_their_input_match_their_definitions() {
 fn limited_reduces_see_each_keys_first_values() {
     timely::execute_directly(|worker| {
         let mut program = interactive::lower::lower_tree(interactive::parse::pipe::parse(r#"
-            input 0 as x_in : ((int, int, List(int)), ());
+            feed 0 as x_in : ((int, int, List(int)), ());
             let x = x_in | map(((k, n, xs), ()) -> (k, (n, xs)));
             output first_two = x | reduce(limit 2, (_, vals) -> vals);
             output how_many = x | reduce(limit 2, (_, vals) -> (vals len, 1) enlist);

@@ -167,17 +167,15 @@ fn serializing(n: usize) -> timely::Config {
 #[test] fn scc() { assert_matches_expected("scc"); }
 
 #[test]
-fn scc_with_explicit_anchors_matches_shorthand() {
+fn scc_with_a_sibling_reference_matches_the_original() {
     let src = include_str!("../examples/programs/scc.ddp");
-    let explicit = src.replace("join(fwd::labels", "join(outer::fwd::labels")
-        .replace("join(bwd::labels", "join(outer::bwd::labels")
-        .replace("output result = outer::scc", "output result = ::outer::scc")
-        .replace("bwd: {", "bwd: { let observed = outer::fwd::labels;");
+    let sibling = src.replace("bwd: {", "bwd: { let observed = outer::fwd::labels;");
+    assert_ne!(src, sibling);
     let inputs = inputs_for("scc");
     let original = lower::lower_tree(parse::pipe::parse(src));
-    let anchored = lower::lower_tree(parse::pipe::parse(&explicit));
+    let modified = lower::lower_tree(parse::pipe::parse(&sibling));
     let want = render(&evaluate(timely::Config::process(1), &original, &inputs));
-    let got = render(&evaluate(timely::Config::process(1), &anchored, &inputs));
+    let got = render(&evaluate(timely::Config::process(1), &modified, &inputs));
     assert_eq!(got, want);
     assert_eq!(got, include_str!("../examples/programs/scc.expected").trim_end());
 }
@@ -300,7 +298,7 @@ fn register_test_functions() {
 /// A filter predicate must be an `Int`: a tuple is rejected rather than keeping nothing.
 #[test]
 fn filter_requires_an_int_predicate() {
-    let mut tree = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : ((int, int), ()); output result = rows | filter((k, ()) -> k);"#));
+    let mut tree = lower::lower_tree(parse::pipe::parse(r#"feed 0 as rows : ((int, int), ()); output result = rows | filter((k, ()) -> k);"#));
     interactive::passes::optimize(&mut tree);
     let inputs = vec![rows(&[&[1, 10], &[0, 20]])];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || evaluate(timely::Config::process(1), &tree, &inputs)));
@@ -312,7 +310,7 @@ fn filter_requires_an_int_predicate() {
 fn call_argument_shapes_are_checked() {
     register_test_functions();
     // `blend` takes a pair; pass it an Int.
-    let mut tree = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : ((int), ()); output result = rows | map(((n), ()) -> ((n), (n call blend)));"#
+    let mut tree = lower::lower_tree(parse::pipe::parse(r#"feed 0 as rows : ((int), ()); output result = rows | map(((n), ()) -> ((n), (n call blend)));"#
 ));
     interactive::passes::optimize(&mut tree);
     let inputs = vec![rows(&[&[1], &[2]])];
@@ -338,8 +336,8 @@ fn join_projects_the_same_row_as_map() {
 
     timely::execute_directly(|worker| {
         let source = r#"
-            input 0 as l : (int, int);
-            input 1 as r : (int, (int, int));
+            feed 0 as l : (int, int);
+            feed 1 as r : (int, (int, int));
             output pairs = l | join(r);
             output identity = l | join(r, row -> row);
             output mapped = pairs | map((k, (x, (y, z))) -> (y, (z, k, x)));

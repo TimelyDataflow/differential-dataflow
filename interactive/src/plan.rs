@@ -31,6 +31,8 @@ pub struct Stage {
     pub name: &'static str,
     pub program: Program,
     pub shapes: ScopeShapes,
+    /// For text plans the lowered stage lists arrangements supplied by lowering.
+    /// Later stages report the changes made by their passes.
     pub changes: Vec<String>,
     pub problems: Vec<String>,
     unresolved: Vec<String>,
@@ -77,10 +79,13 @@ pub fn report_at_width(
 ) -> Result<Report, String> {
     caught_report(|| {
         let parsed = crate::parse::pipe::parse(text);
-        let program = crate::lower::lower_tree_at_width(parsed, bindings.iter().copied(), width)?;
+        let mut changes = Vec::new();
+        let program = crate::lower::lower_with_changes(parsed, bindings.iter().copied(), width, Some(&mut changes))?;
         let context = ddp::Context::new(text);
         let as_of = read_floor(&program)?;
-        build_report(program, context, source, passes, as_of)
+        let mut report = build_report(program, context, source, passes, as_of)?;
+        report.stages[0].changes = changes;
+        Ok(report)
     })
 }
 
@@ -128,7 +133,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
                     unresolved.push(name.clone());
                 }
             }
-            Source::Input(id) if import.shape.is_none() => problems.push(format!("input {id} has no declared shape")),
+            Source::Feed(id) if import.shape.is_none() => problems.push(format!("input {id} has no declared shape")),
             _ => {}
         }
     }
@@ -148,17 +153,16 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
         Source::Trace(name) => Some(name.as_str()), _ => None,
     }).collect();
     unresolved.retain(|name| live_traces.contains(name.as_str()));
-    let valid = problems.is_empty() && unresolved.is_empty() && stages[1].problems.is_empty();
-    let exports = stages[1].shapes.exports.clone();
     for stage in &mut stages { stage.problems.extend(problems.iter().cloned()); }
     // The last stage is what install would render, so hold it to what install requires.
     let last = stages.last_mut().unwrap();
     if unresolved.is_empty() && last.problems.is_empty() {
         if let Err(problems) = crate::validate::validate(&last.program, &resolve) { last.problems = problems; }
     }
-    let exports = if valid {
-        stages.last().unwrap().program.root.exports.iter().zip(exports).filter_map(|(export, shape)| {
-            shape.map(|shape| (export.name.clone(), shape.row))
+    // An incomplete plan cannot supply traces to the next program.
+    let exports = if unresolved.is_empty() && last.problems.is_empty() && stages[1].problems.is_empty() {
+        program.root.exports.iter().zip(&stages[1].shapes.exports).filter_map(|(export, shape)| {
+            shape.as_ref().map(|shape| (export.name.clone(), shape.row.clone()))
         }).collect()
     } else { BTreeMap::new() };
     let mut as_of: Vec<_> = as_of.iter().copied().map(u64::from).collect();
@@ -444,7 +448,7 @@ fn form(indexed: bool) -> &'static str {
 }
 
 fn access_name(access: Access) -> &'static str {
-    match access { Access::Rows => "rows", Access::Index => "index", Access::Ensure => "arrange/reuse" }
+    match access { Access::Rows => "rows", Access::Index => "index" }
 }
 
 fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Item], &[bool])>, unresolved: &BTreeSet<String>, depth: usize, level: crate::level::Level, path: &str, slots: &mut Slots, out: &mut String) {
@@ -471,11 +475,14 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
     }
     for export in &scope.exports {
         if let Ref::Import(i) = &export.value {
-            readers[*i].push(format!("output {} ({})", quote(&export.name), if depth == 0 { "arrange/reuse" } else if scope.kind == crate::scope_ir::ScopeKind::Region { "pass through" } else { "rows" }));
+            let mode = if depth == 0 { "publish index" }
+                else if scope.kind == crate::scope_ir::ScopeKind::Region { "pass through" } else { "rows" };
+            readers[*i].push(format!("output {} ({mode})", quote(&export.name)));
         }
     }
     for (i, import) in scope.imports.iter().enumerate() {
         let source = match &import.from {
+            Source::Feed(id) => format!("feed {id}"),
             Source::Input(id) => format!("input {id}"),
             Source::Trace(name) if unresolved.contains(name) => format!("unresolved trace {} (shape, if known, is declared)", quote(name)),
             Source::Trace(name) => format!("trace {}", quote(name)),
@@ -502,8 +509,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
                         (Access::Rows, true) => "flatten arrangement to rows",
                         (Access::Rows, false) => "rows",
                         (Access::Index, false) => "missing arrangement",
-                        (Access::Ensure, false) => "build arrangement",
-                        (Access::Index | Access::Ensure, true) => "reuse arrangement",
+                        (Access::Index, true) => "reuse arrangement",
                     };
                     writeln!(out, "{indent}    reads {} as {mode}: {conversion}", names.of(r)).unwrap();
                 }
@@ -511,14 +517,13 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
         }
     }
     for bind in &scope.binds {
-        let net = if level.depth == 0 { "arrange to net updates, then " } else { "" };
-        writeln!(out, "{indent}  set {} = {}; {net}feedback advances scope lane {} by 1", names.vars[bind.var], names.of(&bind.value), level.width() - 1).unwrap();
+        writeln!(out, "{indent}  set {} = {}; feedback advances scope lane {} by 1", names.vars[bind.var], names.of(&bind.value), level.width() - 1).unwrap();
     }
     for (i, export) in scope.exports.iter().enumerate() {
         let action = if scope.kind == crate::scope_ir::ScopeKind::Loop { "read rows; leave scope and truncate its time coordinate" }
         else if depth > 0 { form(crate::scope_ir::indexed(&scope.items, &imports, &export.value)) }
         else if crate::scope_ir::indexed(&scope.items, &imports, &export.value) { "publish existing arrangement" }
-        else { "build export arrangement" };
+        else { "missing arrangement" };
         writeln!(out, "{indent}  output {} = {} : {}; renderer: {action}", quote(&export.name), names.of(&export.value), shape(shapes.exports[i].clone())).unwrap();
     }
     writeln!(out, "{indent}}}").unwrap();
@@ -584,8 +589,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reports_only_inserted_arrangements_before_passes() {
+        let text = "
+            feed x : (int, int);
+            let r = region { let hits = ::x | join(::x | arrange); };
+            output pairs = r::hits;
+            output low = x | min;
+            output timed = x | lift | half_join(x, 1) | arrange;
+        ";
+        for passes in [Config::none(), Config::default()] {
+            let plan = report(text, &|_| None, &passes).unwrap();
+            assert_eq!(plan.stages[0].changes, [
+                "inserted arrange for output pairs",
+                "inserted arrange for join input 1 in root/r/hits",
+                "inserted arrange for reduce input 1 in root/low",
+                "inserted arrange for half_join input 2 in root/timed",
+            ]);
+            let lowered = plan.emit_ddp_at(ddp::DdpStage::Lowered).unwrap().text;
+            let replay = report(&lowered, &|_| None, &passes).unwrap();
+            assert!(replay.stages[0].changes.is_empty(), "{lowered}");
+            let graph = crate::lower::lower_tree(crate::parse::pipe::parse(text));
+            assert!(plan.compare_lowered(ddp::DdpStage::Lowered, graph, &|_| None).is_empty());
+        }
+    }
+
+    #[test]
+    fn reports_arrangements_per_call_site() {
+        let text = "
+            func least { input xs : (int, int); output result = xs | min; }
+            input i : (int, int);
+            feed f : (int, int);
+            let a = call least { xs = i };
+            let b = call least { xs = f };
+            output x = a::result;
+            output y = b::result;
+        ";
+        let plan = report(text, &|_| None, &Config::none()).unwrap();
+        assert_eq!(plan.stages[0].changes, ["inserted arrange for reduce input 1 in root/b/result"]);
+    }
+
+    #[test]
+    fn unbound_inputs_allow_inspection_but_cannot_supply_traces() {
+        let text = "input rows : (int, int); output least = rows | min;";
+        let plan = report(text, &|_| None, &Config::default()).unwrap();
+        let lowered = plan.emit_ddp_at(ddp::DdpStage::Lowered).unwrap().text;
+        assert!(lowered.contains("input rows") && !lowered.contains("| arrange"), "{lowered}");
+        assert!(plan.print().contains("rows=program::output"));
+        assert!(plan.exports.is_empty());
+    }
+
+    #[test]
     fn providers_are_required_and_as_of_filters_are_visible() {
-        let provider = report(r#"input 0 as fed : (int, int); output rows = fed;"#, &|_| None, &Config::all()).unwrap();
+        let provider = report(r#"feed 0 as fed : (int, int); output rows = fed;"#, &|_| None, &Config::all()).unwrap();
         let text = r#"
             input rows : (int, int);
             output out = rows | lift | half_join(rows, 1, (k, ((v, w), t)) -> (k, (v, t)));

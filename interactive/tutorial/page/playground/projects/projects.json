@@ -13,6 +13,7 @@
   },
   "lantern": {
     "title": "Lantern",
+    "revision": 1,
     "programs": ["lantern/lantern.ddp", "lantern/paint.ddp", "brush.ddp"],
     "bindings": {
       "lantern": { "clock": "host::clock", "drawn": "brush::drawn", "erased": "brush::erased", "mouse": "host::mouse" },
@@ -49,7 +50,7 @@
   },
   "sheet": {
     "title": "Spreadsheet",
-    "revision": 3,
+    "revision": 5,
     "programs": ["sheet/view.ddp", "sheet/sheet.ddp", "sheet/parse.ddp", "sheet/edits.ddp", "sheet/navigation.ddp"],
     "bindings": {
       "navigation": { "event": "host::event" },

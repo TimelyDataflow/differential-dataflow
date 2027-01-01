@@ -3,7 +3,7 @@ type Text = List(int);
 input command : ((), (int, Text));
 input anchor : ((), int);
 input fields : ((int, int), Text);   -- (row, column) offsets from the anchor
-input example : ((int, int), Text);
+feed example : ((int, int), Text);
 
 -- Only nonempty cells survive to the next step.
 var prior : (int, Text);
@@ -44,8 +44,9 @@ let back = command(k, (_, "undo")) * newest(k, seq) * past(seq, row) |- (seq, ro
 let forward = command(k, (_, "redo")) * oldest(k, seq) * future(seq, row) |- (seq, row);
 let pending = future | map(pair -> ((), pair));
 let abandoned = pending(k, pair) * branch(k, _) |- (k, pair) | map((_, pair) -> pair);
-let undo = past - back + forward + push;
-let redo = future - forward + back - abandoned;
+-- Cancel changes to each stack before carrying it into the next event.
+let undo = past - back + forward + push | arrange;
+let redo = future - forward + back - abandoned | arrange;
 set past = undo;
 set future = redo;
 output enabled = (undo | map(_ -> ("undo", ()))) + (redo | map(_ -> ("redo", ()))) | distinct;

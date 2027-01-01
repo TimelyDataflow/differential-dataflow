@@ -1,7 +1,7 @@
 # Collections of rows
 
 A DDIR program reads collections of rows and describes new ones.
-An `input` declares the shape of its rows, and an `output` is an answer.
+A `feed` declares the shape of its rows, and an `output` is an answer.
 In these lessons the rows of every input are pairs: a key and a value.
 The rows of an output must be pairs too.
 In between, a row can be anything.
@@ -18,8 +18,8 @@ You can also write it once, as `web 2 * (1, 40)`.
 
 ```program
 -- Rows are (store, dollars).
-input web : (int, int);
-input shop : (int, int);
+feed web : (int, int);
+feed shop : (int, int);
 
 output all = web;
 ```
@@ -43,8 +43,8 @@ Make `all` hold the rows of both inputs.
 Change the last line to `output all = web + shop;`
 
 ```solution
-input web : (int, int);
-input shop : (int, int);
+feed web : (int, int);
+feed shop : (int, int);
 
 output all = web + shop;
 ```

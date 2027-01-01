@@ -1,5 +1,4 @@
 enum Entry = Empty | Number int | Pair (int, int);
 -- Time lanes: epoch.
-input 0 as rows : (int, Entry);
--- Renderer: build an export arrangement.
-output out = rows | map((a, b) -> enum S0 = V0 () | V1 int | V2 (int, int) in (a, b match (0 (_ -> 0), 1 (a -> a), 2 (a -> a add)) inject S0::V1));
+feed 0 as rows : (int, Entry);
+output out = rows | map((a, b) -> enum S0 = V0 () | V1 int | V2 (int, int) in (a, b match (0 (_ -> 0), 1 (a -> a), 2 (a -> a add)) inject S0::V1)) | arrange;

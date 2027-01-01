@@ -1,9 +1,9 @@
 --- parsed
 +++ lowered
-@@ -1,6 +1,18 @@
+@@ -1,6 +1,8 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- input 0 as request : ((int, int), ());
+ feed 0 as request : ((int, int), ());
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input forum : (int, (List(int), int, int));
@@ -13,14 +13,4 @@
 +input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 +input forum : (int, (List(int), int, int)); -- Reuse the bound trace's index.
 +input message_root as root_of : (int, int); -- Reuse the bound trace's index.
-+let answer_map = request | map(((rid, m), ()) -> (m, rid));
-+let answer_idx = answer_map | arrange;
-+let answer_join = answer_idx | join(root_of, (_, (rid, root)) -> (root, rid));
-+let answer_idx2 = answer_join | arrange;
-+let answer_join2 = answer_idx2 | join(message, (_, (rid, (_, _, _, _, _, _, _, _, f, _, _, _, _))) -> (f, rid));
-+let answer_idx3 = answer_join2 | arrange;
-+let answer_join3 = answer_idx3 | join(forum, (f, (rid, (title, _, moderator))) -> (moderator, (rid, f, title)));
-+let answer_idx4 = answer_join3 | arrange;
-+let answer_join4 = answer_idx4 | join(person, (moderator, ((rid, f, title), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (f, title, moderator, first, last)));
-+-- Renderer: publish the existing arrangement.
-+output answer = answer_join4 | arrange;
++output answer = request | map(((rid, m), ()) -> (m, rid)) | arrange | join(root_of, (_, (rid, root)) -> (root, rid)) | arrange | join(message, (_, (rid, (_, _, _, _, _, _, _, _, f, _, _, _, _))) -> (f, rid)) | arrange | join(forum, (f, (rid, (title, _, moderator))) -> (moderator, (rid, f, title))) | arrange | join(person, (moderator, ((rid, f, title), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (f, title, moderator, first, last))) | arrange;

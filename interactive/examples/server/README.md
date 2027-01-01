@@ -19,7 +19,7 @@ and the configuration). The session scripts here are piped into its stdin.
 
 - **`programs/*.ddp`** — DDIR *programs*: dataflow definitions you `load`.
   The ones here are server-oriented (their named inputs are bound to other programs'
-  outputs at load); the programs in `../programs/` read numbered `input`s, which you
+  outputs at load); the programs in `../programs/` read numbered feeds, which you
   fill with `feed` (see "Running a program in batch" below).
 - **`sessions/*.txt`** — *command scripts*: a stream of server commands
   (`load`/`feed`/`seal`/…) you hand to the server. You do **not** `load` a
@@ -60,7 +60,7 @@ Every response line starts with the request's id (`_7 ok …`, `_7 data …`,
 
 A program installed as `<name>` publishes each `output x` as the trace `<name>::x`, so two programs may name their outputs alike, and one file may be loaded several times under different names.
 
-An input `<in>` is its label, the number or the name after `input`, as `0` in `input 0 as roots : …` or `edges` in `input edges : …`, and `<prog> <in>` may be written `<prog>::<in>`.
+An input `<in>` is its label, the number or the name after `feed`, as `0` in `feed 0 as roots : …` or `edges` in `feed edges : …`, and `<prog> <in>` may be written `<prog>::<in>`.
 
 A `<value>` is read at the shape its input declares, **written without spaces**:
 an integer, a decimal number for a float, `tuple(a,b)`, `list(1,2,3)`, and
@@ -92,22 +92,21 @@ serves the small inputs (roots, queries).
 `load … explain` applies the explanation rewrite before
 optimization. The rewritten program has one more input, labelled `query` and fed as
 `(key, (val, q))`, and outputs one `demand_<label>` trace per input, which
-you `peek` as `<name>::demand_<label>`, as `<name>::demand_0` for `input 0`. `explain=debug` also taps every demand collection with an inspect.
+you `peek` as `<name>::demand_<label>`, as `<name>::demand_0` for `feed 0`. `explain=debug` also taps every demand collection with an inspect.
 
 ## The programs
 
-- **`producer.ddp`** — republishes input 0 as the output `edges`
+- **`producer.ddp`** — republishes feed 0 as the output `edges`
   (keyed by source), published as `prod::edges` when it is installed as `prod`. A producer whose arrangement others import.
-- **`reach_import.ddp`** — input `edges`, bound at load as `edges=prod::edges`, and input `roots`; computes
+- **`reach_import.ddp`** — input `edges`, bound at load as `edges=prod::edges`, and feed `roots`; computes
   reachability in an iterative scope, `output result`. A consumer of a shared
   trace.
 - **`echo.ddp`** — passes input straight to output via `inspect`; used to show
   values flowing in.
-- **`arrange_idem.ddp`** — a minimal e-graph *in DDIR*: congruence closure plus
-  one rewrite rule, arrange-idempotence (`arrange(x) ≡ x` when `x` is already
-  arranged). Reads a node graph `(id, (op, [children]))` and maintains trace
-  `classes` `(id, class-leader)`. Optimizing DDIR by feeding it DDIR's own
-  e-nodes — eat-your-own-dogfood.
+- [`arrange_idem.ddp`](programs/arrange_idem.ddp) maintains an e-graph over input nodes `(id, (op, [children]))` and publishes `classes` as `(id, class-leader)`.
+  Its rewrite equates `arrange(x)` with `x` when `x` is already arranged.
+  The two expressions supply the same indexed collection.
+  Choosing whether readers should share a trace is a separate [planning decision](../../DECISIONS.md).
 
 ## The sessions — what to look for
 

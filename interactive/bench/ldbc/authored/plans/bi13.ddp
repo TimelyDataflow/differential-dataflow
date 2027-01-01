@@ -2,7 +2,7 @@
 -- once a month on average; scored by the share of likes on their messages that came
 -- from other zombies (likers created before the end date); top 100.
 
-input 0 as request : ((int, List(int), int, int), ());    -- (rid, country, end, end month as year*12+month)
+feed 0 as request : ((int, List(int), int, int), ());    -- (rid, country, end, end month as year*12+month)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input message_by_creator as wrote : (int, int);        -- (person, message)

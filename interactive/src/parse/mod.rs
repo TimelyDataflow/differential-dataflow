@@ -61,6 +61,8 @@ pub enum Stmt {
     /// `input label as name : shape;`, where the name may be left out when it is the label.
     /// Only valid at the root of a program or function. Only the name is bound.
     Input(crate::scope_ir::InputId, String, crate::scope_ir::RowShape),
+    /// A private port for updates from the host, at the program root only.
+    Feed(crate::scope_ir::InputId, String, crate::scope_ir::RowShape),
     /// A region whose visible bindings are the function's named outputs.
     Call { name: String, func: String, args: Vec<(String, Expr)> },
     /// `let name = expr;`, with an optional declared shape as for `var`.

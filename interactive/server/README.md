@@ -62,13 +62,16 @@ becomes the `diag.*` collections, sampled by `diag` (see `interactive/src/diag.r
 the views in [`diag.ddp`](diag.ddp) are installed as program `diag`, so
 `peek diag::time_by_statement` reads time by program statement like any other
 trace. `DDIR_WORKERS` selects the number of worker
-threads (default 1). `DDIR_PASSES` chooses the passes install runs on each program
-(default `all,-projection`; for example `none` or `all,-projection`, with names `dead-code`, `structural`,
-`collapse-parent-arranges`, `hoist-invariant`, `compose-maps`,
-`projection` and `as-of-drop`; `hoist-arranges` is an alias for `hoist-invariant`).
+threads (default 1).
+`DDIR_PASSES` chooses the passes that prepare each program and defaults to `all,-projection`.
+The available passes are `dead-code`, `structural`, `collapse-parent-arranges`, `hoist-invariant`, `compose-maps`, `projection` and `as-of-drop`.
+`hoist-arranges` is an alias for `hoist-invariant`.
 `dead-code` is on by default and runs before structural fusion in every optimizer
 round, removing unread computations and bindings while keeping root inputs.
-`all,-projection,-dead-code` disables that cleanup. None is needed to run a program; the server's `plan` command reports with the same choice.
+`all,-projection,-dead-code` disables that cleanup.
+The server's `plan` command reports with the same choice.
+With `DDIR_PASSES=none`, `load` installs the lowered program directly.
+Two inputs bound to the same trace keep separate imports unless `structural` merges them.
 
 Installed programs render on the Corgi backend.
 Fed text becomes columns at each input's declared shape.
@@ -111,16 +114,17 @@ and `seal` advances a single input. `load` also accepts
 an inline pipe-syntax program:
 
     load graph begin
-    input 0 as rows : ((int, int), ());
+    feed 0 as rows : ((int, int), ());
     output edges = rows;
     graph end-load
     feed graph 0 1,2 time=0
     seal graph 0 1
     peek graph::edges as-of 0
 
-A program does not name the traces it reads: a load binds its inputs to them, as `load <name> from <path> <label>=<trace> ...`.
-The label is the input's: `0` for `input 0 as roots`, and `edges` for `input edges` or `input edges as links`.
-A bound input reads the trace, checked against the shape the input declares, and is no longer fed.
+A `feed` declaration opens a port for the `feed` and `seal` commands.
+A root `input` declaration requires a binding to a published trace of the same shape.
+Supply one `<label>=<trace>` per `input` on the `load` command.
+Use the label `edges` for both `input edges` and `input edges as links`.
 For example, `load reach from reach_import.ddp edges=prod::edges` reads `prod`'s output `edges` as `reach`'s input `edges`.
 `plan <name> from <path>` prints the same four preparation stages as
 `ddir-plan`, using the server's currently published trace shapes, and takes the same bindings as a load. The inline
@@ -191,14 +195,15 @@ A `tail` whose client falls more than 256 MiB of frames behind gets `err client 
     feed <prog> <in> <key> [val=<v>] time=<t> [diff=<d>]
 
 pushes one update into an input of a loaded program. The input declares
-its shapes (`input 0 as edges : ((int, int), ())`), and each value is read at them:
+its shapes (`feed 0 as edges : ((int, int), ())`), and each value is read at them:
 an integer, a decimal number for a float, `tuple(a,b)`, `list(a,b)`, and
 `inject(lane,payload)` for a sum. A whole key or value may drop its wrapper:
 `1,2` for a tuple of integers, and `_` or nothing for unit. The session reads
 the text into columns before the workers see it, and refuses text that is not
 of the input's shapes.
 
-An input `<in>` of a program `<prog>` is its label, the number or the name after `input`, as `0` in `input 0 as rows : …` or `rows` in `input rows : …`, and `<prog> <in>` may also be written `<prog>::<in>`.
+Use the label after `feed` for `<in>`, as in `0` for `feed 0 as rows : …` or `rows` for `feed rows : …`.
+You can also write `<prog> <in>` as `<prog>::<in>`.
 The workers resolve the name against the program installed.
 
 For many updates at a single time, put the time on the batch header.
@@ -277,8 +282,8 @@ A command that fails on the workers does not stop the group: each command runs a
 
 ```text
 load u begin
-input a : (int, ());
-input b : (int, ());
+feed a : (int, ());
+feed b : (int, ());
 output both = a + b;
 u end-load
 feed u a 42 time=7
@@ -296,7 +301,7 @@ refused and time 4 is still available. [TCP regression test](tests/multiworker.r
 
 With `load p width=0 begin`, all writes have the same time, `()`.
 The point `()` and the empty frontier `[]` mean different things.
-For example, given `input 0 as fed : (int, ()); output rows = fed;`, these commands leave one copy of 42.
+For example, given `feed 0 as fed : (int, ()); output rows = fed;`, these commands leave one copy of 42.
 
 ```
 feed p 0 42 time=()

@@ -1,6 +1,6 @@
 -- IS3. A person's friends, with when each friendship was made, newest first.
 
-input 0 as request : ((int, int), ());                    -- (rid, person)
+feed 0 as request : ((int, int), ());                    -- (rid, person)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input friend : (int, (int, int));      -- (person, (friend, since))
 

@@ -311,27 +311,26 @@ fn scope_at<'a>(root: &'a Scope, path: &[usize]) -> (&'a Scope, usize) {
 
 /// Resolve `r`, a reference within the scope at `path`, to its target,
 /// chasing import edges upward and child-export edges downward.
-fn resolve(root: &Scope, path: &[usize], r: &Ref) -> Target {
-    match r {
-        Ref::Local(i) => Target::Site(Addr { path: path.to_vec(), site: Site::Op(*i) }),
-        Ref::Var(v) => Target::Site(Addr { path: path.to_vec(), site: Site::Var(*v) }),
-        Ref::Import(k) => {
-            if path.is_empty() {
-                Target::Source(*k)
-            } else {
-                let parent_path = &path[..path.len() - 1];
-                let (scope, _) = scope_at(root, path);
-                match &scope.imports[*k].from {
-                    Source::Parent(pr) => resolve(root, parent_path, pr),
-                    _ => unreachable!("non-root scope with external source"),
-                }
+fn resolve<'a>(root: &'a Scope, path: &[usize], mut r: &'a Ref) -> Target {
+    let mut path = path.to_vec();
+    loop {
+        match *r {
+            Ref::Local(i) => return Target::Site(Addr { path, site: Site::Op(i) }),
+            Ref::Var(v) => return Target::Site(Addr { path, site: Site::Var(v) }),
+            Ref::Import(k) => {
+                if path.is_empty() { return Target::Source(k); }
+                let (scope, _) = scope_at(root, &path);
+                let Source::Parent(parent) = &scope.imports[k].from else {
+                    unreachable!("non-root scope with external source")
+                };
+                path.pop();
+                r = parent;
             }
-        }
-        Ref::ChildExport(c, j) => {
-            let mut child_path = path.to_vec();
-            child_path.push(*c);
-            let (child, _) = scope_at(root, &child_path);
-            resolve(root, &child_path, &child.exports[*j].value.clone())
+            Ref::ChildExport(c, j) => {
+                path.push(c);
+                let (child, _) = scope_at(root, &path);
+                r = &child.exports[j].value;
+            }
         }
     }
 }
@@ -832,13 +831,13 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     let (shapes, _) = crate::shapes::infer(p, &|_| None);
     let n_sources = p.root.imports.len();
     let query = crate::scope_ir::InputId::Name("query".into());
-    assert!(p.root.imports.iter().all(|imp| imp.from != Source::Input(query.clone())), "explain labels its query input `query`, which the program uses");
+    assert!(p.root.imports.iter().all(|imp| imp.name != "query"), "explain labels its query input `query`, which the program uses");
 
     // ---- output root: original sources + query input + witness clone ----
     let mut root = Sb::new(ScopeKind::Region, &p.root.name);
     root.s.imports = p.root.imports.clone();
     let src_refs: Vec<Ref> = (0..n_sources).map(Ref::Import).collect();
-    let query_ref = root.import("query".into(), Source::Input(query));
+    let query_ref = root.import("query".into(), Source::Feed(query));
     if let Ref::Import(q) = query_ref { root.s.imports[q].shape = query_shape(&shapes); }
     let witness: BTreeMap<Addr, Ref> = clone_into(&p.root, &mut root.s, &src_refs, width).into_iter().collect();
     // The witness clone re-exported the original program's exports; the
@@ -942,7 +941,7 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
         ex.bind(dsets[k].clone(), dist.clone());
         // Labels are unique, so the demand outputs are; a bound input is named by its label too.
         let name = match &p.root.imports[k].from {
-            Source::Input(label) => format!("demand_{}", label.label()),
+            Source::Feed(label) | Source::Input(label) => format!("demand_{}", label.label()),
             Source::Trace(_) => format!("demand_{}", p.root.imports[k].name),
             Source::Parent(_) => unreachable!(),
         };
@@ -954,8 +953,10 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     // become the program's exports.
     let ex_idx = root.s.items.len();
     root.s.items.push(Item::Sub(ex.s));
+    // The loop gives rows, and a program publishes indexes.
     for (name, j) in demand_exports {
-        root.export(name, Ref::ChildExport(ex_idx, j));
+        let index = root.op(Node::Arrange(Ref::ChildExport(ex_idx, j)));
+        root.export(name, index);
     }
     Ok(Program::new(root.s, width))
 }
@@ -1174,6 +1175,27 @@ mod tests {
 
     fn vars_total(s: &Scope) -> usize {
         s.vars.len() + s.items.iter().map(|i| match i { Item::Sub(c) => vars_total(c), _ => 0 }).sum::<usize>()
+    }
+
+    #[test]
+    fn resolve_a_long_chain_of_sibling_regions() {
+        let mut root = Sb::new(ScopeKind::Region, "root");
+        let mut value = root.import("x".into(), Source::Trace("p::x".into()));
+        for i in 0..8192 {
+            let mut region = Sb::new(ScopeKind::Region, &format!("r{i}"));
+            let input = region.import("x".into(), Source::Parent(value));
+            let slot = region.export("x".into(), input);
+            root.s.items.push(Item::Sub(region.s));
+            value = Ref::ChildExport(i, slot);
+        }
+        assert!(crate::scope_ir::indexed(&root.s.items, &[true], &value));
+        assert_eq!(resolve(&root.s, &[], &value), Target::Source(0));
+
+        // A loop exit loses the index while the explanation still follows the same source.
+        let Item::Sub(first) = &mut root.s.items[0] else { unreachable!() };
+        first.kind = ScopeKind::Loop;
+        assert!(!crate::scope_ir::indexed(&root.s.items, &[true], &value));
+        assert_eq!(resolve(&root.s, &[], &value), Target::Source(0));
     }
 
     #[test]

@@ -48,10 +48,10 @@ type Observe<'a> = dyn FnMut(&str, &Scope, &[usize], &'static str, usize, usize)
 pub struct Config {
     /// Remove unread computations, child exports, imports, and aliases; keep root inputs.
     pub dead_code: bool,
-    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators,
+    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators and imports,
     /// group a `distinct` of unit values by key.
     pub structural: bool,
-    /// Remove arranges of imports that already carry arrangements.
+    /// Remove arranges of indexed imports and region exports.
     pub collapse_parent_arranges: bool,
     /// Move statements whose inputs are outside the scope, preserving time and effect barriers.
     pub hoist_invariant: bool,
@@ -131,8 +131,7 @@ pub enum Change {
 /// Each loop adds one coordinate to the program’s root time.
 /// All row and arrangement times must be at or beyond `as_of`.
 ///
-/// Identical import slots are always interned, as in lowering, even with all optional
-/// passes off. This also normalizes programs supplied directly as IR.
+/// Only structural cleanup merges inputs bound to the same trace.
 /// Optimization runs before checking providers so unread imports can disappear.
 /// Projection and as-of candidates must infer without problems and preserve the optimizer's
 /// export shapes. A rejected candidate leaves the last accepted program in place.
@@ -160,7 +159,7 @@ pub fn run(
         && program.root.root_feedback().is_none()
         && program.root.imports.iter().all(|import| match &import.from {
             Source::Trace(_) => source(&import.from).is_some_and(|shape| import.shape.as_ref().is_none_or(|declared| *declared == shape)),
-            Source::Input(_) => import.shape.is_some(),
+            Source::Feed(_) | Source::Input(_) => import.shape.is_some(),
             Source::Parent(_) => false,
         });
     let accept = |candidate: &Program| {
@@ -262,9 +261,12 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
             }
             changed |= canonical::canonical_linear(&mut program.root, &shapes, crate::level::Level::root(root)) > 0;
         }
-        // Import slots name edges, not distinct computations. Keep them interned even
-        // with optional rewrites off, including programs supplied directly as IR.
-        changed |= program.root.intern_imports();
+        // A rewrite can redirect two child imports to the same parent definition.
+        // Sharing root imports that happen to bind the same trace is a separate choice.
+        if config.structural { changed |= program.root.intern_imports(); }
+        else if config.compose_maps || config.hoist_invariant || config.collapse_parent_arranges {
+            changed |= program.root.intern_child_imports();
+        }
         if !changed { break; }
     }
 }
@@ -300,9 +302,9 @@ mod schedule_tests {
     #[test]
     fn provider_checks_follow_dead_import_cleanup() {
         for (text, expected_skip) in [
-            (r#"input absent as dead : (int, ()); input 0 as rows : (int, ()); output out = rows;"#, false),
+            (r#"input absent as dead : (int, ()); feed 0 as rows : (int, ()); output out = rows;"#, false),
             (r#"input absent : (int, ()); output out = absent;"#, true),
-            (r#"input 0 as rows : (int, ()); output out : ((), ()) = rows;"#, true),
+            (r#"feed 0 as rows : (int, ()); output out : ((), ()) = rows;"#, true),
         ] {
             let mut program = crate::lower::lower_bound(text);
             let mut optimized = String::new();

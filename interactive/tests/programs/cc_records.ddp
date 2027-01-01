@@ -1,7 +1,7 @@
 -- Connected components by label propagation.
 -- input 0: edges (src, dst), keyed by source.
 
-input 0 as raw : (int, int);
+feed 0 as raw : (int, int);
 
 -- symmetrize the edge collection; identify nodes
 let edges = raw | map((a, b) -> (b, a)) + raw | distinct;
@@ -11,8 +11,8 @@ let nodes = edges | map((a, _) -> (a, ())) | distinct;
 -- starting from its own name as a label, and
 -- maintaining the least label it has seen.
 cc: {
-    let props  = labels | join(edges, (_, (lbl, dst)) -> (dst, lbl));
-    set labels = nodes | map((n, _) -> (n, n)) + props | min;
+    let props  = labels | join(::edges, (_, (lbl, dst)) -> (dst, lbl));
+    set labels = ::nodes | map((n, _) -> (n, n)) + props | min;
 }
 
 -- the labels now identify components.

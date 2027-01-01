@@ -10,6 +10,14 @@ fn count(scope: &Scope) -> usize {
     }).sum()
 }
 
+/// The scope's only child scope.
+fn scope(parent: &Scope) -> &Scope {
+    let mut children = parent.items.iter().filter_map(|i| if let Item::Sub(child) = i { Some(child) } else { None });
+    let child = children.next().expect("a child scope");
+    assert!(children.next().is_none(), "one child scope");
+    child
+}
+
 fn rewrite(text: &str, config: Config, removed: usize) -> Program {
     let mut p = program(text);
     let before = count(&p.root);
@@ -32,7 +40,7 @@ fn collapse() -> Config { Config { collapse_parent_arranges: true, ..Config::non
 fn siblings_share_and_late_parent_peer_moves_before_children() {
     for peer in ["", "let parent_idx = x | arrange; output parent = parent_idx;"] {
         let p = rewrite(&format!(r#"
-            input 0 as x : (int, int);
+            feed 0 as x : (int, int);
             left_scope: {{ let idx = ::x | arrange; let rows = ::x + idx; }}
             right_scope: {{ let idx = ::x | arrange; }}
             {peer}
@@ -53,7 +61,7 @@ fn lone_arrangements_move_but_time_and_feedback_stay() {
     for child in [
         "child: { inner: { let idx = ::x | arrange; } let idx = inner::idx; }",
     ] {
-        let text = format!("input 0 as x : (int, int); {child} output out = child::idx;");
+        let text = format!("feed 0 as x : (int, int); {child} output out = child::idx;");
         let after = rewrite(&text, hoist(), 0);
         assert!(matches!(after.root.items[0], Item::Op(Node::Arrange(Ref::Import(0)))));
         let Item::Sub(child) = &after.root.items[1] else { panic!() };
@@ -62,7 +70,7 @@ fn lone_arrangements_move_but_time_and_feedback_stay() {
     }
     for op in ["lift", "delay((_, _) -> (0, 1))"] {
         let p = rewrite(&format!(r#"
-            input 0 as x : (int, int);
+            feed 0 as x : (int, int);
             let idx = x | arrange;
             child_scope: {{ let idx = ::x | {op} | arrange; }}
             output root = idx;
@@ -72,7 +80,7 @@ fn lone_arrangements_move_but_time_and_feedback_stay() {
         assert_eq!(child.items.len(), 2, "{op}");
     }
     rewrite(r#"
-        input 0 as x : (int, int);
+        feed 0 as x : (int, int);
         let idx = x | arrange;
         child_scope: { var x : (int, int); let idx = x | arrange; set x = ::x; }
         output root = idx;
@@ -86,19 +94,19 @@ fn collapse_follows_arrangements_but_not_collection_boundaries() {
     // A writable input needs the first Arrange.
     for (source, removed) in [
         ("input trace as x : (int, ());", 2),
-        ("input 0 as x : (int, ());", 1),
-        ("input 0 as rows : (int, ()); let x = rows | min;", 2),
+        ("feed 0 as x : (int, ());", 1),
+        ("feed 0 as rows : (int, ()); let x = rows | min;", 2),
     ] {
         rewrite(&format!(r#"
             {source}
             child: {{ let idx = ::x | arrange; inner: {{ let idx = child::idx | arrange; }} }}
-            output out = ::child::inner::idx;
+            output out = child::inner::idx;
         "#), collapse(), removed);
     }
     rewrite(r#"
-        input 0 as x : (int, ());
+        feed 0 as x : (int, ());
         producer: { let idx = ::x | arrange; }
-        consumer: { let idx = producer::idx | arrange; }
+        consumer: { let idx = ::producer::idx | arrange; }
         output out = consumer::idx;
     "#, collapse(), 0);
     rewrite(r#"
@@ -108,13 +116,13 @@ fn collapse_follows_arrangements_but_not_collection_boundaries() {
             inner: { let idx = outer::x | arrange; }
             set x = idx;
         }
-        output out = ::outer::inner::idx;
+        output out = outer::inner::idx;
     "#, collapse(), 0);
 }
 
 #[test]
 fn switches_and_unlabelled_ir() {
-    let text = r#"input 0 as x : (int, ()); let idx = x | arrange;
+    let text = r#"feed 0 as x : (int, ()); let idx = x | arrange;
         child: { let same = ::idx | arrange; let shared = ::x | arrange; }
         output same = child::same; output shared = child::shared;"#;
     let mut p = program(text);
@@ -129,10 +137,10 @@ fn switches_and_unlabelled_ir() {
     assert!(problems.conflicts.is_empty() && problems.unknown.is_empty());
     assert_eq!(Config::parse("none,hoist-arranges"), Config::parse("none,hoist-invariant"));
     let first = crate::plan::report(text, &|_| None, &hoist()).unwrap();
-    let Item::Sub(child) = first.stages.last().unwrap().program.root.items.last().unwrap() else { panic!() };
+    let child = scope(&first.stages.last().unwrap().program.root);
     assert!(child.imports.iter().any(|i| i.from == Source::Parent(Ref::Import(0))));
     let printed = first.emit_ddp().unwrap().text;
-    let second = crate::plan::report(&printed, &|_| None, &hoist()).unwrap();
+    let second = crate::plan::report(&printed, &|_| None, &Config::none()).unwrap();
     assert!(first.compare_final(&second).is_empty());
     assert_eq!(printed, second.emit_ddp().unwrap().text);
 }
@@ -140,7 +148,7 @@ fn switches_and_unlabelled_ir() {
 #[test]
 fn inspections_exports_and_feedback_stay() {
     let p = rewrite(r#"
-        input 0 as x : (int, int);
+        feed 0 as x : (int, int);
         child: {
             var looped : (int, int);
             let mapped = ::x | map((k, v) -> (v, k));
@@ -151,7 +159,7 @@ fn inspections_exports_and_feedback_stay() {
         output seen = child::seen;
         output looped = child::looped;
     "#, hoist(), 0);
-    let Item::Sub(child) = p.root.items.last().unwrap() else { panic!() };
+    let child = scope(&p.root);
     assert!(matches!(&child.items[0], Item::Op(Node::Inspect { label, input: Ref::Import(_) }) if label == "keep_this_label"));
     assert_eq!(child.vars[0].name, "looped");
     assert!(matches!(child.binds[0].value, Ref::Import(_)));
@@ -161,7 +169,7 @@ fn inspections_exports_and_feedback_stay() {
 #[test]
 fn batched_statements_keep_sibling_names_and_dependencies() {
     let p = rewrite(r#"
-        input 0 as x : (int, int);
+        feed 0 as x : (int, int);
         first: {
             let a = ::x | map((k, v) -> (k, (v, 1) add));
             let b = ::x | map((k, v) -> (v, k));
@@ -172,23 +180,24 @@ fn batched_statements_keep_sibling_names_and_dependencies() {
             let b = ::x | map((k, v) -> (k, v neg));
             let c = a + b;
         }
-        third: { let a = first::c | join(second::c, (k, (a, b)) -> (k, (a, b) add)); }
+        third: { let a = ::first::c | join(::second::c, (k, (a, b)) -> (k, (a, b) add)); }
         output one = first::c;
         output two = second::c;
         output three = third::a;
-    "#, hoist(), 0);
+    "#, hoist(), 2);
     let names: Vec<_> = p.root.items.iter().enumerate().map(|(i, item)| match item {
         Item::Sub(child) => child.name.as_str(),
         Item::Op(_) => p.root.names.iter().find(|(_, r)| *r == Ref::Local(i)).unwrap().0.as_str(),
     }).collect();
+    // `one` and `two` are the outputs' indexes, which the join in `third` now shares.
     assert_eq!(names, ["a", "b", "c", "x_map", "x_map2", "x_map_rows",
-        "first", "one_idx", "second", "two_idx", "one_idx_join", "third"]);
+        "first", "one", "second", "two", "one_join", "third", "three"]);
 }
 
 #[test]
 fn variant_inputs_and_half_joins_stop_motion_before_fusion() {
     let p = rewrite(r#"
-        input 0 as rows : (int, int);
+        feed 0 as rows : (int, int);
         outer: {
             var x : (int, int);
             let variant = x | map((k, v) -> (v, k));
@@ -202,25 +211,26 @@ fn variant_inputs_and_half_joins_stop_motion_before_fusion() {
             set x = ::rows;
         }
         output out = outer::reduced;
-        output inner = ::outer::inner::idx;
+        output inner = outer::inner::idx;
     "#, hoist(), 0);
-    assert_eq!(p.root.items.len(), 2); // Only the arrange of imported rows escapes.
+    assert_eq!(p.root.items.len(), 4); // Only the arrange of imported rows escapes. Each output has one, after the scope.
+    assert!(matches!(&p.root.items[2..], [Item::Op(Node::Arrange(Ref::ChildExport(1, _))), Item::Op(Node::Arrange(Ref::ChildExport(1, _)))]));
     let Item::Sub(outer) = &p.root.items[1] else { panic!() };
     assert!(matches!(outer.items[0], Item::Op(Node::Linear { input: Ref::Var(0), .. })));
     assert!(outer.items.iter().any(|i| matches!(i, Item::Op(Node::Reduce { .. }))));
     let inner = outer.items.iter().find_map(|i| if let Item::Sub(c) = i { Some(c) } else { None }).unwrap();
     assert!(inner.items.is_empty());
     let p = rewrite(r#"
-        input 0 as x : (int, int);
+        feed 0 as x : (int, int);
         let timed = x | map((k, v) -> (k, (v, (0, 0))));
         child: { let out = ::timed | half_join(::x, 0, (k, ((l, r), t)) -> (k, (l, t))); }
         output out = child::out;
     "#, hoist(), 0);
-    let Item::Sub(child) = p.root.items.last().unwrap() else { panic!() };
+    let child = scope(&p.root);
     assert!(matches!(child.items[0], Item::Op(Node::HalfJoin { .. })));
     for (input, removed) in [("::x", 0), ("::x | join(::x, (k, (l, r)) -> (k, l))", 1)] {
         let p = rewrite(&format!(r#"
-            input 0 as x : (int, int);
+            feed 0 as x : (int, int);
             child: {{
                 var again : (int, int);
                 let mapped = {input} | map((k, v) -> (v, k));
@@ -229,7 +239,7 @@ fn variant_inputs_and_half_joins_stop_motion_before_fusion() {
             }}
             output out = child::timed;
         "#), Config::all(), removed);
-        let Item::Sub(child) = p.root.items.last().unwrap() else { panic!() };
+        let child = scope(&p.root);
         assert_eq!(child.items.len(), 1);
         assert!(matches!(&child.items[0], Item::Op(Node::Linear { input: Ref::Import(_), ops })
             if matches!(ops.as_slice(), [LinearOp::Lift])));
@@ -239,21 +249,22 @@ fn variant_inputs_and_half_joins_stop_motion_before_fusion() {
 #[test]
 fn regions_share_indexes_with_siblings_and_ancestors() {
     for (left, right, outputs) in [
-        ("let a = region { let l = x | join(y); };",
-         "let b = region { let r = y | join(x); };", "a::l + b::r"),
+        ("let a = region { let l = ::x | join(::y); };",
+         "let b = region { let r = ::y | join(::x); };", "a::l + b::r"),
         ("let l = x | join(y);",
-         "let b = region { let w = loop { let r = y | join(x); }; };", "l + b::w::r"),
+         "let b = region { let w = loop { let r = ::y | join(::x); }; };", "l + b::w::r"),
     ] {
         let src = format!(r#"
-            input 0 as x : (int, int);
-            input 1 as y : (int, int);
+            feed 0 as x : (int, int);
+            feed 1 as y : (int, int);
             {left}
             {right}
             output out = {outputs};
         "#);
         for config in [hoist(), Config::all()] {
             let p = rewrite(&src, config, 2);
-            assert_eq!(p.root.items.iter().filter(|i| matches!(i, Item::Op(Node::Arrange(_)))).count(), 2);
+            // One for each input, and the output's.
+            assert_eq!(p.root.items.iter().filter(|i| matches!(i, Item::Op(Node::Arrange(_)))).count(), 3);
             p.root.check_indexes(None).unwrap();
         }
     }
@@ -262,9 +273,9 @@ fn regions_share_indexes_with_siblings_and_ancestors() {
 #[test]
 fn hoisting_reuses_an_index_exported_by_a_region() {
     let p = rewrite(r#"
-        input 0 as x : (int, int);
-        let w = region { let c = x | min; };
-        let r = loop { let a = w::c | arrange; };
+        feed 0 as x : (int, int);
+        let w = region { let c = ::x | min; };
+        let r = loop { let a = ::w::c | arrange; };
         output a = r::a;
     "#, hoist(), 1);
     p.root.check_indexes(None).unwrap();
@@ -273,15 +284,15 @@ fn hoisting_reuses_an_index_exported_by_a_region() {
 #[test]
 fn invariants_cross_regions_inside_a_loop() {
     let p = rewrite(r#"
-        input 0 as x : (int, int);
+        feed 0 as x : (int, int);
         let w = loop {
-            set previous = x;
+            set previous = ::x;
             let r = region {
                 let inner = region {
-                    let m = x | map((k, v) -> v);
+                    let m = ::x | map((k, v) -> v);
                     let c = m | count;
-                    let changing = previous | negate;
-                    let timed = x | lift;
+                    let changing = w::previous | negate;
+                    let timed = ::x | lift;
                 };
             };
         };
@@ -290,29 +301,31 @@ fn invariants_cross_regions_inside_a_loop() {
         output timed = w::r::inner::timed;
     "#, hoist(), 0);
     assert!(matches!(p.root.items.as_slice(), [
-        Item::Op(Node::Linear { .. }), Item::Op(Node::Linear { .. }), Item::Op(Node::Arrange(_)), Item::Op(Node::Reduce { .. }), Item::Sub(_)
+        Item::Op(Node::Linear { .. }), Item::Op(Node::Linear { .. }), Item::Op(Node::Arrange(_)), Item::Op(Node::Reduce { .. }), Item::Sub(_),
+        // What leaves a loop leaves as rows, so each output has an index.
+        Item::Op(Node::Arrange(Ref::ChildExport(4, 0))), Item::Op(Node::Arrange(Ref::ChildExport(4, 1))),
+        Item::Op(Node::Arrange(Ref::ChildExport(4, 2))),
     ]));
-    let mut scope = &p.root;
+    let mut inner = &p.root;
     for name in ["w", "r", "inner"] {
-        let Item::Sub(child) = scope.items.last().unwrap() else { panic!() };
-        assert_eq!(child.name, name);
-        scope = child;
+        inner = scope(inner);
+        assert_eq!(inner.name, name);
     }
-    assert_eq!(scope.items.len(), 2);
+    assert_eq!(inner.items.len(), 2);
     p.root.check_indexes(None).unwrap();
 }
 
 #[test]
 fn siblings_share_indexes_of_several_exports_of_one_child() {
     let p = rewrite(r#"
-        input 0 as x : (int, int);
+        feed 0 as x : (int, int);
         let parts = region {
-            let small = x | filter((_, v) -> (v, 10) lt);
-            let large = x | filter((_, v) -> (v, 10) ge);
-            let other = x | negate;
+            let small = ::x | filter((_, v) -> (v, 10) lt);
+            let large = ::x | filter((_, v) -> (v, 10) ge);
+            let other = ::x | negate;
         };
-        let one_scope = region { let r = parts::small | join(parts::large) | join(parts::other, (k, (l, r)) -> (k, r)); };
-        let two_scope = region { let r = parts::small | join(parts::large) | join(parts::other, (k, (l, r)) -> (k, l)); };
+        let one_scope = region { let r = ::parts::small | join(::parts::large) | join(::parts::other, (k, (l, r)) -> (k, r)); };
+        let two_scope = region { let r = ::parts::small | join(::parts::large) | join(::parts::other, (k, (l, r)) -> (k, l)); };
         output one = one_scope::r;
         output two = two_scope::r;
     "#, hoist(), 3);

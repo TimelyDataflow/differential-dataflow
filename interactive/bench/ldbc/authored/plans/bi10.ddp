@@ -4,7 +4,7 @@
 -- are checked against the country through their city; the class's messages are found
 -- first, then kept if their author qualifies.
 
-input 0 as request : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, country, class, minimum, maximum)
+feed 0 as request : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, country, class, minimum, maximum)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
@@ -22,8 +22,8 @@ let starts = request | map(((rid, who, _, _, _, most), ()) -> ((rid, most, who, 
 search: {
     let grow   = search | filter(((_, most, _, d), ()) -> (d, most) lt)
                         | map(((rid, most, node, d), ()) -> (node, (rid, most, d)))
-                        | join(friend, (_, ((rid, most, d), (next, _))) -> ((rid, most, next, (d, 1) add), ()));
-    set search = (starts + grow) | map(((rid, most, node, d), ()) -> ((rid, most, node), d)) | min
+                        | join(::friend, (_, ((rid, most, d), (next, _))) -> ((rid, most, next, (d, 1) add), ()));
+    set search = (::starts + grow) | map(((rid, most, node, d), ()) -> ((rid, most, node), d)) | min
                                  | map(((rid, most, node), d) -> ((rid, most, node, d), ()));
 }
 

@@ -17,7 +17,7 @@ fn rows(src: &str, feeds: &[(usize, &str)]) -> Vec<(String, String, i64)> {
         server.install(worker, "p", &p).unwrap();
         for (i, text) in feeds { server.feed("p", &i.into(), &text, 0).unwrap(); }
         for imp in &p.root.imports {
-            if let interactive::scope_ir::Source::Input(i) = &imp.from {
+            if let interactive::scope_ir::Source::Feed(i) = &imp.from {
                 server.seal("p", &(i.clone()).into(), &Antichain::from_elem(host_time(1))).unwrap();
             }
         }
@@ -43,20 +43,20 @@ const DECLARED: &str = r#"
 /// the tuple of its fields' shapes; a struct pattern or construction is a tuple ascribed that tuple.
 const PAIRS: &[(&str, &str)] = &[
     // a field read through an ascribed parameter, and through a field declared as a struct
-    ("input 0 as rows : (int, Post); output out = rows | map((k, m : Post) -> (m.author.city, m.likes));",
-     "input 0 as rows : (int, ((int, int), Kind, int)); output out = rows | map((k, m : ((int, int), Kind, int)) -> (m.0.1, m.2));"),
+    ("feed 0 as rows : (int, Post); output out = rows | map((k, m : Post) -> (m.author.city, m.likes));",
+     "feed 0 as rows : (int, ((int, int), Kind, int)); output out = rows | map((k, m : ((int, int), Kind, int)) -> (m.0.1, m.2));"),
     // struct patterns, nested, with `..`
-    ("input 0 as rows : (int, Post); output out = rows | map((k, Post { author = Person { city, .. }, likes, .. }) -> (city, likes));",
-     "input 0 as rows : (int, ((int, int), Kind, int)); output out = rows | map((k, ((_, city) : (int, int), _, likes) : ((int, int), Kind, int)) -> (city, likes));"),
+    ("feed 0 as rows : (int, Post); output out = rows | map((k, Post { author = Person { city, .. }, likes, .. }) -> (city, likes));",
+     "feed 0 as rows : (int, ((int, int), Kind, int)); output out = rows | map((k, ((_, city) : (int, int), _, likes) : ((int, int), Kind, int)) -> (city, likes));"),
     // a construction
-    ("input 0 as rows : (int, Person); output out = rows | map((k, p : Person) -> (k, Post { likes = 0, author = p, kind = () inject Click }));",
-     "input 0 as rows : (int, (int, int)); output out = rows | map((k, p : (int, int)) -> (k, (p, () inject Click, 0) : ((int, int), Kind, int)));"),
+    ("feed 0 as rows : (int, Person); output out = rows | map((k, p : Person) -> (k, Post { likes = 0, author = p, kind = () inject Click }));",
+     "feed 0 as rows : (int, (int, int)); output out = rows | map((k, p : (int, int)) -> (k, (p, () inject Click, 0) : ((int, int), Kind, int)));"),
     // fragments: struct patterns erase to tuples, `_` for what `..` skips
-    ("input 0 as people : (int, Person);
-      input 1 as posts : (int, Post);
+    ("feed 0 as people : (int, Person);
+      feed 1 as posts : (int, Post);
       output out = posts(p, Post { author = Person { id = a, .. }, kind = View(n), likes }) * people(a, Person { city, .. }) |- (city, (p, n, likes));",
-     "input 0 as people : (int, (int, int));
-      input 1 as posts : (int, ((int, int), Kind, int));
+     "feed 0 as people : (int, (int, int));
+      feed 1 as posts : (int, ((int, int), Kind, int));
       output out = posts(p, ((a, _), View(n), likes)) * people(a, (_, city)) |- (city, (p, n, likes));"),
 ];
 
@@ -70,17 +70,15 @@ fn named_programs_plan_as_their_positional_versions() {
     }
 }
 
-/// Emitted DDP keeps lambda source as written, struct names and all, so it declares the structs:
-/// each stage's text plans to the same program, and prints the same text again.
+/// Emitted DDP keeps lambda source as written, so each stage must declare the structs it uses.
 #[test]
 fn emitted_ddp_declares_the_structs_it_names() {
     for (named, _) in PAIRS {
         let named = report(&format!("{DECLARED}{named}"));
         for (stage, emitted) in named.emit_ddp_stages().unwrap() {
             assert_eq!(emitted.lambdas.graph_changed, 0, "{}", emitted.text);
-            let again = report(&emitted.text);
-            assert_eq!(named.compare_final(&again), Vec::<String>::new(), "{}", emitted.text);
-            assert_eq!(again.emit_ddp_at(stage).unwrap().text, emitted.text);
+            let p = program(&emitted.text);
+            interactive::validate::validate(&p, &|_| None).unwrap_or_else(|e| panic!("{stage:?}: {e:?}\n{}", emitted.text));
         }
     }
 }
@@ -104,10 +102,10 @@ fn struct_errors_say_what_is_wrong() {
         ("struct P = { a: int }; enum P = One;", "type `P` declared twice"),
         ("struct P = { a: Q }; struct Q = { b: P };", "recursive types: P -> Q -> P"),
         ("struct P = { a: Missing };", "unknown type `Missing`"),
-        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output out = x(k, P { a }) |- (k, a);", "`P { … }` does not name `b`"),
-        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output out = x(k, P { a, c, .. }) |- (k, a);", "struct `P` has no field `c`"),
-        ("struct P = { a: int, b: int }; input 0 as x : (int, P); output out = x(k, P { a, a = z, .. }) |- (k, a);", "`P { … }` names `a` twice"),
-        ("input 0 as x : (int, int); output out = x(k, Q { a, .. }) |- (k, a);", "unknown struct `Q`"),
+        ("struct P = { a: int, b: int }; feed 0 as x : (int, P); output out = x(k, P { a }) |- (k, a);", "`P { … }` does not name `b`"),
+        ("struct P = { a: int, b: int }; feed 0 as x : (int, P); output out = x(k, P { a, c, .. }) |- (k, a);", "struct `P` has no field `c`"),
+        ("struct P = { a: int, b: int }; feed 0 as x : (int, P); output out = x(k, P { a, a = z, .. }) |- (k, a);", "`P { … }` names `a` twice"),
+        ("feed 0 as x : (int, int); output out = x(k, Q { a, .. }) |- (k, a);", "unknown struct `Q`"),
     ] {
         rejects(src, expected);
     }

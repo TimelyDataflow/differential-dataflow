@@ -12,13 +12,13 @@ DDIR remembers the round in which each row appeared, so the whole circle leaves.
 The answer at each time is still the one you would get by starting over with the rows of that time.
 
 ```program
-input links : (int, int);   -- from -> to
-input starts : (int, ());
+feed links : (int, int);   -- from -> to
+feed starts : (int, ());
 
 let search = loop {
     var seen : (int, ());
-    let next = seen | join(links, (from, ((), to)) -> (to, ()));
-    set seen = starts + next | distinct;
+    let next = seen | join(::links, (from, ((), to)) -> (to, ()));
+    set seen = ::starts + next | distinct;
 };
 
 output reached = search::seen;
@@ -51,13 +51,13 @@ Get the places with `links | map((from, _) -> (from, ())) | distinct`.
 Give `search::seen` a name with `let`, and use it in a rule with `!`.
 
 ```solution
-input links : (int, int);   -- from -> to
-input starts : (int, ());
+feed links : (int, int);   -- from -> to
+feed starts : (int, ());
 
 let search = loop {
     var seen : (int, ());
-    let next = seen | join(links, (from, ((), to)) -> (to, ()));
-    set seen = starts + next | distinct;
+    let next = seen | join(::links, (from, ((), to)) -> (to, ()));
+    set seen = ::starts + next | distinct;
 };
 
 output reached = search::seen;

@@ -5,7 +5,7 @@
 -- and emits the reads it contradicts. Same input, exports, and answers.
 
 input store : (int, (int, int));
-input 0 as intents : ((int, int, int), int);
+feed 0 as intents : ((int, int, int), int);
 
 let reads  = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));
 let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> ((wid, k), v));
@@ -17,12 +17,12 @@ let read_entries = reads | map(((rid, k), e) -> (k, (1, rid, e)));
 let store_entries = read_entries | join(store, (k, (_, (sw, v))) -> (k, (0, sw, v)));
 
 res: {
-    let wr_bad = wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
-    let writes = wid + (wr_bad | negate);
+    let wr_bad = ::wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
+    let writes = ::wid + (wr_bad | negate);
     let write_entries = writes | map((wid, (k, v)) -> (k, (0, wid, v)));
 
     -- Per key: each read against the latest write before it (absent: -1).
-    let bad = (read_entries + store_entries + write_entries) | reduce((_, vals) ->
+    let bad = (::read_entries + ::store_entries + write_entries) | reduce((_, vals) ->
         let entries = vals map ((e, _) -> e) in
         let ws = (entries map ((t, _, _) -> (t, 0) eq), entries) zip filter in
         let rs = (entries map ((t, _, _) -> (t, 1) eq), entries) zip filter in

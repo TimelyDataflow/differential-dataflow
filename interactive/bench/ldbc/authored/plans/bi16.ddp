@@ -1,7 +1,7 @@
 -- BI16. People who posted about tag A on day A and tag B on day B, and who know at most
 -- `maxknows` of the others posting about each; top 20 by messages on both days.
 
-input 0 as request : ((int, List(int), int, List(int), int, int), ());   -- (rid, tag A, day A, tag B, day B, max knows)
+feed 0 as request : ((int, List(int), int, List(int), int, int), ());   -- (rid, tag A, day A, tag B, day B, max knows)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input tag_by_name : (List(int), int);   -- (name, tag)
 input mtag_by_tag : (int, int);         -- (tag, message)

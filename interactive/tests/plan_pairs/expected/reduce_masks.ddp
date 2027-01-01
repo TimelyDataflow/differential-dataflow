@@ -1,24 +1,12 @@
 -- Time lanes: epoch.
-input 0 as rows : ((int, int), ());
-input 1 as values : (int, (int, int));
-let rows_idx = rows | arrange;
-let counted_rows = rows_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
--- Renderer: build an export arrangement.
-output out = counted_rows | map(((a, _), n) -> (a, n));
+feed 0 as rows : ((int, int), ());
+feed 1 as values : (int, (int, int));
+let counted_rows = rows | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+output out = counted_rows | map(((a, _), n) -> (a, n)) | arrange;
 let values_idx = values | arrange;
--- Renderer: publish the existing arrangement.
 output minimum = values_idx | reduce(limit 1, (_, a) -> (((), a head.0.1), 1) enlist);
-let unique_map = values | map(x -> (x, ()));
-let unique_idx = unique_map | arrange;
-let unique_reduce = unique_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--- Renderer: build an export arrangement.
-output unique = unique_reduce | map(((a, (_, b)), _) -> (a, ((), b)));
-let counted_map = values | map((a, _) -> (a, ()));
-let counted_idx = counted_map | arrange;
--- Renderer: publish the existing arrangement.
-output counted = counted_idx | reduce((_, a) -> a map (_ -> ((), 1)));
--- Renderer: publish the existing arrangement.
+output unique = values | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map(((a, (_, b)), _) -> (a, ((), b))) | arrange;
+output counted = values | map((a, _) -> (a, ())) | arrange | reduce((_, a) -> a map (_ -> ((), 1)));
 output collected = values_idx | reduce(_ -> ((), 1) enlist);
 let custom_rows = values_idx | reduce((_, a) -> a map ((a, b) -> (((), a.1), (b, 2) mul)));
--- Renderer: build an export arrangement.
-output custom = custom_rows | map((k, (_, v)) -> ((k, v), ()));
+output custom = custom_rows | map((k, (_, v)) -> ((k, v), ())) | arrange;

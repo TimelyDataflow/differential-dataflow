@@ -1,9 +1,9 @@
 --- parsed
 +++ lowered
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,5 @@
 +-- Time lanes: epoch.
- input 0 as rows : ((int, int), ());
+ feed 0 as rows : ((int, int), ());
  let left = rows | map((row, ()) -> (row, ()));
  let merged = rows + left;
-+-- Renderer: build an export arrangement.
- output out = merged | map(((a, _), ()) -> (a, ()));
+-output out = merged | map(((a, _), ()) -> (a, ()));
++output out = merged | map(((a, _), ()) -> (a, ())) | arrange;

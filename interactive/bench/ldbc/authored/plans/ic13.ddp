@@ -2,7 +2,7 @@
 -- Searched from both ends at once: each side stops growing once twice its
 -- distance reaches the best meeting found so far.
 
-input 0 as request : ((int, int, int), ());   -- (rid, from, to)
+feed 0 as request : ((int, int, int), ());   -- (rid, from, to)
 input friend : (int, (int, int));             -- (person, (friend, since))
 
 -- Searches are rows (rid, side, node, hops): side 0 grows from `from`, side 1 from `to`.
@@ -23,9 +23,9 @@ search: {
                         | filter((_, (_, _, d, b)) -> ((d, d) add, b) lt)
                         | map((rid, (side, node, d, _)) -> (rid, (side, node, d)));
     let grow   = (open + near) | map((rid, (side, node, d)) -> (node, (rid, side, d)))
-                               | join(friend, (_, ((rid, side, d), (next, _))) -> ((rid, side, next, (d, 1) add), ()));
+                               | join(::friend, (_, ((rid, side, d), (next, _))) -> ((rid, side, next, (d, 1) add), ()));
 
-    set search = (starts + search + grow) | map(((rid, side, node, d), ()) -> ((rid, side, node), d)) | min
+    set search = (::starts + search + grow) | map(((rid, side, node, d), ()) -> ((rid, side, node), d)) | min
                                           | map(((rid, side, node), d) -> ((rid, side, node, d), ()));
 }
 

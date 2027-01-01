@@ -10,8 +10,8 @@ enum Part = Triangle (Whole, Whole, Whole, Whole) | Instance (Real, (Real, Real,
 struct Animal = { angle: int, from_lake: int, percent: int, color: (int, int, int) };
 struct Bone = { place: (int, int, int), size: (int, int, int), stride: int, sway: int, late: int, shade: int };
 
-input animals : (int, Animal);
-input bones : (int, Bone);
+feed animals : (int, Animal);
+feed bones : (int, Bone);
 input clock : (int, ());              -- the current step. Without it, the herd stands still
 
 let step = clock + (animals | map(_ -> (0, ()))) | map((t, _) -> ((), t)) | reduce((_, ts) -> (((ts len, 1) sub, ts) get .0, 1) enlist);

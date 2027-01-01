@@ -11,10 +11,11 @@
 //!    exports and source names may read any item. Nested scopes import only from their parent,
 //!    and the root, which is a region, imports only inputs and traces.
 //! 2. **Feedback.** Every variable is bound exactly once, and has a time coordinate to advance.
-//! 3. **Names.** No two outputs share a name. An input imported twice has one shape.
+//! 3. **Names.** No two outputs share a name. Each input label is declared once.
 //! 4. **Limits.** Every `reduce(limit n, ..)` has `n` at least one.
-//! 5. **Indexes.** Every join, reduce, and arranged side of a half join reads an index. None is
-//!    built on its behalf.
+//! 5. **Indexes.** Joins, reductions, the lookup side of a half join and program outputs require indexes.
+//!    The renderer builds none on their behalf.
+//!    Each root `input` must be bound to a trace before rendering.
 //! 6. **Shapes.** Every collection has a known, concrete shape, and all uses of it agree: with
 //!    each other, with declarations, and with what the program's sources supply.
 //! 7. **Lambdas.** Every lambda compiles at the shapes it reads.
@@ -86,6 +87,10 @@ pub(crate) fn check(program: &Program, source: &dyn Fn(&Source) -> Option<RowSha
     let mut problems = Vec::new();
     if let Err(e) = program.root.check_indexes(None) { problems.push(e); }
     for import in &program.root.imports {
+        if let Source::Input(label) = &import.from {
+            problems.push(format!("input {label} needs a binding, as `{}=program::output`; use `feed` for a writable port", label.label()));
+            continue;
+        }
         let (Source::Trace(trace), Some(declared), Some(shape)) = (&import.from, &import.shape, source(&import.from)) else { continue };
         if shape != *declared {
             problems.push(format!("input {:?}, bound to {trace:?}, is declared {} but it is published as {}",
@@ -118,12 +123,12 @@ pub(crate) fn structure(program: &Program) -> Result<(), Vec<String>> {
     for export in &root.exports {
         if !outputs.insert(&export.name) { problems.push(format!("root: two outputs are named {:?}", export.name)); }
     }
-    let mut inputs = std::collections::HashMap::new();
+    let mut inputs = std::collections::HashSet::new();
     for import in &root.imports {
         match &import.from {
-            Source::Input(input) => {
-                if *inputs.entry(input).or_insert(&import.shape) != &import.shape {
-                    problems.push(format!("root: input {input} is declared at two shapes"));
+            Source::Feed(input) | Source::Input(input) => {
+                if !inputs.insert(input) {
+                    problems.push(format!("root: input {input} is declared twice"));
                 }
             }
             Source::Trace(_) => {}

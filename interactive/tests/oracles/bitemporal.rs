@@ -144,12 +144,12 @@ impl Fed {
 /// `(point, export)` checks made on worker 0.
 fn run(steps: Vec<Step>, workers: usize, shared: bool) -> usize {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
-        let text = if shared { PROGRAM.replace("input 1 as owners : (int, int);", "input 1 as owners_in : (int, int); input seed_owners : (int, int); let owners = owners_in + seed_owners;") } else { PROGRAM.to_string() };
+        let text = if shared { PROGRAM.replace("feed 1 as owners : (int, int);", "feed 1 as owners_in : (int, int); input seed_owners : (int, int); let owners = owners_in + seed_owners;") } else { PROGRAM.to_string() };
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(&text), [], 2).unwrap();
         if shared { program.bind([("seed_owners", "seed::seed_owners")]).unwrap(); }
         let mut server = Server::new();
         if shared {
-            let seed = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : (int, int); output seed_owners = rows;"#));
+            let seed = lower::lower_tree(parse::pipe::parse(r#"feed 0 as rows : (int, int); output seed_owners = rows;"#));
             server.install(worker, "seed", &seed).unwrap();
         }
         server.install_at(worker, "bank", &program, at((0, 0))).unwrap();
@@ -455,10 +455,10 @@ fn independent_inputs_and_time_shapes() {
             let mut server = Server::new();
             server.set_passes(interactive::passes::Config::all());
             let program = lower::lower_tree_at_width(parse::pipe::parse(r#"
-                input 0 as a : (int, int);
-                input 1 as b : (int, int);
+                feed 0 as a : (int, int);
+                feed 1 as b : (int, int);
                 s: {
-                    let seen = a | delay((_, v) -> (0, 0, (256, v call bit_length) mul)) | lift
+                    let seen = ::a | delay((_, v) -> (0, 0, (256, v call bit_length) mul)) | lift
                         | map((k, (_, (s, e, i))) -> (k, (s, e, i)));
                 }
                 output left = a;
@@ -520,11 +520,11 @@ fn independent_inputs_and_time_shapes() {
             }
 
             // A consumer advance cannot close points held open by a width-one import.
-            let producer = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : (int, int); output lagging = rows;"#));
+            let producer = lower::lower_tree(parse::pipe::parse(r#"feed 0 as rows : (int, int); output lagging = rows;"#));
             server.install(worker, "producer", &producer).unwrap();
             for width in [1, 2] {
                 let name = format!("consumer{width}");
-                let mut consumer = lower::lower_tree_at_width(parse::pipe::parse(&format!("input 0 as rows : (int, int); input lagging : (int, int); output {name} = rows + lagging;")), [], width).unwrap();
+                let mut consumer = lower::lower_tree_at_width(parse::pipe::parse(&format!("feed 0 as rows : (int, int); input lagging : (int, int); output {name} = rows + lagging;")), [], width).unwrap();
                 consumer.bind([("lagging", "producer::lagging")]).unwrap();
                 server.install_at(worker, &name, &consumer, at((0, 0))).unwrap();
                 server.seal(&name, &0.into(), &Antichain::from_elem(at((3, 0)))).unwrap();
@@ -554,12 +554,12 @@ fn independent_inputs_and_time_shapes() {
 #[test]
 fn regions_keep_both_root_coordinates_and_only_loops_add_rounds() {
     let src = r#"
-        input 0 as rows : (int, int);
+        feed 0 as rows : (int, int);
         let bundle = region {
-            let raw = rows | lift;
+            let raw = ::rows | lift;
             let traversal = loop {
                 let work = region {
-                    set next = rows | delay((_, d) -> (0, 0, d)) | lift;
+                    set next = ::rows | delay((_, d) -> (0, 0, d)) | lift;
                 };
             };
         };

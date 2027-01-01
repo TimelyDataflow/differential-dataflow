@@ -1,2 +1,2 @@
-input 0 as rows : (int, int);
+feed 0 as rows : (int, int);
 output out = rows | distinct;

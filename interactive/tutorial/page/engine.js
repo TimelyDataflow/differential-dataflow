@@ -14,6 +14,28 @@ function namesOf(call) {
 // Text without its comments. A string may hold a `--`, and stays as it is.
 const uncomment = text => text.replace(/("[^"]*")|--.*/g, '$1');
 
+// Root declarations only. Strings and comments may hold brackets, and # starts a lambda comment.
+function* ports(text, names) {
+  let depth = 0;
+  for (const m of text.matchAll(/"[^"]*"|--.*|#.*|[{}]|(?<![^\s;{}])(input|feed)\s+(\d*)/g)) {
+    if (m[0] === '{') depth++;
+    else if (m[0] === '}') depth--;
+    else if (!depth && m[1]) {
+      const label = m[2] || names?.nameIn(text.slice(m.index + m[0].length))[0];
+      yield { kind: m[1], label, at: m.index };
+    }
+  }
+}
+
+// Before `feed`, a saved program used `input` for both. Tutorial programs have no bindings.
+function upgradeFeeds(text, names, bindings = {}) {
+  for (const { kind, label, at } of [...ports(text, names)].reverse()) {
+    if (kind !== 'input' || (Object.hasOwn(bindings, label) && bindings[label])) continue;
+    text = text.slice(0, at) + 'feed' + text.slice(at + kind.length);
+  }
+  return text;
+}
+
 // --- Values. DDP writes (1, "a"); DDIR's feeds and reads write tuple(1,list(97)).
 // Each program has its own enums, and the order of an enum's variants is part of a value.
 function language({ nameIn, spelled }, program) {
@@ -141,11 +163,17 @@ function locate(module, { nameIn }, program, width, message) {
     const at = packed.indexOf('->' + body);
     if (at >= 0) return line(where[at]);
   }
-  if ((m = message.match(/unresolved name `([^`]+)`/))) {
-    for (let at = 0; at < program.length;) {
-      const [name, after] = nameIn(program.slice(at));
-      if (name === m[1]) return line(at);
-      at = name ? program.length - after.length : at + 1;
+  const bare = message.match(/bare name `([^`]+)` is not local to `::([^`]+)`/);
+  if ((m = bare ?? message.match(/unresolved name `([^`]+)`/))) {
+    // An outer declaration can precede or follow the use. Start inside the named scope.
+    const path = bare ? bare[2].split('::') : [];
+    const code = program.replace(/"[^"]*"|--.*|#.*/g, s => ' '.repeat(s.length));
+    for (let at = 0; at < code.length;) {
+      const [name, after] = nameIn(code.slice(at));
+      if (path.length) {
+        if (name === path[0] && /^\s*(?:=\s*(?:region|loop)|:)\s*\{/.test(after)) path.shift();
+      } else if (name === m[1] && !code.slice(0, at).trimEnd().endsWith('::')) return line(at);
+      at = name ? code.length - after.length : at + 1;
     }
     return;
   }

@@ -85,7 +85,7 @@ def graph_program():
         fields = list(schema)
         b = binders(schema)
         row = f'(({", ".join(b)}), ())'
-        lines.append(f'input {i} as {name}_rows : ({shape(fields, schema)}, ());')
+        lines.append(f'feed {i} as {name}_rows : ({shape(fields, schema)}, ());')
         if name in PRIMARY:
             lines.append(f'output {name} = {name}_rows | map({row} -> ({b[0]}, ({", ".join(b[1:])}))) | arrange;')
             for f in INDEXES[name]:
@@ -110,8 +110,8 @@ let replies = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, 
                       | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
 thread: {
     let below  = thread | map(((mid, root), ()) -> (mid, root))
-                        | join(replies, (_, (root, child)) -> ((child, root), ()));
-    set thread = (posts + below) | distinct;
+                        | join(::replies, (_, (root, child)) -> ((child, root), ()));
+    set thread = (::posts + below) | distinct;
 }
 output message_root = thread::thread | map(((mid, root), ()) -> (mid, root)) | arrange;
 output message_by_root = thread::thread | map(((mid, root), ()) -> (root, mid)) | arrange;''')

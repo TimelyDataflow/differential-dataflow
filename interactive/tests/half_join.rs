@@ -7,9 +7,9 @@ use interactive::server::Server;
 use interactive::{lower, parse};
 
 const PROGRAM: &str = r#"
-    input 0 as a_in : ((int, int), ());
+    feed 0 as a_in : ((int, int), ());
     let a = a_in | map(((k, x), ()) -> (k, x));
-    input 1 as b_in : ((int, int), ());
+    feed 1 as b_in : ((int, int), ());
     let b = b_in | map(((k, y), ()) -> (k, y));
 
     -- Each of `a`'s updates meets `b`'s at or before it, and each of `b`'s meets `a`'s strictly
@@ -22,14 +22,14 @@ const PROGRAM: &str = r#"
     -- Reachability from `a`'s keys along `b`'s edges, joining by each method.
     let roots = a | map((k, _) -> (k, ()));
     joined: {
-        let step = reach | join(b, (_, ((), dst)) -> (dst, ()));
-        set reach = roots + step | distinct;
+        let step = reach | join(::b, (_, ((), dst)) -> (dst, ()));
+        set reach = ::roots + step | distinct;
     }
     halved: {
-        let fwd = reach | lift | half_join(b, 0, (_, (((), dst), t)) -> (dst, ((), t)));
-        let rev = b | lift | half_join(reach, 1, (_, ((dst, ()), t)) -> (dst, ((), t)));
+        let fwd = reach | lift | half_join(::b, 0, (_, (((), dst), t)) -> (dst, ((), t)));
+        let rev = ::b | lift | half_join(reach, 1, (_, ((dst, ()), t)) -> (dst, ((), t)));
         let step = (fwd + rev) | delay((_, (_, t)) -> t) | map((n, _) -> (n, ()));
-        set reach = roots + step | distinct;
+        set reach = ::roots + step | distinct;
     }
     output reach_join = joined::reach;
     output reach_delta = halved::reach;
@@ -128,9 +128,9 @@ fn delta_joins_of_hot_keys_are_joins() {
 }
 
 const HOT_PRODUCER: &str = r#"
-    input 0 as rows : (int, int);
+    feed 0 as rows : (int, int);
     output a = rows;
-    input 1 as rows1 : (int, int);
+    feed 1 as rows1 : (int, int);
     output b = rows1;
 "#;
 
@@ -189,8 +189,8 @@ fn projection_sees_joined_data_time_at_the_stream_timestamp() {
 
     timely::execute_directly(|worker| {
         let src = r#"
-            input 0 as a : (int, int);
-            input 1 as b : (int, int);
+            feed 0 as a : (int, int);
+            feed 1 as b : (int, int);
             let stream = a | lift;
             let match_row = stream | half_join(b, 1);
             output bare = match_row;
@@ -257,7 +257,7 @@ fn delta_join_with_no_outer_coordinates() {
 fn join_and_reduce_preserve_zero_width() {
     timely::execute_directly(|worker| {
         let text = r#"
-            input 0 as a : (int, int);
+            feed 0 as a : (int, int);
             let b = a | join(a, (k, (v, _)) -> (k, v));
             let c = a | min;
             output rows = b | lift | half_join(c, 0, (k, ((v, w), ())) -> (k, (v, w)));

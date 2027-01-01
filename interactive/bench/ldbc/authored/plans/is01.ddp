@@ -1,6 +1,6 @@
 -- IS1. A person's profile: one lookup in the person primary key.
 
-input 0 as request : ((int, int), ());                    -- (rid, person)
+feed 0 as request : ((int, int), ());                    -- (rid, person)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 
 output answer  = request | map(((rid, who), ()) -> (who, rid))

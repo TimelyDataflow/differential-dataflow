@@ -8,23 +8,24 @@ use interactive::{lower, parse, passes::Config};
 
 type Snapshot = Vec<(String, String, i64)>;
 
-const PRODUCER: &str = r#"input 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> (src, dst));"#;
+const PRODUCER: &str = r#"feed 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> (src, dst));"#;
 
 /// A consumer of `edges`. Each install of it publishes its outputs under its own program name.
 fn consumer() -> String {
     format!(
         r#"
         input edges : (int, int);
-        input 0 as roots_in : ((int), ());
+        feed 0 as roots_in : ((int), ());
         let roots = roots_in | map(((n), ()) -> (n, ()));
         r: {{
-            let step = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-            set reach = roots + step | distinct;
+            let step = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+            set reach = ::roots + step | distinct;
         }}
         output hop = roots | join(edges, (n, (_, dst)) -> (dst, n));
         output degree = edges | map((k, _) -> k) | count;
         output reach = r::reach;
         output flipped = edges | map((src, dst) -> (dst, src));
+        output copy = edges | arrange;
 
         "#
     )
@@ -69,7 +70,7 @@ fn scenario(passes: Config) -> Vec<Snapshot> {
 
         // An importer installed over an existing trace.
         install(&mut server, worker, "early", &consumer());
-        exports.extend(["early::hop", "early::degree", "early::reach", "early::flipped"].map(String::from));
+        exports.extend(["early::hop", "early::degree", "early::reach", "early::flipped", "early::copy"].map(String::from));
         root(&mut server, "early", 1, 1);
         for name in ["prod", "early"] {
             server.seal(name, &0.into(), &Antichain::from_elem(host_time(2))).unwrap();
@@ -89,7 +90,7 @@ fn scenario(passes: Config) -> Vec<Snapshot> {
 
         // An importer installed after the trace has history.
         install(&mut server, worker, "late", &consumer());
-        exports.extend(["late::hop", "late::degree", "late::reach", "late::flipped"].map(String::from));
+        exports.extend(["late::hop", "late::degree", "late::reach", "late::flipped", "late::copy"].map(String::from));
         root(&mut server, "late", 2, 3);
         edge(&mut server, 2, 3, 1, 3);
         for name in ["prod", "early", "late"] {
@@ -136,11 +137,33 @@ fn install_operators(server: &mut Server, worker: &mut timely::worker::Worker, p
 }
 
 #[test]
+fn feedback_builds_only_the_indexes_in_the_plan() {
+    for passes in [Config::none(), Config::default()] {
+        // Each output builds one index. Only an independent arrange on the cycle builds another.
+        for (body, expected) in [
+            ("set s = x; output out = s;", 1),
+            ("set s = x + s | filter((k, _) -> (k, 9) lt) | map((k, v) -> ((k, 1) add, v)); output out = s;", 1),
+            ("set s = x + s | arrange; output out = s;", 2),
+            ("output out = x + s; set s = out;", 1),
+        ] {
+            timely::execute_directly(move |worker| {
+                let text = format!("feed x : (int, int); var s : (int, int); {body}");
+                let program = lower::lower_tree(parse::pipe::parse(&text));
+                let mut server = Server::new();
+                server.set_passes(passes);
+                let ops = install_operators(&mut server, worker, &program);
+                assert_eq!(ops.iter().filter(|n| *n == "CorgiArrange").count(), expected, "{text}\n{ops:?}");
+            });
+        }
+    }
+}
+
+#[test]
 fn two_readers_reuse_the_producers_index() {
     use interactive::plan;
     let text = r#"
         input edges as x : (int, int);
-        s: { let low = x | min; let bag = x | collect; }
+        s: { let low = ::x | min; let bag = ::x | collect; }
         output low = s::low;
         output bag = s::bag;
     "#;
@@ -152,7 +175,8 @@ fn two_readers_reuse_the_producers_index() {
                 &|t| server.source_shape(t), &passes).unwrap();
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
-            assert!(!ddp.contains("| arrange;"), "{ddp}");
+            // Only the two outputs, which leave the loop as rows.
+            assert_eq!(ddp.matches("| arrange").count(), 2, "{ddp}");
             // The plan can be authored directly, without any passes.
             let replay = report(&ddp, Config::none());
             assert!(plan.compare_final(&replay).is_empty());
@@ -207,8 +231,8 @@ fn concat_reads_each_occurrence_of_an_arranged_input() {
 
 #[test]
 fn row_readers_flatten_each_index_once() {
-    // Both written Arranges reuse the trace, even with passes off.
-    for passes in [Config::none(), Config::all()] {
+    // Both builds read the same rows. The default passes can remove both builds.
+    for (passes, builds) in [(Config::none(), 2), (Config::default(), 0)] {
         timely::execute_directly(move |worker| {
             let mut server = Server::new();
             install(&mut server, worker, "prod", PRODUCER);
@@ -222,8 +246,10 @@ fn row_readers_flatten_each_index_once() {
             "#));
             p.bind([("edges", "prod::edges")]).unwrap();
             let ops = install_operators(&mut server, worker, &p);
-            assert_eq!(ops.iter().filter(|n| *n == "CorgiAsCollection").count(), 1, "{ops:?}");
-            assert_eq!(ops.iter().filter(|n| *n == "CorgiArrange").count(), 2, "{ops:?}");
+            // Publishing a and b builds two more indexes.
+            assert_eq!(ops.iter().filter(|n| *n == "CorgiArrange").count(), builds + 2, "{ops:?}");
+            // Flatten the import once and each surviving index once.
+            assert_eq!(ops.iter().filter(|n| *n == "CorgiAsCollection").count(), builds + 1, "{ops:?}");
         });
     }
 }
@@ -234,8 +260,8 @@ fn regions_pass_indexes_in_both_directions() {
         input edges as x : (int, int);
         let bundle = region {
             let inner = region {
-                let rows = x;
-                let low = x | min;
+                let rows = ::x;
+                let low = ::x | min;
             };
         };
         output low = bundle::inner::low;
@@ -251,7 +277,7 @@ fn regions_pass_indexes_in_both_directions() {
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
             assert!(ddp.contains("let bundle = region {"), "{ddp}");
-            assert!(!ddp.contains("| arrange;"), "{ddp}");
+            assert!(!ddp.contains("| arrange"), "{ddp}");
             let replay = report(&ddp, Config::none());
             assert!(plan.compare_final(&replay).is_empty(), "{ddp}");
             server.set_passes(Config::none());

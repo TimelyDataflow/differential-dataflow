@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,7 +1,18 @@
+@@ -1,7 +1,9 @@
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input friend : (int, (int, int));
@@ -12,15 +12,6 @@
  let by_author_rows = message | map((id, (_, created, author, _, _, _, _, _, _, _, _, _, _)) -> (author, (created neg, id)));
 -output latest = by_author_rows | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten) | map((author, (_, (neg, id))) -> (author, (neg, id))) | arrange;
 -output newest = by_author_rows | map((author, (neg, _)) -> (author, neg)) | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | arrange;
-+let by_author_rows_idx = by_author_rows | arrange;
-+let latest_reduce = by_author_rows_idx | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
-+let latest_map = latest_reduce | map((author, (_, (neg, id))) -> (author, (neg, id)));
-+-- Renderer: publish the existing arrangement.
-+output latest = latest_map | arrange;
-+let newest_map = by_author_rows | map((author, (neg, _)) -> (author, neg));
-+let newest_idx = newest_map | arrange;
-+let newest_reduce = newest_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
-+-- Renderer: publish the existing arrangement.
-+output newest = newest_reduce | arrange;
-+-- Renderer: publish the existing arrangement.
++output latest = by_author_rows | arrange | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 20) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 20) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 20) min in let before = (end, count) sub in let keep = (((20, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten) | map((author, (_, (neg, id))) -> (author, (neg, id))) | arrange;
++output newest = by_author_rows | map((author, (neg, _)) -> (author, neg)) | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | arrange;
  output by_author = by_author_rows | arrange;

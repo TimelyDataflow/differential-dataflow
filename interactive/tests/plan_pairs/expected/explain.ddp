@@ -1,6 +1,6 @@
 -- Time lanes: epoch.
-input 0 as input0 : (int, int);
-input query : (int, (int, int));
+feed 0 as input0 : (int, int);
+feed query : (int, (int, int));
 let rows_map_map = input0 | map((_, a) -> ((a, (())), ()));
 let rows_map3_map_idx = rows_map_map | arrange;
 let rows_map_map_idx_reduce = rows_map3_map_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
@@ -62,5 +62,5 @@ let explain = loop {
     let item_map16 = item_reduce6 | map((k, v) -> (k.0, k.1));
     set demand_set_0 = item_map16;
 };
--- Renderer: build an export arrangement.
-output demand_0 = explain::demand_0;
+let item_idx = explain::demand_0 | arrange;
+output demand_0 = item_idx;

@@ -1,16 +1,10 @@
 --- parsed
 +++ lowered
-@@ -1,5 +1,10 @@
+@@ -1,5 +1,6 @@
 +-- Time lanes: epoch.
- input 0 as rows : (int, int);
--let left = rows | map((k, v) -> (k, (v, 1) add)) | filter((k, _) -> (k, 0) gt);
--let right = rows | map((k, v) -> (k, (v, 1) add)) | filter((k, _) -> (k, 10) lt);
--let same = rows | map((k, v) -> (k, (v, 1) add)) | filter((k, _) -> (k, 0) gt);
-+let left_map = rows | map((k, v) -> (k, (v, 1) add));
-+let left = left_map | filter((k, _) -> (k, 0) gt);
-+let right_map = rows | map((k, v) -> (k, (v, 1) add));
-+let right = right_map | filter((k, _) -> (k, 10) lt);
-+let same_map = rows | map((k, v) -> (k, (v, 1) add));
-+let same = same_map | filter((k, _) -> (k, 0) gt);
-+-- Renderer: build an export arrangement.
- output out = left + right + same;
+ feed 0 as rows : (int, int);
+ let left = rows | map((k, v) -> (k, (v, 1) add)) | filter((k, _) -> (k, 0) gt);
+ let right = rows | map((k, v) -> (k, (v, 1) add)) | filter((k, _) -> (k, 10) lt);
+ let same = rows | map((k, v) -> (k, (v, 1) add)) | filter((k, _) -> (k, 0) gt);
+-output out = left + right + same;
++output out = left + right + same | arrange;

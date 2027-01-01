@@ -1,25 +1,20 @@
 --- parsed
 +++ lowered
-@@ -1,28 +1,62 @@
+@@ -1,28 +1,44 @@
 -input store : (int, (int, int));
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
 +input store : (int, (int, int)); -- Reuse the bound trace's index.
- input 0 as intents : ((int, int, int), int);
--let reads = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));
--let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> ((wid, k), v));
-+let reads_filter = intents | filter(((_, r, _), _) -> (r, 1) eq);
-+let reads = reads_filter | map(((rid, _, k), e) -> ((rid, k), e));
-+let wr_all_filter = intents | filter(((_, r, _), _) -> (r, 0) eq);
-+let wr_all = wr_all_filter | map(((wid, _, k), v) -> ((wid, k), v));
+ feed 0 as intents : ((int, int, int), int);
+ let reads = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));
+ let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> ((wid, k), v));
  let wid = wr_all | map(((wid, k), v) -> (wid, (k, v)));
  let rk = reads | map(((rid, k), e) -> (k, (rid, e)));
 -let base = rk | join(store, (k, ((rid, e), (sw, v))) -> ((k, rid, e), (sw neg, v)));
-+let rk_idx = rk | arrange;
-+let base = rk_idx | join(store, (k, ((rid, e), (sw, v))) -> ((k, rid, e), (sw neg, v)));
++let base = rk | arrange | join(store, (k, ((rid, e), (sw, v))) -> ((k, rid, e), (sw neg, v)));
  let res = loop {
--    let wr_bad = wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
--    let writes = wid + (wr_bad | negate);
+-    let wr_bad = ::wid | join(rollback, (wid, (kv, ())) -> (wid, kv));
+-    let writes = ::wid + (wr_bad | negate);
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var rollback;
 +    let wid_idx = ::wid | arrange;
@@ -28,37 +23,24 @@
 +    let writes_neg = wr_bad | negate;
 +    let writes = ::wid + writes_neg;
      let wk = writes | map((wid, (k, v)) -> (k, (wid, v)));
--    let pairs = rk | join(wk, (k, ((rid, e), (wid, v))) -> ((k, rid, e), (wid neg, v))) | filter(((_, rid, _), (nw, _)) -> (nw neg, rid) lt);
--    let best = pairs + base | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
--    let bad_seen = best | filter(((_, _, e), (_, v)) -> (v, e) ne) | map(((_, rid, _), _) -> (rid, ()));
+-    let pairs = ::rk | join(wk, (k, ((rid, e), (wid, v))) -> ((k, rid, e), (wid neg, v))) | filter(((_, rid, _), (nw, _)) -> (nw neg, rid) lt);
+-    let best = pairs + ::base | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
 +    let rk_idx = ::rk | arrange;
 +    let wk_idx = wk | arrange;
-+    let pairs_join = rk_idx | join(wk_idx, (k, ((rid, e), (wid, v))) -> ((k, rid, e), (wid neg, v)));
-+    let pairs = pairs_join | filter(((_, rid, _), (nw, _)) -> (nw neg, rid) lt);
-+    let best_rows = pairs + ::base;
-+    let best_idx = best_rows | arrange;
-+    let best = best_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
-+    let bad_seen_filter = best | filter(((_, _, e), (_, v)) -> (v, e) ne);
-+    let bad_seen = bad_seen_filter | map(((_, rid, _), _) -> (rid, ()));
++    let pairs = rk_idx | join(wk_idx, (k, ((rid, e), (wid, v))) -> ((k, rid, e), (wid neg, v))) | filter(((_, rid, _), (nw, _)) -> (nw neg, rid) lt);
++    let best = pairs + ::base | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
+     let bad_seen = best | filter(((_, _, e), (_, v)) -> (v, e) ne) | map(((_, rid, _), _) -> (rid, ()));
      let seen = best | map(((k, rid, _), _) -> ((rid, k), ()));
--    let rkk = reads | map((rk, _) -> (rk, ()));
+     let rkk = ::reads | map((rk, _) -> (rk, ()));
 -    let unseen = rkk + (seen | negate);
--    let bad_absent = unseen | join(reads, ((rid, _), ((), e)) -> ((rid, e), ())) | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
+-    let bad_absent = unseen | join(::reads, ((rid, _), ((), e)) -> ((rid, e), ())) | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
 -    set rollback = bad_seen + bad_absent | distinct;
-+    let rkk = ::reads | map((rk, _) -> (rk, ()));
 +    let unseen_neg = seen | negate;
 +    let unseen = rkk + unseen_neg;
 +    let unseen_idx = unseen | arrange;
 +    let reads_idx = ::reads | arrange;
-+    let bad_absent_join = unseen_idx | join(reads_idx, ((rid, _), ((), e)) -> ((rid, e), ()));
-+    let bad_absent_filter = bad_absent_join | filter(((_, e), ()) -> (e, -1) ne);
-+    let bad_absent = bad_absent_filter | map(((rid, _), ()) -> (rid, ()));
-+    let rollback_rows = bad_seen + bad_absent;
-+    let rollback_map = rollback_rows | map(x -> (x, ()));
-+    let rollback_idx2 = rollback_map | arrange;
-+    let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+    let rollback_map2 = rollback_reduce | map((x, ()) -> x);
-+    set rollback = rollback_map2;
++    let bad_absent = unseen_idx | join(reads_idx, ((rid, _), ((), e)) -> ((rid, e), ())) | filter(((_, e), ()) -> (e, -1) ne) | map(((rid, _), ()) -> (rid, ()));
++    set rollback = bad_seen + bad_absent | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x);
  };
  let rb = res::rollback;
 -let wbad = wid | join(rb, (wid, (kv, ())) -> (wid, kv));
@@ -69,15 +51,11 @@
 +let wbad = wid_idx | join(rb_idx, (wid, (kv, ())) -> (wid, kv));
 +let committed_neg = wbad | negate;
 +let committed = wid + committed_neg;
-+let latest_map = committed | map((wid, (k, v)) -> (k, (wid neg, v)));
-+let latest_idx = latest_map | arrange;
-+let latest = latest_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
++let latest = committed | map((wid, (k, v)) -> (k, (wid neg, v))) | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
  let new_rows = latest | map((k, (nw, v)) -> (k, (nw neg, v)));
  let old_rows = latest | join(store, (k, (_, (sw, sv))) -> (k, (sw, sv)));
 -output rollback = rb;
 -output delta = new_rows + (old_rows | negate);
++output rollback = rb | arrange;
 +let delta_neg = old_rows | negate;
-+-- Renderer: build an export arrangement.
-+output delta = new_rows + delta_neg;
-+-- Renderer: build an export arrangement.
-+output rollback = res::rollback;
++output delta = new_rows + delta_neg | arrange;

@@ -12,7 +12,7 @@ Store 3 sold nothing, so it gets no answer, not even a zero.
 
 ```program
 -- Rows are (store, dollars).
-input sales : (int, int);
+feed sales : (int, int);
 
 output repeats = sales | count;
 output orders  = sales | map((store, _) -> store) | count;
@@ -40,7 +40,7 @@ The rows of an output are pairs, and `()` stands in for a value you do not need.
 Map each sale to `(store, ())` first, and then remove the repeats.
 
 ```solution
-input sales : (int, int);
+feed sales : (int, int);
 
 output repeats = sales | count;
 output orders  = sales | map((store, _) -> store) | count;

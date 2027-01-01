@@ -1,4 +1,3 @@
 -- Time lanes: epoch.
-input 0 as rows : (int, ());
--- Renderer: build an export arrangement.
-output out = rows | map((k, ()) -> (k call plan_pair_identity, ()));
+feed 0 as rows : (int, ());
+output out = rows | map((k, ()) -> (k call plan_pair_identity, ())) | arrange;

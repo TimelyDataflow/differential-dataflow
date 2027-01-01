@@ -1,5 +1,5 @@
 //! Feedback advances the last time coordinate, including at the root and inside regions.
-use interactive::{lower, parse, server::{host_time, Server}};
+use interactive::{lower, parse, passes::Config, server::{host_time, Server}};
 use timely::progress::Antichain;
 
 /// `seen` and `fresh` after each epoch, the epoch's rows fed at it and the input sealed past it.
@@ -25,11 +25,12 @@ fn run(src: &'static str, epochs: Vec<Vec<&'static str>>) -> Vec<(Vec<(String, S
 
 /// `seen` is everything `x` ever held: it takes what is new at each epoch, one epoch later, and
 /// keeps it after `x` lets go.
+/// When `seen_set` gains a row and `fresh` loses it, the two updates must cancel before the next epoch.
 const REMEMBER: &str = r#"
-    input 0 as x : (int, ());
+    feed 0 as x : (int, ());
     var seen_set : (int, ());
     output fresh = x - (x | join(seen_set, (k, ((), ())) -> (k, ())));
-    set seen_set = seen_set + fresh;
+    set seen_set = seen_set + fresh | arrange;
     output seen = seen_set;
 "#;
 
@@ -59,12 +60,12 @@ fn a_root_variable_is_its_set_value_one_epoch_later() {
 }
 
 const NESTED: &str = r#"
-    input 0 as x : (int, ());
+    feed 0 as x : (int, ());
     let bundle = region {
         let history = region {
             var seen : (int, ());
-            let fresh = x - (x | join(seen, (k, ((), ())) -> (k, ())));
-            set seen = seen + fresh;
+            let fresh = ::x - (::x | join(seen, (k, ((), ())) -> (k, ())));
+            set seen = seen + fresh | arrange;
         };
     };
     output seen = bundle::history::seen;
@@ -112,4 +113,43 @@ fn check_product_time(src: &'static str) {
         assert!(seen(1, 2).is_empty());
         assert_eq!(seen(1, 3), [("2".into(), 1)]);
     });
+}
+
+/// An inverse pair of maps can cancel, but bypassing the index between them
+/// lets a row and its retraction circulate after the last input has closed.
+#[test]
+fn inverse_maps_keep_the_index_on_the_feedback_path() {
+    let kept = |before: &str, x: &str| format!("let kept = {before} - ({before} | join({x}, (k, (old, _)) -> (k, old)));");
+    let indexed = "let table = kept + ::x | map((k, v) -> (v, k)) | arrange;";
+    let next = "table | map((v, k) -> (k, v))";
+    for body in [
+        format!("var before : (int, int); {}
+            output table = kept + x | map((k, v) -> (v, k));
+            set before = {next};", kept("before", "x")),
+        format!("let r = loop {{
+            var before : (int, int); {} {indexed} set before = {next};
+        }}; output table = r::table;", kept("before", "::x")),
+        format!("var before : (int, int);
+            let r = region {{ {} {indexed} let next = {next}; }};
+            set before = r::next; output table = r::table;", kept("::before", "::x")),
+    ] {
+        for passes in [Config::none(), Config::default(), Config::all()] {
+            let program = lower::lower_tree(parse::pipe::parse(&format!("feed x : (int, int); {body}")));
+            let finished = timely::execute_directly(move |worker| {
+                let mut server = Server::new();
+                server.set_passes(passes);
+                server.install(worker, "p", &program).unwrap();
+                server.feed("p", &"x".into(), "1 val=2", 0).unwrap();
+                server.seal("p", &"x".into(), &Antichain::new()).unwrap();
+                // A broken cycle would hang spin and worker shutdown.
+                let finished = (0..100).any(|_| {
+                    worker.step();
+                    server.finished("p::table").unwrap()
+                });
+                for id in worker.installed_dataflows() { worker.drop_dataflow(id); }
+                finished
+            });
+            assert!(finished, "{passes:?}: {body}");
+        }
+    }
 }

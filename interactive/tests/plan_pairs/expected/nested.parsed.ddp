@@ -1,10 +1,10 @@
-input 0 as edges : (int, int);
-input 1 as seeds : (int, ());
+feed 0 as edges : (int, int);
+feed 1 as seeds : (int, ());
 let outer = loop {
-    let starts = seeds + again;
+    let starts = ::seeds + again;
     let inner = loop {
-        let step = reached | join(edges, (_, ((), dst)) -> (dst, ()));
-        set reached = starts + step | distinct;
+        let step = reached | join(::edges, (_, ((), dst)) -> (dst, ()));
+        set reached = outer::starts + step | distinct;
     };
     set again = inner::reached | filter((k, ()) -> 0);
 };

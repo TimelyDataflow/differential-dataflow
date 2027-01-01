@@ -11,13 +11,13 @@ Inside the loop, each change now has three times: two from the log, and the roun
 DDIR does not treat any number of them as special, so you can have three kinds of time outside and loops within loops.
 
 ```program
-input links : (int, int);   -- from -> to
-input starts : (int, ());
+feed links : (int, int);   -- from -> to
+feed starts : (int, ());
 
 let search = loop {
     var seen : (int, ());
-    let next = seen | join(links, (from, ((), to)) -> (to, ()));
-    set seen = starts + next | distinct;
+    let next = seen | join(::links, (from, ((), to)) -> (to, ()));
+    set seen = ::starts + next | distinct;
 };
 
 output reached = search::seen;
@@ -50,8 +50,8 @@ Use `lift` and `delay` as in "Rows that expire", on the second part of the time 
 This time there is nothing to subtract.
 
 ```solution
-input links : (int, int);
-input starts : (int, ());
+feed links : (int, int);
+feed starts : (int, ());
 
 let open = links | lift
     | delay((_, (_, (report, day))) -> (report, (day, 1) add))
@@ -59,8 +59,8 @@ let open = links | lift
 
 let search = loop {
     var seen : (int, ());
-    let next = seen | join(open, (from, ((), to)) -> (to, ()));
-    set seen = starts + next | distinct;
+    let next = seen | join(::open, (from, ((), to)) -> (to, ()));
+    set seen = ::starts + next | distinct;
 };
 
 output reached = search::seen;

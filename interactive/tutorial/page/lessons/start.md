@@ -16,13 +16,13 @@ Then we let it move.
 
 ```program
 type Text = List(int);
-input routes : (Text, Text);   -- from -> to
-input home : (Text, ());
+feed routes : (Text, Text);   -- from -> to
+feed home : (Text, ());
 
 let search = loop {
     var seen : (Text, ());
-    let next = seen | join(routes, (from, ((), to)) -> (to, ()));
-    set seen = home + next | distinct;
+    let next = seen | join(::routes, (from, ((), to)) -> (to, ()));
+    set seen = ::home + next | distinct;
 };
 
 output reached = search::seen;

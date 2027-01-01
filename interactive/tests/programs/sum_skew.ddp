@@ -5,7 +5,7 @@
 -- uncommitted (⊥) lanes to typecheck (DDIR #817); now it is an ordinary program.
 enum Kind = Rare int | Common int;
 
-input 0 as pairs_in : ((int, int), ());
+feed 0 as pairs_in : ((int, int), ());
 let pairs = pairs_in | map(((a, b), ()) -> (a, b));
 
 let onlyRare   = pairs | map((a, b) -> (a, b inject Rare));

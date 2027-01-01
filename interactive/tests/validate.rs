@@ -11,12 +11,12 @@ use interactive::validate::validate;
 use interactive::{lower, parse};
 
 const PROGRAM: &str = r#"
-    input 0 as edges : (int, int);
+    feed 0 as edges : (int, int);
     let nodes = edges | map((a, _) -> (a, ())) | distinct;
     reach: {
         var seen : (int, ());
-        let next = seen | join(edges, (_, (_, dst)) -> (dst, ()));
-        set seen = nodes + next | distinct;
+        let next = seen | join(::edges, (_, (_, dst)) -> (dst, ()));
+        set seen = ::nodes + next | distinct;
     }
     output reached = reach::seen;
     output low = edges | lift | half_join(edges, 1, (k, ((_, v), t)) -> (k, (v, t))) | min;
@@ -52,6 +52,14 @@ fn install(p: &Program, config: Config) -> Result<Result<(), String>, String> {
 type Break = fn(&mut Program);
 
 #[test]
+fn a_reexport_still_requires_pairs() {
+    let mut program = lowered("input rows : int; output relay = rows;");
+    program.bind([("rows", "p::rows")]).unwrap();
+    let Err(problems) = validate(&program, &|_| Some(corgi::Shape::Int)) else { panic!("published a scalar") };
+    assert!(problems.iter().any(|e| e.contains("output `relay` needs rows of (key, val)")), "{problems:?}");
+}
+
+#[test]
 fn each_property_is_checked_and_named() {
     let good = lowered(PROGRAM);
     assert!(validate(&good, &|_| None).is_ok());
@@ -70,7 +78,7 @@ fn each_property_is_checked_and_named() {
         }),
         ("which is not a scope", |p| p.root.exports[0].value = Ref::ChildExport(0, 0)),
         ("export 7 of scope", |p| {
-            let Ref::ChildExport(_, e) = &mut p.root.exports[0].value else { panic!() };
+            let Node::Arrange(Ref::ChildExport(_, e)) = op(&mut p.root, |n| matches!(n, Node::Arrange(Ref::ChildExport(..)))) else { unreachable!() };
             *e = 7;
         }),
         ("reads import 9, which does not exist", |p| p.root.exports[0].value = Ref::Import(9)),
@@ -85,7 +93,8 @@ fn each_property_is_checked_and_named() {
         ("binds variable 5", |p| child(p).binds[0].var = 5),
         // Names.
         ("two outputs are named", |p| p.root.exports[1].name = p.root.exports[0].name.clone()),
-        ("declared at two shapes", |p| {
+        ("declared twice", |p| p.root.imports.push(p.root.imports[0].clone())),
+        ("declared twice", |p| {
             let mut import = p.root.imports[0].clone();
             import.shape = Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Unit]));
             p.root.imports.push(import);
@@ -106,20 +115,30 @@ fn each_property_is_checked_and_named() {
             let Node::Reduce { input, .. } = op(child(p), is_reduce) else { unreachable!() };
             *input = Ref::Var(0);
         }),
+        // A loop exit, a feed and a linear operator supply rows.
+        ("output `reached` requires an arrangement", |p| {
+            let Node::Arrange(rows) = op(&mut p.root, |n| matches!(n, Node::Arrange(Ref::ChildExport(..)))) else { unreachable!() };
+            p.root.exports[0].value = rows.clone();
+        }),
+        ("output `low` requires an arrangement", |p| p.root.exports[1].value = Ref::Import(0)),
+        ("output `reached` requires an arrangement", |p| {
+            let rows = p.root.items.iter().position(|i| matches!(i, Item::Op(Node::Linear { .. }))).unwrap();
+            p.root.exports[0].value = Ref::Local(rows);
+        }),
         // Shapes.
         ("conflicting shapes", |p| {
             let Node::Linear { ops, .. } = op(&mut p.root, |n| matches!(n, Node::Linear { .. })) else { unreachable!() };
             ops.push(LinearOp::Scale);
         }),
         ("has no shape", |p| p.root.items.push(Item::Op(Node::Concat(Vec::new())))),
-        ("import `edges` is declared", |p| {
-            let import = child(p).imports.iter_mut().find(|i| i.name == "edges").unwrap();
+        ("import `::edges` is declared", |p| {
+            let import = child(p).imports.iter_mut().find(|i| i.name == "::edges").unwrap();
             import.shape = Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Unit]));
         }),
         // A lambda that cannot be typed at the shape it reads.
         ("conflicting shapes", |p| {
             let Node::Linear { ops, .. } = op(&mut p.root, |n| matches!(n, Node::Linear { .. })) else { unreachable!() };
-            let mut other = lowered(r#"input 0 as rows : (int, int); output out = rows | map((k, v) -> (k, v.3));"#);
+            let mut other = lowered(r#"feed 0 as rows : (int, int); output out = rows | map((k, v) -> (k, v.3));"#);
             let Node::Linear { ops: wrong, .. } = op(&mut other.root, |_| true) else { unreachable!() };
             *ops = wrong.clone();
         }),

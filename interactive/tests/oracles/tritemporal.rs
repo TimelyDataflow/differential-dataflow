@@ -19,40 +19,40 @@ use timely::order::PartialOrder;
 // each inner loop. The result is SCC on the subgraph induced by the allowed nodes.
 // `count` depends on the outer feedback, so it cannot be hoisted out of the loop.
 const PROGRAM: &str = r#"
-    input 0 as edges_in : ((int, int), ());
+    feed 0 as edges_in : ((int, int), ());
     let edges = edges_in | map(((src, dst), ()) -> (src, dst));
     let trans = edges | map((src, dst) -> (dst, src));
     input allowed : (int, ());
     outer: {
-        let scc = edges + trim;
+        let scc = ::edges + trim;
         let degrees = scc | map((src, _) -> src) | count;
         fwd: {
-            let nodes = edges | map((_, dst) -> (dst, dst))
-                | join(allowed, (dst, (label, ())) -> (dst, label))
+            let nodes = ::edges | map((_, dst) -> (dst, dst))
+                | join(::allowed, (dst, (label, ())) -> (dst, label))
                 | delay((_, n) -> (0, 0, 0, 0, (256, n call bit_length) mul));
             let labels = proposals + nodes | min;
-            set proposals = labels | join(scc, (_, (label, dst)) -> (dst, label))
-                | join(allowed, (dst, (label, ())) -> (dst, label));
+            set proposals = labels | join(outer::scc, (_, (label, dst)) -> (dst, label))
+                | join(::allowed, (dst, (label, ())) -> (dst, label));
         }
-        let trim_fwd = edges
+        let trim_fwd = ::edges
             | join(fwd::labels, (src, (dst, label)) -> (dst, (src, label)))
             | join(fwd::labels, (dst, ((src, label), other)) -> (dst, (src, label, other)))
             | filter((_, (_, a, b)) -> (a, b) eq)
             | map((dst, (src, _, _)) -> (dst, src));
         bwd: {
-            let nodes = trans | map((_, dst) -> (dst, dst))
-                | join(allowed, (dst, (label, ())) -> (dst, label))
+            let nodes = ::trans | map((_, dst) -> (dst, dst))
+                | join(::allowed, (dst, (label, ())) -> (dst, label))
                 | delay((_, n) -> (0, 0, 0, 0, (256, n call bit_length) mul));
             let labels = proposals + nodes | min;
-            set proposals = labels | join(trim_fwd, (_, (label, dst)) -> (dst, label))
-                | join(allowed, (dst, (label, ())) -> (dst, label));
+            set proposals = labels | join(outer::trim_fwd, (_, (label, dst)) -> (dst, label))
+                | join(::allowed, (dst, (label, ())) -> (dst, label));
         }
-        let trim_bwd = trans
+        let trim_bwd = ::trans
             | join(bwd::labels, (src, (dst, label)) -> (dst, (src, label)))
             | join(bwd::labels, (dst, ((src, label), other)) -> (dst, (src, label, other)))
             | filter((_, (_, a, b)) -> (a, b) eq)
             | map((dst, (src, _, _)) -> (dst, src));
-        set trim = trim_bwd - edges;
+        set trim = trim_bwd - ::edges;
     }
     output scc = outer::scc;
     output degrees = outer::degrees;
@@ -157,7 +157,7 @@ struct Checks {
 fn run(steps: Vec<Step>, workers: usize) -> Checks {
     let guards = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
-        let allow = lower::lower_tree(parse::pipe::parse(r#"input 0 as rows : (int, ()); output allowed = rows;"#));
+        let allow = lower::lower_tree(parse::pipe::parse(r#"feed 0 as rows : (int, ()); output allowed = rows;"#));
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(PROGRAM), [], 3).unwrap();
         program.bind([("allowed", "allow::allowed")]).unwrap();
         server.install(worker, "allow", &allow).unwrap();

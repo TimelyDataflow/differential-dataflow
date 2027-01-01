@@ -166,11 +166,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_optimizer_can_share_an_explicit_arrange_with_its_input() {
+        use crate::passes::Config;
+        for (passes, shared) in [(Config::none(), false), (Config::default(), true)] {
+            timely::execute_directly(move |worker| {
+                let mut server = Server::new();
+                server.set_passes(passes);
+                let program = crate::lower::lower_tree(crate::parse::pipe::parse("
+                    func lowest<K> { input data : (K, int); output low = data | min; }
+                    feed rows : (int, int);
+                    let low = rows | min;
+                    let r = region { let low = ::rows | min; };
+                    let f = call lowest { data = rows | negate };
+                    output direct = low;
+                    output copy = low | arrange;
+                    output region_direct = r::low;
+                    output region_copy = r::low | arrange;
+                    output call_direct = f::low;
+                    output call_copy = f::low | arrange;
+                "));
+                let plan = server.prepare_at("p", &program, host_time(0)).unwrap();
+                // Installation must preserve the choice even if the server defaults change.
+                server.set_passes(if shared { Config::none() } else { Config::default() });
+                server.install_plan(worker, "p", &plan).unwrap();
+                let trace = |name: &str| server.traces[name].trace_box_unstable();
+                for prefix in ["", "region_", "call_"] {
+                    let direct = trace(&format!("p::{prefix}direct"));
+                    let copy = trace(&format!("p::{prefix}copy"));
+                    assert_eq!(Rc::ptr_eq(&direct, &copy), shared, "{prefix}copy");
+                }
+            });
+        }
+    }
+
+    #[test]
     fn releasing_the_last_reader_frees_the_trace_but_keeps_the_tap() {
         timely::execute_directly(|worker| {
             let mut server = Server::new();
             server.set_export_taps(true);
-            let program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
+            let program = crate::lower::lower_tree(crate::parse::pipe::parse("feed rows : (int, ()); output x = rows;"));
             server.install(worker, "p", &program).unwrap();
             let trace = Rc::downgrade(&server.traces["p::x"].trace_box_unstable());
             server.trim("p::x", None).unwrap();
@@ -187,8 +221,9 @@ mod tests {
     fn releasing_a_trace_keeps_existing_importers_live() {
         timely::execute_directly(|worker| {
             let mut server = Server::new();
-            let mut program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
+            let program = crate::lower::lower_tree(crate::parse::pipe::parse("feed rows : (int, ()); output x = rows;"));
             server.install(worker, "p", &program).unwrap();
+            let mut program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
             program.bind([("rows", "p::x")]).unwrap();
             server.install(worker, "copy", &program).unwrap();
 
@@ -214,7 +249,7 @@ mod tests {
     fn a_trim_while_the_probe_trails_the_upper_keeps_the_trace_loadable() {
         timely::execute_directly(|worker| {
             let mut server = Server::new();
-            let text = "input 0 as x_in : ((int), ()); input 1 as y_in : ((int), ()); output x = x_in; output y = y_in;";
+            let text = "feed 0 as x_in : ((int), ()); feed 1 as y_in : ((int), ()); output x = x_in; output y = y_in;";
             let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
             crate::passes::optimize(&mut program);
             server.install(worker, "p", &program).unwrap();

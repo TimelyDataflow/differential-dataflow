@@ -104,10 +104,22 @@ impl From<usize> for InputId {
 pub enum Source {
     /// A reference in the parent scope.
     Parent(Ref),
-    /// A program input, by its label (root only). Install gives it a slot of its own.
-    Input(InputId),
+    /// A private port. Install gives it a writable slot of its own.
+    Feed(InputId),
     /// A named external trace, always imported as an arrangement (root only).
     Trace(String),
+    /// A declared arrangement awaiting a binding to a published trace.
+    Input(InputId),
+}
+
+impl Source {
+    pub(crate) fn indexed(&self, parent: Option<(&[Item], &[bool])>) -> bool {
+        match self {
+            Self::Feed(_) => false,
+            Self::Input(_) | Self::Trace(_) => true,
+            Self::Parent(r) => parent.is_some_and(|(items, imports)| indexed(items, imports, r)),
+        }
+    }
 }
 
 /// The shape of a collection's rows. An operator that reads an index needs a `(key, val)` pair.
@@ -160,10 +172,10 @@ pub struct Bind {
 pub enum Node {
     Linear { input: Ref, ops: Vec<LinearOp> },
     Concat(Vec<Ref>),
-    /// Ensure an index, reusing one if supplied. Direct IR constructors must
+    /// Build a fresh index from rows. Direct IR constructors must
     /// provide an indexed input to both sides of Join, the second input of
-    /// HalfJoin, and the input of Reduce. Arrange, Reduce and bound traces
-    /// guarantee one, including through imports and region exports.
+    /// HalfJoin, the input of Reduce, and each root export. Arrange, Reduce
+    /// and bound traces guarantee one, including through imports and region exports.
     /// Re-lower old programs that relied on implicit reader builds.
     Arrange(Ref),
     /// `projection` is a lambda over `(key, (left val, right val))` giving `(key', val')`.
@@ -183,10 +195,9 @@ pub enum Node {
     Host { input: Ref, operator: String },
 }
 
-/// Only Index demands an indexed predecessor. Ensure is the Arrange boundary
-/// itself, which can reuse an index or build one from rows.
+/// A row reader can flatten an index. An index reader requires an indexed predecessor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Access { Rows, Index, Ensure }
+pub(crate) enum Access { Rows, Index }
 
 // One edge order and policy for read-only walks and in-place remapping.
 // The same match borrows the node either immutably or mutably.
@@ -194,8 +205,7 @@ macro_rules! inputs {
     ($node:expr) => {{
         use Access::*;
         let (first, second, rest) = match $node {
-            Node::Linear { input, .. } | Node::Inspect { input, .. } | Node::Host { input, .. } => (Some((input, Rows)), None, None),
-            Node::Arrange(input) => (Some((input, Ensure)), None, None),
+            Node::Linear { input, .. } | Node::Inspect { input, .. } | Node::Host { input, .. } | Node::Arrange(input) => (Some((input, Rows)), None, None),
             Node::Reduce { input, .. } => (Some((input, Index)), None, None),
             Node::Join { left, right, .. } => (Some((left, Index)), Some((right, Index)), None),
             Node::HalfJoin { stream, arrangement, .. } => (Some((stream, Rows)), Some((arrangement, Index)), None),
@@ -223,21 +233,28 @@ impl Node {
 
 /// A region preserves indexes in both directions. Follow just the selected
 /// export, resolving a forwarded import in its parent. Loop exits retime rows.
-pub(crate) fn indexed(items: &[Item], imports: &[bool], r: &Ref) -> bool {
-    fn supplies(items: &[Item], r: &Ref, imported: &dyn Fn(usize) -> bool) -> bool {
-        match r {
-            Ref::Local(i) => matches!(items.get(*i), Some(Item::Op(n)) if n.indexed()),
-            Ref::Import(i) => imported(*i),
-            Ref::Var(_) => false,
+pub(crate) fn indexed<'a>(mut items: &'a [Item], imports: &[bool], mut r: &'a Ref) -> bool {
+    // A chain of sibling regions can be arbitrarily long. Keep only the open regions.
+    let mut parents = smallvec::SmallVec::<[(&[Item], &Scope); 1]>::new();
+    loop {
+        match *r {
+            Ref::Local(i) => return matches!(items.get(i), Some(Item::Op(n)) if n.indexed()),
+            Ref::Var(_) => return false,
+            Ref::Import(i) => {
+                let Some((parent, child)) = parents.pop() else { return imports.get(i).copied().unwrap_or(false) };
+                let Source::Parent(input) = &child.imports[i].from else { return false };
+                items = parent;
+                r = input;
+            }
             Ref::ChildExport(i, e) => {
-                let Some(Item::Sub(child)) = items.get(*i) else { return false };
-                child.kind == ScopeKind::Region && supplies(&child.items, &child.exports[*e].value, &|k| {
-                    matches!(&child.imports[k].from, Source::Parent(r) if supplies(&items[..*i], r, imported))
-                })
+                let Some(Item::Sub(child)) = items.get(i) else { return false };
+                if child.kind == ScopeKind::Loop { return false; }
+                parents.push((&items[..i], child));
+                items = &child.items;
+                r = &child.exports[e].value;
             }
         }
     }
-    supplies(items, r, &|i| imports.get(i).copied().unwrap_or(false))
 }
 
 impl Scope {
@@ -259,14 +276,11 @@ impl Scope {
 
     /// A parent edge retains its representation on entry into a child.
     pub(crate) fn import_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Vec<bool> {
-        self.imports.iter().map(|i| match &i.from {
-            Source::Input(_) => false,
-            Source::Trace(_) => true,
-            Source::Parent(r) => parent.is_some_and(|(items, imports)| indexed(items, imports, r)),
-        }).collect()
+        self.imports.iter().map(|i| i.from.indexed(parent)).collect()
     }
 
     /// Assumes a well-linked tree. No inference or repair of missing Arrange nodes.
+    /// Only the root, which has no parent, publishes its exports. Any other scope can export rows.
     pub(crate) fn check_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Result<(), String> {
         let imports = self.import_indexes(parent);
         for (i, item) in self.items.iter().enumerate() {
@@ -278,6 +292,13 @@ impl Scope {
                         return Err(format!("{}/n{i} ({}) requires an arrangement of {r:?}", self.name,
                             self.labels.get(i).map_or("unlabelled", String::as_str)));
                     }
+                }
+            }
+        }
+        if parent.is_none() {
+            for export in &self.exports {
+                if !indexed(&self.items, &imports, &export.value) {
+                    return Err(format!("{}: output `{}` requires an arrangement of {:?}", self.name, export.name, export.value));
                 }
             }
         }
@@ -416,14 +437,17 @@ impl Program {
         Ok(())
     }
 
-    /// Bind root inputs to published traces, as a load does: each `(label, trace)` makes the input
-    /// with that label read the trace instead of being fed. A bound input keeps the shape it
-    /// declares, which install checks against the trace's.
+    /// Bind root inputs to published traces without changing the graph.
+    /// Install checks the declared shape against the published trace.
     pub fn bind<'a>(&mut self, bindings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
         for (label, trace) in bindings {
+            let id = InputId::parse(label);
             let import = self.root.imports.iter_mut()
-                .find(|import| matches!(&import.from, Source::Input(id) if *id == InputId::parse(label)))
+                .find(|import| matches!(&import.from, Source::Input(i) | Source::Feed(i) if *i == id))
                 .ok_or_else(|| format!("binding names no input {label:?}"))?;
+            if matches!(import.from, Source::Feed(_)) {
+                return Err(format!("cannot bind feed {label:?} to a trace; declare it with `input`"));
+            }
             if import.shape.is_none() { return Err(format!("input {label:?} declares no shape")); }
             import.from = Source::Trace(crate::names::canonical(trace));
         }
@@ -472,8 +496,15 @@ impl Scope {
             if index == next { self.imports.push(import); }
             remap.push(index);
         }
-        let mut changed = remap.len() != self.imports.len();
+        let changed = remap.len() != self.imports.len();
         if changed { self.for_each_ref(|r| if let Ref::Import(i) = r { *i = remap[*i]; }); }
+        changed | self.intern_child_imports()
+    }
+
+    /// Repeated references to a parent binding share an edge, even when the root's
+    /// separate input declarations happen to bind the same trace.
+    pub(crate) fn intern_child_imports(&mut self) -> bool {
+        let mut changed = false;
         for item in &mut self.items {
             if let Item::Sub(child) = item { changed |= child.intern_imports(); }
         }
@@ -518,6 +549,7 @@ fn dump_scope_body(s: &Scope, indent: usize) {
     for (k, imp) in s.imports.iter().enumerate() {
         let from = match &imp.from {
             Source::Parent(r) => fmt_ref(r),
+            Source::Feed(id) => format!("feed {}", id.label()),
             Source::Input(id) => format!("input {}", id.label()),
             Source::Trace(n) => format!("import {:?}", n),
         };
@@ -600,17 +632,18 @@ mod tests {
                 Import { name: "0".into(), from: Source::Input(0.into()), shape: None },
                 Import { name: "1".into(), from: Source::Input(1.into()), shape: None },
             ],
-            items: vec![Item::Sub(inner)], // item 0 = the reach sub-scope
-            exports: vec![Export { name: "result".into(), value: Ref::ChildExport(0, 0), shape: None }],
+            // item 0 = the reach sub-scope, which exports rows, and item 1 their index, to publish
+            items: vec![Item::Sub(inner), Item::Op(Node::Arrange(Ref::ChildExport(0, 0)))],
+            exports: vec![Export { name: "result".into(), value: Ref::Local(1), shape: None }],
             ..Scope::new(ScopeKind::Region, "root")
         };
         let prog = Program::new(root, 1);
 
-        assert_eq!(prog.root.items.len(), 1);
+        assert_eq!(prog.root.items.len(), 2);
         assert!(matches!(prog.root.items[0], Item::Sub(_)));
         let Item::Sub(reach) = &prog.root.items[0] else { unreachable!() };
         assert_eq!(reach.vars.len(), 1);
-        assert!(matches!(prog.root.exports[0].value, Ref::ChildExport(0, 0)));
+        assert!(matches!(prog.root.items[1], Item::Op(Node::Arrange(Ref::ChildExport(0, 0)))));
         assert_eq!(prog.root.imports[0].from, Source::Input(0.into()));
         assert!(matches!(reach.binds[0].value, Ref::Local(3)));
         prog.root.check_indexes(None).unwrap();

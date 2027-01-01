@@ -48,7 +48,7 @@ pub(crate) fn is_source(name: &str) -> bool {
 /// `diag.time`) to that source, as the server binds its diagnostics program.
 pub fn bind_sources(program: &mut crate::scope_ir::Program) -> Result<(), String> {
     let bindings: Vec<(&str, &str)> = SOURCES.iter().map(|source| (&source["diag.".len()..], *source))
-        .filter(|(label, _)| program.root.imports.iter().any(|i| i.name == *label)).collect();
+        .filter(|(label, _)| program.root.imports.iter().any(|i| i.name == *label && matches!(i.from, crate::scope_ir::Source::Input(_)))).collect();
     program.bind(bindings)
 }
 

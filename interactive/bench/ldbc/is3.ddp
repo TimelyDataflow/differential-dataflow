@@ -1,5 +1,5 @@
 -- IS3: request(request_id, person_id). Full friend list, newest friendship first.
-input 0 as request : ((int, int), ());
+feed 0 as request : ((int, int), ());
 input edge : (int, (int, int));
 input person : (int, (List(int), List(int), int));
 let friends = request | map(((rid, pid), ()) -> (pid, rid))

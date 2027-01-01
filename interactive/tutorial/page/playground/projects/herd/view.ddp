@@ -8,7 +8,7 @@ enum Part = Triangle (Whole, Whole, Whole, Whole) | Instance (Real, (Real, Real,
 
 struct Move = { button: int, shift: int, from: (int, int), to: (int, int) };
 input motion : (int, Move);
-input start : ((), (int, int, int));  -- the first view: degrees around, degrees up, and centimetres away
+feed start : ((), (int, int, int));  -- the first view: degrees around, degrees up, and centimetres away
 input models : (int, Part);
 input valley : (int, Part);
 input herd : (int, Part);

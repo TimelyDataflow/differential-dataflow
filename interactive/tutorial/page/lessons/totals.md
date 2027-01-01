@@ -11,7 +11,7 @@ The two outputs differ only in what each sale adds: 1 for `orders`, and its doll
 
 ```program
 -- Rows are (store, dollars).
-input sales : (int, int);
+feed sales : (int, int);
 
 output orders = sales | map((store, _) -> store) | count;
 output total  = sales | scale | count;
@@ -38,7 +38,7 @@ Sales are added together when `scale` leaves them with the same row.
 Give every sale the same one: map it to `((), dollars)` first.
 
 ```solution
-input sales : (int, int);
+feed sales : (int, int);
 
 output orders = sales | map((store, _) -> store) | count;
 output total  = sales | scale | count;

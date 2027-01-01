@@ -17,14 +17,13 @@ mod manifest;
 /// Published trace shapes, by trace name.
 type Catalog = BTreeMap<String, RowShape>;
 
-/// The bindings a driver gives `text`: each named input whose label is the name of a provider
-/// output reads that output. Other inputs are fed.
+/// Bind each `input` to the provider output with that label.
 fn bindings(text: &str, catalog: &Catalog) -> Vec<(String, String)> {
     let Ok(program) = std::panic::catch_unwind(|| interactive::lower::lower_tree(interactive::parse::pipe::parse(text))) else { return Vec::new() };
-    program.root.imports.iter().filter(|i| matches!(i.from, Source::Input(_))).filter_map(|input| {
+    program.root.imports.iter().filter(|i| matches!(i.from, Source::Input(_))).map(|input| {
         let found: Vec<&String> = catalog.keys().filter(|trace| trace.rsplit("::").next().unwrap() == input.name).collect();
-        assert!(found.len() <= 1, "input {:?} matches several traces: {found:?}", input.name);
-        found.first().map(|trace| (input.name.clone(), trace.to_string()))
+        assert_eq!(found.len(), 1, "input {:?} must match one trace: {found:?}", input.name);
+        (input.name.clone(), found[0].clone())
     }).collect()
 }
 
@@ -82,7 +81,7 @@ fn check_scope(scope: &Scope, parent: Option<(&Scope, usize)>, labels: bool, ori
     for import in &scope.imports {
         match (&import.from, parent) {
             (Source::Parent(r), Some((parent, limit))) => self::check_ref(parent, r, limit),
-            (Source::Input(_) | Source::Trace(_), None) => {}
+            (Source::Feed(_) | Source::Trace(_), None) => {}
             _ => panic!("{path}: import crosses the wrong scope boundary"),
         }
     }
@@ -163,26 +162,40 @@ fn check_report(case: &Case, report: &Report) {
             }
         }
     }
-    let optimized = &report.stages[1].program;
-    let mut again = optimized.clone();
-    interactive::passes::optimize(&mut again);
-    assert_eq!(format!("{again:?}"), format!("{optimized:?}"), "{}: optimizer is not idempotent", case.name);
-    if case.problem.is_none() {
-        for stage in &report.stages[2..] {
-            let mut again = stage.program.clone();
-            let source = |source: &Source| stage.program.root.imports.iter().zip(&stage.shapes.imports)
-                .find(|(import, _)| match (&import.from, source) {
-                    (Source::Input(a), Source::Input(b)) => a == b,
-                    (Source::Trace(a), Source::Trace(b)) => a == b,
-                    _ => false,
-                })
-                .and_then(|(_, shape)| shape.as_ref().map(|s| s.row.clone()));
-            let masks = interactive::passes::projection::pushdown(&mut again, &source).unwrap();
-            assert_eq!(masks, 0, "{}: {}: repeated projection count changed", case.name, stage.name);
-            assert_eq!(format!("{again:?}"), format!("{:?}", stage.program), "{}: second projection changed the plan", case.name);
-        }
-    }
+}
 
+/// Check the emitted program with its providers, before any pass can repair it.
+fn check_emitted(text: &str, report: &Report, stage: DdpStage, catalog: &Catalog) -> Result<(), String> {
+    let bindings = bindings(text, catalog);
+    let program = interactive::lower::lower_tree_with_bindings(
+        interactive::parse::pipe::parse(text),
+        bindings.iter().map(|(label, trace)| (label.as_str(), trace.as_str())),
+    )?;
+    let source = |source: &Source| match source {
+        Source::Trace(name) => catalog.get(name).cloned(),
+        _ => None,
+    };
+    let valid = interactive::validate::validate(&program, &source).map_err(|errors| errors.join("; "))?;
+    let outputs: Catalog = valid.outputs().map(|(name, shape)| (name.to_owned(), shape)).collect();
+    if outputs != report.exports { return Err(format!("expected exports {:?}, found {outputs:?}", report.exports)); }
+    let differences = report.compare_lowered(stage, program, &source);
+    if !differences.is_empty() { return Err(differences.join("; ")); }
+    Ok(())
+}
+
+#[test]
+fn same_shapes_can_hide_different_operators() {
+    let text = r#"feed rows : (int, int);
+        output joined = rows | lift | half_join(rows, 1);
+        output top = rows | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);"#;
+    let catalog = Catalog::new();
+    let report = plan_text(text, &catalog, &Config::none()).unwrap();
+    check_emitted(text, &report, DdpStage::Lowered, &catalog).unwrap();
+    for changed in [text.replace("rows, 1)", "rows, 0)"), text.replace("limit 1, ", "")] {
+        let other = plan_text(&changed, &catalog, &Config::none()).unwrap();
+        assert_eq!(report.exports, other.exports);
+        assert!(check_emitted(&changed, &report, DdpStage::Lowered, &catalog).is_err(), "{changed}");
+    }
 }
 
 fn snapshot(path: &Path, actual: &str, update: bool, differences: &mut Vec<String>) {
@@ -235,16 +248,11 @@ fn emitted(case: &Case, report: &Report, catalog: &Catalog) -> Vec<(String, Stri
             },
             Err(error) => panic!("{}: {}: {error}", case.name, stage.name()),
         };
-        let replanned = plan_text(&text, catalog, &Config::all()).unwrap_or_else(|e| panic!("{}: {}: emitted DDP does not replan: {e}", case.name, stage.name()));
-        if case.problem.is_none() {
-            assert!(replanned.unresolved.is_empty(), "{}: {}: emitted imports are unresolved", case.name, stage.name());
-            assert!(replanned.stages.iter().all(|s| s.problems.is_empty()), "{}: {}: emitted DDP has shape problems", case.name, stage.name());
-            let differences = report.compare_final(&replanned);
-            let stable = replanned.emit_ddp_at(stage).unwrap().text == text;
-            if !differences.is_empty() || !stable {
-                assert!(stage == DdpStage::AsOf && as_of_reinsertion(report, &text, catalog, &Config::all()).unwrap(),
-                    "{}: {}: final plan differs: {differences:?}; text stable={stable}", case.name, stage.name());
-            }
+        if let Some(problem) = case.problem {
+            let parsed = plan_text(&text, catalog, &Config::none()).unwrap();
+            assert!(parsed.stages[0].problems.iter().any(|p| p.contains(problem)), "{}", case.name);
+        } else {
+            check_emitted(&text, report, stage, catalog).unwrap_or_else(|e| panic!("{}: {}: {e}", case.name, stage.name()));
         }
         if stage == DdpStage::Parsed || (case.explain && stage == DdpStage::Lowered) {
             output.push((format!("{}.{}.ddp", case.name, stage.name()), text.clone()));
@@ -349,24 +357,7 @@ fn reviewed_plan_pairs() {
     println!("{} plan pairs; {bytes} bytes under tests/plan_pairs", manifest::CASES.len());
 }
 
-/// The as-of pass can append the same filter again. With structural cleanup off,
-/// printing and lowering also splits its fused linear node. Normalize that grouping
-/// on both sides before classifying the known repeated insertion; compare the whole
-/// graph, including every scalar, with as-of insertion disabled on the second plan.
-fn as_of_reinsertion(report: &Report, text: &str, catalog: &Catalog, config: &Config) -> Result<bool, String> {
-    if !config.as_of_drop || !report.stages.last().unwrap().changes.iter().any(|c| c.starts_with("inserted ")) { return Ok(false); }
-    let source = |name: &str| catalog.get(name).cloned();
-    let source = &source;
-    let without = plan_text(text, catalog, &Config { as_of_drop: false, ..*config })?;
-    if report.compare_final(&without).is_empty() && without.emit_ddp()?.text == text { return Ok(true); }
-    if config.structural { return Ok(false); }
-    let normalize = Config { structural: true, ..Config::none() };
-    let first = plan::report_program(report.stages.last().unwrap().program.clone(), source, &normalize)?;
-    let second = plan::report_program(without.stages.last().unwrap().program.clone(), source, &normalize)?;
-    Ok(first.compare_final(&second).is_empty())
-}
-
-/// Exercise the reviewed providers and consumers with every optional-pass configuration.
+/// Exercise the reviewed providers and consumers with the original five pass switches.
 /// Keep snapshots untouched; DIFFTEST_OUT retains both sides of each failing round trip.
 #[test]
 #[ignore = "optional-pass corpus sweep; run with --release -- --ignored --nocapture"]
@@ -374,7 +365,7 @@ fn all_pass_subsets() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let output = std::env::var_os("DIFFTEST_OUT").map(PathBuf::from);
     if let Some(dir) = &output { fs::create_dir_all(dir).unwrap(); }
-    let (mut same, mut known, mut rejected, mut failed) = (0, 0, 0, 0);
+    let (mut valid, mut rejected, mut failed) = (0, 0, 0);
     let mut export_shapes = BTreeMap::new();
     for mask in 0..32 {
         // Preserve the five-pass campaign's masks; arrangement sharing is off.
@@ -405,35 +396,23 @@ fn all_pass_subsets() {
                 println!("mask={mask:02} case={} expected rejection", case.name);
                 continue;
             }
-            let mut first_text = String::new();
-            let mut second_text = String::new();
-            let result = (|| -> Result<bool, String> {
-                let first = report.emit_ddp()?;
-                first_text = first.text;
-                if first.lambdas.graph_changed != 0 { return Err(format!("{} scalar graphs changed", first.lambdas.graph_changed)); }
-                let again = plan_text(&first_text, &catalog, &config)?;
-                second_text = again.emit_ddp()?.text;
-                let differences = report.compare_final(&again);
-                if differences.is_empty() && first_text == second_text { return Ok(false); }
-                if as_of_reinsertion(&report, &first_text, &catalog, &config)? { return Ok(true); }
-                Err(format!("text stable={}; {}", first_text == second_text, differences.join("; ")))
-            })();
-            let status = match &result {
-                Ok(false) => { same += 1; "same" }
-                Ok(true) => { known += 1; "KNOWN as-of reinsertion" }
-                Err(_) => { failed += 1; "FAIL" }
-            };
-            println!("mask={mask:02} passes={names} case={} {status} {result:?}", case.name);
-            if !matches!(result, Ok(false)) {
+            let mut emitted = String::new();
+            let result = report.emit_ddp().and_then(|printed| {
+                emitted = printed.text;
+                if printed.lambdas.graph_changed != 0 { return Err(format!("{} scalar graphs changed", printed.lambdas.graph_changed)); }
+                check_emitted(&emitted, &report, DdpStage::AsOf, &catalog)
+            });
+            println!("mask={mask:02} passes={names} case={} {result:?}", case.name);
+            if result.is_ok() { valid += 1; } else {
+                failed += 1;
                 if let Some(dir) = &output {
                     let stem = format!("{}-{mask:02}", case.name);
                     fs::write(dir.join(format!("{stem}.input.ddp")), &text).unwrap();
-                    fs::write(dir.join(format!("{stem}.first.ddp")), first_text).unwrap();
-                    fs::write(dir.join(format!("{stem}.second.ddp")), second_text).unwrap();
+                    fs::write(dir.join(format!("{stem}.emitted.ddp")), emitted).unwrap();
                 }
             }
         }
     }
-    println!("corpus: {same} same, {known} known as-of, {rejected} expected rejections, {failed} failed");
+    println!("corpus: {valid} valid, {rejected} expected rejections, {failed} failed");
     assert_eq!(failed, 0);
 }

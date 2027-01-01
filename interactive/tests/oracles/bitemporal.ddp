@@ -2,9 +2,9 @@
 -- `bitemporal.rs` has the driver and the oracle.
 -- Deposits: an account, each row's multiplicity its amount. Owners: account -> owner.
 -- Links: account -> account.
-input 0 as deposits : (int, ());
-input 1 as owners : (int, int);
-input 2 as links_in : ((int, int), ());
+feed 0 as deposits : (int, ());
+feed 1 as owners : (int, int);
+feed 2 as links_in : ((int, int), ());
 let links = links_in | map(((a, b), ()) -> (a, b));
 
 output balance = deposits | map((acct, ()) -> acct) | count;
@@ -12,8 +12,8 @@ let by_owner = balance | join(owners, (acct, (bal, owner)) -> (owner, (bal, acct
 let roots = balance | filter((_, bal) -> (bal, 0) gt) | map((acct, _) -> (acct, ()));
 
 search: {
-    let proposals = reach | join(links, (_, (_, dst)) -> (dst, ()));
-    set reach = roots + proposals | distinct;
+    let proposals = reach | join(::links, (_, (_, dst)) -> (dst, ()));
+    set reach = ::roots + proposals | distinct;
 }
 
 output owner_total = deposits | join(owners, (acct, ((), owner)) -> owner) | count;

@@ -3,7 +3,7 @@
 -- monotone accumulation, k capped at 141. Rolls are closed-form.
 -- input 0: (row, col, code) 1-indexed; 'O'=79 '#'=35 '.'=46
 
-input 0 as cells_in : ((int, int, int), ());
+feed 0 as cells_in : ((int, int, int), ());
 let cells = cells_in | map(((r, c, code), ()) -> ((r, c), code));
 let rocks0 = cells | filter((_, code) -> (code, 79) eq) | map(((r, c), _) -> ((0, r, c), ()));
 let cubes  = cells | filter((_, code) -> (code, 35) eq) | map((rc, _) -> (rc, ()));
@@ -31,7 +31,7 @@ spin: {
 
     -- roll north: blocker = nearest cube above; rank among segment peers
     let bn = cur | map(((k, r, c), _) -> (c, (k, r)))
-        | join(cubcol, (c, ((k, r), rc)) -> ((c, k, r), rc))
+        | join(::cubcol, (c, ((k, r), rc)) -> ((c, k, r), rc))
         | filter(((_, _, r), rc) -> (rc, r) lt)
         | map(((c, k, r), rc) -> ((k, r, c), (1000000, rc) sub)) | min
         | map((x, v) -> (x, (1000000, v) sub));
@@ -44,7 +44,7 @@ spin: {
 
     -- roll west
     let bw = osn | map(((k, r, c), _) -> (r, (k, c)))
-        | join(cubrow, (r, ((k, c), cc)) -> ((r, k, c), cc))
+        | join(::cubrow, (r, ((k, c), cc)) -> ((r, k, c), cc))
         | filter(((_, _, c), cc) -> (cc, c) lt)
         | map(((r, k, c), cc) -> ((k, r, c), (1000000, cc) sub)) | min
         | map((x, v) -> (x, (1000000, v) sub));
@@ -57,7 +57,7 @@ spin: {
 
     -- roll south: blocker = nearest cube below; rank counts peers >= r
     let bs = osw | map(((k, r, c), _) -> (c, (k, r)))
-        | join(cubcol, (c, ((k, r), rc)) -> ((c, k, r), rc))
+        | join(::cubcol, (c, ((k, r), rc)) -> ((c, k, r), rc))
         | filter(((_, _, r), rc) -> (rc, r) gt)
         | map(((c, k, r), rc) -> ((k, r, c), rc)) | min;
     -- ((k, r, c), b)
@@ -68,7 +68,7 @@ spin: {
 
     -- roll east
     let be = oss | map(((k, r, c), _) -> (r, (k, c)))
-        | join(cubrow, (r, ((k, c), cc)) -> ((r, k, c), cc))
+        | join(::cubrow, (r, ((k, c), cc)) -> ((r, k, c), cc))
         | filter(((_, _, c), cc) -> (cc, c) gt)
         | map(((r, k, c), cc) -> ((k, r, c), cc)) | min;
     -- ((k, r, c), b)
@@ -78,7 +78,7 @@ spin: {
         | map(((k, r, b, _), n) -> (((k, 1) add, r, (b, n) sub), ()));
     -- (k+1, r, c'): next round
 
-    set os = rocks0 + ose | distinct;
+    set os = ::rocks0 + ose | distinct;
 }
 
 let final = spin::os | filter(((k, _, _), _) -> (k, 141) eq);

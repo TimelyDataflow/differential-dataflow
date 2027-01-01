@@ -31,7 +31,8 @@ fn call_contracts_use_the_ambient_width() {
         ("n2", 2, "int,int", true),
         ("n3", 2, "int,int,int", true),
     ] {
-        let call = "let f = call id { x = a | lift }; let result = f::result;";
+        let a = if nested { "::a" } else { "a" };
+        let call = format!("let f = call id {{ x = {a} | lift }}; let result = f::result;");
         let body = if nested {
             format!("let r = region {{ let l = loop {{ {call} }}; }}; output out = r::l::result;")
         } else {
@@ -42,7 +43,7 @@ fn call_contracts_use_the_ambient_width() {
             commands.push_str(&format!(
                 "{req} {command} {id} width={width} begin\n\
                  func id<K> {{ input x : (K, (int, ({signature}))); output result = x; }}\n\
-                 input 0 as a : (int,int);\n{body}\n{req} end-{command}\n"
+                 feed 0 as a : (int,int);\n{body}\n{req} end-{command}\n"
             ));
         }
     }
@@ -76,7 +77,7 @@ fn call_contracts_use_the_ambient_width() {
 fn plan_uses_the_declared_trace_width_and_full_read_floor() {
     // At first the floor is zero, so its stored length cannot reveal the trace width.
     let commands = r#"a load provider width=2 begin
-input 0 as fed : (int,int);
+feed 0 as fed : (int,int);
 output rows = fed;
 a end-load
 b plan bad rows=provider::rows begin
@@ -99,7 +100,7 @@ p end-plan
 #[test]
 fn explain_reindexes_restricted_trace_for_a_call() {
     let commands = r#"p load prod begin
-input 0 as fed : (int,int);
+feed 0 as fed : (int,int);
 output rows = fed;
 p end-load
 l load why x=prod::rows explain begin
@@ -108,7 +109,7 @@ func pick<K,V> {
     output counts = rows | map((k, _) -> k) | count;
     output least = rows | min;
 }
-let r = region { let rows = x; };
+let r = region { let rows = ::x; };
 input x : (int,int);
 let p = call pick { rows = r::rows };
 output answer = p::least;
@@ -129,9 +130,9 @@ fn explain_inserts_its_round_after_the_whole_root_time() {
     // that coordinate as the round in the reverse walk loses the demand.
     let commands = r#"l load why width=2 explain begin
 func pick<K,V> { input rows : (K,V); output least = rows | min; }
-input x : (int,int);
+feed x : (int,int);
 let rounds = loop {
-    let p = call pick { rows = x | delay((_,_) -> (0,5,2)) };
+    let p = call pick { rows = ::x | delay((_,_) -> (0,5,2)) };
     let found = p::least;
 };
 output answer = rounds::found;
@@ -158,7 +159,7 @@ fn assert_minimum_demand(commands: &str) {
 #[test]
 fn explain_scale_traces_nonzero_factors() {
     let commands = r#"l load why width=2 explain begin
-input x : ((int,int),int);
+feed x : ((int,int),int);
 output answer = x | scale;
 l end-load
 a feed why x 1,6 val=9 time=[2,1]

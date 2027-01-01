@@ -1,4 +1,3 @@
 -- Time lanes: epoch.
-input 0 as rows : ((int, int), ());
--- Renderer: build an export arrangement.
-output edges = rows | map(((src, dst), ()) -> (src, dst));
+feed 0 as rows : ((int, int), ());
+output edges = rows | map(((src, dst), ()) -> (src, dst)) | arrange;

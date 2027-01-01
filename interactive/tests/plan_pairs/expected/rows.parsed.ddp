@@ -1,2 +1,2 @@
-input 0 as fed : (int, int);
+feed 0 as fed : (int, int);
 output rows = fed;

@@ -41,7 +41,8 @@ A project is some programs, the bindings of their inputs, a log of rows for the 
 
 Every program is an ordinary `.ddp` file, installed in one in-process server.
 A binding makes an input read another program's output, as `load p from p.ddp near=life::near` does on a server.
-An input without a binding is fed from the log, in the `inputs` tab.
+Each `input` needs a binding.
+Use `feed` for rows supplied by the log in the `inputs` tab.
 
 A program reads the mouse by binding an input to `host::mouse`.
 Steps are slower than hands, so `host::motion` holds everything the mouse did during a step with a button down, in order.
@@ -127,7 +128,7 @@ The page knows it by its shape, so declare the parts in this order:
 ```ddp
 type P = (int, int, int);
 enum Part = Triangle (P, P, P, P) | Instance (P, (P, P, P), P) | Camera (P, P, int, P);
-input parts : (int, Part);
+feed parts : (int, Part);
 output scene = parts;
 ```
 

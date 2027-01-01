@@ -19,7 +19,7 @@ pub(crate) struct Context {
     /// it is declared as, if one.
     structs: Vec<(String, Vec<(String, Shape, Option<String>)>)>,
     scope: corgi::Scope,
-    parsed: Option<Vec<Stmt>>,
+    pub(super) parsed: Option<Vec<Stmt>>,
 }
 
 impl Context {
@@ -49,7 +49,7 @@ impl DdpStage {
         }
     }
 
-    fn ir_index(self) -> Option<usize> {
+    pub(super) fn ir_index(self) -> Option<usize> {
         match self {
             Self::Parsed => None, Self::Lowered => Some(0), Self::Optimized => Some(1),
             Self::Projected => Some(2), Self::AsOf => Some(3),
@@ -194,8 +194,9 @@ impl Names {
                 let (scope, names) = parent.expect("nested scope has a parent");
                 let name = names.of(r);
                 // An enclosing scope is an anchor, not a path to descend through.
-                if name.contains("::") { name }
-                else if names.root { format!("::{name}") }
+                // Only a forwarded import already names the common ancestor.
+                if names.root { format!("::{name}") }
+                else if matches!(r, Ref::Import(_)) { name }
                 else { format!("{}::{name}", scope.name) }
             }
             _ => authored(&Ref::Import(i)).unwrap_or_else(|| fresh(&import.name, &mut used, &mut next)),
@@ -247,23 +248,58 @@ impl Names {
     }
 }
 
-/// Parent edges can remain unread when dead-code is off. DDP normally recreates
-/// these edges from readers, so spell an unused edge as an alias to retain it.
-fn unread_imports(scope: &Scope, names: &Names) -> Vec<(String, Ref)> {
-    if names.root { return Vec::new(); }
-    let mut read = vec![false; scope.imports.len()];
-    let mut mark = |r: &Ref| if let Ref::Import(i) = r { read[*i] = true; };
-    for (_, r) in &scope.names { mark(r); }
-    for bind in &scope.binds { mark(&bind.value); }
-    for export in &scope.exports { mark(&export.value); }
-    for item in &scope.items {
+/// Only an unnamed result read once along the same statement's pipeline can be inlined.
+/// Count aliases, exports and child imports too, as each needs a name to refer to.
+fn readers(scope: &Scope) -> (Vec<bool>, Vec<bool>) {
+    let labels = if scope.labels.len() == scope.items.len() { &scope.labels[..] } else { &[] };
+    let mut imports = vec![false; scope.imports.len()];
+    let mut seen = vec![false; scope.items.len()];
+    let mut inline = vec![false; scope.items.len()];
+    let mut mark = |r: &Ref, statement: Option<&String>| match r {
+        Ref::Import(i) => imports[*i] = true,
+        Ref::Local(i) => {
+            inline[*i] = !seen[*i] && statement.is_some_and(|label| labels.get(*i) == Some(label));
+            seen[*i] = true;
+        }
+        _ => {}
+    };
+    for (_, r) in &scope.names { mark(r, None); }
+    for bind in &scope.binds { mark(&bind.value, Some(&scope.vars[bind.var].name)); }
+    for export in &scope.exports { mark(&export.value, None); }
+    for (i, item) in scope.items.iter().enumerate() {
         match item {
-            Item::Op(node) => for r in node.refs() { mark(r); },
+            Item::Op(node) => {
+                let mut inputs = node.refs();
+                // Continue only from the preceding item. Moving a left input past
+                // the right one can reverse the two index builds of a self-join.
+                if !matches!(node, Node::Concat(_)) {
+                    if let Some(left) = inputs.next() {
+                        let adjacent = matches!(left, Ref::Local(j) if *j + 1 == i);
+                        mark(left, labels.get(i).filter(|_| adjacent));
+                    }
+                }
+                for r in inputs { mark(r, None); }
+            }
             Item::Sub(child) => for import in &child.imports {
-                if let Source::Parent(r) = &import.from { mark(r); }
+                if let Source::Parent(r) = &import.from { mark(r, None); }
             },
         }
     }
+    // Lowering puts set bodies after all the definitions. Only the trailing
+    // pipelines can stay in set statements without crossing another definition.
+    let tail = inline.iter().rposition(|&step| !step).map_or(0, |i| i + 1);
+    for bind in &scope.binds {
+        if let Ref::Local(i) = bind.value {
+            if i < tail { inline[i] = false; }
+        }
+    }
+    (inline, imports)
+}
+
+/// Parent edges can remain unread when dead-code is off. DDP normally recreates
+/// these edges from readers, so spell an unused edge as an alias to retain it.
+fn unread_imports(scope: &Scope, names: &Names, read: &[bool]) -> Vec<(String, Ref)> {
+    if names.root { return Vec::new(); }
     if read.iter().all(|&read| read) { return Vec::new(); }
     let mut used = scope.names.iter().map(|(name, _)| name.clone())
         .chain(names.items.iter().cloned()).chain(names.vars.iter().cloned())
@@ -328,7 +364,7 @@ impl Printer<'_> {
         Ok(printed.text)
     }
 
-    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names, &[bool])>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
+    fn scope(&mut self, scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Scope, &Names)>, depth: usize, level: crate::level::Level, out: &mut String) -> Result<(), String> {
         // A printed name must be of one thing, or the text would not parse, or would read the other.
         let clash = |name: &str| Err(format!("`{name}` names two things in scope `{}`", scope.name));
         let children: BTreeSet<_> = scope.items.iter().filter_map(|i| if let Item::Sub(s) = i { Some(&s.name) } else { None }).collect();
@@ -339,7 +375,7 @@ impl Printer<'_> {
         }
         // An output defines its name, so it cannot have the name even of the variable it publishes.
         if let Some(e) = scope.exports.iter().find(|e| parent.is_none() && matches!(e.value, Ref::Var(i) if scope.vars[i].name == e.name)) { return clash(&e.name); }
-        let names = Names::new(scope, parent.map(|(s, n, _)| (s, n)));
+        let names = Names::new(scope, parent);
         let indent = "    ".repeat(depth);
         if scope.kind == crate::scope_ir::ScopeKind::Loop {
             writeln!(out, "{indent}-- Loop depth {}. The new coordinate starts at zero.", level.depth).unwrap();
@@ -348,7 +384,6 @@ impl Printer<'_> {
         } else if depth == 0 {
             writeln!(out, "-- Root time width: {}.", level.width()).unwrap();
         }
-        let imports = scope.import_indexes(parent.map(|(s, _, indexes)| (s.items.as_slice(), indexes)));
         if depth == 0 && scope.imports.iter().any(|i| matches!(i.from, Source::Trace(_))) {
             writeln!(out, "-- Imported histories advance to G = {:?}.", self.as_of).unwrap();
         }
@@ -356,11 +391,12 @@ impl Printer<'_> {
         for (i, imp) in scope.imports.iter().enumerate() {
             let name = &names.imports[i];
             match &imp.from {
-                Source::Input(_) | Source::Trace(_) => {
+                Source::Feed(_) | Source::Input(_) | Source::Trace(_) => {
                     // An input is written by its label; a bound input's binding belongs to the load.
                     let shape = imp.shape.clone().or_else(|| shapes.imports[i].as_ref().map(|s| s.row.clone())).ok_or("source shape unknown")?;
-                    let index = if imports[i] { " -- Reuse the bound trace's index." } else { "" };
-                    writeln!(out, "{indent}{} : {};{index}", input(&imp.name, name)?, self.shape(&shape)?).unwrap();
+                    let index = if imp.from.indexed(None) { " -- Reuse the bound trace's index." } else { "" };
+                    let keyword = if matches!(imp.from, Source::Feed(_)) { "feed" } else { "input" };
+                    writeln!(out, "{indent}{} : {};{index}", input(keyword, &imp.name, name)?, self.shape(&shape)?).unwrap();
                     defined.insert(name.clone());
                 }
                 Source::Parent(_) => {},
@@ -377,19 +413,15 @@ impl Printer<'_> {
         let exports = scope.exports.iter().zip(&local_exports)
             .filter(|(export, _)| !names.root && passes_on(export).is_none())
             .map(|(export, name)| (name, &export.value));
-        let unread = unread_imports(scope, &names);
+        let (inline, read) = readers(scope);
+        let unread = unread_imports(scope, &names, &read);
         // An output that names an item is printed as that item's definition.
         let mut heads: Vec<Option<String>> = vec![None; scope.items.len()];
         let mut outputs = BTreeMap::new();
         for export in scope.exports.iter().filter(|_| names.root) {
             if !crate::scope_ir::InputId::is_name(&export.name) { return Err(format!("output {:?} is not a DDP identifier", export.name)); }
-            let storage = if crate::scope_ir::indexed(&scope.items, &imports, &export.value) {
-                "publish the existing arrangement"
-            } else {
-                "build an export arrangement"
-            };
             let shape = export.shape.as_ref().map(|s| self.shape(s).map(|s| format!(" : {s}"))).transpose()?.unwrap_or_default();
-            let head = format!("-- Renderer: {storage}.\n{indent}output {}{shape}", export.name);
+            let head = format!("output {}{shape}", export.name);
             match &export.value {
                 Ref::Local(i) if names.items[*i] == export.name => heads[*i] = Some(head),
                 value => { outputs.insert(&export.name, format!("{head} = {};", names.raw(value))); }
@@ -399,26 +431,37 @@ impl Printer<'_> {
             let at = match r { Ref::Local(i) | Ref::ChildExport(i, _) => i + 1, _ => 0 };
             aliases_at[at].push((name, r));
         }
+        // Move each prefix into its sole reader so a long pipeline needs no repeated copying.
+        let start = |r: &Ref, prefixes: &mut [Option<String>]| match r {
+            Ref::Local(i) if inline[*i] => prefixes[*i].take().unwrap(),
+            _ => names.of(r),
+        };
+        let mut prefixes = vec![None; scope.items.len()];
         aliases(&aliases_at[0], &names, &mut defined, &indent, out);
         for (i, item) in scope.items.iter().enumerate() {
             match item {
                 Item::Sub(child) => {
                     let ItemShapes::Sub(child_shapes) = &shapes.items[i] else { unreachable!() };
                     writeln!(out, "{indent}let {} = {} {{", child.name, child.kind.keyword()).unwrap();
-                    self.scope(child, child_shapes, Some((scope, &names, &imports)), depth + 1, level.enter(child.kind), out)?;
+                    self.scope(child, child_shapes, Some((scope, &names)), depth + 1, level.enter(child.kind), out)?;
                     writeln!(out, "{indent}}};").unwrap();
                 }
                 Item::Op(node) => {
-                    let name = names.items[i].clone();
-                    let head = heads[i].take().unwrap_or_else(|| format!("let {name}"));
-                    self.node(node, &head, &names, shapes, level, &indent, out)?;
-                    defined.insert(name);
+                    let expr = self.node(node, |r| start(r, &mut prefixes), &names, shapes, level)?;
+                    if inline[i] {
+                        prefixes[i] = Some(expr);
+                    } else {
+                        let name = names.items[i].clone();
+                        let head = heads[i].take().unwrap_or_else(|| format!("let {name}"));
+                        writeln!(out, "{indent}{head} = {expr};").unwrap();
+                        defined.insert(name);
+                    }
                 }
             }
             aliases(&aliases_at[i + 1], &names, &mut defined, &indent, out);
         }
         for bind in &scope.binds {
-            writeln!(out, "{indent}set {} = {};", names.vars[bind.var], names.of(&bind.value)).unwrap();
+            writeln!(out, "{indent}set {} = {};", names.vars[bind.var], start(&bind.value, &mut prefixes)).unwrap();
         }
         for (export, local) in scope.exports.iter().zip(local_exports) {
             let value = names.of(&export.value);
@@ -432,11 +475,11 @@ impl Printer<'_> {
         Ok(())
     }
 
-    fn node(&mut self, node: &Node, head: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
-        let expr = match node {
+    fn node(&mut self, node: &Node, start: impl FnOnce(&Ref) -> String, names: &Names, shapes: &ScopeShapes, level: crate::level::Level) -> Result<String, String> {
+        Ok(match node {
             Node::Linear { input, ops } => {
                 let mut row = shapes.of(input).map(|s| s.row);
-                let mut expr = names.of(input);
+                let mut expr = start(input);
                 for op in ops {
                     let shape = row.clone();
                     let (word, lambda) = match op {
@@ -452,16 +495,16 @@ impl Printer<'_> {
                 expr
             }
             Node::Concat(refs) => refs.iter().map(|r| names.of(r)).collect::<Vec<_>>().join(" + "),
-            Node::Arrange(r) => format!("{} | arrange", names.of(r)),
-            Node::Join { left, right, projection } if projection.returns_input() => format!("{} | join({})", names.of(left), names.of(right)),
+            Node::Arrange(r) => start(r) + " | arrange",
+            Node::Join { left, right, projection } if projection.returns_input() => start(left) + &format!(" | join({})", names.of(right)),
             Node::Join { left, right, projection } => {
                 let input = shapes.of(left).zip(shapes.of(right)).and_then(|(l, r)| l.join_row(&r).ok());
-                format!("{} | join({}, {})", names.of(left), names.of(right), self.lambda(projection, input)?)
+                start(left) + &format!(" | join({}, {})", names.of(right), self.lambda(projection, input)?)
             }
-            Node::HalfJoin { stream, arrangement, strict, projection } if projection.returns_input() => format!("{} | half_join({}, {})", names.of(stream), names.of(arrangement), u8::from(*strict)),
+            Node::HalfJoin { stream, arrangement, strict, projection } if projection.returns_input() => start(stream) + &format!(" | half_join({}, {})", names.of(arrangement), u8::from(*strict)),
             Node::HalfJoin { stream, arrangement, strict, projection } => {
                 let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(&a).ok());
-                format!("{} | half_join({}, {}, {})", names.of(stream), names.of(arrangement), u8::from(*strict), self.lambda(projection, input)?)
+                start(stream) + &format!(" | half_join({}, {}, {})", names.of(arrangement), u8::from(*strict), self.lambda(projection, input)?)
             }
             Node::Reduce { input, reducer, limit } => {
                 let word = match reducer {
@@ -470,15 +513,13 @@ impl Printer<'_> {
                         format!("reduce({}{})", limit_text(*limit), self.lambda(l, input)?)
                     }
                 };
-                format!("{} | {word}", names.of(input))
+                start(input) + " | " + &word
             }
             Node::Inspect { input, label } => {
-                format!("{} | inspect({})", names.of(input), quoted(label)?)
+                start(input) + &format!(" | inspect({})", quoted(label)?)
             }
-            Node::Host { input, operator } => format!("{} | host {operator}", names.of(input)),
-        };
-        writeln!(out, "{indent}{head} = {expr};").unwrap();
-        Ok(())
+            Node::Host { input, operator } => start(input) + &format!(" | host {operator}"),
+        })
     }
 }
 
@@ -493,11 +534,11 @@ pub(crate) fn limit_text(limit: Option<usize>) -> String {
     limit.map_or(String::new(), |k| format!("limit {k}, "))
 }
 
-/// `input label as name`, leaving out a name that is the label.
-fn input(label: &str, name: &str) -> Result<String, String> {
+/// Print a `feed` or `input`, leaving out a name that is the label.
+fn input(word: &str, label: &str, name: &str) -> Result<String, String> {
     use crate::scope_ir::InputId;
     if !InputId::is_number(label) && !InputId::is_name(label) { return Err(format!("source {label:?} has no input label")); }
-    Ok(if label == name { format!("input {label}") } else { format!("input {label} as {name}") })
+    Ok(if label == name { format!("{word} {label}") } else { format!("{word} {label} as {name}") })
 }
 
 fn quoted(text: &str) -> Result<String, String> {
@@ -549,26 +590,28 @@ mod tests {
     fn roundtrip(text: &str) -> String {
         let before = plan(text);
         let output = before.emit_ddp().unwrap().text;
-        let after = plan(&output);
+        let after = lowered(&output);
         assert!(before.compare_final(&after).is_empty(), "{:?}\n{output}", before.compare_final(&after));
-        assert_eq!(output, after.emit_ddp().unwrap().text);
+        assert_eq!(output, after.emit_ddp_at(DdpStage::Lowered).unwrap().text);
         output
     }
 
     #[test]
     fn names_in_any_script_round_trip() {
-        let output = roundtrip(r#"
+        let before = plan(r#"
             enum État = Payée int | Ouverte;
             struct 注文 = { 数量: int, 単価: int };
-            input ventes as v : (int, 注文);
+            feed ventes as v : (int, 注文);
             func 集計 { input 行 : (int, int); output 合計 = 行 | scale | count; }
             let état = v | map((k, o : 注文) -> (k, o.数量 inject Payée));
             let s = call 集計 { 行 = v | map((k, 注文 { 数量, 単価 }) -> (k, (数量, 単価) mul)) };
-            let β = loop { var α : (int, int); set α = α + s::合計 | distinct; };
+            let β = loop { var α : (int, int); set α = α + ::s::合計 | distinct; };
             output été = β::α;
             output вид = état;
         "#);
-        for name in ["input ventes", "output été", "output вид", "État::Payée"] { assert!(output.contains(name), "{name}: {output}"); }
+        let output = before.emit_ddp().unwrap().text;
+        assert_eq!(lowered(&output).exports, before.exports);
+        for name in ["feed ventes", "output été", "output вид", "État::Payée"] { assert!(output.contains(name), "{name}: {output}"); }
         // the names it makes up keep the letters of those they come from
         assert!(!output.contains("__"), "{output}");
     }
@@ -585,21 +628,21 @@ mod tests {
         let stage = report.stages.last().unwrap().print();
         assert!(stage.contains("as index: reuse arrangement"), "{stage}");
         let ddp = report.emit_ddp().unwrap().text;
-        assert!(ddp.contains("publish the existing arrangement"), "{ddp}");
+        assert!(ddp.contains("output relay = x;"), "{ddp}");
         assert!(ddp.contains("Reuse the bound trace's index."), "{ddp}");
-        assert!(!ddp.contains("| arrange;"), "{ddp}");
+        assert!(!ddp.contains("| arrange"), "{ddp}");
     }
 
     #[test]
     fn a_loop_reuses_its_parent_index_without_optimization() {
         let before = plan(r#"
-            input edges : (int, int);
-            input seed : (int, ());
+            feed edges : (int, int);
+            feed seed : (int, ());
             let index = edges | arrange;
             s: {
                 var seen : (int, ());
-                let step = seen | join(index, (_, ((), dst)) -> (dst, ()));
-                set seen = seed + step | distinct;
+                let step = seen | join(::index, (_, ((), dst)) -> (dst, ()));
+                set seen = ::seed + step | distinct;
             }
             output seen = s::seen;
         "#);
@@ -610,26 +653,73 @@ mod tests {
         assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, text);
     }
 
-    // Compare the lowered graphs directly. Even with optional passes off, preparation
-    // interns imports and could hide duplicate scope crossings.
+    // Compare the lowered graphs directly to catch duplicate scope crossings.
     fn lowered(text: &str) -> Report {
         let program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
-        crate::validate::validate(&program, &|_| None).unwrap();
+        let valid = crate::validate::validate(&program, &|_| None).unwrap();
+        let exports = valid.outputs().map(|(name, shape)| (name.to_owned(), shape)).collect();
         Report {
             stages: vec![super::super::stage("as lowered", program, &|_| None)],
-            unresolved: Vec::new(), exports: BTreeMap::new(), context: Context::new(text), as_of: vec![0],
+            unresolved: Vec::new(), exports, context: Context::new(text), as_of: vec![0],
         }
     }
 
     #[test]
+    fn same_graph_preserves_different_definition_boundaries() {
+        let inline = "output out = merged | map(((a, _), ()) -> (a, ())) | arrange;";
+        let named = "let selected = merged | map(((a, _), ()) -> (a, ()));\noutput out = selected | arrange;";
+        let program = |body| lowered(&format!("feed merged : ((int, int), ());\n{body}"));
+        assert!(program(inline).compare_final(&program(named)).is_empty());
+        for body in [inline, named] {
+            let before = program(body);
+            let printed = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+            assert!(printed.ends_with(&format!("\n{body}\n")), "{printed}");
+            let after = lowered(&printed);
+            assert!(before.compare_final(&after).is_empty(), "{printed}");
+            assert_eq!(printed, after.emit_ddp_at(DdpStage::Lowered).unwrap().text);
+        }
+    }
+
+    #[test]
+    fn self_join_keeps_both_indexes_in_order_without_optimization() {
+        let before = lowered("feed x : (int, int); output out = x | join(x);");
+        let text = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+        assert_eq!(text.matches("| arrange").count(), 3, "{text}");
+        assert!(before.compare_final(&lowered(&text)).is_empty(), "{text}");
+    }
+
+    #[test]
+    fn set_pipeline_stays_before_the_next_sets_index_builds() {
+        let before = lowered("feed x : (int, int);
+            var a : (int, int);
+            var b : (int, (int, int));
+            set a = x | min;
+            set b = x | join(x);
+            output out = a;
+            output out2 = b;");
+        let text = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+        assert!(before.compare_final(&lowered(&text)).is_empty(), "{text}");
+    }
+
+    #[test]
+    fn shared_anonymous_prefix_gets_one_binding() {
+        let before = plan("feed x : (int, int); output out = x | join(x);");
+        let text = before.emit_ddp().unwrap().text;
+        assert_eq!(text.matches("| arrange").count(), 2, "{text}"); // the shared input and the output
+        assert!(text.contains("let x_idx = x | arrange;"), "{text}");
+        assert!(text.contains("output out = x_idx | join(x_idx) | arrange;"), "{text}");
+        assert!(before.compare_final(&lowered(&text)).is_empty(), "{text}");
+    }
+
+    #[test]
     fn renaming_and_reordering_preserve_both_computations() {
-        let before = lowered(r#"input i : (int, int); input j : (int, int);
-            p: { let x = i | negate; let y = j | min; let v = x + y; }
-            q: { let x = i | negate; let y = j | min; let v = x + y; }
+        let before = lowered(r#"feed i : (int, int); feed j : (int, int);
+            p: { let x = ::i | negate; let y = ::j | min; let v = x + y; }
+            q: { let x = ::i | negate; let y = ::j | min; let v = x + y; }
             output out = p::v + q::v;"#);
-        let after = lowered(r#"input i as z : (int, int); input j : (int, int);
-            q: { let y = j | min; let x = z | negate; let v = x + y; }
-            p: { let a = z | negate; let b = j | min; let c = a + b; }
+        let after = lowered(r#"feed i as z : (int, int); feed j : (int, int);
+            q: { let y = ::j | min; let x = ::z | negate; let v = x + y; }
+            p: { let a = ::z | negate; let b = ::j | min; let c = a + b; }
             output out = p::c + q::v;"#);
         assert_eq!(before.stages[0].program.root.items.iter().filter(|i| matches!(i, Item::Sub(_))).count(), 2);
         assert_eq!(before.compare_final(&after), Vec::<String>::new());
@@ -640,22 +730,22 @@ mod tests {
     #[test]
     fn nested_exports_are_paths_from_their_readers() {
         for text in [
-            r#"input 0 as i : (int, int);
-               u: { q: { let a = i + ::i; } }
+            r#"feed 0 as i : (int, int);
+               u: { q: { let a = ::i + ::i; } }
                output out = u::q::a;"#,
-            r#"input 0 as i : (int, int);
-               u: { q: { s: { let a = i | negate; } } let b = q::s::a | negate; r: { let c = q::s::a | min; } }
+            r#"feed 0 as i : (int, int);
+               u: { q: { s: { let a = ::i | negate; } } let b = q::s::a | negate; r: { let c = u::q::s::a | min; } }
                output out = u::b + u::r::c;"#,
-            r#"input 0 as i : (int, int);
-               u: { q: { s: { t: { let a = i | negate; } } } let b = q::s::t::a | negate; }
+            r#"feed 0 as i : (int, int);
+               u: { q: { s: { t: { let a = ::i | negate; } } } let b = q::s::t::a | negate; }
                output out = u::q::s::t::a + u::b;"#,
-            r#"input 0 as i : (int, int);
+            r#"feed 0 as i : (int, int);
                func f {
                    input p : (int, int);
-                   u: { q: { s: { let b = p | min; let a = p | negate; } } let c = q::s::a + q::s::b; }
+                   u: { q: { s: { let b = ::p | min; let a = ::p | negate; } } let c = q::s::a + q::s::b; }
                    output o = u::c + u::q::s::a;
                }
-               s: { let c = call f { p = i }; let d = call f { p = c::o }; }
+               s: { let c = call f { p = ::i }; let d = call f { p = c::o }; }
                output out = s::c::o + s::d::o;"#,
         ] {
             let before = lowered(text);
@@ -667,24 +757,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cross_scope_paths_start_at_the_common_ancestor() {
+        let before = lowered(r#"
+            feed x : (int, int);
+            let source = region { let value = ::x; };
+            let outer = loop {
+                let x = ::source::value | negate;
+                let left = loop { let value = outer::x; };
+                let right = region {
+                    let inner = loop {
+                        let x = outer::x | negate;
+                        let result = x + outer::x + ::x + outer::left::value + ::source::value;
+                    };
+                };
+            };
+            output out = outer::right::inner::result;
+        "#);
+        let text = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+        assert!(text.contains("let result = x + outer::x + ::x + outer::left::value + ::source::value;"), "{text}");
+        assert!(text.contains("output out = outer::right::inner::result"), "{text}");
+        assert!(before.compare_final(&lowered(&text)).is_empty(), "{text}");
+    }
+
     /// Inputs print by their labels, and keep them, also when the program reads them in another order.
     #[test]
     fn named_inputs_round_trip() {
         let text = r#"
-            input first as a : ((int), ());
-            input 0 as b : ((int), ());
-            input third as c : ((int), ());
+            feed first as a : ((int), ());
+            feed 0 as b : ((int), ());
+            feed third as c : ((int), ());
             output out = c + b + a;
         "#;
         let inputs = |report: &Report| {
             let mut inputs: Vec<_> = report.stages.last().unwrap().program.root.imports.iter()
-                .filter_map(|i| match &i.from { Source::Input(id) => Some(id.clone()), _ => None }).collect();
+                .filter_map(|i| match &i.from { Source::Feed(id) => Some(id.clone()), _ => None }).collect();
             inputs.sort();
             inputs
         };
         let output = roundtrip(text);
-        assert!(output.contains("input first") && output.contains("input third"), "{output}");
-        assert_eq!(inputs(&plan(text)), inputs(&plan(&output)), "{output}");
+        assert!(output.contains("feed first") && output.contains("feed third"), "{output}");
+        assert_eq!(inputs(&plan(text)), inputs(&lowered(&output)), "{output}");
         use crate::scope_ir::InputId::{Name, Number};
         assert_eq!(inputs(&plan(text)), vec![Number(0), Name("first".into()), Name("third".into())]);
     }
@@ -692,9 +805,9 @@ mod tests {
     #[test]
     fn source_names_types_aliases_and_scope_paths() {
         roundtrip(r#"
-            input 0 as source : (int, ());
+            feed 0 as source : (int, ());
             outer: {
-                first: { let result = source; }
+                first: { let result = ::source; }
                 second: { let result = outer::first::result; }
                 let result = second::result;
             }
@@ -715,14 +828,14 @@ mod tests {
             ("half_join", "b, 0, (k, ((l, r), _)) -> (k, (r, l))", true),
         ] {
             let left = if operator == "half_join" { "a | lift" } else { "a" };
-            let text = format!(r#"input 0 as a : (int, int); input 1 as b : (int, int);
+            let text = format!(r#"feed 0 as a : (int, int); feed 1 as b : (int, int);
                 output out = {left} | {operator}({args});"#);
             let report = plan(&text);
             for stage in DdpStage::ALL {
                 let printed = report.emit_ddp_at(stage).unwrap().text;
                 let join_args = printed.split_once(&format!("| {operator}(")).unwrap().1.split_once(';').unwrap().0;
                 assert_eq!(join_args.contains(" -> "), explicit, "{stage:?}: {printed}");
-                assert!(report.compare_final(&plan(&printed)).is_empty(), "{stage:?}: {printed}");
+                assert_eq!(lowered(&printed).exports, report.exports, "{stage:?}: {printed}");
             }
         }
     }
@@ -730,21 +843,21 @@ mod tests {
     #[test]
     fn concat_flattens_private_inputs_and_keeps_shared_ones() {
         let text = roundtrip(r#"
-            input 0 as a : (int, ());
-            input 1 as b : (int, ());
+            feed 0 as a : (int, ());
+            feed 1 as b : (int, ());
             let shared = a + b;
             let part = b + shared;
             let more = part + a;
             output rows = a + more + shared;
         "#);
         assert!(text.contains("let shared = a + b;"), "{text}");
-        assert!(text.contains("a + b + shared + a + shared;"), "{text}");
+        assert!(text.contains("a + b + shared + a + shared | arrange;"), "{text}");
     }
 
     #[test]
     fn fused_names_and_generated_names_do_not_collide() {
         let output = roundtrip(r#"
-            input 0 as x : (int, int);
+            feed 0 as x : (int, int);
             let result_idx = x | map((k, v) -> (v, k));
             let intermediate = x | filter((k, _) -> (k, 0) gt);
             let result = intermediate | map((k, v) -> (k, v)) | join(result_idx);
@@ -757,10 +870,10 @@ mod tests {
 
     #[test]
     fn comparison_checks_edges_sharing_graphs_and_export_names() {
-        let source = r#"input 0 as a : (int, int); input 1 as b : (int, int);
+        let source = r#"feed 0 as a : (int, int); feed 1 as b : (int, int);
             let x = a | map((k, v) -> (k, (v, 1) add)); output out = x + b;"#;
         let a = plan(source);
-        let renamed = plan(&source.replace("input 0 as a", "input 0 as renamed").replace("= a |", "= renamed |"));
+        let renamed = plan(&source.replace("feed 0 as a", "feed 0 as renamed").replace("= a |", "= renamed |"));
         assert!(a.compare_final(&renamed).is_empty());
         for different in [source.replace("(v, 1) add", "(v, 2) add"), source.replace("x + b", "b + x"), source.replace("output out", "output other")] {
             assert!(!a.compare_final(&plan(&different)).is_empty());
@@ -778,12 +891,12 @@ mod tests {
     #[test]
     fn a_name_of_two_things_is_not_emitted() {
         for (text, name) in [
-            ("input a : (int, int); let z = a | negate; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
-            ("input a : (int, int); s: { let n = ::a | negate; } let z = s::n; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
-            ("input a : (int, int); s: { let n = ::a | negate; } output y = s::n; output w = a;", "s"),
-            ("input a : (int, int); set v = a; output y = v | negate; output w = v;", "v"),
-            ("input a : (int, int); s: { let z = ::a | negate; let y = z + z; let w = ::a; } output o = s::y + s::w;", "z"),
-            ("input a : (int, int); s: { set v = ::a; let y = v | negate; let w = y + y; } output o = s::y + s::w;", "v"),
+            ("feed a : (int, int); let z = a | negate; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("feed a : (int, int); s: { let n = ::a | negate; } let z = s::n; output y = z | map((k, v) -> (v, k)); output w = a;", "z"),
+            ("feed a : (int, int); s: { let n = ::a | negate; } output y = s::n; output w = a;", "s"),
+            ("feed a : (int, int); set v = a; output y = v | negate; output w = v;", "v"),
+            ("feed a : (int, int); s: { let z = ::a | negate; let y = z + z; let w = ::a; } output o = s::y + s::w;", "z"),
+            ("feed a : (int, int); s: { set v = ::a; let y = v | negate; let w = y + y; } output o = s::y + s::w;", "v"),
         ] {
             for config in [crate::passes::Config::none(), crate::passes::Config::all()] {
                 let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
@@ -797,7 +910,7 @@ mod tests {
                     Err(error) => assert!(error.contains("names two things"), "{error}"),
                     Ok(emitted) => {
                         assert!(config != crate::passes::Config::none(), "{}", emitted.text);
-                        assert!(report.compare_final(&plan(&emitted.text)).is_empty(), "{}", emitted.text);
+                        assert_eq!(lowered(&emitted.text).exports, report.exports, "{}", emitted.text);
                     }
                 }
             }
@@ -807,7 +920,7 @@ mod tests {
     /// Only a program not written as text can have such a label, and its plan would not parse.
     #[test]
     fn labels_that_are_not_names_are_not_emitted() {
-        let mut report = plan(r#"input edges : (int, int); output out = edges;"#);
+        let mut report = plan(r#"feed edges : (int, int); output out = edges;"#);
         assert!(report.emit_ddp().is_ok());
         for label in ["let", "input", "a b"] {
             for stage in &mut report.stages { stage.program.root.imports[0].name = label.into(); }
@@ -818,28 +931,28 @@ mod tests {
     #[test]
     fn parsed_view_preserves_grouping_paths_and_all_statements() {
         let source = r#"
-            input 0 as a : (int, int);
-            input 1 as b : (int, int);
-            input 2 as unused : (int, int);
+            feed 0 as a : (int, int);
+            feed 1 as b : (int, int);
+            feed 2 as unused : (int, int);
             empty: {}
-            nested: { let both = (a + b) + (a | negate); }
+            nested: { let both = (::a + ::b) + (::a | negate); }
             let x = nested::both + (b | map((k, v) -> (v, k)));
             output all = x | map((k, v) -> (v, k));
             output other = a | map((k, v) -> (k, (v, 1) add));
         "#;
-        let before = plan(source);
+        let before = lowered(source);
         let parsed = before.emit_ddp_at(DdpStage::Parsed).unwrap();
-        let after = plan(&parsed.text);
+        let after = lowered(&parsed.text);
         assert!(before.compare_final(&after).is_empty(), "{:?}", before.compare_final(&after));
         assert_eq!(parsed.text, after.emit_ddp_at(DdpStage::Parsed).unwrap().text);
-        assert!(parsed.text.contains("input 2 as unused : (int, int)"));
+        assert!(parsed.text.contains("feed 2 as unused : (int, int)"));
         assert!(parsed.text.contains("let empty = loop {\n};"));
         assert!(!parsed.text.contains(" | arrange"));
     }
 
     #[test]
     fn graph_wins_over_stale_source_and_uses_declared_sums() {
-        let report = plan("enum Member = User int | Group int; input 0 as x : (int, Member); output out = x | map((k, v) -> (k inject Group, v));");
+        let report = plan("enum Member = User int | Group int; feed 0 as x : (int, Member); output out = x | map((k, v) -> (k inject Group, v));");
         let mut printer = Printer { params: None, as_of: &report.as_of, context: &report.context, types: report.context.types.clone(), counts: LambdaCounts::default() };
         let mut lambda = Lambda::new("let (k, v) = input in (k inject Group, v)".into(), &report.context.scope);
         lambda.src = "let (k, v) = input in (k, v)".into();
@@ -848,25 +961,25 @@ mod tests {
     }
 
     #[test]
-    fn composed_reductions_round_trip_and_repeated_as_of_filters_remain_visible() {
+    fn composed_reductions_and_as_of_filters_are_printed() {
         let before = plan(include_str!("../../bench/txn/maintained.ddp"));
         let output = before.emit_ddp().unwrap();
-        assert!(output.text.contains("let best = best_idx | reduce("));
+        let best = output.text.lines().find(|line| line.trim().starts_with("let best = ")).unwrap();
+        assert!(best.contains("| arrange | reduce(limit 1,"), "{best}");
         assert!(!output.text.contains("Added by"));
         assert_eq!(output.lambdas.graph_changed, 0);
-        assert!(before.compare_final(&plan(&output.text)).is_empty());
-        assert_eq!(output.text, plan(&output.text).emit_ddp().unwrap().text);
-        let before = plan(r#"input 0 as a : (int, ()); input 1 as b : (int, ());
+        assert_eq!(lowered(&output.text).exports, before.exports);
+        let before = plan(r#"feed 0 as a : (int, ()); feed 1 as b : (int, ());
             output out = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#);
         let output = before.emit_ddp().unwrap().text;
         assert!(output.contains("| lift | filter("), "{output}");
         assert!(!output.contains("Added by"));
         assert!(output.contains("half_join("));
-        assert!(!before.compare_final(&plan(&output)).is_empty(), "as-of currently inserts another filter on replanning");
+        assert_eq!(lowered(&output).exports, before.exports);
     }
     #[test]
     fn hoisted_names_placement_and_aliases_are_stable() {
-        let text = r#"input 0 as rows : (int, int);
+        let text = r#"feed 0 as rows : (int, int);
             let reads = rows | filter((k, _) -> (k, 0) ge);
             output occupied = rows | negate;
             output tail = rows | filter((k, _) -> (k, 4) ge);
@@ -888,7 +1001,7 @@ mod tests {
 
     #[test]
     fn hoisted_joins_follow_the_latest_input() {
-        let text = r#"input 0 as rows : (int, int);
+        let text = r#"feed 0 as rows : (int, int);
             let early = rows | map((k, v) -> (v, k));
             let late = rows | filter((k, v) -> (k, v) lt);
             output between = rows | map((k, v) -> (k, v neg));

@@ -6,7 +6,7 @@
 -- Threads come from the published thread roots; messages by day are this plan's own
 -- (no published index is keyed by day).
 
-input 0 as request : ((int, int, int), ());               -- (rid, start, end)
+feed 0 as request : ((int, int, int), ());               -- (rid, start, end)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));

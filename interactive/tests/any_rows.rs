@@ -10,7 +10,7 @@ use interactive::{lower, parse};
 
 /// Rows that are not pairs, through every operator that accepts them.
 const PROGRAM: &str = r#"
-    input 0 as words : List(int);
+    feed 0 as words : List(int);
     let near = words
         | flatmap(w -> w)
         | filter(x -> (x, 0) ne)
@@ -21,14 +21,14 @@ const PROGRAM: &str = r#"
     chain: {
         var seen : int;
         let more = seen | map(x -> (x, 1) sub) | filter(x -> (x, 0) gt);
-        set seen = (kept | map((a, _, _) -> a)) + more | distinct;
+        set seen = (::kept | map((a, _, _) -> a)) + more | distinct;
     }
     output out = chain::seen | map(x -> (x, ())) | join(kept | map((a, b, _) -> (a, b)), (a, ((), b)) -> (a, b));
 "#;
 
 /// The same program as every collection had to be written before.
 const PAIRS: &str = r#"
-    input 0 as words : (List(int), ());
+    feed 0 as words : (List(int), ());
     let near = words
         | flatmap((w, ()) -> w map (x -> (x, ())))
         | filter((x, ()) -> (x, 0) ne)
@@ -39,16 +39,17 @@ const PAIRS: &str = r#"
     chain: {
         var seen : (int, ());
         let more = seen | map((x, ()) -> ((x, 1) sub, ())) | filter((x, ()) -> (x, 0) gt);
-        set seen = (kept | map(((a, _, _), ()) -> (a, ()))) + more | distinct;
+        set seen = (::kept | map(((a, _, _), ()) -> (a, ()))) + more | distinct;
     }
     output out = chain::seen | join(kept | map(((a, b, _), ()) -> (a, b)), (a, ((), b)) -> (a, b));
 "#;
 
-fn run(text: &'static str, config: Config, workers: usize) -> Vec<(String, String, i64)> {
+fn run(text: &str, config: Config, workers: usize) -> Vec<(String, String, i64)> {
+    let program = lower::lower_tree(parse::pipe::parse(text));
     let results = timely::execute(timely::Config::process(workers), move |worker| {
         let mut server = Server::new();
         server.set_passes(config);
-        server.install(worker, "p", &lower::lower_tree(parse::pipe::parse(text))).unwrap();
+        server.install(worker, "p", &program).unwrap();
         if worker.index() == 0 {
             server.feed("p", &0.into(), "list(1,0,3)\nlist(3,5)\nlist()", 0).unwrap();
         }
@@ -73,12 +74,12 @@ fn rows_need_no_key_between_indexes() {
 
 #[test]
 fn printed_plans_replay() {
+    let expected = run(PROGRAM, Config::none(), 1);
     for config in [Config::none(), Config::all()] {
         let first = plan::report(PROGRAM, &|_| None, &config).unwrap();
         let text = first.emit_ddp().unwrap().text;
         assert!(text.contains(": List(int)"), "{text}");
-        let second = plan::report(&text, &|_| None, &config).unwrap();
-        assert!(first.compare_final(&second).is_empty(), "{text}");
+        assert_eq!(run(&text, Config::none(), 1), expected, "{text}");
     }
 }
 
@@ -90,14 +91,14 @@ fn an_index_needs_pairs_and_says_so() {
             Server::new().install(worker, "p", &program).unwrap_err()
         }))).expect("a refusal, not a panic")
     };
-    // Each error names the operator as the program does, not the `arrange` that lowering adds.
-    for (op, name) in [("arrange", "arrange"), ("min", "min"), ("collect", "collect"),
+    // Each error names the reader as the program does, not the `arrange` that lowering adds.
+    for (op, name) in [("arrange", "output `out`"), ("min", "min"), ("collect", "collect"),
         ("reduce((k, vs) -> vs)", "reduce"), ("join(x)", "join"), ("lift", "lift"), ("scale", "scale"), ("map(x -> x)", "output `out`")] {
-        let error = refused(&format!("input 0 as x : int; output out = x | {op};"));
+        let error = refused(&format!("feed 0 as x : int; output out = x | {op};"));
         let expected = format!("{name} needs rows of (key, val), and these are Int");
         assert!(error.contains(&expected), "{op}: {error}");
     }
-    let error = refused("input 0 as x : (int, int); input 1 as y : int; output out = x | lift | half_join(y, 1, (k, ((a, _), t)) -> (k, (a, t)));");
+    let error = refused("feed 0 as x : (int, int); feed 1 as y : int; output out = x | lift | half_join(y, 1, (k, ((a, _), t)) -> (k, (a, t)));");
     assert!(error.contains("half_join needs rows"), "{error}");
 }
 
@@ -109,12 +110,12 @@ fn functions_take_and_give_any_row() {
             input rows : T;
             output once = rows | distinct;
         }
-        input 0 as words : List(int);
+        feed 0 as words : List(int);
         let near = words | flatmap(w -> w);
         chain: {
             var seen : int;
             let more = seen | map(x -> (x, 1) sub) | filter(x -> (x, 0) gt);
-            let all = call unique { rows = near + more };
+            let all = call unique { rows = ::near + more };
             set seen = all::once;
         }
         let pairs = call unique { rows = chain::seen | map(x -> (0, x)) };
@@ -137,7 +138,7 @@ fn count_counts_each_row() {
         ("((x, x), ())", "((x, 0), ())", "((x, y), ())"),
     ] {
         let text: &'static str = Box::leak(format!(r#"
-            input 0 as xs_in : List(int);
+            feed 0 as xs_in : List(int);
             let xs = xs_in | flatmap(w -> w);
             let rows = (xs | map(x -> {row})) + (xs | map(x -> {zero}));
             output out = rows | count | map(({pattern}, n) -> (((x, 10) mul, y) add, n));
@@ -146,9 +147,9 @@ fn count_counts_each_row() {
             for workers in [1, 2] { assert_eq!(run(text, config, workers), expected, "{row}: {config:?}"); }
         }
     }
-    let bare = run("input 0 as rows : List(int); output out = rows | flatmap(w -> w) | count;", Config::default(), 1);
+    let bare = run("feed 0 as rows : List(int); output out = rows | flatmap(w -> w) | count;", Config::default(), 1);
     assert_eq!(bare, [(0, 1), (1, 1), (3, 2), (5, 1)].map(|(x, n)| (x.to_string(), n.to_string(), 1)));
-    let fields = "struct Cell = { row: int, col: int }; input 0 as rows : Cell; output out = rows | count;";
+    let fields = "struct Cell = { row: int, col: int }; feed 0 as rows : Cell; output out = rows | count;";
     let shape = plan::report(fields, &|_| None, &Config::none()).unwrap().exports["out"].clone();
     assert_eq!(shape.to_string(), "((Int, Int), Int)");
 }
@@ -176,20 +177,20 @@ fn explain_takes_any_row() {
 /// Explain covers the rows a program makes along the way, whatever their shape.
 #[test]
 fn explain_covers_rows_without_a_key_inside_a_program() {
-    let text = "input 0 as nodes_in : (int, int); let nodes = nodes_in | map((a, _) -> a); output out = (nodes + nodes) | distinct | filter(x -> (x, 0) gt) | map(x -> (x, x));";
+    let text = "feed 0 as nodes_in : (int, int); let nodes = nodes_in | map((a, _) -> a); output out = (nodes + nodes) | distinct | filter(x -> (x, 0) gt) | map(x -> (x, x));";
     interactive::explain::try_explain_with(&lower::lower_tree(parse::pipe::parse(text)), Default::default()).unwrap();
 }
 
 /// A total of each key: `scale` leaves the key as a row, and `count` adds up its diffs.
 #[test]
 fn scale_and_count_make_a_sum() {
-    let text = "input 0 as xs_in : List(int); let xs = xs_in | flatmap(w -> w); output out = xs | map(x -> (x, x)) | scale | count;";
+    let text = "feed 0 as xs_in : List(int); let xs = xs_in | flatmap(w -> w); output out = xs | map(x -> (x, x)) | scale | count;";
     // The input holds 1, 0, 3, 3 and 5. The total for 0 is zero, so its row is absent.
     let expected = [(1, 1), (3, 6), (5, 5)].map(|(x, n)| (x.to_string(), n.to_string(), 1));
     for config in [Config::none(), Config::default(), Config::all()] { assert_eq!(run(text, config, 2), expected); }
-    // One index, whose key is the row `scale` makes, and no map after it.
-    let plan = plan::report("input 0 as rows : (int, int); output out = rows | scale | count;", &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text;
-    assert_eq!((plan.matches("| arrange;").count(), plan.matches("| map(").count()), (1, 1), "{plan}");
+    // One index, whose key is the row `scale` makes, and no map after it. The output publishes the count's.
+    let plan = plan::report("feed 0 as rows : (int, int); output out = rows | scale | count;", &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text;
+    assert_eq!((plan.matches("| arrange").count(), plan.matches("| map(").count()), (1, 1), "{plan}");
 }
 
 /// A `distinct` of bare rows is an index, and each reader that pairs the rows again uses that index:
@@ -197,32 +198,33 @@ fn scale_and_count_make_a_sum() {
 #[test]
 fn a_distinct_is_the_index_its_readers_use() {
     let indexes = |body: &str| {
-        let text = format!("input 0 as edges : (int, int); let nodes = edges | map((a, _) -> a) | distinct; {body}");
+        let text = format!("feed 0 as edges : (int, int); let nodes = edges | map((a, _) -> a) | distinct; {body}");
         let count = |config: Config| {
             let text = plan::report(&text, &|_| None, &config).unwrap().emit_ddp().unwrap().text;
-            (text.matches("| arrange;").count(), text.matches("| map(").count())
+            (text.matches("| arrange").count(), text.matches("| map(").count())
         };
         (count(Config { compose_maps: false, ..Config::default() }).0, count(Config::default()))
     };
-    // The index of `edges`, and one before each `distinct`. The maps left make `nodes` and flip `edges`.
+    // The index of `edges`, one before each `distinct`, and one for each output.
+    // The maps left make `nodes` and flip `edges`.
     let one = "output a = nodes | map(k -> (k, ())) | join(edges);";
-    assert_eq!(indexes(one), (3, (2, 1)));
+    assert_eq!(indexes(one), (4, (3, 1)));
     let two = format!("{one} output b = nodes | map(k -> (k, ())) | join(edges | map((a, b) -> (b, a)));");
-    assert_eq!(indexes(&two), (4, (3, 2)));
+    assert_eq!(indexes(&two), (6, (5, 2)));
     let sum = "let both = nodes + (edges | map((_, b) -> b)) | distinct; output a = both | map(k -> (k, ())) | join(edges);";
-    assert_eq!(indexes(sum), (4, (3, 4)));
+    assert_eq!(indexes(sum), (5, (4, 4)));
     // The loop's variable is not an index, so its reader builds one.
-    let reach = "r: { set seen = nodes + (seen | map(k -> (k, ())) | join(edges, (_, ((), b)) -> b)) | distinct; }
+    let reach = "r: { set seen = ::nodes + (seen | map(k -> (k, ())) | join(::edges, (_, ((), b)) -> b)) | distinct; }
         output a = r::seen | map(k -> (k, ()));";
-    assert_eq!(indexes(reach), (4, (4, 6)));
+    assert_eq!(indexes(reach), (5, (5, 6)));
     // A key that is itself a pair, with a reader that wants it so, and one that wants its fields.
     let pairs = "let d = edges | distinct; let w = d | map((a, b) -> ((a, b), ()));
         output a = w | join(edges | map(e -> (e, 1))); output b = d | map((a, b) -> (b, a)) | join(edges);";
-    assert_eq!(indexes(pairs), (5, (4, 3)));
-    let region = "let r = region { let a = nodes | map(k -> (k, ())) | join(edges); }; output a = r::a;";
-    assert_eq!(indexes(region), (3, (2, 1)));
+    assert_eq!(indexes(pairs), (7, (6, 3)));
+    let region = "let r = region { let a = ::nodes | map(k -> (k, ())) | join(::edges); }; output a = r::a;";
+    assert_eq!(indexes(region), (4, (3, 1)));
     let nested = "let r = region { let s = region { let a = ::nodes | map(k -> (k, ())) | join(::edges); }; let a = s::a; }; output a = r::a; output b = nodes | map(k -> (k, k));";
-    assert_eq!(indexes(nested).1.0, 2);
+    assert_eq!(indexes(nested).1.0, 4);
 }
 
 /// Rows that are pairs and rows that are not, wrapped and read as they are, give the same answers
@@ -230,7 +232,7 @@ fn a_distinct_is_the_index_its_readers_use() {
 #[test]
 fn whole_rows_as_keys_keep_every_answer() {
     let program = |row: &str, pattern: &str| format!(r#"
-        input 0 as xs_in : List(int);
+        feed 0 as xs_in : List(int);
         let xs = xs_in | flatmap(w -> w);
         let rows = xs | map(x -> {row});
         let once = rows | distinct;
@@ -239,9 +241,9 @@ fn whole_rows_as_keys_keep_every_answer() {
         let mixed = (once + (rows | negate) + rows) | filter(({pattern}) -> (a, 0) gt);
         loop1: {{
             let near = seen | map(({pattern}) -> (a, 1) sub) | filter(x -> (x, 0) gt) | map(x -> {row});
-            set seen = once + near | distinct;
+            set seen = ::once + near | distinct;
         }}
-        let r = region {{ let joined = wrapped | join(mixed | map(r -> (r, 1)), (r, ((), n)) -> (r, n)); let same = once; }};
+        let r = region {{ let joined = ::wrapped | join(::mixed | map(r -> (r, 1)), (r, ((), n)) -> (r, n)); let same = ::once; }};
         output out = (r::joined | map((({pattern}), n) -> (0, (a, n))))
             + (loop1::seen | map(r -> (r, ())) | map((({pattern}), ()) -> (1, (a, 0))))
             + (r::same | count | map((({pattern}), n) -> (2, (a, n))))
@@ -269,7 +271,7 @@ fn an_output_needs_a_key_under_every_config() {
         let error = timely::execute_directly(move |worker| {
             let mut server = Server::new();
             server.set_passes(config);
-            server.install(worker, "p", &lower::lower_tree(parse::pipe::parse("input 0 as rows : (int, int); output out = rows | map((x, _) -> x) | distinct;"))).unwrap_err()
+            server.install(worker, "p", &lower::lower_tree(parse::pipe::parse("feed 0 as rows : (int, int); output out = rows | map((x, _) -> x) | distinct;"))).unwrap_err()
         });
         assert!(error.contains("output `out` needs rows of (key, val)"), "{config:?}: {error}");
     }
@@ -282,7 +284,7 @@ fn wrapping_after_a_filter_reaches_a_fixed_point() {
     for body in ["edges | distinct", "edges | scale | count", "edges | scale | filter(a -> (a, 0) gt) | distinct | map(a -> (a, ()))", "edges | map(e -> (e, 2)) | scale | distinct",
         "edges | filter((a, b) -> (a, b) lt) | distinct", "edges | arrange | negate | filter((a, b) -> (a, b) lt) | distinct",
         "edges | lift | distinct | map((a, _) -> (a, a))", "edges | map((a, b) -> (b, a)) | filter((a, b) -> (a, b) lt) | negate | distinct | join(edges)"] {
-        plan::report(&format!("input 0 as edges : (int, int); output out = {body};"), &|_| None, &config).unwrap();
+        plan::report(&format!("feed 0 as edges : (int, int); output out = {body};"), &|_| None, &config).unwrap();
     }
 }
 
@@ -290,7 +292,7 @@ fn wrapping_after_a_filter_reaches_a_fixed_point() {
 #[test]
 fn inspect_prints_the_rows_it_is_given() {
     for body in ["xs | inspect(\"tap\") | map(x -> (x, ()))", "xs | map(x -> (x, x)) | inspect(\"tap\")", "(xs + xs) | distinct | inspect(\"tap\") | map(x -> (x, ()))"] {
-        let text = format!("input 0 as xs_in : (int, int); output xs = xs_in | map((a, _) -> a) | map(x -> (x, ())); output out = {body}; ");
+        let text = format!("feed 0 as xs_in : (int, int); output xs = xs_in | map((a, _) -> a) | map(x -> (x, ())); output out = {body}; ");
         let shape = |config| {
             let text = plan::report(&text, &|_| None, &config).unwrap().emit_ddp().unwrap().text;
             let program = lower::lower_tree(parse::pipe::parse(&text));
@@ -316,7 +318,7 @@ fn distinct_gives_each_row_once() {
         ("((x, x), ())", "((x, 0), ())", "((x, _), ())"),
     ] {
         let text: &'static str = Box::leak(format!(r#"
-            input 0 as xs_in : List(int);
+            feed 0 as xs_in : List(int);
             let xs = xs_in | flatmap(w -> w);
             let rows = (xs | map(x -> {row})) + (xs | map(x -> {zero}));
             output out = rows | distinct | map({pattern} -> x) | count;

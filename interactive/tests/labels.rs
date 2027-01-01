@@ -9,12 +9,12 @@ use interactive::server::Server;
 use interactive::{lower, parse};
 
 const SRC: &str = "
-input 0 as edges : ((int) ; (int));
+feed 0 as edges : ((int) ; (int));
 let pairs = edges | join(edges, (k, (a, b)) -> (a, b));
 output counts = pairs | map((k, _) -> k) | count | map((k, n) -> (k, n));
 reach_scope: {
-    let step = reach | join(edges, (k, ((), b)) -> (b, ()));
-    set reach = (edges | map((a, _) -> (a, ()))) + step | distinct;
+    let step = reach | join(::edges, (k, ((), b)) -> (b, ()));
+    set reach = (::edges | map((a, _) -> (a, ()))) + step | distinct;
 }
 output reach = reach_scope::reach;
 ";
@@ -44,6 +44,7 @@ fn every_item_is_labelled_after_optimize() {
     assert!(labelled("pairs").iter().any(|i| matches!(i, Item::Op(Node::Join { .. }))));
     assert!(labelled("counts").iter().any(|i| matches!(i, Item::Op(Node::Reduce { .. }))));
     // The export's identity map is gone; its declared export still names the count.
+    assert!(labelled("reach").iter().any(|i| matches!(i, Item::Op(Node::Arrange(_)))));
     assert!(labelled("output counts").is_empty());
     assert!(p.root.exports.iter().any(|e| e.name == "counts"));
     let Some(Item::Sub(reach)) = p.root.items.iter().find(|i| matches!(i, Item::Sub(_))) else { panic!("no child scope") };
@@ -67,9 +68,11 @@ fn rendering_logs_the_operators_of_each_label() {
         events
     });
     let labels: Vec<&str> = events.iter().map(|(_, _, l)| l.as_str()).collect();
-    for wanted in ["pairs", "counts", "step", "reach", "output counts"] {
+    for wanted in ["pairs", "counts", "step", "reach"] {
         assert!(labels.contains(&wanted), "{wanted:?} not among {labels:?}");
     }
+    // Output indexes belong to the statement that builds them.
+    assert!(!labels.iter().any(|label| label.starts_with("output ")), "{labels:?}");
     for (first, end, label) in &events {
         assert!(first <= end, "{label:?}");
     }
