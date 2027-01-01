@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,20 +1,60 @@
+@@ -1,20 +1,59 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  feed 0 as request : ((int, int, int), ());
@@ -73,5 +73,4 @@
 +let answer_map = best | map((rid, d) -> ((rid, 0), (d)));
 +let answer_map2 = never | map((rid, ()) -> ((rid, 0), (-1)));
 +let answer_rows = answer_map + answer_map2;
-+-- Renderer: publish the existing arrangement.
 +output answer = answer_rows | arrange;

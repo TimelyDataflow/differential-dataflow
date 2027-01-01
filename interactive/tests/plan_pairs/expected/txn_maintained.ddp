@@ -32,17 +32,15 @@ let res = loop {
     set rollback = rollback_reduce;
 };
 let rb = res::rollback;
-let rb_idx = rb | arrange;
-let wbad = wid_idx | join(rb_idx, (wid, (kv, ())) -> (wid, kv));
+output rollback = rb | arrange;
+let wbad = wid_idx | join(rollback, (wid, (kv, ())) -> (wid, kv));
 let committed_neg = wbad | negate;
 let committed = wid + committed_neg;
 let current_map = committed | map((wid, (k, v)) -> (k, (wid neg, v)));
 let current_idx = current_map | arrange;
 let current = current_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
--- Renderer: build an export arrangement.
-output state = current | map((k, (_, v)) -> (k, v));
+let state_map = current | map((k, (_, v)) -> (k, v));
+output state = state_map | arrange;
 let retire_rows = current | map((k, (nw, v)) -> ((nw neg, 0, k), v)) | negate;
--- Renderer: build an export arrangement.
-output retire = intents + retire_rows;
--- Renderer: build an export arrangement.
-output rollback = res::rollback;
+let retire_rows2 = intents + retire_rows;
+output retire = retire_rows2 | arrange;

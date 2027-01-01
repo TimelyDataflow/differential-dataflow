@@ -20,5 +20,4 @@ let answer_idx = answer_map | arrange;
 let answer_join = answer_idx | join(message, (id, ((rid, rank, created, who), (_, _, _, _, content, _, _, _, _, _, _, _, _))) -> (who, (rid, rank, id, content, created)));
 let answer_idx2 = answer_join | arrange;
 let answer_join2 = answer_idx2 | join(person, (who, ((rid, rank, id, content, created), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, rank), (who, first, last, created, id, content)));
--- Renderer: publish the existing arrangement.
 output answer = answer_join2 | arrange;

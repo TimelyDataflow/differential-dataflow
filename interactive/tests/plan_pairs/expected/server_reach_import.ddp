@@ -12,5 +12,5 @@ let reach = loop {
     let reach_reduce = reach_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
     set reach = reach_reduce;
 };
--- Renderer: build an export arrangement.
-output result = reach::reach | inspect("reach");
+let result_inspect = reach::reach | inspect("reach");
+output result = result_inspect | arrange;

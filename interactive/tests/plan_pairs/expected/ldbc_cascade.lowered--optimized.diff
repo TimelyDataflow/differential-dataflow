@@ -303,9 +303,9 @@
 +let language_rows_neg = language_rows_reduce | negate;
  let language_rows = language_in + language_rows_neg;
  let person_map = person_rows | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth)));
- -- Renderer: publish the existing arrangement.
-@@ -354,46 +287,35 @@
- -- Renderer: publish the existing arrangement.
+ output person = person_map | arrange;
+@@ -320,44 +253,33 @@
+ let language_by_person_map = language_rows | map(((person, value), ()) -> (person, value));
  output language_by_person = language_by_person_map | arrange;
  let exists_map = person_rows | map(((id, _, _, _, _, _, _, _, _, _, _, _), ()) -> (id, ()));
 -let exists_map2 = exists_map | map(x -> (x, ()));
@@ -334,10 +334,8 @@
 -let friends_map2 = friends_reduce | map((x, ()) -> x);
 -let friends = friends_map2 | map(((a, b, t), ()) -> (a, (b, t)));
 +let friends = friends_reduce | map(((a, b, t), ()) -> (a, (b, t)));
- -- Renderer: publish the existing arrangement.
  output friend = friends | arrange;
  let friend_pair_map = friends | map((a, (b, _)) -> ((a, b), ()));
- -- Renderer: publish the existing arrangement.
  output friend_pair = friend_pair_map | arrange;
 -let posts_filter = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq);
 -let posts = posts_filter | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
@@ -364,4 +362,4 @@
 +    set thread = thread_reduce;
  };
  let message_root_map = thread::thread | map(((mid, root), ()) -> (mid, root));
- -- Renderer: publish the existing arrangement.
+ output message_root = message_root_map | arrange;

@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -1,22 +1,15 @@
+@@ -1,20 +1,13 @@
  -- Time lanes: epoch.
  -- Imported histories advance to G = [0].
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
@@ -13,15 +13,13 @@
 -let posted_map2 = posted_map | map(x -> (x, ()));
 -let posted_idx = posted_map2 | arrange;
 -let posted_reduce = posted_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+-output posted = posted_reduce | arrange;
 +let posted_rows = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((_, (_, _, a, _, _, _, _, _, b, _, _, _, _)) -> ((a, b), ()));
 +let posted_idx = posted_rows | arrange;
- -- Renderer: publish the existing arrangement.
--output posted = posted_reduce | arrange;
 +output posted = posted_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
  let first_map = member | map((who, (_, since)) -> (who, since));
  let first_idx = first_map | arrange;
 -let first_reduce = first_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
- -- Renderer: publish the existing arrangement.
 -output first = first_reduce | arrange;
 +output first = first_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
  let lowest_map = member | map((who, (f, _)) -> (who, f));

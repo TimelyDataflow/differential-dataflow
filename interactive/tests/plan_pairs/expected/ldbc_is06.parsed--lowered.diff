@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,6 +1,18 @@
+@@ -1,6 +1,17 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
  feed 0 as request : ((int, int), ());
@@ -22,5 +22,4 @@
 +let answer_join3 = answer_idx3 | join(forum, (f, (rid, (title, _, moderator))) -> (moderator, (rid, f, title)));
 +let answer_idx4 = answer_join3 | arrange;
 +let answer_join4 = answer_idx4 | join(person, (moderator, ((rid, f, title), (first, last, _, _, _, _, _, _, _, _, _))) -> ((rid, 0), (f, title, moderator, first, last)));
-+-- Renderer: publish the existing arrangement.
 +output answer = answer_join4 | arrange;

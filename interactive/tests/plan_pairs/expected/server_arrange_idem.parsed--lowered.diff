@@ -70,5 +70,5 @@
 -output classes = eqsat::eq | map((n, c) -> (n, c)) | arrange | inspect("classes");
 +let classes_map = eqsat::eq | map((n, c) -> (n, c));
 +let classes_idx = classes_map | arrange;
-+-- Renderer: build an export arrangement.
-+output classes = classes_idx | inspect("classes");
++let classes_inspect = classes_idx | inspect("classes");
++output classes = classes_inspect | arrange;

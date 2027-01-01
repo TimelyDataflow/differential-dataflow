@@ -8,7 +8,7 @@
 -let right = right_map | filter((k, _) -> (k, 10) lt);
 -let same_map = rows | map((k, v) -> (k, (v, 1) add));
 -let same = same_map | filter((k, _) -> (k, 0) gt);
+-let out_rows = left + right + same;
 +let right = left_map | filter((k, _) -> (k, 10) lt);
- -- Renderer: build an export arrangement.
--output out = left + right + same;
-+output out = left + right + left;
++let out_rows = left + right + left;
+ output out = out_rows | arrange;

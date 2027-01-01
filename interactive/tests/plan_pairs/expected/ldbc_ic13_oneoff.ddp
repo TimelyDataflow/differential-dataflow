@@ -49,5 +49,4 @@ let never = asked + never_neg;
 let answer_map = best | map((rid, d) -> ((rid, 0), (d)));
 let answer_map2 = never | map((rid, ()) -> ((rid, 0), (-1)));
 let answer_rows = answer_map + answer_map2;
--- Renderer: publish the existing arrangement.
 output answer = answer_rows | arrange;

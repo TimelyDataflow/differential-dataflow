@@ -32,8 +32,8 @@ let res = loop {
     set rollback = rollback_reduce;
 };
 let rb = res::rollback;
-let rb_idx = rb | arrange;
-let wbad = wid_idx | join(rb_idx, (wid, (kv, ())) -> (wid, kv));
+output rollback = rb | arrange;
+let wbad = wid_idx | join(rollback, (wid, (kv, ())) -> (wid, kv));
 let committed_neg = wbad | negate;
 let committed = wid + committed_neg;
 let latest_map = committed | map((wid, (k, v)) -> (k, (wid neg, v)));
@@ -42,7 +42,5 @@ let latest = latest_idx | reduce(limit 1, (_, vals) -> let first = vals head in 
 let new_rows = latest | map((k, (nw, v)) -> (k, (nw neg, v)));
 let old_rows = latest | join(store, (k, (_, (sw, sv))) -> (k, (sw, sv)));
 let delta_neg = old_rows | negate;
--- Renderer: build an export arrangement.
-output delta = new_rows + delta_neg;
--- Renderer: build an export arrangement.
-output rollback = res::rollback;
+let delta_rows = new_rows + delta_neg;
+output delta = delta_rows | arrange;

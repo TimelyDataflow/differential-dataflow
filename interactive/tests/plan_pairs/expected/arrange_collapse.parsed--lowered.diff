@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,3 +1,10 @@
+@@ -1,3 +1,9 @@
 +-- Time lanes: epoch.
  feed 0 as rows : (int, ());
 -let arranged = rows | arrange | arrange;
@@ -11,5 +11,4 @@
 +let counts_map2 = counts_map | map(x -> (x, ()));
 +let counts_idx = counts_map2 | arrange;
 +let counts_reduce = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
-+-- Renderer: publish the existing arrangement.
 +output counts = counts_reduce | arrange;

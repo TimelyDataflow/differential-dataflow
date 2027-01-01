@@ -16,8 +16,6 @@ let below = loop {
     set below = below_reduce;
 };
 let below_hl_map = below::below | map(((low, high), ()) -> (high, low));
--- Renderer: publish the existing arrangement.
 output below_hl = below_hl_map | arrange;
 let reply_rows = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 1) eq) | map((id, (_, _, who, _, _, _, _, _, _, parent, _, _, _)) -> (who, (id, parent)));
--- Renderer: publish the existing arrangement.
 output reply = reply_rows | arrange;

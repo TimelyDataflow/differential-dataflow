@@ -59,5 +59,4 @@ let targets_idx2 = targets | arrange;
 let answer_join = answer_idx | join(targets_idx2, ((rid, node), (path, ())) -> ((rid, node), path));
 let answer_idx2 = answer_join | arrange;
 let answer_join2 = answer_idx2 | join(best_idx, ((rid, _), (path, cost)) -> ((rid, 0), (path, cost)));
--- Renderer: publish the existing arrangement.
 output answer = answer_join2 | arrange;
