@@ -34,7 +34,7 @@ This program is the [`sum`](examples/recipes/sum.ddp) recipe.
 
 A collection is a multiset of rows that changes over time.
 A row can have any shape.
-`map`, `flatmap`, `filter`, `join_function`, `+`, `distinct` and `count` take rows of any shape.
+`map`, `flatmap`, `filter`, `join_function`, `delay`, `+`, `distinct` and `count` take rows of any shape.
 The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and the reductions `min`, `collect` and `reduce`.
 So do `lift` and `scale`, which read the value, and each program `output`, which is published as an index.
 Write `map(x -> (x, ()))` to use a whole row as the key.
@@ -306,7 +306,9 @@ output totals = rows | map((k, v) -> (k, (1, v)))
 Replacing a 5 with a 12 changes the pair by `(0, 7)`. The sum still changes when the count stays fixed.
 Use `count` or `reduce` to return to integer diffs before a join, a half join or publication.
 
-`delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
+For any row shape, `delay(x -> t)` expands to `join_function(x -> (x, t, 1) enlist)`.
+Subtract a delayed copy to retract rows after a fixed time ([`retention`](examples/recipes/retention.ddp)).
+Inside a loop, use `delay` to order work ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
 `a + b` is the union of two collections, adding diffs.
 It is its own operator, as it reads two inputs, and `a - b` is sugar for `a + (b | negate)`.
