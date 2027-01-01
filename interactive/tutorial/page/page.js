@@ -4,13 +4,14 @@ const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 // --- What the reader has done: edits per lesson, and the tasks that passed.
 const KEY = 'ddir-tutorial';
-let saved = { version: 2, edits: {}, done: [] };
+let saved = { version: 3, edits: {}, done: [] };
 const restore = s => {
   if (!s?.edits || !Array.isArray(s.done)) return;
   saved = s;
   // Before version 2 every lesson had a log with times. Those logs do not fit the still lessons.
-  if (saved.version !== 2) for (const l of LESSONS) if (l.still) delete saved.edits[l.id]?.log;
-  saved.version = 2;
+  if ((saved.version ?? 1) < 2) for (const l of LESSONS) if (l.still) delete saved.edits[l.id]?.log;
+  if (saved.version !== 3) for (const e of Object.values(saved.edits)) if (e.program) e.program = upgradeFeeds(e.program);
+  saved.version = 3;
 };
 try { restore(JSON.parse(localStorage.getItem(KEY))); } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch {} };
@@ -54,7 +55,7 @@ const job = (program, log) => ({ program, log, width: width(), horizon: horizon(
 let marks = new Map(); // for each log line, how its time compares with the chosen one: 'now' or 'later'
 const TIMED = /(--.*)|("[^"]*")|(^\s*(?:\d+|\([\d\s,]*\)))/g;
 // What an empty editor shows: something to type. The log's lines are for the program's own inputs.
-const EXAMPLE = '-- An input, and an answer. The word list at the end of the page has more.\ninput visits : (int, int);\n\noutput total = visits | scale | count;';
+const EXAMPLE = '-- An input, and an answer. The word list at the end of the page has more.\nfeed visits : (int, int);\n\noutput total = visits | scale | count;';
 const sample = s => s.is === 'int' ? '1' : s.is === 'float' ? '1.5' : s.is === 'list' ? s.of.is === 'int' ? '"Ada"' : `[${sample(s.of)}]` : s.is === 'tuple' ? `(${s.of.map(sample).join(', ')})` : '…';
 function example(id) {
   if (id === 'program') return EXAMPLE;
@@ -268,7 +269,7 @@ $('pick').onchange = () => { location.hash = $('pick').value; };
 addEventListener('hashchange', () => open(location.hash.slice(1), true));
 
 const WORDS = {
-  'Statements': [['input x : (key, value);', 'a collection you feed'], ['let x = …;', 'name a collection'], ['output x = …;', 'an answer to keep current'], ['loop { … }', 'repeat to a fixed point; read results with name::x'], ['region { … }', 'group statements, with no repetition'], ['var x : (k, v); set x = …;', 'the last round, or the last step outside loops'], ['func f<K> { … }, call f { … }', 'reuse a piece'], ['enum, struct, type', 'name shapes']],
+  'Statements': [['feed x : (key, value);', 'a collection you feed'], ['let x = …;', 'name a collection'], ['output x = …;', 'an answer to keep current'], ['loop { … }', 'repeat to a fixed point; read results with name::x'], ['region { … }', 'group statements, with no repetition'], ['var x : (k, v); set x = …;', 'the last round, or the last step outside loops'], ['func f<K> { … }, call f { … }', 'reuse a piece'], ['enum, struct, type', 'name shapes']],
   'Steps': [['map, filter, flatmap', 'one row at a time'], ['a + b, a - b', 'add or subtract counts'], ['join(b), join(b, step)', 'match equal keys'], ['a(k, v) * b(k, w) |- (k, w)', 'the same, as a rule; ?b tests for a match, !b for none'], ['min, collect', 'one answer per key'], ['distinct', 'one of each row'], ['count', 'each row x with its count n, as (x, n)'], ['reduce(step), reduce(limit n, step)', 'your own summary of a key’s values'], ['scale', 'turn (x, n) into n copies of x; then count for a sum']],
   'Inside a step': [['(a, b) add', 'also sub mul div rem min max; a neg'], ['(a, b) eq', 'also ne lt le gt ge; the result is 0 or 1'], ['(test, a, b) select', 'a if the test is not zero, otherwise b'], ['let p = … in …', 'name a value'], ['x.0', 'the first field of a tuple'], ['x inject Form, x match (…)', 'build an enum value, or take one apart']],
   'Lists': [['xs map (x -> …)', 'change each item'], ['(start, xs) fold ((acc, x) -> …)', 'combine the items'], ['xs fold_add, fold_min, fold_max', 'common folds'], ['(c, xs) cap_list', 'pair c with every item'], ['x enlist, (xs, ys) append, xs len', 'make, join, measure'], ['text split ",", text parse_int', 'read text']],

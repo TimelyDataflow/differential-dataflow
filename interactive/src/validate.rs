@@ -119,7 +119,8 @@ pub(crate) fn structure(program: &Program) -> Result<(), Vec<String>> {
     let mut inputs = std::collections::HashMap::new();
     for import in &root.imports {
         match &import.from {
-            Source::Input(input) => {
+            Source::Input(label) => problems.push(format!("input {label} needs a binding, as `{}=program::output`; use `feed` for a writable port", label.label())),
+            Source::Feed(input) => {
                 if *inputs.entry(input).or_insert(&import.shape) != &import.shape {
                     problems.push(format!("root: input {input} is declared at two shapes"));
                 }

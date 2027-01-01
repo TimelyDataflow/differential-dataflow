@@ -170,7 +170,7 @@ mod tests {
         timely::execute_directly(|worker| {
             let mut server = Server::new();
             server.set_export_taps(true);
-            let program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
+            let program = crate::lower::lower_tree(crate::parse::pipe::parse("feed rows : (int, ()); output x = rows;"));
             server.install(worker, "p", &program).unwrap();
             let trace = Rc::downgrade(&server.traces["p::x"].trace_box_unstable());
             server.trim("p::x", None).unwrap();
@@ -187,8 +187,9 @@ mod tests {
     fn releasing_a_trace_keeps_existing_importers_live() {
         timely::execute_directly(|worker| {
             let mut server = Server::new();
-            let mut program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
+            let program = crate::lower::lower_tree(crate::parse::pipe::parse("feed rows : (int, ()); output x = rows;"));
             server.install(worker, "p", &program).unwrap();
+            let mut program = crate::lower::lower_tree(crate::parse::pipe::parse("input rows : (int, ()); output x = rows;"));
             program.bind([("rows", "p::x")]).unwrap();
             server.install(worker, "copy", &program).unwrap();
 
@@ -214,7 +215,7 @@ mod tests {
     fn a_trim_while_the_probe_trails_the_upper_keeps_the_trace_loadable() {
         timely::execute_directly(|worker| {
             let mut server = Server::new();
-            let text = "input 0 as x_in : ((int), ()); input 1 as y_in : ((int), ()); output x = x_in; output y = y_in;";
+            let text = "feed 0 as x_in : ((int), ()); feed 1 as y_in : ((int), ()); output x = x_in; output y = y_in;";
             let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
             crate::passes::optimize(&mut program);
             server.install(worker, "p", &program).unwrap();

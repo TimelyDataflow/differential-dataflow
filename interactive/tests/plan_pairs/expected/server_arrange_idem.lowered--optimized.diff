@@ -2,7 +2,7 @@
 +++ optimized
 @@ -1,57 +1,43 @@
  -- Time lanes: epoch.
- input 0 as node_in : (int, (int, List(int)));
+ feed 0 as node_in : (int, (int, List(int)));
 -let node = node_in | map((id, v) -> (id, v));
 -let elems = node | map((id, _) -> (id, id));
 -let pc_map = node | map((id, (op, cs)) -> ((id, op), cs));

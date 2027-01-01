@@ -1,7 +1,7 @@
 -- BI19. The cheapest interaction-weighted paths from anyone in city 1 to anyone in
 -- city 2: every (person1, person2) pair at the least cost, ordered by the pair.
 
-input 0 as request : ((int, int, int), ());               -- (rid, city 1, city 2)
+feed 0 as request : ((int, int, int), ());               -- (rid, city 1, city 2)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input friend_pair as pals : ((int, int), ());   -- ((person, friend), ())

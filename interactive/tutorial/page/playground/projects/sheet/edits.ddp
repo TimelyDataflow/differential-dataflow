@@ -3,7 +3,7 @@ type Text = List(int);
 input command : ((), (int, Text));
 input anchor : ((), int);
 input fields : ((int, int), Text);   -- (row, column) offsets from the anchor
-input example : ((int, int), Text);
+feed example : ((int, int), Text);
 
 -- Only nonempty cells survive to the next step.
 var prior : (int, Text);

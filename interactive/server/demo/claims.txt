@@ -8,7 +8,7 @@
 #   cargo run -p ddir-server < interactive/server/demo/claims.txt
 
 load world begin
-input 0 as claims : ((int, int), (int, int));
+feed 0 as claims : ((int, int), (int, int));
 output owner = claims | map((cell, (id, epoch)) -> (cell, (epoch, id))) | min | map((cell, (_, id)) -> (cell, (id)));
 world end-load
 

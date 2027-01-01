@@ -20,10 +20,10 @@ func left_over<R> {
     output rows = had - gone;
 }
 
-input books : (Text, int);   -- the title, and its shelf
-input lent : (Text, int);
-input seats : (int, ());     -- the seat number
-input taken : (int, ());
+feed books : (Text, int);   -- the title, and its shelf
+feed lent : (Text, int);
+feed seats : (int, ());     -- the seat number
+feed taken : (int, ());
 
 let shelved = call left_over { had = books, gone = lent };
 output on_the_shelf = shelved::rows;
@@ -61,10 +61,10 @@ func left_over<R> {
     output rows = had - gone;
 }
 
-input books : (Text, int);
-input lent : (Text, int);
-input seats : (int, ());
-input taken : (int, ());
+feed books : (Text, int);
+feed lent : (Text, int);
+feed seats : (int, ());
+feed taken : (int, ());
 
 let shelved = call left_over { had = books, gone = lent };
 output on_the_shelf = shelved::rows;

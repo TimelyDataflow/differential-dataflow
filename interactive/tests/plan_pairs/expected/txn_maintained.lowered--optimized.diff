@@ -2,7 +2,7 @@
 +++ optimized
 @@ -1,47 +1,37 @@
  -- Time lanes: epoch.
- input 0 as intents : ((int, int, int), int);
+ feed 0 as intents : ((int, int, int), int);
 -let reads_filter = intents | filter(((_, r, _), _) -> (r, 1) eq);
 -let reads = reads_filter | map(((rid, _, k), e) -> ((rid, k), e));
 -let wr_all_filter = intents | filter(((_, r, _), _) -> (r, 0) eq);

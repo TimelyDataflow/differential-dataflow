@@ -3,7 +3,7 @@
 @@ -1,5 +1,16 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- input 0 as request : ((int, int), ());
+ feed 0 as request : ((int, int), ());
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input friend : (int, (int, int));
 -let ranked = request | map(((rid, who), ()) -> (who, rid)) | join(friend, (_, (rid, (f, since))) -> (f, (rid, since))) | join(person, (f, ((rid, since), (first, last, _, _, _, _, _, _, _, _, _))) -> (rid, ((since neg, f), (first, last)))) | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | flatmap((k, entries) -> (k, ((0, entries len) range, entries) zip) cap_list);

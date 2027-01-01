@@ -2,7 +2,7 @@
 -- country before a given year; ordered by start year, person, then company name
 -- descending; top 10.
 
-input 0 as request : ((int, int, List(int), int), ());    -- (rid, person, country name, before year)
+feed 0 as request : ((int, int, List(int), int), ());    -- (rid, person, country name, before year)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input friend : (int, (int, int));                   -- (person, (friend, since))
 input work_by_person as work : (int, (int, int));   -- (person, (org, since))

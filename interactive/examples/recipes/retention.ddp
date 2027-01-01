@@ -5,7 +5,7 @@
 -- recent events, and its state stays the size of the window rather than of the whole history.
 -- Joining against a clock input instead would redo the work for every event at every tick.
 
-input 0 as events : (int, ());   -- an event for a key, at the time it is fed
+feed 0 as events : (int, ());   -- an event for a key, at the time it is fed
 
 let expired = events | lift | delay((_, (_, (t))) -> ((t, 3) add)) | map((k, _) -> (k, ()));
 output recent = events - expired | map((k, ()) -> k) | count;

@@ -3,7 +3,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 // The words of a program. An editor shows the groups as: a comment; text, and the names by which the
 // outside knows an input or an output; a word of the language; and a step, the word after a |.
-const CODE = /(--.*)|("[^"]*"|(?<=(?:^|[;{}])\s*(?:input|output)\s+)\p{XID_Continue}+)|(?<!\p{XID_Continue})(let|input|output|var|set|loop|region|func|call|enum|type|struct|in|match|inject)(?!\p{XID_Continue})|(?<=\|\s*)([a-z_]\w*)(?!\p{XID_Continue})/gu;
+const CODE = /(--.*)|("[^"]*"|(?<=(?:^|[;{}])\s*(?:feed|input|output)\s+)\p{XID_Continue}+)|(?<!\p{XID_Continue})(let|feed|input|output|var|set|loop|region|func|call|enum|type|struct|in|match|inject)(?!\p{XID_Continue})|(?<=\|\s*)([a-z_]\w*)(?!\p{XID_Continue})/gu;
 function color(text, words, mark) { // `mark` gives the class of a line, by its number from 1
   return text.split('\n').map((line, i) => {
     let html = '', at = 0;

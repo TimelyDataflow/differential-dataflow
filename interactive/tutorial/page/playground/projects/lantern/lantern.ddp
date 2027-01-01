@@ -1,7 +1,7 @@
 -- How far is each square from the mouse, walking around the walls?
 -- Move the mouse over a picture, and draw walls. Erase with the right button, or with Shift.
 
-input seed : (int, (int, int));       -- step -> a wall that appears then
+feed seed : (int, (int, int));       -- step -> a wall that appears then
 input clock : (int, ());              -- the current step
 input drawn : ((int, int), ());       -- what the mouse draws in this step
 input erased : ((int, int), ());      -- and what it erases

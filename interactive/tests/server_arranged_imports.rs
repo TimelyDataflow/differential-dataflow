@@ -8,14 +8,14 @@ use interactive::{lower, parse, passes::Config};
 
 type Snapshot = Vec<(String, String, i64)>;
 
-const PRODUCER: &str = r#"input 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> (src, dst));"#;
+const PRODUCER: &str = r#"feed 0 as rows : ((int, int), ()); output edges = rows | map(((src, dst), ()) -> (src, dst));"#;
 
 /// A consumer of `edges`. Each install of it publishes its outputs under its own program name.
 fn consumer() -> String {
     format!(
         r#"
         input edges : (int, int);
-        input 0 as roots_in : ((int), ());
+        feed 0 as roots_in : ((int), ());
         let roots = roots_in | map(((n), ()) -> (n, ()));
         r: {{
             let step = reach | join(edges, (_, (_, dst)) -> (dst, ()));

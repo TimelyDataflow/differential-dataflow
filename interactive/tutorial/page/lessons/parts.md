@@ -3,7 +3,7 @@
 A program is a list of statements, and each one ends with `;`.
 
 `type` gives a shape a shorter name.
-`input` is data that comes from outside.
+`feed` names a collection you supply with rows.
 `let` names a collection, so that you can use it later, as often as you like.
 `output` is what you get to see: a `let` alone shows nothing.
 
@@ -14,9 +14,9 @@ Anything after `--` is a comment.
 ```program
 type Text = List(int);                       -- text is a list of characters
 
-input bought : (Text, int);   -- the thing, and its price
-input gifts : (Text, int);
-input returned : (Text, int);
+feed bought : (Text, int);   -- the thing, and its price
+feed gifts : (Text, int);
+feed returned : (Text, int);
 
 let owned = bought + gifts;
 
@@ -37,7 +37,7 @@ check: have
 ## Task
 
 Some things get lost, too.
-Read them from a new input, `lost`, and take them out of `have`.
+Read them from a new feed, `lost`, and take them out of `have`.
 Then lose the kite.
 
 ## Hint
@@ -48,10 +48,10 @@ The new row is `lost ("kite", 12)`, under the program.
 ```solution
 type Text = List(int);
 
-input bought : (Text, int);
-input gifts : (Text, int);
-input returned : (Text, int);
-input lost : (Text, int);
+feed bought : (Text, int);
+feed gifts : (Text, int);
+feed returned : (Text, int);
+feed lost : (Text, int);
 
 let owned = bought + gifts;
 

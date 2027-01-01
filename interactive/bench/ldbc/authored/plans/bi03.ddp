@@ -3,7 +3,7 @@
 -- country's cities, residents and the forums they moderate; the class's tags, their
 -- messages, and each message's thread root, whose forum is the thread's.
 
-input 0 as request : ((int, List(int), List(int)), ());  -- (rid, class name, country name)
+feed 0 as request : ((int, List(int), List(int)), ());  -- (rid, class name, country name)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 input forum : (int, (List(int), int, int));              -- (id, (title, created, moderator))

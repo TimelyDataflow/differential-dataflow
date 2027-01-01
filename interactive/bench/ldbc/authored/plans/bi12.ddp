@@ -3,7 +3,7 @@
 -- (zero for everyone else). Messages are kept keyed by their thread's language for
 -- all requests, so a request reads only its languages.
 
-input 0 as request : ((int, int, int, List(int), int), ());   -- (rid, start, length, language, enabled); one row per language
+feed 0 as request : ((int, int, int, List(int), int), ());   -- (rid, start, length, language, enabled); one row per language
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input message_root as root : (int, int);                  -- (message, root post of its thread)

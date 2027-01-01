@@ -11,7 +11,7 @@ use interactive::validate::validate;
 use interactive::{lower, parse};
 
 const PROGRAM: &str = r#"
-    input 0 as edges : (int, int);
+    feed 0 as edges : (int, int);
     let nodes = edges | map((a, _) -> (a, ())) | distinct;
     reach: {
         var seen : (int, ());
@@ -119,7 +119,7 @@ fn each_property_is_checked_and_named() {
         // A lambda that cannot be typed at the shape it reads.
         ("conflicting shapes", |p| {
             let Node::Linear { ops, .. } = op(&mut p.root, |n| matches!(n, Node::Linear { .. })) else { unreachable!() };
-            let mut other = lowered(r#"input 0 as rows : (int, int); output out = rows | map((k, v) -> (k, v.3));"#);
+            let mut other = lowered(r#"feed 0 as rows : (int, int); output out = rows | map((k, v) -> (k, v.3));"#);
             let Node::Linear { ops: wrong, .. } = op(&mut other.root, |_| true) else { unreachable!() };
             *ops = wrong.clone();
         }),

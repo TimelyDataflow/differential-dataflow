@@ -1,5 +1,5 @@
-input 0 as edges : (int, int);
-input 1 as seeds : (int, ());
+feed 0 as edges : (int, int);
+feed 1 as seeds : (int, ());
 let outer = loop {
     let starts = seeds + again;
     let inner = loop {

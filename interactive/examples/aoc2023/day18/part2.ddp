@@ -2,7 +2,7 @@
 -- last hex digit: 0=R 1=D 2=L 3=U; first five = steps.
 -- input 0: (line, dircode, steps, h1..h6)
 
-input 0 as instr_in : ((int, int, int, int, int, int, int, int, int), ());
+feed 0 as instr_in : ((int, int, int, int, int, int, int, int, int), ());
 let instr = instr_in | map(((line, _, _, h1, h2, h3, h4, h5, h6), ()) ->
     let d1 = ((h1, 57) le, (h1, 48) sub, (h1, 87) sub) select in
     let d2 = ((h2, 57) le, (h2, 48) sub, (h2, 87) sub) select in

@@ -1,4 +1,4 @@
-input 0 as request : ((int, int, List(int), int), ());
+feed 0 as request : ((int, int, List(int), int), ());
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input friend : (int, (int, int));
 input work_by_person as work : (int, (int, int));

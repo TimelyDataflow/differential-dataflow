@@ -1,5 +1,5 @@
 input edges : (int, int);
-input roots : (int, ());
+feed roots : (int, ());
 let reach = loop {
     let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
     set reach = roots + proposals | distinct;

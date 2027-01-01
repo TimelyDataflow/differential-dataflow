@@ -1,7 +1,7 @@
 -- IC14 (v2). The cheapest interaction-weighted path between two people; among equally
 -- cheap paths, the lexicographically smallest list of people.
 
-input 0 as request : ((int, int, int), ());               -- (rid, from, to)
+feed 0 as request : ((int, int, int), ());               -- (rid, from, to)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input friend_pair as pals : ((int, int), ());         -- ((person, friend), ())
 

@@ -80,7 +80,7 @@ for (const [id, p] of Object.entries(JSON.parse(read('projects/projects.json')))
 
 // Each output frame can outlive the next run, Wasm memory growth and the sending worker.
 {
-  const s = new Session(module, [{ name: 'p', text: 'input rows : (int, ()); output copy = rows;' }]);
+  const s = new Session(module, [{ name: 'p', text: 'feed rows : (int, ()); output copy = rows;' }]);
   const event = { t: 0, name: 'p.rows', text: '(42, ())', diff: 1 };
   const { frames: [f] } = s.moreFrames([event], 0);
   assert.equal(s.moreFrames([{ ...event, t: 1, diff: -1 }], 1).frames[0].diffs[0], -1n);
@@ -97,7 +97,7 @@ for (const [id, p] of Object.entries(JSON.parse(read('projects/projects.json')))
 
 // Native frame time lanes and full signed integer range. Keep the frames across a later call.
 const instance = new WebAssembly.Instance(module, {}), call = connect(module, instance);
-call('load', 'p\ninput data : (int, List(int)); output rows = data;', 2);
+call('load', 'p\nfeed data : (int, List(int)); output rows = data;', 2);
 const directory = call('run_frames', '1,2\np\tdata\t0,0\t-9223372036854775808 val=list() diff=-3\np\tdata\t1,2\t9223372036854775807 val=list(5,6) diff=4');
 const saved = takeFrames(instance.exports.memory, directory);
 assert.equal(call('run_frames', '2,3'), '');

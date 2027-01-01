@@ -1,4 +1,4 @@
-input 0 as request : ((int, int, int), ());
+feed 0 as request : ((int, int, int), ());
 input friend : (int, (int, int));
 let starts = (request | map(((rid, from, _), ()) -> ((rid, 0, from, 0), ()))) + (request | map(((rid, _, to), ()) -> ((rid, 1, to, 0), ())));
 let search = loop {

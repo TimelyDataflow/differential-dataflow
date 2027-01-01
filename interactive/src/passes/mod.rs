@@ -160,7 +160,7 @@ pub fn run(
         && program.root.root_feedback().is_none()
         && program.root.imports.iter().all(|import| match &import.from {
             Source::Trace(_) => source(&import.from).is_some_and(|shape| import.shape.as_ref().is_none_or(|declared| *declared == shape)),
-            Source::Input(_) => import.shape.is_some(),
+            Source::Feed(_) | Source::Input(_) => import.shape.is_some(),
             Source::Parent(_) => false,
         });
     let accept = |candidate: &Program| {
@@ -300,9 +300,9 @@ mod schedule_tests {
     #[test]
     fn provider_checks_follow_dead_import_cleanup() {
         for (text, expected_skip) in [
-            (r#"input absent as dead : (int, ()); input 0 as rows : (int, ()); output out = rows;"#, false),
+            (r#"input absent as dead : (int, ()); feed 0 as rows : (int, ()); output out = rows;"#, false),
             (r#"input absent : (int, ()); output out = absent;"#, true),
-            (r#"input 0 as rows : (int, ()); output out : ((), ()) = rows;"#, true),
+            (r#"feed 0 as rows : (int, ()); output out : ((), ()) = rows;"#, true),
         ] {
             let mut program = crate::lower::lower_bound(text);
             let mut optimized = String::new();

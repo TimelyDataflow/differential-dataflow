@@ -308,7 +308,7 @@ class Compiler:
                 declaration,code = input_rows(args[0])
                 if declaration not in self.lines: self.lines.append(declaration)
             else:
-                self.lines.append(f'-- {name}: ({", ".join(r.fields)})\ninput {0 if self.imports else len(self.inputs)-1} as {name} : ({source_shape(args[1])}, ());')
+                self.lines.append(f'-- {name}: ({", ".join(r.fields)})\nfeed {0 if self.imports else len(self.inputs)-1} as {name} : ({source_shape(args[1])}, ());')
                 return name
         elif op == 'select':
             source,pairs = args

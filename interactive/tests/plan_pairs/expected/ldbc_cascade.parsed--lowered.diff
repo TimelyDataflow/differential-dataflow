@@ -2,13 +2,13 @@
 +++ lowered
 @@ -1,3 +1,4 @@
 +-- Time lanes: epoch.
- input 0 as person_in : ((int, List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int), ());
- input 1 as message_in : ((int, int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int), ());
- input 2 as forum_in : ((int, List(int), int, int), ());
+ feed 0 as person_in : ((int, List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int), ());
+ feed 1 as message_in : ((int, int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int), ());
+ feed 2 as forum_in : ((int, List(int), int, int), ());
 @@ -21,82 +22,382 @@
- input 20 as del_knows : ((int, int, int), ());
- input 21 as del_member : ((int, int, int), ());
- input 22 as del_likes : ((int, int, int), ());
+ feed 20 as del_knows : ((int, int, int), ());
+ feed 21 as del_member : ((int, int, int), ());
+ feed 22 as del_likes : ((int, int, int), ());
 -let dead_p = del_person | map(((id, _), ()) -> (id, ())) | distinct;
 -let owned = forum_in | map(((id, title, created, moderator), ()) -> (moderator, (id, title, created))) | join(dead_p, (moderator, ((id, title, created), ())) -> (id, (title, created, moderator)));
 -let dead_f = (del_forum | map(((id, _), ()) -> (id, ()))) + (owned | filter((_, (title, _, _)) -> ((((0, (title len, 6) min) range, title) gather, "Album ") eq, (((0, (title len, 5) min) range, title) gather, "Wall ") eq) any) | map((id, _) -> (id, ()))) | distinct;

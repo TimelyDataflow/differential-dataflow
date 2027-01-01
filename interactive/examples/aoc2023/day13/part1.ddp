@@ -3,7 +3,7 @@
 -- collected list values (structural ==). Sum 100*(a-1) + (c-1).
 -- input 0: (block, row, col, code), 1-indexed
 
-input 0 as cells_in : ((int, int, int, int), ());
+feed 0 as cells_in : ((int, int, int, int), ());
 let cells = cells_in | map(((b, r, c, s), ()) -> ((b, r, c), s));
 
 let rlines = cells | map(((b, r, c), s) -> ((b, r), (c, s))) | collect;

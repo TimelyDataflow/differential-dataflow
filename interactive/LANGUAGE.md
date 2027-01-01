@@ -9,7 +9,7 @@ For the commands that load programs, feed them and read them, see the [server re
 
 ```
 -- Total sales per store, kept current as sales and refunds arrive.
-input 0 as sales : (int, int);    -- (store, amount)
+feed 0 as sales : (int, int);    -- (store, amount)
 
 output total = sales
     | scale     -- the row is `store`, and `amount` multiplies its diff
@@ -51,7 +51,7 @@ With one field, or three or more, `cells | min` is an error, as those rows have 
 ### Shapes
 
 Every collection has a shape, such as `int` or `(key_shape, val_shape)`.
-An input whose rows are not pairs is fed each row as the key, with no value.
+A `feed` whose rows are not pairs takes each row as the key, with no value.
 An output's rows must be pairs, so an input that a load binds to an output must declare a pair, such as `(int, ())`.
 
 | Shape | Meaning |
@@ -90,8 +90,8 @@ The names are erased when the program is parsed, so a program that uses them is 
 ```
 struct Person = { id: int, city: int };
 struct Post = { author: Person, likes: int };
-input 0 as people : (int, Person);
-input 1 as posts : (int, Post);
+feed 0 as people : (int, Person);
+feed 1 as posts : (int, Post);
 let by_city = people | map((k, p : Person) -> (p.city, p.id));
 let liked = posts(post, Post { author = Person { id, .. }, likes }) * people(id, Person { city, .. })
           |- (city, likes);
@@ -105,7 +105,8 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 | Statement | Meaning |
 |---|---|
-| `input x : shape;` or `input label as x : shape;` | declare an [input](#inputs) and name it `x` |
+| `feed x : shape;` or `feed label as x : shape;` | open a writable [port](#inputs) named `x` |
+| `input x : shape;` or `input label as x : shape;` | read an [arrangement](#inputs) as `x`, or declare a function parameter |
 | `let x = expr;` or `let x : shape = expr;` | name a collection, optionally specifying the shape of its rows |
 | `output x = expr;` | bind `x` like a `let`, and export it from the function or publish it as `PROGRAM::x` |
 | `let name = region { ... };` | group a computation at the enclosing time |
@@ -123,7 +124,7 @@ DDIR infers the shape of a `let`, and refuses the program if the `let` declares 
 Declare one to say what you expect, and to have a mistake reported by the name of the collection:
 
 ```ddp
-input sales : (int, (int, int));
+feed sales : (int, (int, int));
 let totals : (int, int) = sales | map((store, (_, dollars)) -> (store, dollars));
 ```
 
@@ -143,12 +144,19 @@ Declare outputs at the root of a program or function, not inside a region or loo
 
 ### Inputs
 
-An input has a label, by which the outside knows it, and a name, by which the program does:
+At the program root, `feed` opens a private port for updates from the client.
+Use its label with the server's `feed` and `seal` commands.
+An `input` reads a published arrangement.
+Bind its label at load time, as in `load p from p.ddp edges=graph::edges`.
+The two shapes must match.
+The program can use the index regardless of which arrangement you choose.
+
+Both declarations have a label for the outside world and a name for use inside the program.
 
 ```ddp
 input edges : (int, int);
 input person_by_city as residents : (int, int);
-input 0 as roots : (int, ());
+feed 0 as roots : (int, ());
 ```
 
 The name is the label unless `as` gives another.
@@ -156,7 +164,9 @@ Only the name is bound, so `person_by_city` is still free for an output or a `le
 Clients, loads and calls use the label, and never see the name.
 A label may be a number, except in a function, and then needs a name.
 
-Declare inputs at the root of a program or function, in any order, each label once, and always with the shape of its rows.
+Declare each label once, with the shape of its rows, in any order.
+A function declares its parameters with `input` and takes rows or an index from each argument.
+Only a program can declare a `feed`.
 Then use the name wherever a collection can be.
 
 ### Sources
@@ -166,9 +176,6 @@ Then use the name wherever a collection can be.
 | `name`, `scope::name` | an input or binding in this scope, an enclosing one, or a child scope's result |
 
 A program does not name the traces it reads.
-The client feeds an input by its label, or the load binds it to another program's output instead, as `load p from p.ddp edges=graph::edges`.
-A bound input's shape must match the shape the output is published at.
-
 ### Collection functions (experimental)
 
 A `func` names a collection computation with named inputs and outputs.
@@ -184,8 +191,8 @@ func pair_up<K, A, B> {
     output counts = pairs | map((k, _) -> k) | count;
 }
 
-input 0 as people : (int, int);
-input 1 as addresses : (int, List(int));
+feed 0 as people : (int, int);
+feed 1 as addresses : (int, List(int));
 let matches = call pair_up { left = people, right = addresses };
 output pairs = matches::pairs;
 output counts = matches::counts;
@@ -265,7 +272,7 @@ For example, retracting two copies of `((k, v), 3)` retracts six copies of `(k, 
 To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and count the keys.
 
 ```
-input 0 as rows : (int, int);
+feed 0 as rows : (int, int);
 output totals = rows | map((k, v) -> (k, (1, v)))
     | scale
     | count;
@@ -395,9 +402,9 @@ A loop's round is the last coordinate of `lift`'s time.
 
 Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
 Lowering inserts `arrange` wherever the input lacks one.
-A bound trace, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
+A root `input`, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
 A region also passes indexes back to its parent.
-A writable input, a feedback variable, or a result leaving a loop supplies rows.
+A `feed`, a feedback variable, or a result leaving a loop supplies rows.
 A written `arrange` stays in the lowered program even if redundant.
 Optional passes can share arrangements and remove redundant or unused work.
 
@@ -460,7 +467,8 @@ The width is fixed when the program is lowered.
 At width zero there is exactly one time, `()`.
 At width two, the command point `[5,0]` and its shorthand `5` both give the DDP tuple `(5, 0)` when lifted.
 At width one, the same shorthand gives `(5)`.
-The client advances an input's time with `seal`; a read at time `t` is complete once every input it depends on, fed or bound, is past `t`.
+The client advances a `feed`'s time with `seal`.
+A read at time `t` is complete once every input it depends on, fed or bound, is past `t`.
 
 A region groups statements into a named timely region.
 Its bindings are available as `name::binding`.
@@ -471,7 +479,7 @@ With `width=0`, a row has time `()` outside the loop and `(round)` inside it.
 Leaving the loop removes the round and returns to `()`.
 
 ```
-input 0 as rows : (int, int);
+feed 0 as rows : (int, int);
 let bundle = region {
     let low = rows | min;
     let traversal = loop {
@@ -530,7 +538,7 @@ A `set` breaks a dependency cycle in the scope that owns the variable.
 For example, the parent can read a region's output to update a variable that the region reads.
 
 ```
-input 0 as x : (int, ());
+feed 0 as x : (int, ());
 let r = region { let next = x + s; };
 set s = r::next;
 output previous = s;

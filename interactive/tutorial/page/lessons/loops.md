@@ -15,8 +15,8 @@ This page gives up on it after a few seconds.
 Take out `| distinct` to see that happen.
 
 ```program
-input links : (int, int);   -- from -> to
-input starts : (int, ());
+feed links : (int, int);   -- from -> to
+feed starts : (int, ());
 
 let search = loop {
     var seen : (int, ());
@@ -46,8 +46,8 @@ Before the loop, add the reversed links: `links + (links | map((a, b) -> (b, a))
 Then join with that.
 
 ```solution
-input links : (int, int);
-input starts : (int, ());
+feed links : (int, int);
+feed starts : (int, ());
 
 let both = links + (links | map((a, b) -> (b, a)));
 

@@ -1,5 +1,5 @@
 -- Time lanes: epoch.
-input 0 as rows_in : (int, (int, int));
+feed 0 as rows_in : (int, (int, int));
 -- Renderer: build an export arrangement.
 output first = rows_in | map((k, (a, _)) -> (k, a));
 -- Renderer: build an export arrangement.

@@ -1,7 +1,7 @@
 -- IS7. Replies to a message, newest first, flagging whether each replier knows the
 -- message's author.
 
-input 0 as request : ((int, int), ());                  -- (rid, message)
+feed 0 as request : ((int, int), ());                  -- (rid, message)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input message_by_parent as by_parent : (int, int);

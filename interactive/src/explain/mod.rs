@@ -824,13 +824,13 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     let (shapes, _) = crate::shapes::infer(p, &|_| None);
     let n_sources = p.root.imports.len();
     let query = crate::scope_ir::InputId::Name("query".into());
-    assert!(p.root.imports.iter().all(|imp| imp.from != Source::Input(query.clone())), "explain labels its query input `query`, which the program uses");
+    assert!(p.root.imports.iter().all(|imp| imp.name != "query"), "explain labels its query input `query`, which the program uses");
 
     // ---- output root: original sources + query input + witness clone ----
     let mut root = Sb::new(ScopeKind::Region, &p.root.name);
     root.s.imports = p.root.imports.clone();
     let src_refs: Vec<Ref> = (0..n_sources).map(Ref::Import).collect();
-    let query_ref = root.import("query".into(), Source::Input(query));
+    let query_ref = root.import("query".into(), Source::Feed(query));
     if let Ref::Import(q) = query_ref { root.s.imports[q].shape = query_shape(&shapes); }
     let witness: BTreeMap<Addr, Ref> = clone_into(&p.root, &mut root.s, &src_refs, width).into_iter().collect();
     // The witness clone re-exported the original program's exports; the
@@ -934,7 +934,7 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
         ex.bind(dsets[k].clone(), dist.clone());
         // Labels are unique, so the demand outputs are; a bound input is named by its label too.
         let name = match &p.root.imports[k].from {
-            Source::Input(label) => format!("demand_{}", label.label()),
+            Source::Feed(label) | Source::Input(label) => format!("demand_{}", label.label()),
             Source::Trace(_) => format!("demand_{}", p.root.imports[k].name),
             Source::Parent(_) => unreachable!(),
         };

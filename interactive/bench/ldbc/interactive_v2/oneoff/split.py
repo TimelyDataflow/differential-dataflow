@@ -60,7 +60,7 @@ def split(plan):
         text = text.replace(a, b) if plan != 'ic12' else text.replace('join(' + a, 'join(' + b)
     stmts = statements(text)
     imports = [s for s in stmts if re.match(r'input\s+[a-z_]', s)]
-    request = [s for s in stmts if re.match(r'input\s+\d+\s+as\s+request\b', s)]
+    request = [s for s in stmts if re.match(r'feed\s+\d+\s+as\s+request\b', s)]
     exports = [s for s in stmts if s.startswith('export')]
     body = [s for s in stmts if s not in imports + request + exports]
     standing = [s for s in body if name_of(s) in standing_names or (plan == 'ic12' and name_of(s) in ('selves', 'below'))

@@ -4,9 +4,9 @@
  enum Access = Owner | Edit | View;
  enum Member = User int | Group int;
 +-- Time lanes: epoch.
- input 0 as grants : (int, (Member, Access));
- input 1 as groups : (int, Member);
- input 2 as blocks : (int, Member);
+ feed 0 as grants : (int, (Member, Access));
+ feed 1 as groups : (int, Member);
+ feed 2 as blocks : (int, Member);
 -let members = groups | map((grp, who) -> (grp inject Member::Group, who)) | arrange;
 +let members_map = groups | map((grp, who) -> (grp inject Member::Group, who));
 +let members = members_map | arrange;

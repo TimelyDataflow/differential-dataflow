@@ -4,7 +4,7 @@
 -- message is before the date contributes exactly those; anyone else falls back to
 -- their full list. Bodies and names are fetched only for the final 20.
 
-input 0 as request : ((int, int, int), ());              -- (rid, person, max date)
+feed 0 as request : ((int, int, int), ());              -- (rid, person, max date)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input friend : (int, (int, int));              -- (person, (friend, since))

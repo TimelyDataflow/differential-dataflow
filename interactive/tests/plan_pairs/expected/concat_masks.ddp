@@ -1,5 +1,5 @@
 -- Time lanes: epoch.
-input 0 as rows : ((int, int), ());
+feed 0 as rows : ((int, int), ());
 let merged_map = rows | map(arg -> let _call0 = let input = arg in input in ((_call0.0.0, ()), ()));
 let merged = merged_map + merged_map;
 -- Renderer: build an export arrangement.

@@ -2,9 +2,9 @@
 -- input 0: seeds (seed)
 -- input 1: map entries (stage, dst, src, len)
 
-input 0 as seeds_in : (int, ());
+feed 0 as seeds_in : (int, ());
 let seeds   = seeds_in | map((seed, _) -> ((0, seed), ()));
-input 1 as entries_in : ((int, int, int, int), ());
+feed 1 as entries_in : ((int, int, int, int), ());
 let entries = entries_in | map(((stage, dst, src, len), _) -> (stage, (dst, src, len)));
 -- (stage, (dst, src, len))
 

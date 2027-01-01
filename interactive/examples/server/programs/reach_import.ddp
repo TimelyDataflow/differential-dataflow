@@ -5,7 +5,7 @@
 -- input `roots` : ((int), ()): the nodes to start from, fed.
 
 input edges : (int, int);
-input roots : (int, ());
+feed roots : (int, ());
 
 reach: {
     let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));

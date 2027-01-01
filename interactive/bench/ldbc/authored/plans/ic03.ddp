@@ -5,7 +5,7 @@
 -- country are a private arrangement (no index is published by country); everything
 -- else is a lookup.
 
-input 0 as request : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, X, Y, start, days)
+feed 0 as request : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, X, Y, start, days)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input friend : (int, (int, int));      -- (person, (friend, since))

@@ -6,7 +6,7 @@ type Real = (float, float, float);
 enum Part = Triangle (Whole, Whole, Whole, Whole) | Instance (Real, (Real, Real, Real), Whole)
           | Camera (Real, Real, float, Whole);
 
-input across : (int, ());
+feed across : (int, ());
 input ground : ((int, int), (float, float, float));
 
 let land = across | map((_, _) -> (0, ((0.0, 0.0, 0.0), ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), (255, 255, 255)) inject Instance));

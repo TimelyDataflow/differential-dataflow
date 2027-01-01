@@ -14,7 +14,7 @@ The two uses of `count` here read rows that hold only the store, so they need on
 
 ```program
 -- Rows are (store, dollars).
-input sales : (int, int);
+feed sales : (int, int);
 
 output total    = sales | scale | count;
 output orders   = sales | map((store, _) -> store) | count;

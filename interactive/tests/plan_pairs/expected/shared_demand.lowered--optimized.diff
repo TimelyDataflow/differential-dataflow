@@ -2,7 +2,7 @@
 +++ optimized
 @@ -1,11 +1,10 @@
  -- Time lanes: epoch.
- input 0 as rows_in : (int, (int, int));
+ feed 0 as rows_in : (int, (int, int));
 -let rows = rows_in | map((k, v) -> (k, v));
  -- Renderer: build an export arrangement.
 -output first = rows | map((k, (a, _)) -> (k, a));

@@ -11,7 +11,7 @@
 -- Nothing this program holds is ever retracted; dropping it frees it.
 
 input store : (int, (int, int));
-input 0 as intents : ((int, int, int), int);
+feed 0 as intents : ((int, int, int), int);
 
 -- ((rid, k), expected) and ((wid, k), v)
 let reads  = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));

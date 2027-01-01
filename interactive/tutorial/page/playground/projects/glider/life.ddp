@@ -1,7 +1,7 @@
 -- Conway's Game of Life, on a 32 by 20 board that wraps around.
 -- Draw on a picture to add cells. Erase with the right button, or with Shift.
 
-input seed : (int, (int, int));       -- step -> a cell that appears then
+feed seed : (int, (int, int));       -- step -> a cell that appears then
 input clock : (int, ());              -- the current step
 input drawn : ((int, int), ());       -- what the mouse draws in this step
 input erased : ((int, int), ());      -- and what it erases

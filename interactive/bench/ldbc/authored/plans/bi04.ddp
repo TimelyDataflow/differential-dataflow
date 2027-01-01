@@ -4,7 +4,7 @@
 -- requests (every membership, through each member's city); a request only filters by
 -- creation date and ranks, then looks up the winners' members, posts and threads.
 
-input 0 as request : ((int, int), ());                  -- (rid, date)
+feed 0 as request : ((int, int), ());                  -- (rid, date)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));

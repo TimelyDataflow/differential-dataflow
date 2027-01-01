@@ -9,7 +9,7 @@ use super::*;
 ///
 /// This is the data-in/data-out entry point the test suites build on, and it
 /// takes the same path a live install does — `install`, one `feed` of each
-/// numbered input (`inputs[i]` holds `input i`'s rows, one feed line each,
+/// numbered feed (`inputs[i]` holds `feed i`'s rows, one feed line each,
 /// `<key> [val=<v>] [diff=<d>]`, dealt round-robin across the workers), then each input closes. Each export is read at zero.
 /// `config` picks the worker group: `Config::process(n)` hands
 /// exchanged containers between threads as typed values, while
@@ -36,7 +36,7 @@ pub fn evaluate_labelled(
         let mut server = Server::new();
         server.install(worker, "evaluate", &program).expect("evaluate: install");
         let labels: std::collections::BTreeSet<InputId> = program.root.imports.iter().filter_map(|imp| match &imp.from {
-            st::Source::Input(input) => Some(input.clone()),
+            st::Source::Feed(input) => Some(input.clone()),
             _ => None,
         }).collect();
         for input in labels {

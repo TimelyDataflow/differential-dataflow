@@ -3,7 +3,7 @@
 @@ -1,23 +1,72 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- input 0 as request : ((int, int, int), ());
+ feed 0 as request : ((int, int, int), ());
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input friend_pair as pals : ((int, int), ());
 -input weighted : (int, (int, int));

@@ -162,7 +162,7 @@ fn compare(a: &Scope, ash: &ScopeShapes, b: &Scope, bsh: &ScopeShapes, parent: O
     let mut used = vec![false; b.imports.len()];
     for (i, imp) in a.imports.iter().enumerate() {
         let found = b.imports.iter().enumerate().position(|(j, other)| !used[j] && ash.imports[i] == bsh.imports[j] && match (&imp.from, &other.from) {
-            (Source::Input(a), Source::Input(b)) => a == b,
+            (Source::Feed(a), Source::Feed(b)) | (Source::Input(a), Source::Input(b)) => a == b,
             (Source::Trace(a), Source::Trace(b)) => a == b,
             (Source::Parent(a), Source::Parent(b)) => parent.is_some_and(|m| m.same(a, b)),
             _ => false,

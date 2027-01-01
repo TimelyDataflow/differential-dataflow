@@ -24,9 +24,9 @@ fn bind_to_producer(program: &mut Program) {
 }
 
 const PRODUCER: &str = r#"
-    input 0 as rows : ((int, int), ());
+    feed 0 as rows : ((int, int), ());
     output seeds = rows;
-    input 1 as rows1 : ((int, int), ());
+    feed 1 as rows1 : ((int, int), ());
     output edges = rows1;
 "#;
 
@@ -103,9 +103,9 @@ fn late_importers_converge() {
 /// histories at their stored times and gave `r` rows there, and the loop then joined it with the
 /// imported `weights` where that history holds counts no time had. `w` reduces an import directly.
 const ARRANGED_PRODUCER: &str = r#"
-    input 0 as rows : ((int, int), ());
+    feed 0 as rows : ((int, int), ());
     output pairs = rows;
-    input 5 as rows5 : (int, float);
+    feed 5 as rows5 : (int, float);
     output weights = rows5;
 "#;
 
@@ -232,11 +232,11 @@ fn late_arranged_importers_converge() {
 
 /// Three imports, each keyed by an int, whose histories add and retract rows.
 const TRIPLE_PRODUCER: &str = r#"
-    input 0 as rows : (int, int);
+    feed 0 as rows : (int, int);
     output a = rows;
-    input 1 as rows1 : (int, int);
+    feed 1 as rows1 : (int, int);
     output b = rows1;
-    input 2 as rows2 : (int, int);
+    feed 2 as rows2 : (int, int);
     output c = rows2;
 "#;
 

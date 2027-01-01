@@ -12,7 +12,7 @@ Store 1 has two sales, and gets one answer.
 
 ```program
 -- Rows are (store, dollars).
-input sales : (int, int);
+feed sales : (int, int);
 
 output cheapest = sales | min;
 ```
@@ -39,7 +39,7 @@ The largest value is the least one after you flip the signs.
 `dollars neg` is minus dollars.
 
 ```solution
-input sales : (int, int);
+feed sales : (int, int);
 
 output cheapest = sales | min;
 

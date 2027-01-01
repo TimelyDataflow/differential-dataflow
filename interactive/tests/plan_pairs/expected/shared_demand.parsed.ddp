@@ -1,4 +1,4 @@
-input 0 as rows_in : (int, (int, int));
+feed 0 as rows_in : (int, (int, int));
 let rows = rows_in | map((k, v) -> (k, v));
 output first = rows | map((k, (a, _)) -> (k, a));
 output second = rows | map((k, (_, b)) -> (k, b));

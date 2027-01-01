@@ -12,8 +12,8 @@ On large graphs this can decide whether a program is usable.
 It can also make some later edits slower.
 
 ```program
-input links : (int, (int, int));   -- from -> (to, length)
-input starts : (int, ());
+feed links : (int, (int, int));   -- from -> (to, length)
+feed starts : (int, ());
 
 let search = loop {
     let longer = dist | join(links, (from, (d, (to, length))) -> (to, (d, length) add));
@@ -54,8 +54,8 @@ Add a step to the end of `longer`: `| delay((_, d) -> (0, d))`.
 The 0 leaves the outside time alone.
 
 ```solution
-input links : (int, (int, int));
-input starts : (int, ());
+feed links : (int, (int, int));
+feed starts : (int, ());
 
 let search = loop {
     let longer = dist

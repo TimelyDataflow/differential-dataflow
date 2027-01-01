@@ -3,6 +3,6 @@
 @@ -1,3 +1,5 @@
  enum Node = Leaf int | Pair (int, int);
 +-- Time lanes: epoch.
- input 0 as fed : (Node, ());
+ feed 0 as fed : (Node, ());
 +-- Renderer: build an export arrangement.
  output out = fed | inspect("echo");

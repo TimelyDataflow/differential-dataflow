@@ -18,14 +18,14 @@
 //! is serializable so worker 0 can broadcast one ordered command stream to the
 //! whole worker group.
 //!
-//! # The two binding points
+//! # Program boundaries
 //!
 //! The named-trace IR (an input bound to a trace, and `output y`) flows through parse → lower
-//! → `scope_ir`. The server resolves both ends:
+//! → `scope_ir`. The server resolves these declarations.
 //!
-//! - **`Source::Trace(name)`** — import the registered trace into the new
-//!   dataflow, as the producer's arrangement or as a root collection. A load's binding
-//!   ([`Program::bind`](crate::scope_ir::Program::bind)) makes an input this source.
+//! - **`Source::Feed(label)`** opens a private port for `feed` and `seal`.
+//! - **`Source::Trace(name)`** imports the producer's arrangement.
+//!   [`Program::bind`](crate::scope_ir::Program::bind) resolves each `Source::Input` to a trace before installation.
 //! - **`Export(name, _)`** — arrange the output collection and register its
 //!   trace under `<program>::<name>` ([`output_name`]), so a later install can import it.
 //!

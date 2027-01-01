@@ -1,17 +1,8 @@
 --- lowered
 +++ optimized
-@@ -1,18 +1,16 @@
- -- Time lanes: epoch.
- input edges : (int, int);
- input roots : (int, ());
-+let edges_idx = edges | arrange;
- let reach = loop {
-     -- Loop depth 1. The new coordinate starts at zero.
-     var reach;
+@@ -8,11 +8,9 @@
      let reach_idx = reach | arrange;
--    let edges_idx = ::edges | arrange;
--    let proposals = reach_idx | join(edges_idx, (_, (_, dst)) -> (dst, ()));
-+    let proposals = reach_idx | join(::edges_idx, (_, (_, dst)) -> (dst, ()));
+     let proposals = reach_idx | join(::edges, (_, (_, dst)) -> (dst, ()));
      let reach_rows = ::roots + proposals;
 -    let reach_map = reach_rows | map(x -> (x, ()));
 -    let reach_idx2 = reach_map | arrange;

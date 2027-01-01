@@ -5,7 +5,7 @@ use interactive::{lower, parse, passes, plan, server::Server};
 
 const PROGRAM: &str = r#"
     enum Member = User int | Group int;
-    input 0 as grants : (int, (Member, int));
+    feed 0 as grants : (int, (Member, int));
     output users = grants | flatmap((doc, (member, level)) ->
         ((doc, level), member) cap_sum match (
             User (((doc, level), u) -> (u call survivor, (doc, level)) enlist),
@@ -89,7 +89,7 @@ fn malformed_rows_are_rejected() {
     timely::execute_directly(|worker| {
         for expr in ["flatmap(row -> row)", "flatmap(_ -> 1 enlist)"] {
             let p = lower::lower_tree(parse::pipe::parse(&format!(
-                "input 0 as rows : (int, ()); output x = rows | {expr};")));
+                "feed 0 as rows : (int, ()); output x = rows | {expr};")));
             assert!(Server::new().install(worker, "p", &p).is_err(), "{expr}");
         }
     });
