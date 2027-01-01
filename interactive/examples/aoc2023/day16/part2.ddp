@@ -2,7 +2,7 @@
 -- Mirrors the slt exactly, including its 'u' seeds sitting at row=MAX(c).
 -- input 0: (row, col, code) 1-indexed
 
-input 0 as cells_in : ((int, int, int), ());
+feed 0 as cells_in : ((int, int, int), ());
 let cells = cells_in | map(((r, c, code), ()) -> ((r, c), code));
 
 let shift = cells | map(_ -> ((), ())) | distinct | flatmap(_ -> [

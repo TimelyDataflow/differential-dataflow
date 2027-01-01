@@ -6,8 +6,8 @@ type Real = (float, float, float);
 enum Part = Triangle (Whole, Whole, Whole, Whole) | Instance (Real, (Real, Real, Real), Whole)
           | Camera (Real, Real, float, Whole);
 
-input across : (int, ());             -- how many squares the land has across, each a metre
-input around : (int, ());             -- how many squares a ball and a cone have around
+feed across : (int, ());             -- how many squares the land has across, each a metre
+feed around : (int, ());             -- how many squares a ball and a cone have around
 
 -- The land is round, with a lake in the middle, a plain about it, and then hills.
 let places = across

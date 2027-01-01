@@ -5,9 +5,9 @@
 
 enum Dir = Fwd int | Bwd int;
 
-input 0 as edges_in : ((int, int), ());
+feed 0 as edges_in : ((int, int), ());
 let edges = edges_in | map(((a, b), ()) -> (a, b));
-input 1 as roots_in : (int, ());
+feed 1 as roots_in : (int, ());
 let roots = roots_in | map((n, ()) -> (n, ()));
 
 -- Scalars: arithmetic, (signed) compares, unaries, `hash`, `select`.

@@ -125,7 +125,7 @@ mod tests {
             assert_eq!(running.graph(), printed.graph(), "{sugar:?}: {}", lambda.src);
             // The spelling emitted by ddir-plan is already valid DDP. Replanning it
             // must not add a mask to the output that was narrowed in the expression.
-            let text = format!("input 0 as rows : (int, (int, int)); output out = rows | reduce(input -> {});", lambda.src);
+            let text = format!("feed 0 as rows : (int, (int, int)); output out = rows | reduce(input -> {});", lambda.src);
             let mut program = crate::lower::lower_tree(crate::parse::pipe::parse(&text));
             crate::passes::optimize(&mut program);
             assert_eq!(crate::passes::projection::pushdown(&mut program, &|_| None).unwrap(), 0);

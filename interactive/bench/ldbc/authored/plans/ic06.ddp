@@ -3,7 +3,7 @@
 -- Starts from the tag's posts (through the tag-name and message-tag indexes) and keeps
 -- those by people in the circle.
 
-input 0 as request : ((int, int, List(int)), ());           -- (rid, person, tag name)
+feed 0 as request : ((int, int, List(int)), ());           -- (rid, person, tag name)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input friend : (int, (int, int));                -- (person, (friend, since))

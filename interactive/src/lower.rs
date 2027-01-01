@@ -75,7 +75,7 @@ fn collect_scopes(funcs: &Functions, body: &[Stmt], path: &[String], visible: &m
     for stmt in body {
         let name = match stmt {
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
-            Stmt::Input(_, n, _) | Stmt::Let(n, ..) | Stmt::Output(n, ..) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => n,
+            Stmt::Feed(_, n, _) | Stmt::Input(_, n, _) | Stmt::Let(n, ..) | Stmt::Output(n, ..) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => n,
             Stmt::Var(..) => continue,
         };
         // Duplicate and conflicting definitions are reported while lowering.
@@ -218,7 +218,7 @@ fn resolve_body(body: &mut [Stmt], here: &[String], scopes: &HashMap<Vec<String>
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
             Stmt::Let(name, _, expr) | Stmt::Output(name, _, expr) => resolve_expr(expr, here, Some(name), scopes, plan),
             Stmt::Set(_, expr) => resolve_expr(expr, here, None, scopes, plan),
-            Stmt::Input(..) | Stmt::Var(..) => {},
+            Stmt::Feed(..) | Stmt::Input(..) | Stmt::Var(..) => {},
             Stmt::Call { name, args, .. } => {
                 for (_, arg) in args { resolve_expr(arg, here, Some(name), scopes, plan); }
             }
@@ -278,7 +278,7 @@ fn collect_body_free_names(body: &[Stmt], out: &mut BTreeSet<RefName>) {
     for stmt in body {
         match stmt {
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
-            Stmt::Input(_, n, _) | Stmt::Let(n, ..) | Stmt::Output(n, ..) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => { local.insert(n.as_str()); },
+            Stmt::Feed(_, n, _) | Stmt::Input(_, n, _) | Stmt::Let(n, ..) | Stmt::Output(n, ..) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => { local.insert(n.as_str()); },
         }
     }
     let mut inner = BTreeSet::new();
@@ -298,7 +298,7 @@ fn collect_body_references(body: &[Stmt], out: &mut BTreeSet<RefName>) {
         match stmt {
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
             Stmt::Let(_, _, e) | Stmt::Output(_, _, e) | Stmt::Set(_, e) => expr_free_names(e, out),
-            Stmt::Input(..) | Stmt::Var(..) => {},
+            Stmt::Feed(..) | Stmt::Input(..) | Stmt::Var(..) => {},
             Stmt::Call { args, .. } => for (_, arg) in args { expr_free_names(arg, out); },
             Stmt::Scope(_, _, b) => collect_body_free_names(b, out),
         }
@@ -309,7 +309,7 @@ fn collect_body_references(body: &[Stmt], out: &mut BTreeSet<RefName>) {
 //
 // Produces the tree IR (see `scope_ir`): each `{ .. }` becomes an
 // owned child scope, cross-scope flow becomes explicit import/export edges,
-// and feedback vars are first-class. `input` external sources are
+// and feedback vars are first-class. `feed` and `input` external sources are
 // accepted at the root scope only. Shapes are not stored on the tree (beyond
 // an import's optional contract); they are derived from the data where needed.
 
@@ -331,7 +331,7 @@ pub fn lower_tree(stmts: Vec<Stmt>) -> st::Program {
     lower_tree_with_bindings(stmts, []).expect("no bindings to resolve")
 }
 
-/// Bind before inserting required arrangements so a trace can serve its readers directly.
+/// Lower the graph from its declarations, then bind inputs to published traces.
 pub fn lower_tree_with_bindings<'a>(
     stmts: Vec<Stmt>,
     bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -356,8 +356,8 @@ pub fn lower_tree_at_width<'a>(
     }
     // Several names, or several arguments of a call, can read one definition.
     program.root.intern_imports();
-    program.bind(bindings)?;
     arrange_inputs(&mut program.root, None);
+    program.bind(bindings)?;
     if !funcs.is_empty() {
         functions::avoid_shadowing(&mut program.root, &mut HashSet::new());
     }
@@ -549,7 +549,7 @@ fn lower_scope_tree(
                 assert!(child_bodies.insert(name.clone(), Child::Call(func, args)).is_none(), "scope `{name}` defined twice");
                 order.push((ItemKind::Scope, name.clone()));
             }
-            Stmt::Input(..) => {},
+            Stmt::Feed(..) | Stmt::Input(..) => {},
         }
     }
 
@@ -557,12 +557,16 @@ fn lower_scope_tree(
     let mut names = Vec::new();
     let mut input_labels = HashSet::new();
     for stmt in body {
-        let Stmt::Input(label, name, shape) = stmt else { continue };
+        let (label, name, shape, from) = match stmt {
+            Stmt::Input(label, name, shape) => (label, name, shape, st::Source::Input(label.clone())),
+            Stmt::Feed(label, name, shape) => (label, name, shape, st::Source::Feed(label.clone())),
+            _ => continue,
+        };
         assert!(input_labels.insert(label), "input `{}` is declared twice", label.label());
         assert!(!lets.contains_key(name) && !set_names.contains(name.as_str()) && !child_bodies.contains_key(name),
             "`{name}` names an input, and is defined again in this scope");
         let r = st::Ref::Import(s.imports.len());
-        s.imports.push(st::Import { name: label.label(), from: st::Source::Input(label.clone()), shape: Some(shape.clone()) });
+        s.imports.push(st::Import { name: label.label(), from, shape: Some(shape.clone()) });
         names.push((name.clone(), r.clone()));
         let path = PathKey { target: address.to_vec(), field: name.clone() };
         assert!(s.env.insert(RefName::Plain(name.clone()), r.clone()).is_none(), "two inputs are named `{name}`");
@@ -728,10 +732,28 @@ mod tree_tests {
     }
 
     #[test]
+    fn declarations_determine_join_indexes_before_binding() {
+        use st::{Item::Op, Node::*};
+        let text = "feed roots as r : (int, ()); input 0 as e : (int, int); output hop = r | join(e);";
+        let mut later = lower_tree(parse(text));
+        let check = |p: &st::Program| assert!(matches!(p.root.items.as_slice(), [
+            Op(Arrange(Ref::Import(0))),
+            Op(Join { left: Ref::Local(0), right: Ref::Import(1), .. }),
+        ]));
+        check(&later);
+        let bindings = [("0", "graph::edges")];
+        later.bind(bindings).unwrap();
+        check(&later);
+        check(&lower_tree_with_bindings(parse(text), bindings).unwrap());
+        let error = later.bind([("roots", "graph::edges")]).unwrap_err();
+        assert!(error.contains("cannot bind feed"), "{error}");
+    }
+
+    #[test]
     fn reuses_local_arrangements_without_passes() {
         let producer = "min";
         let text = format!(r#"
-            input 0 as rows_in : (int, ());
+            feed 0 as rows_in : (int, ());
             let rows = rows_in | {producer};
             output join = rows | join(rows, (k, (_, _)) -> (k, ()));
             output half = rows | lift | half_join(rows, 0, (k, ((_, _), t)) -> (k, ((), t)));
@@ -753,7 +775,7 @@ mod tree_tests {
     fn count_groups_whole_rows_whatever_their_shape() {
         use st::{Item::Op, Node::*};
         for row in ["int", "(int, ())", "(int, int)", "(int, int, int)", "List(int)"] {
-            let text = format!(r#"input 0 as rows : {row}; output out = rows | count | min;"#);
+            let text = format!(r#"feed 0 as rows : {row}; output out = rows | count | min;"#);
             let program = lower_tree(parse(&text));
             // `min` reads the index of `count`, whose key is the row.
             assert!(matches!(program.root.items.as_slice(), [
@@ -767,7 +789,7 @@ mod tree_tests {
     fn distinct_groups_whole_rows_whatever_their_shape() {
         use st::{Item::Op, Node::*};
         for row in ["int", "(int, ())", "(int, int)", "(int, int, int)", "List(int)"] {
-            let text = format!(r#"input 0 as rows : {row}; output out = rows | distinct | map(x -> (x, ()));"#);
+            let text = format!(r#"feed 0 as rows : {row}; output out = rows | distinct | map(x -> (x, ()));"#);
             let program = lower_tree(parse(&text));
             assert!(matches!(program.root.items.as_slice(), [
                 Op(Linear { input: Ref::Import(0), .. }), Op(Arrange(Ref::Local(0))),
@@ -782,9 +804,9 @@ mod tree_tests {
     fn a_distinct_of_unit_values_is_an_index() {
         for (row, arranges) in [("(int, ())", 2), ("(int, int)", 3)] {
             let text = format!(r#"
-                input 0 as rows_in : {row};
+                feed 0 as rows_in : {row};
                 let rows = rows_in | distinct;
-                input 1 as rows1 : (int, int);
+                feed 1 as rows1 : (int, int);
                 output out = rows | join(rows1, (k, (_, x)) -> (k, x));
             "#);
             let mut program = lower_tree(parse(&text));
@@ -798,7 +820,7 @@ mod tree_tests {
     #[test]
     fn reductions_read_an_existing_index() {
         let program = lower_tree(parse(r#"
-            input 0 as rows_in : (int, int);
+            feed 0 as rows_in : (int, int);
             let rows = rows_in | arrange;
             output min = rows | min;
             output collect = rows | collect;
@@ -811,8 +833,8 @@ mod tree_tests {
     fn arranges_only_the_lookup_side_of_a_half_join() {
         use st::{Item::Op, Node::*};
         let program = lower_tree(parse(r#"
-            input 0 as a : (int, int);
-            input 1 as b : (int, int);
+            feed 0 as a : (int, int);
+            feed 1 as b : (int, int);
             output pairs = a | lift | half_join(b, 0);
         "#));
         assert!(matches!(program.root.items.as_slice(), [
@@ -824,7 +846,7 @@ mod tree_tests {
     #[test]
     fn arranges_consumers_of_unindexed_rows() {
         let program = lower_tree(parse(r#"
-            input 0 as rows_in : (int, int);
+            feed 0 as rows_in : (int, int);
             let rows = rows_in | distinct | map((k, v) -> (v, k));
             output join = rows | join(rows, (k, (a, _)) -> (k, a));
             output half = rows | lift | half_join(rows, 0, (k, ((a, _), t)) -> (k, (a, t)));
@@ -845,7 +867,7 @@ mod tree_tests {
     #[test]
     fn keeps_explicit_arranges_and_scope_boundaries() {
         let program = lower_tree_with_bindings(parse(r#"
-            input 0 as rows_in : (int, ());
+            feed 0 as rows_in : (int, ());
             let rows = rows_in | arrange | arrange;
             inner: { let reduced = rows | min; }
             output local = rows | min | arrange;
@@ -870,7 +892,7 @@ mod tree_tests {
     fn child_reads_the_index_of_a_reduce() {
         for value in ["()", "int"] {
             let text = format!(r#"
-                input 0 as rows_in : (int, {value});
+                feed 0 as rows_in : (int, {value});
                 let rows = rows_in | collect;
                 child: {{ let low = rows | min; }}
                 output low = child::low;
@@ -884,7 +906,7 @@ mod tree_tests {
     #[test]
     fn set_bindings_ignore_statement_order_across_nested_scopes() {
         let src = "\
-            input 0 as seed : (int, int);\n\
+            feed 0 as seed : (int, int);\n\
             outer: {\n\
                 set a = seed + from_inner;\n\
                 inner: { set c = a + c; var c; }\n\
@@ -916,7 +938,7 @@ mod tree_tests {
             ("s: { let x = x; set x = x; }", "set `x` conflicts"),
             ("s: { x: {} set x = x; }", "set `x` conflicts"),
             ("s: { var x; child: { set x = x; } }", "var `x` has no set"),
-            ("input 0 as rows : (int, int); output a = rows; input 1 as rows1 : (int, int); output a = rows1;", "`a` defined twice"),
+            ("feed 0 as rows : (int, int); output a = rows; feed 1 as rows1 : (int, int); output a = rows1;", "`a` defined twice"),
         ] {
             let err = std::panic::catch_unwind(|| lower_tree(parse(src))).unwrap_err();
             let message = err.downcast_ref::<String>().expect("string panic");
@@ -928,7 +950,7 @@ mod tree_tests {
     #[test]
     fn one_import_per_parent_reference() {
         let p = lower_tree(parse(r#"
-            input 0 as rows : (int, int);
+            feed 0 as rows : (int, int);
             let z = rows | negate;
             let a = z;
             s: { t: { let v = rows + ::rows + a + z; } let o = t::v; }
@@ -945,7 +967,7 @@ mod tree_tests {
     fn calls_share_repeated_arguments_across_nested_scopes() {
         for (args, count) in [("a = rows, b = rows", 1), ("a = a, b = z", 1), ("a = rows, b = z", 2)] {
             let p = lower_tree(parse(&format!(r#"
-                input 0 as rows : (int, int);
+                feed 0 as rows : (int, int);
                 func pair {{ input a : (int, int); input b : (int, int); t: {{ let v = a + b; }} output o = t::v; }}
                 let z = rows | negate;
                 let a = z;
@@ -960,9 +982,9 @@ mod tree_tests {
     #[test]
     fn lowers_reach_to_tree() {
         let src = "\
-            input 0 as edges_in : ((int, int), ());\n\
+            feed 0 as edges_in : ((int, int), ());\n\
             let edges = edges_in | map(((src, dst), ()) -> (src, dst));\n\
-            input 1 as roots_in : ((int), ());\n\
+            feed 1 as roots_in : ((int), ());\n\
             let roots = roots_in | map(((n), ()) -> (n, ()));\n\
             reach: {\n\
                 let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));\n\
@@ -971,9 +993,9 @@ mod tree_tests {
             output result = reach::reach | map(_ -> ((), ())) | arrange | inspect(\"total\");";
         let prog = lower_tree(parse(src));
 
-        // root: two Input imports, one child (reach), one export.
+        // root: two Feed imports, one child (reach), one export.
         assert_eq!(prog.root.imports.len(), 2);
-        assert!(prog.root.imports.iter().all(|i| matches!(i.from, Source::Input(_))));
+        assert!(prog.root.imports.iter().all(|i| matches!(i.from, Source::Feed(_))));
         assert_eq!(subs(&prog.root).len(), 1);
         assert_eq!(prog.root.exports.len(), 1);
         assert_eq!(prog.root.exports[0].name, "result");
@@ -996,7 +1018,7 @@ mod tree_tests {
     fn lowers_two_level_nesting_with_transitive_import() {
         // root -> outer -> inner, with `i` (a root input) used only deep in inner.
         let src = "\
-            input 0 as i_in : ((int, int), ());\n\
+            feed 0 as i_in : ((int, int), ());\n\
             let i = i_in | map(((a, b), ()) -> (a, b));\n\
             outer: {\n\
                 inner: {\n\
@@ -1034,7 +1056,7 @@ mod tree_tests {
 
     #[test]
     fn grandchild_reads_uncle_export_through_parent() {
-        let src = "input 0 as source : (int, int); uncle: { let value = source; } \
+        let src = "feed 0 as source : (int, int); uncle: { let value = source; } \
             parent: { child: { let result = uncle::value; } let result = child::result; } \
             output out = parent::result;";
         let prog = lower_tree(parse(src));
@@ -1051,7 +1073,7 @@ mod tree_tests {
     #[test]
     #[should_panic(expected = "scope `X` in `outer` (::outer) shadows visible scope `X` in `X` (::X)")]
     fn local_child_shadows_outer_scope() {
-        let src = "input 0 as source0 : (int, int); input 1 as source1 : (int, int); \
+        let src = "feed 0 as source0 : (int, int); feed 1 as source1 : (int, int); \
             X: { let value = source0; } \
             outer: { X: { let value = source1; } \
                 inner: { let picked = X::value; } let result = inner::picked; } \
@@ -1061,7 +1083,7 @@ mod tree_tests {
 
     #[test]
     fn var_body_reads_sibling_var() {
-        let src = "input 0 as source : (int, int); first: { set result = second::value; } \
+        let src = "feed 0 as source : (int, int); first: { set result = second::value; } \
             second: { set value = source; } output out = first::result;";
         let prog = lower_tree(parse(src));
         let first = child(&prog.root, "first");
@@ -1072,7 +1094,7 @@ mod tree_tests {
 
     #[test]
     fn local_binding_does_not_hide_outer_scope_qualifier() {
-        let src = "input 0 as source : (int, int); X: { let value = source; } \
+        let src = "feed 0 as source : (int, int); X: { let value = source; } \
             middle: { let X = source; let result = X::value; } \
             output out = middle::result;";
         let prog = lower_tree(parse(src));
@@ -1099,18 +1121,18 @@ mod tree_tests {
     #[test]
     #[should_panic(expected = "path `second::missing`: scope `second` does not define field `missing`")]
     fn missing_sibling_field_names_scope_and_field() {
-        lower_tree(parse("input 0 as source : (int, int); first: { let x = second::missing; } second: { let value = source; }"));
+        lower_tree(parse("feed 0 as source : (int, int); first: { let x = second::missing; } second: { let value = source; }"));
     }
 
     #[test]
     #[should_panic(expected = "`X` is both a let or output and a child scope")]
     fn binding_and_scope_cannot_share_a_name() {
-        lower_tree(parse("input 0 as a : (int, int); let X = a; X: { let value = a; }"));
+        lower_tree(parse("feed 0 as a : (int, int); let X = a; X: { let value = a; }"));
     }
 
     #[test]
     fn root_path_descends_three_scopes() {
-        let src = "input 0 as source : (int, int); a: { b: { c: { let value = source; } } } \
+        let src = "feed 0 as source : (int, int); a: { b: { c: { let value = source; } } } \
             output out = ::a::b::c::value;";
         let prog = lower_tree(parse(src));
         assert_eq!(child(child(child(&prog.root, "a"), "b"), "c").exports[0].name, "value");
@@ -1119,7 +1141,7 @@ mod tree_tests {
 
     #[test]
     fn grandchild_reads_uncles_child() {
-        let src = "input 0 as source : (int, int); uncle: { branch: { let value = source; } } \
+        let src = "feed 0 as source : (int, int); uncle: { branch: { let value = source; } } \
             parent: { child: { let result = uncle::branch::value; } let result = child::result; } \
             output out = parent::result;";
         let prog = lower_tree(parse(src));
@@ -1133,7 +1155,7 @@ mod tree_tests {
 
     #[test]
     fn enclosing_scope_reads_the_rest_inside_it() {
-        let src = "input 0 as source : (int, int); outer: { fwd: { let labels = source; } \
+        let src = "feed 0 as source : (int, int); outer: { fwd: { let labels = source; } \
             bwd: { let result = outer::fwd::labels; } let result = bwd::result; } \
             output out = outer::result;";
         let prog = lower_tree(parse(src));
@@ -1145,7 +1167,7 @@ mod tree_tests {
 
     #[test]
     fn one_field_can_be_read_at_two_anchors() {
-        let src = "input 0 as source : (int, int); outer: { fwd: { let labels = source; } \
+        let src = "feed 0 as source : (int, int); outer: { fwd: { let labels = source; } \
             bwd: { let result = outer::fwd::labels; } let result = bwd::result; } \
             other: { let result = ::outer::fwd::labels; } \
             output out = outer::result + other::result;";
@@ -1153,7 +1175,7 @@ mod tree_tests {
         assert_eq!(child(child(&prog.root, "outer"), "fwd").exports.len(), 1);
         assert!(child(&prog.root, "other").imports.iter().any(|i| i.name == "::outer::fwd::labels"));
         // Nor does a scope between the readers and the definition pass it on twice.
-        let nested = "input 0 as source : (int, int); outer: { mid: { fwd: { let labels = source; } } \
+        let nested = "feed 0 as source : (int, int); outer: { mid: { fwd: { let labels = source; } } \
             let result = mid::fwd::labels; } output out = outer::result + outer::mid::fwd::labels;";
         let tree = lower_tree(parse(nested));
         assert_eq!(child(child(&tree.root, "outer"), "mid").exports.len(), 1);
@@ -1162,12 +1184,12 @@ mod tree_tests {
     #[test]
     #[should_panic(expected = "path `outer::fwd::labels` descends into enclosing scope `fwd` from `outer`; inside `fwd`, write `labels`")]
     fn path_into_enclosing_scope_is_rejected() {
-        lower_tree(parse("input 0 as edges : (int, int); outer: { fwd: { let labels = edges; let x = outer::fwd::labels; } }"));
+        lower_tree(parse("feed 0 as edges : (int, int); outer: { fwd: { let labels = edges; let x = outer::fwd::labels; } }"));
     }
 
     #[test]
     fn disjoint_subtrees_can_reuse_scope_name() {
-        let src = "input 0 as source : (int, int); left: { shared: { let value = source; } \
+        let src = "feed 0 as source : (int, int); left: { shared: { let value = source; } \
             let result = shared::value; } right: { shared: { let value = source; } \
             let result = shared::value; } output out = left::result + right::result;";
         let prog = lower_tree(parse(src));
@@ -1177,7 +1199,7 @@ mod tree_tests {
 
     #[test]
     fn root_is_available_as_a_child_scope_name() {
-        let prog = lower_tree(parse("input 0 as source : (int, int); root: { let value = source; } output out = root::value;"));
+        let prog = lower_tree(parse("feed 0 as source : (int, int); root: { let value = source; } output out = root::value;"));
         assert_eq!(child(&prog.root, "root").exports[0].name, "value");
     }
 
@@ -1190,19 +1212,19 @@ mod tree_tests {
     #[test]
     #[should_panic(expected = "path `a::missing::value` has unknown child scope `missing` in `a`")]
     fn unknown_child_names_path_and_scope() {
-        lower_tree(parse("input 0 as x : (int, int); a: { let value = x; } output out = a::missing::value;"));
+        lower_tree(parse("feed 0 as x : (int, int); a: { let value = x; } output out = a::missing::value;"));
     }
 
     #[test]
     #[should_panic(expected = "path `a::value::field` needs a scope at `value` in `a`, but it is a binding")]
     fn binding_cannot_be_path_scope() {
-        lower_tree(parse("input 0 as x : (int, int); a: { let value = x; } output out = a::value::field;"));
+        lower_tree(parse("feed 0 as x : (int, int); a: { let value = x; } output out = a::value::field;"));
     }
 
     #[test]
     #[should_panic(expected = "path `a::b` needs a binding at `b` in `a`, but it is a scope")]
     fn scope_cannot_be_path_field() {
-        lower_tree(parse("input 0 as x : (int, int); a: { b: { let value = x; } } output out = a::b;"));
+        lower_tree(parse("feed 0 as x : (int, int); a: { b: { let value = x; } } output out = a::b;"));
     }
 }
 
@@ -1218,7 +1240,7 @@ mod optimize_tests {
 
     #[test]
     fn fuses_linear_chains() {
-        let src = "input 0 as a_in : ((int, int), ()); let a = a_in | map(((a, b), ()) -> (a, b)) | filter((a, b) -> (a, b) ne) | negate;\noutput result = a;";
+        let src = "feed 0 as a_in : ((int, int), ()); let a = a_in | map(((a, b), ()) -> (a, b)) | filter((a, b) -> (a, b) ne) | negate;\noutput result = a;";
         let mut p = lower_tree(parse(src));
         assert_eq!(p.op_count(), 3); // three single-op Linears
         crate::passes::optimize(&mut p);
@@ -1233,7 +1255,7 @@ mod optimize_tests {
     fn shares_arrangements_across_joins() {
         // `a` feeds two joins; its two implicit Arranges must dedup to one.
         let src = "\
-            input 0 as edges : ((int, int), ());\n\
+            feed 0 as edges : ((int, int), ());\n\
             let a = edges | map(((a, b), ()) -> (a, b));\n\
             let b = edges | map(((a, b), ()) -> (b, a));\n\
             let j1 = a | join(b, (_, (x, y)) -> (x, y));\n\
@@ -1249,9 +1271,9 @@ mod optimize_tests {
     fn collapses_arrange_of_reduce() {
         // An explicit Arrange directly after a Reduce can be collapsed.
         let src = "\
-            input 0 as a_in : (int, ());\n\
+            feed 0 as a_in : (int, ());\n\
             let a = a_in | min | arrange;\n\
-            input 1 as b : (int, int);\n\
+            feed 1 as b : (int, int);\n\
             output result = a | join(b, (_, (x, _)) -> (x, ()));";
         let mut p = lower_tree(parse(src));
         let redundant = |program: &st::Program| ops(&program.root).into_iter().any(|n| {
@@ -1266,7 +1288,7 @@ mod optimize_tests {
     fn optimizes_within_nested_scopes() {
         // The feedback-dependent chain stays inside its scope; optimize must recurse.
         let src = "\
-            input 0 as edges : ((int, int), ());\n\
+            feed 0 as edges : ((int, int), ());\n\
             let e = edges | map(((a, b), ()) -> (a, b));\n\
             s: {\n\
                 set x = (e + x) | map((a, b) -> (b, a)) | filter((a, b) -> (a, b) ne) | distinct;\n\
@@ -1284,14 +1306,14 @@ mod optimize_tests {
     #[test]
     fn inputs_are_their_labels() {
         for text in [
-            "input b : ((int), ()); input a : ((int), ()); input 1 as z : ((int), ()); output out = a + b + z;",
-            "input 1 as z : ((int), ()); input a : ((int), ()); input b : ((int), ()); output out = b + a + z;",
+            "input b : ((int), ()); input a : ((int), ()); feed 1 as z : ((int), ()); output out = a + b + z;",
+            "feed 1 as z : ((int), ()); input a : ((int), ()); input b : ((int), ()); output out = b + a + z;",
         ] {
             let p = lower_tree(parse(text));
             let mut labels: Vec<_> = p.root.imports.iter().map(|i| (i.name.as_str(), i.from.clone())).collect();
             labels.sort_by_key(|(name, _)| name.to_string());
             use crate::scope_ir::InputId::{Name, Number};
-            assert_eq!(labels, vec![("1", st::Source::Input(Number(1))), ("a", st::Source::Input(Name("a".into()))), ("b", st::Source::Input(Name("b".into())))]);
+            assert_eq!(labels, vec![("1", st::Source::Feed(Number(1))), ("a", st::Source::Input(Name("a".into()))), ("b", st::Source::Input(Name("b".into())))]);
         }
     }
 

@@ -19,7 +19,7 @@ It reads like a list of things to do, but each line is a rule that holds at ever
 Try it: move `set before = table;` up to the top, and see that nothing changes.
 
 ```program
-input puts : (int, int);   -- set this key to this value
+feed puts : (int, int);   -- set this key to this value
 
 -- The table, as the last step left it.
 var before : (int, int);
@@ -53,7 +53,7 @@ show: 0
 
 ## Task
 
-Add an input `dels : (int, ())`.
+Add `feed dels : (int, ());`.
 A delete removes the key's row from the table.
 If a put and a delete for one key arrive in the same step, the put wins.
 
@@ -80,8 +80,8 @@ A row is kept if nobody wrote to its key, and nobody deleted it.
 So `kept` needs one more test.
 
 ```solution
-input puts : (int, int);
-input dels : (int, ());
+feed puts : (int, int);
+feed dels : (int, ());
 
 var before : (int, int);
 

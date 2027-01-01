@@ -5,7 +5,7 @@
 -- times by primary key, their thread roots; rank on narrow rows, then fetch the ten
 -- winners' text and their root posts' authors' names.
 
-input 0 as request : ((int, int), ());                    -- (rid, person)
+feed 0 as request : ((int, int), ());                    -- (rid, person)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input message_by_creator as by_creator : (int, int);

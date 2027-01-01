@@ -12,7 +12,7 @@ Places 1, 2 and 3 form one circle, and 4 and 5 another.
 The link between them, from 3 to 4, drops out.
 
 ```program
-input links : (int, int);   -- from -> to
+feed links : (int, int);   -- from -> to
 
 -- Keep the links whose two ends are reached by the same smallest place, then turn them around.
 func same_label {
@@ -59,7 +59,7 @@ Add an output `one_way` with the links that are on no circle.
 Subtract one collection from another with `-`.
 
 ```solution
-input links : (int, int);   -- from -> to
+feed links : (int, int);   -- from -> to
 
 -- Keep the links whose two ends are reached by the same smallest place, then turn them around.
 func same_label {

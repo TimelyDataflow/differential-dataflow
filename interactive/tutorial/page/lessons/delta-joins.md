@@ -13,8 +13,8 @@ This program has a bug.
 `mistakes` compares it with an ordinary join, and should always be empty.
 
 ```program
-input orders : (int, int);   -- customer -> dollars
-input people : (int, int);   -- customer -> city
+feed orders : (int, int);   -- customer -> dollars
+feed people : (int, int);   -- customer -> city
 
 let from_orders = orders | lift
     | half_join(people, 0, (c, ((dollars, city), t)) -> (c, ((dollars, city), t)));
@@ -55,8 +55,8 @@ At time 0 both rows are new, and each path finds the other.
 Make one of the two paths strict.
 
 ```solution
-input orders : (int, int);   -- customer -> dollars
-input people : (int, int);   -- customer -> city
+feed orders : (int, int);   -- customer -> dollars
+feed people : (int, int);   -- customer -> city
 
 let from_orders = orders | lift
     | half_join(people, 0, (c, ((dollars, city), t)) -> (c, ((dollars, city), t)));

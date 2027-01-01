@@ -1,7 +1,7 @@
 -- IS6. The forum holding a message's thread, and the forum's moderator.
 -- A thread's forum is its root post's: message -> root post -> forum -> moderator.
 
-input 0 as request : ((int, int), ());                    -- (rid, message)
+feed 0 as request : ((int, int), ());                    -- (rid, message)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input forum : (int, (List(int), int, int));

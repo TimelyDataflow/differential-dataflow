@@ -17,14 +17,13 @@ mod manifest;
 /// Published trace shapes, by trace name.
 type Catalog = BTreeMap<String, RowShape>;
 
-/// The bindings a driver gives `text`: each named input whose label is the name of a provider
-/// output reads that output. Other inputs are fed.
+/// Bind each `input` to the provider output with that label.
 fn bindings(text: &str, catalog: &Catalog) -> Vec<(String, String)> {
     let Ok(program) = std::panic::catch_unwind(|| interactive::lower::lower_tree(interactive::parse::pipe::parse(text))) else { return Vec::new() };
-    program.root.imports.iter().filter(|i| matches!(i.from, Source::Input(_))).filter_map(|input| {
+    program.root.imports.iter().filter(|i| matches!(i.from, Source::Input(_))).map(|input| {
         let found: Vec<&String> = catalog.keys().filter(|trace| trace.rsplit("::").next().unwrap() == input.name).collect();
-        assert!(found.len() <= 1, "input {:?} matches several traces: {found:?}", input.name);
-        found.first().map(|trace| (input.name.clone(), trace.to_string()))
+        assert_eq!(found.len(), 1, "input {:?} must match one trace: {found:?}", input.name);
+        (input.name.clone(), found[0].clone())
     }).collect()
 }
 
@@ -82,7 +81,7 @@ fn check_scope(scope: &Scope, parent: Option<(&Scope, usize)>, labels: bool, ori
     for import in &scope.imports {
         match (&import.from, parent) {
             (Source::Parent(r), Some((parent, limit))) => self::check_ref(parent, r, limit),
-            (Source::Input(_) | Source::Trace(_), None) => {}
+            (Source::Feed(_) | Source::Trace(_), None) => {}
             _ => panic!("{path}: import crosses the wrong scope boundary"),
         }
     }
@@ -186,7 +185,7 @@ fn check_emitted(text: &str, report: &Report, stage: DdpStage, catalog: &Catalog
 
 #[test]
 fn same_shapes_can_hide_different_operators() {
-    let text = r#"input rows : (int, int);
+    let text = r#"feed rows : (int, int);
         output joined = rows | lift | half_join(rows, 1);
         output top = rows | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);"#;
     let catalog = Catalog::new();

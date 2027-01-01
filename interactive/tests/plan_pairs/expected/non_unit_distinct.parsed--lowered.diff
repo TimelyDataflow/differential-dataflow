@@ -2,7 +2,7 @@
 +++ lowered
 @@ -1,2 +1,7 @@
 +-- Time lanes: epoch.
- input 0 as rows : (int, int);
+ feed 0 as rows : (int, int);
 -output out = rows | distinct;
 +let out_map = rows | map(x -> (x, ()));
 +let out_idx = out_map | arrange;

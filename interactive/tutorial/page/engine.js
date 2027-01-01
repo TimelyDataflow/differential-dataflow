@@ -14,6 +14,28 @@ function namesOf(call) {
 // Text without its comments. A string may hold a `--`, and stays as it is.
 const uncomment = text => text.replace(/("[^"]*")|--.*/g, '$1');
 
+// Root declarations only. Strings and comments may hold brackets, and # starts a lambda comment.
+function* ports(text, names) {
+  let depth = 0;
+  for (const m of text.matchAll(/"[^"]*"|--.*|#.*|[{}]|(?<![^\s;{}])(input|feed)\s+(\d*)/g)) {
+    if (m[0] === '{') depth++;
+    else if (m[0] === '}') depth--;
+    else if (!depth && m[1]) {
+      const label = m[2] || names?.nameIn(text.slice(m.index + m[0].length))[0];
+      yield { kind: m[1], label, at: m.index };
+    }
+  }
+}
+
+// Before `feed`, a saved program used `input` for both. Tutorial programs have no bindings.
+function upgradeFeeds(text, names, bindings = {}) {
+  for (const { kind, label, at } of [...ports(text, names)].reverse()) {
+    if (kind !== 'input' || (Object.hasOwn(bindings, label) && bindings[label])) continue;
+    text = text.slice(0, at) + 'feed' + text.slice(at + kind.length);
+  }
+  return text;
+}
+
 // --- Values. DDP writes (1, "a"); DDIR's feeds and reads write tuple(1,list(97)).
 // Each program has its own enums, and the order of an enum's variants is part of a value.
 function language({ nameIn, spelled }, program) {

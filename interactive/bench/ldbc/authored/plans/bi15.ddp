@@ -3,7 +3,7 @@
 -- inside [start, end]. Searched from both ends at once; a friendship's cost is only
 -- computed when the search reaches it.
 
-input 0 as request : ((int, int, int, int, int), ());     -- (rid, from, to, start, end)
+feed 0 as request : ((int, int, int, int, int), ());     -- (rid, from, to, start, end)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input message_root as root : (int, int);              -- (message, root post of its thread)
 input forum : (int, (List(int), int, int));

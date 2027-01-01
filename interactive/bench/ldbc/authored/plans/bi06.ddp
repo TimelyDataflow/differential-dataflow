@@ -3,7 +3,7 @@
 -- 100. Popularity is kept per person for all requests (every like, through the liked
 -- message's author); the rest is looked up from the request.
 
-input 0 as request : ((int, List(int)), ());             -- (rid, tag name)
+feed 0 as request : ((int, List(int)), ());             -- (rid, tag name)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 input tag_by_name as tag_id : (List(int), int);           -- (name, id)

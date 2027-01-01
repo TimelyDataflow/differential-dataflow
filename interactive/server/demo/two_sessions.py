@@ -23,7 +23,7 @@ from client import decode  # noqa: E402  (the binary frame decoder)
 PORT = 7981
 
 WORLD = """load world begin
-input 0 as claims_in : ((int, int), (int, int));
+feed 0 as claims_in : ((int, int), (int, int));
 output owner = claims_in | map((cell, (id, epoch)) -> (cell, (epoch, id))) | min | map((cell, (_, id)) -> (cell, (id)));
 output claims = claims_in;
 world end-load

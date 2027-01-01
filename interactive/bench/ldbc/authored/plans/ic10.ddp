@@ -4,7 +4,7 @@
 -- Kept for all requests (private copies of the graph traces it reads): every person with the name of
 -- their city, every post keyed by its author, and interests keyed by (person, tag).
 
-input 0 as request : ((int, int, int), ());               -- (rid, person, month)
+feed 0 as request : ((int, int, int), ());               -- (rid, person, month)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input friend : (int, (int, int));              -- (person, (friend, since))

@@ -167,9 +167,9 @@ struct Case {
 impl Case {
     fn inputs(&self) -> Vec<(usize, Sh, Sh)> {
         if let Some(raw) = &self.raw {
-            // `input N as name : (K, V)`: the index, and whether the value is unit (all `row_text` needs).
-            return raw.match_indices("input ").filter_map(|(at, _)| {
-                let rest = &raw[at + "input ".len()..];
+            // `feed N as name : (K, V)`: the index, and whether the value is unit (all `row_text` needs).
+            return raw.match_indices("feed ").filter_map(|(at, _)| {
+                let rest = &raw[at + "feed ".len()..];
                 let (n, rest) = rest.split_once(" : (")?;
                 // The value follows the root separator: the `,` (or deprecated `;`) at depth zero.
                 let (mut depth, mut sep, mut end) = (0usize, None, None);
@@ -232,7 +232,7 @@ fn render_stmts(stmts: &[Stmt], delta: bool, indent: &str, out: &mut String) {
         match stmt {
             Stmt::Raw(line) => writeln!(out, "{indent}{line}").unwrap(),
             Stmt::Input { name, input, key, val } => {
-                writeln!(out, "{indent}input {input} as {name} : ({}, {});", key.text(), val.text()).unwrap();
+                writeln!(out, "{indent}feed {input} as {name} : ({}, {});", key.text(), val.text()).unwrap();
             }
             Stmt::Let(l) => writeln!(out, "{}", render_let(l, delta, indent)).unwrap(),
             Stmt::Scope { name, body } => {
@@ -1286,7 +1286,7 @@ fn explain_check(case: &Case, opt: &Program, base: &[Exports]) -> Result<(), Str
     let lowered = program(&case.render(false), false)?;
     let ex = quietly(|| { let mut ex = explain::explain(&lowered); interactive::passes::optimize(&mut ex); ex }).map_err(|e| format!("explain panicked: {e}"))?;
     let used: Vec<usize> = lowered.root.imports.iter().filter_map(|imp| match imp.from {
-        interactive::scope_ir::Source::Input(server::InputId::Number(i)) => Some(i),
+        interactive::scope_ir::Source::Feed(server::InputId::Number(i)) => Some(i),
         _ => None,
     }).collect();
     let feed_of = |rows: &BTreeMap<String, i64>| -> Vec<String> {
@@ -1530,8 +1530,8 @@ fn passes_are_optional() {
 #[test]
 fn shared_arrangements_across_scopes() {
     let text = r#"
-input 0 as edges_in : (int, int);
-input 1 as roots_in : (int, ());
+feed 0 as edges_in : (int, int);
+feed 1 as roots_in : (int, ());
 left: {
     var reached : (int, ());
     let edges_idx = ::edges_in | arrange;
@@ -1575,8 +1575,8 @@ output roots = reader::reduced_idx;
 #[test]
 fn invariant_statements_across_nested_feedback() {
     let mut case = parse_case(r#"
-input 0 as edges : (int, int);
-input 1 as roots : (int, ());
+feed 0 as edges : (int, int);
+feed 1 as roots : (int, ());
 outer: {
     var again : (int, ());
     inner: {

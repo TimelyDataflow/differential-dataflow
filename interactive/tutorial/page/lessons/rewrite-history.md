@@ -11,7 +11,7 @@ Click down a column to see how the view of one day changed.
 Click along a row to follow one version of history.
 
 ```program
-input deliveries : (int, int);   -- fruit -> boxes
+feed deliveries : (int, int);   -- fruit -> boxes
 
 var earlier : (int, int);
 set earlier = deliveries;
@@ -48,7 +48,7 @@ Sold down, the stock is `((boxes, 5) sub, 0) max`.
 Halve that.
 
 ```solution
-input deliveries : (int, int);
+feed deliveries : (int, int);
 
 var earlier : (int, int);
 set earlier = deliveries;

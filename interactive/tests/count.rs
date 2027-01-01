@@ -5,7 +5,7 @@ use interactive::server::evaluate;
 use interactive::{lower, parse};
 
 const PROGRAM: &str = r#"
-    input 0 as pairs_in : ((int, int), ());
+    feed 0 as pairs_in : ((int, int), ());
     let pairs = pairs_in | map(((a, b), ()) -> ((a), (b)));
     let shifted = pairs | map((a, (b)) -> (a, ((b, 1) add)));
 

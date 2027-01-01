@@ -3,7 +3,7 @@
 -- Kept for all requests: every post keyed by its author, and every message's tags with
 -- their names, keyed by message (both private: `message` and the tag index re-keyed).
 
-input 0 as request : ((int, int, int, int), ());          -- (rid, person, start, days)
+feed 0 as request : ((int, int, int, int), ());          -- (rid, person, start, days)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input friend : (int, (int, int));      -- (person, (friend, since))
 input tag : (int, (List(int), int));

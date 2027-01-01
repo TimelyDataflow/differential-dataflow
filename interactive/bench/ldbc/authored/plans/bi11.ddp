@@ -1,7 +1,7 @@
 -- BI11. Friend triangles: how many triangles of friendships are there among the
 -- residents of a country, with all three friendships made inside [start, end]?
 
-input 0 as request : ((int, List(int), int, int), ());   -- (rid, country, start, end)
+feed 0 as request : ((int, List(int), int, int), ());   -- (rid, country, start, end)
 input place_by_name : (List(int), int);                  -- (name, place)
 input place_by_parent : (int, int);                      -- (country, city)
 input person_by_city : (int, int);                       -- (city, person)

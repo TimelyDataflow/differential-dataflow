@@ -11,7 +11,7 @@ use interactive::{diag, lower, parse};
 const DIAG: &str = include_str!("../server/diag.ddp");
 
 const PAIRS: &str = "
-input 0 as edges : ((int, int), ());
+feed 0 as edges : ((int, int), ());
 let forward = edges | map(((a, b), ()) -> (a, b));
 let both = forward | join(forward, (_, (x, y)) -> ((x, y), ()));
 output NAME = both | distinct;

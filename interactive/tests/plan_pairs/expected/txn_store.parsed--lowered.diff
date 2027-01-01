@@ -2,6 +2,6 @@
 +++ lowered
 @@ -1,2 +1,4 @@
 +-- Time lanes: epoch.
- input 0 as rows : (int, (int, int));
+ feed 0 as rows : (int, (int, int));
 +-- Renderer: build an export arrangement.
  output store = rows;

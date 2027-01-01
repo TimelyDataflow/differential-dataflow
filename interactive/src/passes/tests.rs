@@ -12,7 +12,7 @@ fn linears(scope: &Scope) -> Vec<&[LinearOp]> {
 
 #[test]
 fn composition_discards_arithmetic_and_uses_graphs() {
-    let mut p = program(r#"input 0 as x : (int, int);
+    let mut p = program(r#"feed 0 as x : (int, int);
         output out = x | map((k, v) -> (k, (v, 19) mul)) | map((k, _) -> (k, ()));
     "#);
     // A composed slot's diagnostic source is allowed to disagree with its graph.
@@ -32,13 +32,13 @@ fn composition_discards_arithmetic_and_uses_graphs() {
 
 #[test]
 fn shared_edges_and_rejected_shapes_stay() {
-    let p = optimized(r#"input 0 as x : (int, int);
+    let p = optimized(r#"feed 0 as x : (int, int);
         let shared = x | map((k, v) -> (k, (v, 1) add));
         output first = shared | map((k, v) -> (v, k));
         output second = shared | map((k, v) -> (k, (v, 2) mul));
     "#);
     assert!(p.root.names.iter().any(|(name, _)| name == "shared"));
-    let p = optimized(r#"input 0 as rows : (int, int); output bad = rows | map(((k, v), _) -> (k, v)) | map((k, _) -> (k, ()));
+    let p = optimized(r#"feed 0 as rows : (int, int); output bad = rows | map(((k, v), _) -> (k, v)) | map((k, _) -> (k, ()));
     "#);
     assert!(!crate::shapes::infer(&p, &|_| None).1.conflicts.is_empty());
 }
@@ -62,7 +62,7 @@ fn unprintable_composition_keeps_maps() {
 fn dead_imports_keep_contracts_inputs_inspects_and_nested_readers() {
     let mut p = program(r#"
         input unused : (int, int);
-        input 7 as fed : (int, int);
+        feed 7 as fed : (int, int);
         let alias = fed;
         input republished : (int, int);
         input observed as observed_in : (int, int);
@@ -73,18 +73,18 @@ fn dead_imports_keep_contracts_inputs_inspects_and_nested_readers() {
         output child = child_scope::result;
     "#);
     assert!(dead_code::run(&mut p.root) > 0);
-    assert!(p.root.imports.iter().any(|i| i.from == Source::Input(7.into())));
+    assert!(p.root.imports.iter().any(|i| i.from == Source::Feed(7.into())));
     assert!(!p.root.names.iter().any(|(n, _)| n == "alias" || n == "unused"));
     assert!(crate::shapes::infer(&p, &|_| None).1.conflicts.is_empty());
     assert_eq!(dead_code::run(&mut p.root), 0);
-    let report = crate::plan::report_bound(r#"input absent as dead : (int, ()); input 0 as rows : (int, ()); output out = rows;"#, &[("absent", "absent")], &|_| None, &crate::passes::Config::all()).unwrap();
+    let report = crate::plan::report_bound(r#"input absent as dead : (int, ()); feed 0 as rows : (int, ()); output out = rows;"#, &[("absent", "absent")], &|_| None, &crate::passes::Config::all()).unwrap();
     assert!(report.unresolved.is_empty());
     assert!(report.emit_ddp().is_ok());
 }
 
 #[test]
 fn dead_child_exports_remap_parent_and_sibling_readers() {
-    let mut p = program(r#"input 0 as rows : (int, int);
+    let mut p = program(r#"feed 0 as rows : (int, int);
         s: {
             let a = rows | map((k,v) -> (v,k));
             let b = rows | map((k,v) -> (k,(v,1) add));
@@ -108,7 +108,7 @@ fn dead_child_exports_remap_parent_and_sibling_readers() {
 
 #[test]
 fn identical_imports_merge_but_different_contracts_remain() {
-    let mut p = program(r#"input 0 as rows : (int, int);
+    let mut p = program(r#"feed 0 as rows : (int, int);
         s: { let a = rows; }
         output out = rows;"#);
     let mut duplicate = p.root.imports[0].clone();
@@ -131,7 +131,7 @@ fn identical_imports_merge_but_different_contracts_remain() {
 
 #[test]
 fn a_long_map_run_matches_pairwise_composition() {
-    let text = "input 0 as x : (int, int); output out = x | map((k, v) -> (k, (v, 1) add));";
+    let text = "feed 0 as x : (int, int); output out = x | map((k, v) -> (k, (v, 1) add));";
     let p = crate::lower::lower_tree(crate::parse::pipe::parse(text));
     let Item::Op(Node::Linear { ops, .. }) = &p.root.items[0] else { panic!() };
     let LinearOp::Project(map) = &ops[0] else { panic!() };

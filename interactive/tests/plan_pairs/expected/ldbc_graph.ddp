@@ -1,21 +1,21 @@
 -- Time lanes: epoch.
-input 0 as person_rows : ((int, List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int), ());
-input 1 as message_rows : ((int, int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int), ());
-input 2 as forum_rows : ((int, List(int), int, int), ());
-input 3 as knows_rows : ((int, int, int), ());
-input 4 as member_rows : ((int, int, int), ());
-input 5 as tag_rows : ((int, List(int), int), ());
-input 6 as tagclass_rows : ((int, List(int), int), ());
-input 7 as place_rows : ((int, List(int), List(int), int), ());
-input 8 as org_rows : ((int, List(int), List(int), int), ());
-input 9 as interest_rows : ((int, int), ());
-input 10 as mtag_rows : ((int, int), ());
-input 11 as ftag_rows : ((int, int), ());
-input 12 as likes_rows : ((int, int, int), ());
-input 13 as study_rows : ((int, int, int), ());
-input 14 as work_rows : ((int, int, int), ());
-input 15 as email_rows : ((int, List(int)), ());
-input 16 as language_rows : ((int, List(int)), ());
+feed 0 as person_rows : ((int, List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int), ());
+feed 1 as message_rows : ((int, int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int), ());
+feed 2 as forum_rows : ((int, List(int), int, int), ());
+feed 3 as knows_rows : ((int, int, int), ());
+feed 4 as member_rows : ((int, int, int), ());
+feed 5 as tag_rows : ((int, List(int), int), ());
+feed 6 as tagclass_rows : ((int, List(int), int), ());
+feed 7 as place_rows : ((int, List(int), List(int), int), ());
+feed 8 as org_rows : ((int, List(int), List(int), int), ());
+feed 9 as interest_rows : ((int, int), ());
+feed 10 as mtag_rows : ((int, int), ());
+feed 11 as ftag_rows : ((int, int), ());
+feed 12 as likes_rows : ((int, int, int), ());
+feed 13 as study_rows : ((int, int, int), ());
+feed 14 as work_rows : ((int, int, int), ());
+feed 15 as email_rows : ((int, List(int)), ());
+feed 16 as language_rows : ((int, List(int)), ());
 let person_map = person_rows | map(((id, first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth), ()) -> (id, (first, last, gender, birthday, created, ip, browser, city, birthmonth, birthdaynum, creationmonth)));
 -- Renderer: publish the existing arrangement.
 output person = person_map | arrange;

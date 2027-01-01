@@ -3,7 +3,7 @@
 -- Everything after the friendship hops is a lookup for the people found: profile and
 -- city by primary key, emails, languages, study and work by their person indexes.
 
-input 0 as request : ((int, int, List(int)), ());           -- (rid, person, first name)
+feed 0 as request : ((int, int, List(int)), ());           -- (rid, person, first name)
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 input friend : (int, (int, int));      -- (person, (friend, since))
 input place : (int, (List(int), List(int), int));

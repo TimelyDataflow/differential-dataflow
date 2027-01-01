@@ -7,7 +7,7 @@ use interactive::server::Server;
 use interactive::{lower, parse};
 
 const PROGRAM: &str = r#"
-    input 0 as pairs_in : ((int, int), ());
+    feed 0 as pairs_in : ((int, int), ());
     let pairs = pairs_in | map(((a, b), ()) -> (a, b));
     output count = pairs | map((k, _) -> k) | count;
     output count_lambda = pairs | reduce((_, vals) -> ((0, vals) fold ((acc, (_, d)) -> (acc, d) add), 1) enlist);

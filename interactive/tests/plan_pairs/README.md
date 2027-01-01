@@ -43,7 +43,7 @@ Applying the optimizer to its own output may change both.
 The optimizer composes adjacent maps, cancels adjacent negations, drops identity
 maps. Before structural fusion in each round, `dead-code` removes unread
 computations, child exports, imports, and aliases so dead readers do not count
-as uses. Root inputs, inspections, and feedback in retained scopes stay.
+as uses. Root feeds, inspections, and feedback in retained scopes stay.
 Projection uses the same cleanup
 schedule after introducing masks. Unit tests in `src/passes/tests.rs` evaluate
 each accepted map rewrite on generated batches of 0, 1, 17, and 64 rows. They

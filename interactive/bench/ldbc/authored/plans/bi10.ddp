@@ -4,7 +4,7 @@
 -- are checked against the country through their city; the class's messages are found
 -- first, then kept if their author qualifies.
 
-input 0 as request : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, country, class, minimum, maximum)
+feed 0 as request : ((int, int, List(int), List(int), int, int), ());   -- (rid, person, country, class, minimum, maximum)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));

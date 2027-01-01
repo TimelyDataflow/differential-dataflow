@@ -1,7 +1,7 @@
 // One running copy of a project's programs, in one instance of DDIR. Uses engine.js.
 //
 // programs: [{name, text, bindings}], where bindings gives inputs, by label, the output each reads,
-//           as `program::output`. An input without a binding is fed, and is written `program.input`.
+//           as `program::output`. The log addresses a `feed` as `program.label`.
 class Session {
   // Install the programs, each after those it reads. Throws {program, line, message}.
   constructor(module, programs) {
@@ -73,15 +73,9 @@ class Session {
 
 // `names`, below, is from `namesOf`: DDIR says what a name is, and in which spelling it is kept.
 
-// The labels of a program's inputs, but not of its functions', and the bindings of those that have one.
-function labels(names, text) {
-  // Strings and comments may hold brackets, and in a lambda # starts a comment too.
-  const bare = text.replace(/"[^"]*"|--.*|#.*/g, ' '), found = []; let depth = 0;
-  for (const m of bare.matchAll(/([{}])|(?<![^\s;{}])input\s+(\d*)/g)) {
-    if (m[1]) depth += m[1] === '{' ? 1 : -1;
-    else if (!depth) found.push(m[2] || names.nameIn(bare.slice(m.index + m[0].length))[0]);
-  }
-  return found.filter(Boolean);
+// Only root `input` declarations take bindings. The log supplies `feed` declarations.
+function labels(names, text, kind = 'input') {
+  return [...ports(text, names)].filter(p => p.kind === kind && p.label).map(p => p.label);
 }
 const sources = (names, p) => { const read = labels(names, p.text); return Object.entries(p.bindings ?? {}).filter(([label, from]) => from && read.includes(label)); };
 

@@ -1,6 +1,6 @@
 -- BI5: standing request(request_id, tag_name). Tagged messages and their
 -- immediate replies/likes contribute 1/2/10 points to the message's author.
-input 0 as request : ((int, List(int)), ());
+feed 0 as request : ((int, List(int)), ());
 input tagged : (int, List(int));
 input message : (int, (int, int, int));
 input likes : (int, int);

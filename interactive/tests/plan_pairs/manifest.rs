@@ -53,7 +53,7 @@ pub(super) const CASES: &[Case] = &[
     Case::new("server_access", "examples/server/programs/access.ddp", &[]),
     Case::new("server_arrange_idem", "examples/server/programs/arrange_idem.ddp", &[]),
     Case::new("server_echo", "examples/server/programs/echo.ddp", &[]),
-    Case::new("server_reach_import", "examples/server/programs/reach_import.ddp", &[]),
+    Case::new("server_reach_import", "examples/server/programs/reach_import.ddp", &["server_producer"]),
     Case::new("access_shared", "tests/plan_pairs/cases/access_shared.ddp", &[]),
     Case::new("arrange_collapse", "tests/plan_pairs/cases/arrange_collapse.ddp", &[]),
     Case::new("fusion_dedup", "tests/plan_pairs/cases/fusion_dedup.ddp", &[]),

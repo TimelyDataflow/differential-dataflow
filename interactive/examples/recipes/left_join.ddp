@@ -7,8 +7,8 @@
 
 enum Name = Known List(int) | Unknown;
 
-input 0 as placed : (int, int);         -- (order, customer)
-input 1 as customers : (int, List(int));   -- (customer, name); a string is a list of bytes
+feed 0 as placed : (int, int);         -- (order, customer)
+feed 1 as customers : (int, List(int));   -- (customer, name); a string is a list of bytes
 
 let by_customer = placed | map((order, customer) -> (customer, order));
 let matched = by_customer | join(customers, (c, (order, name)) -> (order, (c, name inject Known)));

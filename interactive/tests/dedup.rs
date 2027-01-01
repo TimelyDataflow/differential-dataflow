@@ -8,7 +8,7 @@ fn program(src: &str) -> Program { lower::lower_tree(parse::pipe::parse(src)) }
 #[test]
 fn alpha_renamed_maps_keep_the_first_text_and_label() {
     let mut p = program(r#"
-        input 0 as x : (int, int);
+        feed 0 as x : (int, int);
         output a = x | map((k, v) -> (v, k)); output b = x | map((p, q) -> (q, p));
     "#);
     let Item::Op(Node::Linear { ops, .. }) = &p.root.items[0] else { panic!() };
@@ -23,7 +23,7 @@ fn alpha_renamed_maps_keep_the_first_text_and_label() {
 
 #[test]
 fn nested_recursive_scopes_share_only_with_the_same_inputs() {
-    let mut src = "input 0 as x : (int, int); input 1 as y : (int, int);\n".to_string();
+    let mut src = "feed 0 as x : (int, int); feed 1 as y : (int, int);\n".to_string();
     for (name, input) in [("a", "x"), ("b", "x"), ("c", "y")] {
         src += &format!(r#"
             scope_{name}: {{

@@ -3,7 +3,7 @@
 -- residue in [0,256)).
 -- input 0: (r, pos, code), 1-indexed
 
-input 0 as chars_in : ((int, int, int), ());
+feed 0 as chars_in : ((int, int, int), ());
 let chars = chars_in | map(((r, pos, code), ()) -> ((r, pos), code));
 let lens = chars | map(((r, _), _) -> r) | count;   -- (r, len)
 

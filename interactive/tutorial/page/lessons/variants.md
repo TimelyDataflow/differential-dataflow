@@ -12,7 +12,7 @@ type Text = List(int);
 enum Status = Placed | Shipped int | Returned Text;   -- the day, the reason
 struct Order = { store: int, dollars: int, status: Status };
 
-input orders : (int, Order);
+feed orders : (int, Order);
 
 output shipped = orders | filter((id, order : Order) ->
     order.status match (Placed (_ -> 0), Shipped (_ -> 1), Returned (_ -> 0))) | map((id, order : Order) -> (id, order.dollars));
@@ -43,7 +43,7 @@ type Text = List(int);
 enum Status = Placed | Shipped int | Returned Text;
 struct Order = { store: int, dollars: int, status: Status };
 
-input orders : (int, Order);
+feed orders : (int, Order);
 
 output shipped = orders | filter((id, order : Order) ->
     order.status match (Placed (_ -> 0), Shipped (_ -> 1), Returned (_ -> 0))) | map((id, order : Order) -> (id, order.dollars));

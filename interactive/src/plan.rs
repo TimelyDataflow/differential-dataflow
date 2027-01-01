@@ -128,7 +128,7 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
                     unresolved.push(name.clone());
                 }
             }
-            Source::Input(id) if import.shape.is_none() => problems.push(format!("input {id} has no declared shape")),
+            Source::Feed(id) if import.shape.is_none() => problems.push(format!("input {id} has no declared shape")),
             _ => {}
         }
     }
@@ -148,17 +148,16 @@ fn build_report(mut program: Program, context: ddp::Context, source: &dyn Fn(&st
         Source::Trace(name) => Some(name.as_str()), _ => None,
     }).collect();
     unresolved.retain(|name| live_traces.contains(name.as_str()));
-    let valid = problems.is_empty() && unresolved.is_empty() && stages[1].problems.is_empty();
-    let exports = stages[1].shapes.exports.clone();
     for stage in &mut stages { stage.problems.extend(problems.iter().cloned()); }
     // The last stage is what install would render, so hold it to what install requires.
     let last = stages.last_mut().unwrap();
     if unresolved.is_empty() && last.problems.is_empty() {
         if let Err(problems) = crate::validate::validate(&last.program, &resolve) { last.problems = problems; }
     }
-    let exports = if valid {
-        stages.last().unwrap().program.root.exports.iter().zip(exports).filter_map(|(export, shape)| {
-            shape.map(|shape| (export.name.clone(), shape.row))
+    // An incomplete plan cannot supply traces to the next program.
+    let exports = if unresolved.is_empty() && last.problems.is_empty() && stages[1].problems.is_empty() {
+        program.root.exports.iter().zip(&stages[1].shapes.exports).filter_map(|(export, shape)| {
+            shape.as_ref().map(|shape| (export.name.clone(), shape.row.clone()))
         }).collect()
     } else { BTreeMap::new() };
     let mut as_of: Vec<_> = as_of.iter().copied().map(u64::from).collect();
@@ -475,6 +474,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
     }
     for (i, import) in scope.imports.iter().enumerate() {
         let source = match &import.from {
+            Source::Feed(id) => format!("feed {id}"),
             Source::Input(id) => format!("input {id}"),
             Source::Trace(name) if unresolved.contains(name) => format!("unresolved trace {} (shape, if known, is declared)", quote(name)),
             Source::Trace(name) => format!("trace {}", quote(name)),
@@ -583,8 +583,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unbound_inputs_allow_inspection_but_cannot_supply_traces() {
+        let text = "input rows : (int, int); output least = rows | min;";
+        let plan = report(text, &|_| None, &Config::default()).unwrap();
+        let lowered = plan.emit_ddp_at(ddp::DdpStage::Lowered).unwrap().text;
+        assert!(lowered.contains("input rows") && !lowered.contains("| arrange"), "{lowered}");
+        assert!(plan.print().contains("rows=program::output"));
+        assert!(plan.exports.is_empty());
+    }
+
+    #[test]
     fn providers_are_required_and_as_of_filters_are_visible() {
-        let provider = report(r#"input 0 as fed : (int, int); output rows = fed;"#, &|_| None, &Config::all()).unwrap();
+        let provider = report(r#"feed 0 as fed : (int, int); output rows = fed;"#, &|_| None, &Config::all()).unwrap();
         let text = r#"
             input rows : (int, int);
             output out = rows | lift | half_join(rows, 1, (k, ((v, w), t)) -> (k, (v, t)));

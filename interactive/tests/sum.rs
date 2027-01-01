@@ -7,7 +7,7 @@ fn signed_sums_at_product_times() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
         let src = r#"
-            input amounts : (int, int);
+            feed amounts : (int, int);
             output root = amounts | scale | count;
             nested_scope: { set total = amounts | scale | count; }
             output nested = nested_scope::total;
@@ -40,7 +40,7 @@ fn signed_sums_at_product_times() {
 fn sum_requires_integer_fields() {
     timely::execute_directly(|worker| {
         for value in ["()", "float", "((), int)", "List(int)"] {
-            let src = format!(r#"input 0 as rows : (int, {value}); output total = rows | scale | count;"#);
+            let src = format!(r#"feed 0 as rows : (int, {value}); output total = rows | scale | count;"#);
             let program = lower::lower_tree(parse::pipe::parse(&src));
             let error = Server::new().install(worker, "p", &program).unwrap_err();
             assert!(error.contains("scale") && error.contains("Int"), "{value}: {error}");
@@ -51,7 +51,7 @@ fn sum_requires_integer_fields() {
 #[test]
 fn scale_preserves_values_and_multiplies_signed_diffs() {
     let src = r#"
-        input 0 as x_in : (int, (int, int));
+        feed 0 as x_in : (int, (int, int));
         let x = x_in | map((k, (v, r)) -> ((k, v), r));
         output rows = x | scale;
         output totals = x | scale | map((k, _) -> k) | count;

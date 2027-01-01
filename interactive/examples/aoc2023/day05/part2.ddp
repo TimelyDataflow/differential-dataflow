@@ -3,9 +3,9 @@
 -- input 0: seed ranges (start, len)
 -- input 1: map entries (stage, dst, src, len)
 
-input 0 as seeds_in : ((int, int), ());
+feed 0 as seeds_in : ((int, int), ());
 let seeds   = seeds_in | map(((start, len), _) -> ((0, start, (start, len) add), ()));
-input 1 as entries_in : ((int, int, int, int), ());
+feed 1 as entries_in : ((int, int, int, int), ());
 let entries = entries_in | map(((stage, dst, src, len), _) -> (stage, (dst, src, len)));
 
 ranges: {

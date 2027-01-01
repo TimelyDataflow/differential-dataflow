@@ -3,16 +3,16 @@
 -- the outputs, such as `host::mouse`, to use it in your program.
 -- Squares count from (0, 0), at the upper left of every picture.
 
-input clock as ticks : (int, ());            -- the current step
-input mouse as square : ((int, int), ());    -- the square under the mouse, if any
-input buttons as pressed : (int, ());        -- mouse buttons held down: 0 is left, 2 is right
-input keys as held : (List(int), ());        -- keys held down, such as "ArrowLeft"
+feed clock as ticks : (int, ());            -- the current step
+feed mouse as square : ((int, int), ());    -- the square under the mouse, if any
+feed buttons as pressed : (int, ());        -- mouse buttons held down: 0 is left, 2 is right
+feed keys as held : (List(int), ());        -- keys held down, such as "ArrowLeft"
 
 -- Where the mouse went during this step with a button down, in order: 0, 1, 2, ...
 -- Every press has at least one row, however short, and so does every step it lasts.
 -- A drag that leaves the picture has squares outside it. `shift` is 1 if Shift was down.
 struct Move = { button: int, shift: int, from: (int, int), to: (int, int) };
-input motion as moves : (int, Move);
+feed motion as moves : (int, Move);
 
 output clock = ticks;
 output mouse = square;
@@ -22,11 +22,11 @@ output motion = moves;
 
 -- HTML interaction. A step with no action still has a sequence number.
 -- An action carries the clicked id, key or action name, Shift and Command/Control.
-input action as actions : ((), (int, List(int), int, int));
-input fields as contents : ((int, int), List(int));  -- edit or paste, by row and column
-input focus as focused : ((), int);
-input bounds as dimensions : ((), (int, int));       -- width and height in CSS pixels
-input pointer as location : ((), (int, int));        -- position within the pane, or (-1, -1)
+feed action as actions : ((), (int, List(int), int, int));
+feed fields as contents : ((int, int), List(int));  -- edit or paste, by row and column
+feed focus as focused : ((), int);
+feed bounds as dimensions : ((), (int, int));       -- width and height in CSS pixels
+feed pointer as location : ((), (int, int));        -- position within the pane, or (-1, -1)
 
 let time = ticks | map((t, _) -> ((), t));
 let idle = time(k, _) * !actions(k, _) |- (k, (0, [] : List(int), 0, 0));

@@ -14,7 +14,7 @@ fn program(text: &str) -> Program {
 
 /// Rows of shape `((int), (int))`, each `(key, val, time, diff)`, as a timed batch: columns and times.
 fn batch(rows: &[(i64, i64, u64, i64)]) -> (Updates, Vec<u64>) {
-    let shape = program("input 0 as rows : ((int), (int)); output x = rows;").root.imports[0].shape.as_ref().map(interactive::shapes::columns).unwrap();
+    let shape = program("feed 0 as rows : ((int), (int)); output x = rows;").root.imports[0].shape.as_ref().map(interactive::shapes::columns).unwrap();
     let mut decoder = FeedDecoder::new(&shape.0, &shape.1);
     for (key, val, _, diff) in rows {
         decoder.push(&key.to_string(), Some(&val.to_string()), *diff).unwrap();
@@ -31,7 +31,7 @@ fn first(time: &HostTime) -> u64 {
 fn stepping_and_spinning_an_ordinary_program() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
-        let p = program(r#"input 0 as a : ((int), (int)); input 1 as b : ((int), (int)); output both = a + b;"#);
+        let p = program(r#"feed 0 as a : ((int), (int)); feed 1 as b : ((int), (int)); output both = a + b;"#);
         server.install(worker, "p", &p).unwrap();
         let trace = "p::both";
         let (rows, times) = batch(&[(1, 10, 0, 1), (2, 20, 4, 1)]);
@@ -72,7 +72,7 @@ fn one_container_can_use_incomparable_capabilities() {
     let point = |x, y| interactive::server::host_point([x, y]).unwrap();
     let guards = timely::execute(timely::Config::process(3), move |worker| {
         let mut server = Server::new();
-        let p = lower::lower_tree_at_width(parse::pipe::parse(r#"input 0 as fed : ((int), (int)); output rows = fed;"#), [], 2).unwrap();
+        let p = lower::lower_tree_at_width(parse::pipe::parse(r#"feed 0 as fed : ((int), (int)); output rows = fed;"#), [], 2).unwrap();
         server.install_at(worker, "p", &p, point(0, 0)).unwrap();
         let split = [point(2, 0), point(0, 2)].into_iter().collect();
         server.seal("p", &0.into(), &split).unwrap();
@@ -113,7 +113,7 @@ fn padded_times_at_width_zero() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
         let text = r#"
-            input 0 as a : ((int), (int));
+            feed 0 as a : ((int), (int));
             output pairs = a | lift | half_join(a, 0);
         "#;
         let p = lower::lower_tree_at_width(parse::pipe::parse(text), [], 0).unwrap();
@@ -132,7 +132,7 @@ fn last_epoch_agrees_for_feedback_lift_and_reads() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
         let p = program(r#"
-            input 0 as x : (int, ());
+            feed 0 as x : (int, ());
             var prev : (int, ());
             set prev = x;
             output at = prev | lift | map((k, (_, (t))) -> (k, t));
@@ -154,7 +154,7 @@ fn last_epoch_agrees_for_feedback_lift_and_reads() {
 fn a_bad_time_rejects_the_whole_batch_even_when_its_minimum_fits() {
     timely::execute_directly(|worker| {
         let mut server = Server::new();
-        let p = program(r#"input 0 as rows : ((int), (int)); output x = rows;"#);
+        let p = program(r#"feed 0 as rows : ((int), (int)); output x = rows;"#);
         server.install(worker, "p", &p).unwrap();
         let (rows, times) = batch(&[(1, 10, 0, 1), (2, 20, 1 << 63, 1)]);
         assert!(server.feed_timed("p", &0.into(), rows, times).is_err());

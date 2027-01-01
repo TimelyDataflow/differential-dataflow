@@ -9,8 +9,8 @@
 -- On a 500 x 500 grid with weights 1 to 100 this took the first computation from 64.5 s to 0.9 s.
 -- Choose Δ near the typical edge weight, and the spacing above the hops a bucket needs.
 
-input 0 as edges : (int, (int, int));   -- (src, (dst, weight))
-input 1 as roots : (int, ());           -- the sources, at distance 0
+feed 0 as edges : (int, (int, int));   -- (src, (dst, weight))
+feed 1 as roots : (int, ());           -- the sources, at distance 0
 
 sssp: {
     let proposals = dist

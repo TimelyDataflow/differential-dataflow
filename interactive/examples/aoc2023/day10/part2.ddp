@@ -3,7 +3,7 @@
 -- (The slt resolves S to '???', which never toggles; we mirror that.)
 -- input 0: (row, col, code), 1-indexed
 
-input 0 as symbols_in : ((int, int, int), ());
+feed 0 as symbols_in : ((int, int, int), ());
 let symbols = symbols_in | map(((r, c, s), ()) -> ((r, c), s));
 let pipes = symbols | filter((_, s) -> ((s, 46) ne, (s, 83) ne) all);
 

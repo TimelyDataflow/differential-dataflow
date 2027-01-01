@@ -507,9 +507,9 @@ mod tests {
     }
 
     const REACH: &str = r#"
-        input 0 as edges_in : ((int, int), ());
+        feed 0 as edges_in : ((int, int), ());
         let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
-        input 1 as roots_in : ((int), ());
+        feed 1 as roots_in : ((int), ());
         let roots = roots_in | map(((n), ()) -> ((n), ()));
         reach: {
             let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
@@ -525,7 +525,7 @@ mod tests {
                 format!("set v{i} = {};", if i == 0 { "::x".into() } else { format!("v{}", i - 1) })
             }).collect();
             if reverse { bindings.reverse(); }
-            let text = format!("input 0 as x : (int, int); s: {{ {} }} output out = s::v127;", bindings.join(" "));
+            let text = format!("feed 0 as x : (int, int); s: {{ {} }} output out = s::v127;", bindings.join(" "));
             let (shapes, problems) = shapes_of(&text);
             assert!(problems.unknown.is_empty() && problems.conflicts.is_empty(), "{problems:?}");
             assert_eq!(shapes.exports[0], Some(CollShape::new(Shape::Prod(vec![Shape::Int, Shape::Int]), Level::root(1))));
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn old_join_pattern_reports_the_new_binder() {
-        let (_, problems) = shapes_of(r#"input 0 as a : (int, int);
+        let (_, problems) = shapes_of(r#"feed 0 as a : (int, int);
             output out = a | join(a, (k, l, r) -> (k, r));"#);
         assert!(problems.conflicts.iter().any(|e| e.contains("3 fields") && e.contains("(key, (left, right))")), "{problems:?}");
     }
@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn a_declared_export_supplies_an_unknown_shape() {
-        let (shapes, problems) = undeclared(r#"input 0 as rows : ((int), ()); output out : ((int), ()) = rows;"#);
+        let (shapes, problems) = undeclared(r#"feed 0 as rows : ((int), ()); output out : ((int), ()) = rows;"#);
         assert!(problems.conflicts.is_empty(), "{problems:?}");
         let out = shapes.exports[0].clone().unwrap();
         assert_eq!(out.row, Shape::Prod(vec![Shape::Prod(vec![Shape::Int]), Shape::Unit]));

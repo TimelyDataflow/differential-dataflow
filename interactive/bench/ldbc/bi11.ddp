@@ -1,6 +1,6 @@
 -- BI11: standing request(request_id, country_name, start, end), inclusive dates.
 -- Count each unordered friendship triangle once; a missing triangle count is 0.
-input 0 as request : ((int, List(int), int, int), ());
+feed 0 as request : ((int, List(int), int, int), ());
 input resident : (List(int), int);
 input edge : (int, (int, int));
 let people = request | map(((rid, country, start, end), ()) -> (country, (rid, start, end)))

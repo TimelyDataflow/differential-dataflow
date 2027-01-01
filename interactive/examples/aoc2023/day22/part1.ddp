@@ -3,7 +3,7 @@
 -- input 0: (r, x1,y1,z1, x2,y2,z2)
 
 -- slt's generate_series drops bricks with ANY reversed axis; mirror that.
-input 0 as lines : ((int, int, int, int, int, int, int), ());
+feed 0 as lines : ((int, int, int, int, int, int, int), ());
 let bricks = lines | filter(((_, x1, y1, z1, x2, y2, z2), _) -> ((x1, x2) le, (y1, y2) le, (z1, z2) le) all)
     | map(((r, x1, y1, z1, x2, y2, z2), ()) -> (r, (x1, y1, z1, x2, y2, z2)));
 -- (r, (xlo, ylo, zlo, xhi, yhi, zhi))

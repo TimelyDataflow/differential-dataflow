@@ -1,7 +1,7 @@
 -- AoC 2023 day 1 part 1: per line, first digit * 10 + last digit; sum.
 -- input 0: (line, pos, charcode)
 
-input 0 as digits_in : ((int, int, int), ());
+feed 0 as digits_in : ((int, int, int), ());
 let digits = digits_in | filter(((_, _, c), _) -> ((c, 48) ge, (c, 57) le) all)
     | map(((line, pos, c), _) -> (line, (pos, (c, 48) sub)));
 -- (line, (pos, digit))

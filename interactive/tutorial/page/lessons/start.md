@@ -16,8 +16,8 @@ Then we let it move.
 
 ```program
 type Text = List(int);
-input routes : (Text, Text);   -- from -> to
-input home : (Text, ());
+feed routes : (Text, Text);   -- from -> to
+feed home : (Text, ());
 
 let search = loop {
     var seen : (Text, ());

@@ -54,9 +54,9 @@ Enums are structural: variant names are for reading and erase, so two enums with
 enum Access = Owner | Edit | View;           -- decreasing levels of access
 enum Member = User int | Group int;          -- a user, or group of members
 
-input 0 as grants : (int, (Member, Access));   -- doc -> (member, access)
-input 1 as groups : (int, Member);             -- group id -> member
-input 2 as blocks : (int, Member);             -- doc -> blocked member
+feed 0 as grants : (int, (Member, Access));   -- doc -> (member, access)
+feed 1 as groups : (int, Member);             -- group id -> member
+feed 2 as blocks : (int, Member);             -- doc -> blocked member
 ```
 
 <details>
@@ -319,17 +319,18 @@ The implementation has four parts.
 ### Where arrangements enter the program
 
 Consider `output pairs = x | join(y);` with two declared inputs.
-If the client feeds both inputs, lowering inserts an `arrange` on each side.
-If the load binds `y` to another program's output, the join uses that trace directly.
+With `feed x` and `input y`, lowering inserts an `arrange` on `x`.
+The join uses the index supplied by `y` directly.
+Changing `y` to a `feed` asks the client to supply its updates and makes lowering insert a second `arrange`.
 The same rule applies when a loop or region reads an index from its parent.
 An index can also leave a region intact.
 Leaving a loop drops the round coordinate and produces rows.
 The host publishes the join result by building a separate index.
 
 1. Parsing expands join fragments into ordinary expressions.
-2. `lower_tree_at_width` resolves dependencies into an ordered scope tree and applies the load's bindings.
+2. `lower_tree_at_width` resolves dependencies into an ordered scope tree.
+   It supplies the indexes each reader needs before applying the load's bindings.
    The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
-   Its last step supplies the indexes each reader requires and does not already have.
    No step depends on the shapes of the data: `count` and `distinct` are each one reduce, by the whole row.
 3. The server checks the submitted tree, runs `passes::run`, and checks the result.
    The optional passes may share or remove arrangements.
@@ -347,17 +348,16 @@ A program that fails is refused with its problems, before any operator is built.
 `Scope::check_indexes` follows these guarantees through imports and rejects a missing index.
 When introducing a new operator, record what its implementation actually produces, even if it computes the same collection as another operator.
 
-For example, with `p.ddp` publishing `edges` and `q.ddp` declaring an input of that name, compare the following views.
+For example, with `p.ddp` publishing `edges` and `q.ddp` declaring `input edges`, inspect the lowered program.
 
 ```sh
-ddir-plan --passes none --emit-ddp-stage lowered q.ddp
 ddir-plan --passes none --emit-ddp-stage lowered p=p.ddp --bind edges=p::edges q.ddp
 ```
 
-The second view marks `edges` as sharing the trace's index.
+The view marks `edges` as sharing the trace's index.
 Bindings belong to the load, so supply the same bindings when replaying emitted DDP.
 Calling `Program::bind` after lowering an unbound program also works.
-It leaves any existing `Arrange` nodes in place, and they reuse the trace at installation.
+The declarations alone determine where lowering inserts `Arrange` nodes.
 
 ### Optional rewrites
 
@@ -365,8 +365,7 @@ The `dead-code` pass runs before `structural` in each optimizer round, after the
 initial invariant-hoisting phase, so dead readers cannot inflate fusion's use
 counts. Its analysis walks each scope backward once; a separate transform removes
 unread operators, child scopes, child exports, imports, and redundant source aliases.
-Exports, inspections, and feedback bindings in retained scopes are roots. Root
-program inputs remain available to clients. The pass is on by default; use
+Exports, inspections, and feedback bindings in retained scopes are roots. Root feeds remain available to clients. The pass is on by default; use
 `--passes all,-projection,-dead-code` or the same list in `DDIR_PASSES` to disable
 this cleanup. Structural optimization performs no liveness pruning of its own.
 
@@ -442,7 +441,10 @@ Each file defaults to one root coordinate.
 Use `--width 0` to plan a program whose only time outside loops is `()`.
 For example, `ddir-plan p=p.ddp --width 2 --bind edges=p::edges q.ddp` plans a two-coordinate consumer of a one-coordinate trace.
 A wider trace cannot be imported into a narrower program.
-A missing provider is unresolved even though the bound input declares a shape.
+You can inspect the lowered plan before choosing bindings.
+Each `input` supplies an index of its declared shape.
+A missing binding or an unresolved trace in the final plan leaves planning incomplete.
+An incomplete plan supplies no outputs to subsequent files.
 The tool prints the partial report and exits unsuccessfully.
 It installs no dataflow or generated source.
 
@@ -458,7 +460,7 @@ It plans the emitted text again with the same width, bindings, read floor and pa
 It reports differences in the final graph or emitted text and exits unsuccessfully if either changes.
 A second optimization can find more work to do, so a difference alone does not establish a printing error.
 
-Use `plan::report` for an unbound program and `plan::report_bound` to supply trace bindings and a provider shape lookup.
+Use `plan::report` for a program with only feeds and `plan::report_bound` to supply trace bindings and a provider shape lookup.
 Both take an explicit pass configuration and default to one root coordinate and the as-of time of a fresh server.
 Use `plan::report_at_width` to choose the width and supply a read floor.
 

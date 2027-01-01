@@ -1,6 +1,6 @@
 -- DDIR integers are signed even though Corgi stores their raw bits in int
 -- leaves. Min must sign-swizzle those leaves for sorting without decoding rows.
-input 0 as pairs_in : ((int, int), ());
+feed 0 as pairs_in : ((int, int), ());
 let pairs = pairs_in | map(((a, b), ()) -> (a, b));
 
 output minimum = pairs | min;

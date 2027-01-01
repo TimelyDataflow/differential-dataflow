@@ -1,4 +1,4 @@
-input 0 as rows : ((int, int), ());
+feed 0 as rows : ((int, int), ());
 let left = rows | map((row, ()) -> (row, ()));
 let merged = rows + left;
 output out = merged | map(((a, _), ()) -> (a, ()));

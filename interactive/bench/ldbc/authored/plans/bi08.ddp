@@ -3,7 +3,7 @@
 -- Looked up from the request: the tag's fans and messages, the messages' authors, and
 -- the scored people's friends.
 
-input 0 as request : ((int, List(int), int, int), ());   -- (rid, tag name, start, end)
+feed 0 as request : ((int, List(int), int, int), ());   -- (rid, tag name, start, end)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
     -- (id, (kind, created, creator, country, content, image, length, language, forum, parent, year, month, day))
 input friend : (int, (int, int));                 -- (person, (friend, since))

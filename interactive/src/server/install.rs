@@ -50,11 +50,11 @@ impl Server {
             return Err(format!("a program name must be non-empty and contain no `::`, got {:?}", name));
         }
         prog.check_root_width(name, |key| self.source_width(key))?;
-        // An input is fed from outside, so it says what it holds, as a table declares its columns.
+        // A feed receives rows from outside, so it says what it holds, as a table declares its columns.
         for imp in &prog.root.imports {
-            if let (st::Source::Input(written), None) = (&imp.from, &imp.shape) {
+            if let (st::Source::Feed(written), None) = (&imp.from, &imp.shape) {
                 return Err(format!(
-                    "program {:?} reads input {written} without declaring its shape; write `input {} as name : shape;`",
+                    "program {:?} reads input {written} without declaring its shape; write `feed {} as name : shape;`",
                     name, written.label()
                 ));
             }
@@ -148,7 +148,7 @@ impl Server {
                     .imports
                     .iter()
                     .map(|imp| match &imp.from {
-                        st::Source::Input(label) => {
+                        st::Source::Feed(label) => {
                             let (handle, stream) = scope.new_unordered_input::<timely::container::CapacityContainerBuilder<InputContainer>>();
                             let shape = imp.shape.clone().expect("an input declares its shape (checked above)");
                             let shape = crate::shapes::columns(&shape);
@@ -165,7 +165,7 @@ impl Server {
                             let arranged = trace.import(scope);
                             CorgiImport::Export(Arr { arranged, since: as_of.clone() })
                         }
-                        st::Source::Parent(_) => unreachable!("root import from a parent scope"),
+                        st::Source::Input(_) | st::Source::Parent(_) => unreachable!("validated root imports"),
                     })
                     .collect();
 

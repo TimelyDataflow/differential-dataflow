@@ -85,7 +85,7 @@ def graph_program():
         fields = list(schema)
         b = binders(schema)
         row = f'(({", ".join(b)}), ())'
-        lines.append(f'input {i} as {name}_rows : ({shape(fields, schema)}, ());')
+        lines.append(f'feed {i} as {name}_rows : ({shape(fields, schema)}, ());')
         if name in PRIMARY:
             lines.append(f'output {name} = {name}_rows | map({row} -> ({b[0]}, ({", ".join(b[1:])}))) | arrange;')
             for f in INDEXES[name]:

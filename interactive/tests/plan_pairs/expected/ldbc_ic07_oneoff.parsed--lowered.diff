@@ -3,7 +3,7 @@
 @@ -1,12 +1,33 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- input 0 as request : ((int, int), ());
+ feed 0 as request : ((int, int), ());
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input message_by_creator as wrote : (int, int);

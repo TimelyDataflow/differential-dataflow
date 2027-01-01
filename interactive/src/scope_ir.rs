@@ -104,10 +104,12 @@ impl From<usize> for InputId {
 pub enum Source {
     /// A reference in the parent scope.
     Parent(Ref),
-    /// A program input, by its label (root only). Install gives it a slot of its own.
-    Input(InputId),
+    /// A private port. Install gives it a writable slot of its own.
+    Feed(InputId),
     /// A named external trace, always imported as an arrangement (root only).
     Trace(String),
+    /// A declared arrangement awaiting a binding to a published trace.
+    Input(InputId),
 }
 
 /// The shape of a collection's rows. An operator that reads an index needs a `(key, val)` pair.
@@ -258,8 +260,8 @@ impl Scope {
     /// A parent edge retains its representation on entry into a child.
     pub(crate) fn import_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Vec<bool> {
         self.imports.iter().map(|i| match &i.from {
-            Source::Input(_) => false,
-            Source::Trace(_) => true,
+            Source::Feed(_) => false,
+            Source::Input(_) | Source::Trace(_) => true,
             Source::Parent(r) => parent.is_some_and(|(items, imports)| indexed(items, imports, r)),
         }).collect()
     }
@@ -414,14 +416,17 @@ impl Program {
         Ok(())
     }
 
-    /// Bind root inputs to published traces, as a load does: each `(label, trace)` makes the input
-    /// with that label read the trace instead of being fed. A bound input keeps the shape it
-    /// declares, which install checks against the trace's.
+    /// Bind root inputs to published traces without changing the graph.
+    /// Install checks the declared shape against the published trace.
     pub fn bind<'a>(&mut self, bindings: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
         for (label, trace) in bindings {
+            let id = InputId::parse(label);
             let import = self.root.imports.iter_mut()
-                .find(|import| matches!(&import.from, Source::Input(id) if *id == InputId::parse(label)))
+                .find(|import| matches!(&import.from, Source::Input(i) | Source::Feed(i) if *i == id))
                 .ok_or_else(|| format!("binding names no input {label:?}"))?;
+            if matches!(import.from, Source::Feed(_)) {
+                return Err(format!("cannot bind feed {label:?} to a trace; declare it with `input`"));
+            }
             if import.shape.is_none() { return Err(format!("input {label:?} declares no shape")); }
             import.from = Source::Trace(crate::names::canonical(trace));
         }
@@ -516,6 +521,7 @@ fn dump_scope_body(s: &Scope, indent: usize) {
     for (k, imp) in s.imports.iter().enumerate() {
         let from = match &imp.from {
             Source::Parent(r) => fmt_ref(r),
+            Source::Feed(id) => format!("feed {}", id.label()),
             Source::Input(id) => format!("input {}", id.label()),
             Source::Trace(n) => format!("import {:?}", n),
         };

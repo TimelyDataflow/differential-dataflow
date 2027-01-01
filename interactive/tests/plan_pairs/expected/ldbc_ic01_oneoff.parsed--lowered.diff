@@ -3,7 +3,7 @@
 @@ -1,25 +1,93 @@
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
- input 0 as request : ((int, int, List(int)), ());
+ feed 0 as request : ((int, int, List(int)), ());
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input friend : (int, (int, int));
 -input place : (int, (List(int), List(int), int));

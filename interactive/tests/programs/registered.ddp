@@ -7,7 +7,7 @@
 -- generation layer: a record's children come from a rule, until none has any).
 
 -- Seeds: (n, ).
-input 0 as seeds_in : (int, ());
+feed 0 as seeds_in : (int, ());
 let seeds = seeds_in | map((n, ()) -> (n, ()));
 
 -- Refine: each cell's children are `cell call grow`, until `grow` returns none.

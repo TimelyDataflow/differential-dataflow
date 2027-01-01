@@ -14,7 +14,7 @@ The program says nothing about any of this.
 A correction is a row like any other.
 
 ```program
-input payments : (int, int);   -- account -> dollars
+feed payments : (int, int);   -- account -> dollars
 
 output balance = payments | scale | count;
 ```
@@ -46,7 +46,7 @@ After `lift`, a row is `(account, (dollars, (report, day)))`.
 Filter on the report, then drop the time.
 
 ```solution
-input payments : (int, int);
+feed payments : (int, int);
 
 output balance = payments | scale | count;
 

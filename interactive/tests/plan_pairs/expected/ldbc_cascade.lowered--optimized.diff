@@ -1,9 +1,9 @@
 --- lowered
 +++ optimized
 @@ -22,234 +22,167 @@
- input 20 as del_knows : ((int, int, int), ());
- input 21 as del_member : ((int, int, int), ());
- input 22 as del_likes : ((int, int, int), ());
+ feed 20 as del_knows : ((int, int, int), ());
+ feed 21 as del_member : ((int, int, int), ());
+ feed 22 as del_likes : ((int, int, int), ());
 -let tag_rows = tag_in;
 -let tagclass_rows = tagclass_in;
 -let place_rows = place_in;

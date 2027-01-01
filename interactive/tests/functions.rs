@@ -35,7 +35,7 @@ fn collection_calls_require_a_contextual_keyword() {
             input rows : (K, ());
             output result = rows;
         }
-        input 0 as call : (int, ());
+        feed 0 as call : (int, ());
         let copy = call;
         let r = call loop { rows = copy };
         output out = r::result;
@@ -50,7 +50,7 @@ fn outputs_infer_independently_and_reuse_indexes() {
     assert_eq!(p.exports["counts"], Prod(vec![Int, Int]));
     roundtrip(PAIRS);
 
-    let trace = PAIRS.replace("input 0", "input p").replace("input 1", "input a");
+    let trace = PAIRS.replace("feed 0", "input p").replace("feed 1", "input a");
     let p = plan::report_bound(
         &trace,
         &[("p", "people::by_id"), ("a", "address::by_id")],
@@ -107,7 +107,7 @@ fn composition_rebinds_parameters_and_keeps_the_callers_time() {
             let call = call forward { x = data };
             let tagged = call::swapped | lift;
         };
-        input 0 as data : (int, List(int));
+        feed 0 as data : (int, List(int));
         output out = answers::tagged;
     "#;
     let p = plan::report(src, &|_| None, &Config::none()).unwrap();
@@ -124,8 +124,8 @@ fn arguments_match_the_whole_signature_even_if_unused() {
             output result = second;
         }
         let c = call choose {second = b, first = a};
-        input 0 as a : ((int, List(float)), Option(int));
-        input 1 as b : (int,float);
+        feed 0 as a : ((int, List(float)), Option(int));
+        feed 1 as b : (int,float);
         output answer = c::result;
     "#;
     roundtrip(src);
@@ -147,7 +147,7 @@ fn errors_in_unused_definitions_are_reported() {
     reject(&def("output y = x;").replace("<T>", "<T,U>"), "parameter `U`");
     reject(&def("output y = x;").replace("<T>", "<T,T>"), "duplicate type parameter");
     reject(&def("output y = x;").replace("(T,())", "(int,())"), "does not occur");
-    reject(&format!("input 0 as outside : (int, ()); {}", def("output y = outside;")), "unresolved name");
+    reject(&format!("feed 0 as outside : (int, ()); {}", def("output y = outside;")), "unresolved name");
     reject(&REACH.replace("plain::vertices", "plain::seeds"), "does not define field");
     reject(&PAIRS.replace("addresses : (int,", "addresses : (float,"), "parameter `K`");
 }
@@ -202,7 +202,7 @@ fn deep_exports_are_relative_to_the_instance() {
             };
             output y = outer::nested::a;
         }
-        input 0 as rows : (int,());
+        feed 0 as rows : (int,());
         let outer = call deep { x = rows };
         output a = outer::y;
     "#,
@@ -216,7 +216,7 @@ fn sum_in_a_function_lowers_without_time() {
             input rows : (K, int);
             output total = rows | scale | count;
         }
-        input 0 as pairs : ((int, int), int);
+        feed 0 as pairs : ((int, int), int);
         let t = call totals { rows = pairs };
         output result = t::total;
     "#;
@@ -240,8 +240,8 @@ fn generic_reductions_follow_updates_and_retractions() {
             output rows = x | distinct;
             output counts = x | map((k, _) -> k) | count;
         }
-        input 0 as keys : (int,());
-        input 1 as pairs : (int,int);
+        feed 0 as keys : (int,());
+        feed 1 as pairs : (int,int);
         let f = call summarize { x = keys };
         let g = call summarize { x = pairs };
         output a = f::rows;
@@ -287,8 +287,8 @@ fn outputs_are_local_in_functions_and_programs() {
         let r = region { let copy = ::pairs; };
         output pairs = left | join(right);
         output copy = r::copy;
-        input 0 as left : (int,int);
-        input 1 as right : (int,int);
+        feed 0 as left : (int,int);
+        feed 1 as right : (int,int);
     "#;
     roundtrip(source);
     let report = plan::report(source, &|_| None, &Config::none()).unwrap();
@@ -298,13 +298,13 @@ fn outputs_are_local_in_functions_and_programs() {
     assert_eq!(report.emit_ddp().unwrap().text.matches("| join(").count(), 1);
     reject("output a = b; output b = a;", "cycle");
     reject("func f { output a = b; output b = a; }", "cycle");
-    reject("input 0 as rows : (int, ()); output a = rows; output a = rows;", "defined twice");
+    reject("feed 0 as rows : (int, ()); output a = rows; output a = rows;", "defined twice");
     reject("let r = region { output a = x; };", "program or function root");
 }
 
 #[test]
 fn outputs_take_names_and_tags_take_quotes() {
-    let input = "input a : (int, int); ";
+    let input = "feed a : (int, int); ";
     for (text, expected) in [
         ("output \"b\" = a;", "an output's name takes no quotes, as `output b = …;`"),
         ("func f { output \"b\" = x; }", "takes no quotes"),
@@ -328,7 +328,7 @@ fn outputs_take_names_and_tags_take_quotes() {
 fn lowered_program_keeps_its_root_width() {
     let src = r#"
         func id<K> { input x : (K, (int, (int, int))); output result = x; }
-        input 0 as a : (int, int);
+        feed 0 as a : (int, int);
         let f = call id { x = a | lift };
         output out = f::result;
     "#;
@@ -349,8 +349,8 @@ fn rows_without_a_key_go_in_and_out() {
             output more = xs | map(x -> (x, 1) add);
             output same = rows;
         }
-        input 0 as numbers : int;
-        input 1 as triples : (int, int, int);
+        feed 0 as numbers : int;
+        feed 1 as triples : (int, int, int);
         let r = call next { xs = numbers, rows = triples };
         output out = r::more | map(x -> (x, ()));
         output same = r::same | map((a, b, c) -> (a, (b, c)));
@@ -366,8 +366,8 @@ fn a_let_may_declare_its_shape() {
             output out = turned;
         }
         enum Size = Small | Large int;
-        input edges : (int, int);
-        input sizes as sizes_in : (int, Size);
+        feed edges : (int, int);
+        feed sizes as sizes_in : (int, Size);
         let starts : int = edges | map((a, _) -> a);
         let back = call swap { rows = edges };
         let near_scope = loop {
@@ -392,7 +392,7 @@ fn a_let_may_declare_its_shape() {
     let wrong = plan::report(&src.replacen("(b, a));\n            output", "(b, c));\n            output", 1), &|_| None, &Config::none());
     assert!(!wrong.err().unwrap().contains("cannot check"));
     for (kind, body) in [("loop", "loop { let x = edges; }"), ("region", "region { let x = edges; }"), ("call", "call swap { rows = edges }")] {
-        let text = format!("input 0 as edges : (int, int); let many : int = {body};");
+        let text = format!("feed 0 as edges : (int, int); let many : int = {body};");
         let panic = std::panic::catch_unwind(|| parse::pipe::parse(&text)).unwrap_err();
         assert!(panic.downcast_ref::<String>().unwrap().contains(&format!("`many` names a {kind}")));
     }
@@ -407,7 +407,7 @@ fn arguments_have_int_diffs() {
             let counts : (K, int) = xs | count;
             output result = counts;
         }
-        input 0 as pairs_in : (int, (int, int));
+        feed 0 as pairs_in : (int, (int, int));
         let pairs = pairs_in | scale;
         let a = call totals { xs = pairs };
         output out = a::result;
@@ -416,8 +416,8 @@ fn arguments_have_int_diffs() {
     reject(src, why);
     plan::report(&src.replace("(int, (int, int))", "(int, int)"), &|_| None, &Config::none()).unwrap();
     // A call inside a function has the same rule.
-    let inner = src.replace("input 0 as pairs_in : (int, (int, int));\n        let pairs = pairs_in | scale;", "func outer { input rows : (int, (int, int)); let a = call totals { xs = rows | scale }; output out = a::result; }")
-        .replace("let a = call totals { xs = pairs };\n        output out = a::result;", "input 0 as pairs : (int, (int, int));\n        let b = call outer { rows = pairs };\n        output out = b::out;");
+    let inner = src.replace("feed 0 as pairs_in : (int, (int, int));\n        let pairs = pairs_in | scale;", "func outer { input rows : (int, (int, int)); let a = call totals { xs = rows | scale }; output out = a::result; }")
+        .replace("let a = call totals { xs = pairs };\n        output out = a::result;", "feed 0 as pairs : (int, (int, int));\n        let b = call outer { rows = pairs };\n        output out = b::out;");
     reject(&inner, &format!("function `outer`: {why}"));
 }
 
@@ -426,8 +426,8 @@ fn inputs_are_declared_by_label() {
     let src = r#"
         output orders = raw | map((id, (store, dollars)) -> (store, dollars));
         input orders as raw : (int, (int, int));
-        input 0 as rates : (int, int);
-        input as : (int, ());
+        feed 0 as rates : (int, int);
+        feed as : (int, ());
         func total<K> {
             output amounts = pairs | map((k, v) -> (k, v)) | scale | count;
             input amounts as pairs : (K, int);
@@ -438,17 +438,17 @@ fn inputs_are_declared_by_label() {
         output count = c::kept_amounts;
     "#;
     // Only a label can be bound or passed, and only a name can be read.
-    let bound = |text: &str| {
+    let bound = |text: &str, config: &Config| {
         let source = |_: &str| Some(Prod(vec![Int, Prod(vec![Int, Int])]));
-        let report = plan::report_bound(text, &[("orders", "shop::orders")], &source, &Config::none()).unwrap();
+        let report = plan::report_bound(text, &[("orders", "shop::orders")], &source, config).unwrap();
         assert!(report.unresolved.is_empty() && report.stages.last().unwrap().problems.is_empty(), "{text}");
-        report.exports
+        report
     };
-    let expected = bound(src);
+    let expected = bound(src, &Config::none()).exports;
     for config in [Config::none(), Config::all()] {
-        let new = plan::report(src, &|_| None, &config).unwrap();
+        let new = bound(src, &config);
         for text in [new.emit_ddp_at(DdpStage::Parsed).unwrap().text, new.emit_ddp().unwrap().text] {
-            assert_eq!(bound(&text), expected, "{text}");
+            assert_eq!(bound(&text, &Config::none()).exports, expected, "{text}");
         }
     }
     let message = |text: String| {
@@ -457,9 +457,9 @@ fn inputs_are_declared_by_label() {
     };
     for (from, to, why) in [
         ("amounts = orders", "pairs = orders", "unknown input `pairs` to `total`"),
-        ("input as :", "input orders as other :", "input `orders` is declared twice"),
-        ("input as :", "input other as raw :", "two inputs are named `raw`"),
-        ("input as :", "input orders_2 as orders :", "`orders` names an input, and is defined again in this scope"),
+        ("feed as :", "feed orders as other :", "input `orders` is declared twice"),
+        ("feed as :", "input other as raw :", "two inputs are named `raw`"),
+        ("feed as :", "input orders_2 as orders :", "`orders` names an input, and is defined again in this scope"),
         ("raw | map", "orders_in | map", "unresolved name `orders_in`"),
     ] {
         let found = message(src.replacen(from, to, 1));

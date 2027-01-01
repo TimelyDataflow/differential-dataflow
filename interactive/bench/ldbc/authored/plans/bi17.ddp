@@ -5,7 +5,7 @@
 -- Memberships are first restricted to forums that hold a tagged message, and each
 -- person's tagged posts in a forum are reduced to their earliest.
 
-input 0 as request : ((int, List(int), int), ());         -- (rid, tag name, delta hours)
+feed 0 as request : ((int, List(int), int), ());         -- (rid, tag name, delta hours)
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 input message_root as root : (int, int);               -- (message, root post of its thread)
 input tag_by_name : (List(int), int);                  -- (name, tag)

@@ -1,7 +1,7 @@
 -- Stable Matching (Gale-Shapley) — pipe syntax
 -- input 0: edges ((l_node, l_pref, r_node, r_pref), ())
 
-input 0 as edges_in : ((int, int, int, int), ());
+feed 0 as edges_in : ((int, int, int, int), ());
 let edges = edges_in | map(((a, b, c, d), ()) -> (a, (b, c, d)));
 
 matching: {

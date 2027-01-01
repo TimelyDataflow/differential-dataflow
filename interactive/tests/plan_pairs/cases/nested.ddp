@@ -1,6 +1,6 @@
 -- Two feedback lanes and parent imports. No root feedback.
-input 0 as edges : (int, int);
-input 1 as seeds : (int, ());
+feed 0 as edges : (int, int);
+feed 1 as seeds : (int, ());
 outer: {
     let starts = seeds + again;
     inner: {
