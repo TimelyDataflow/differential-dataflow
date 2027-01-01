@@ -69,19 +69,29 @@ fn drop_in_scope(s: &mut Scope, level: Level, as_of: &Time) -> usize {
     // move onto the filter).
     let mut in_place: Vec<(usize, usize)> = Vec::new();
     let mut on_edges: Vec<(usize, Vec<Use>)> = Vec::new();
+    // Can an edge filter read the time that `lift` wrote into the row value?
+    let mut lifted = vec![false; s.items.len()];
     for (i, item) in s.items.iter().enumerate() {
-        let Item::Op(Node::Linear { ops, .. }) = item else { continue };
-        let Some(at) = ops.iter().rposition(|op| matches!(op, LinearOp::Lift)) else { continue };
-        if !ops[at + 1..].iter().all(keeps_times) || uses[i].is_empty() { continue; }
-        let dead: Vec<Use> = uses[i].iter().copied().filter(|u| dead_on(*u, &covered)).collect();
-        // The edge filter reads the time from the row value written by `lift`. Filter and Negate
-        // leave that value intact. Project, FlatMap and other tails may move or drop it;
-        // handling them needs tracking time through lambdas or splitting the node and duplicating
-        // its tail on dead edges, adding work every tick and losing the "never worse" property.
-        if dead.len() == uses[i].len() {
-            in_place.push((i, at + 1));
-        } else if !dead.is_empty() && ops[at + 1..].iter().all(|op| matches!(op, LinearOp::Filter(_) | LinearOp::Negate)) {
-            on_edges.push((i, dead));
+        match item {
+            Item::Op(Node::Linear { ops, .. }) => {
+                let Some(at) = ops.iter().rposition(|op| matches!(op, LinearOp::Lift)) else { continue };
+                let tail = &ops[at + 1..];
+                if covered[i] && tail.iter().all(keeps_times) {
+                    in_place.push((i, at + 1));
+                    continue;
+                }
+                // Project and FlatMap may move or drop the time. Following it through lambdas
+                // or duplicating the tail on dead edges could add work every tick.
+                lifted[i] = tail.iter().all(|op| matches!(op, LinearOp::Filter(_) | LinearOp::Negate));
+            }
+            // An index preserves the lifted row. Filter only downstream edges so
+            // publication and other readers keep the full collection.
+            Item::Op(Node::Arrange(Ref::Local(j))) => lifted[i] = lifted[*j],
+            _ => continue,
+        }
+        if lifted[i] {
+            let dead: Vec<_> = uses[i].iter().copied().filter(|u| dead_on(*u, &covered)).collect();
+            if !dead.is_empty() { on_edges.push((i, dead)); }
         }
     }
     for &(i, at) in &in_place {
@@ -252,6 +262,24 @@ mod tests {
             output r = ab + ba + ca;
         "#);
         assert_eq!(inserted, 2, "every path but `a`'s, which is non-strict throughout");
+    }
+
+    #[test]
+    fn a_published_lift_filters_only_the_edge_to_its_strict_reader() {
+        let (p, inserted) = rewrite(r#"
+            input rows : (int, int);
+            output lifted = rows | lift;
+            output strict = lifted | half_join(rows, 1);
+            output inclusive = lifted | half_join(rows, 0);
+        "#);
+        assert_eq!(inserted, 1);
+        let s = &p.root;
+        let [(filter, _)] = filters(s)[..] else { panic!("one edge filter") };
+        let Ref::Local(index) = s.exports[0].value else { panic!("published index") };
+        assert!(matches!(&s.items[filter], Item::Op(Node::Linear { input: Ref::Local(i), .. }) if *i == index));
+        assert_eq!(stream_reader(s, index), vec![false]);
+        assert_eq!(stream_reader(s, filter), vec![true]);
+        s.check_indexes(None).unwrap();
     }
 
     #[test]

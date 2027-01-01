@@ -31,6 +31,34 @@ fn composition_discards_arithmetic_and_uses_graphs() {
 }
 
 #[test]
+fn a_join_reuses_the_index_behind_a_published_distinct() {
+    let join = "seen | map((a, b) -> ((a, b), ())) | join(marks, (k, ((), m)) -> (k, m))";
+    for reader in [format!("output hits = {join};"),
+                   format!("let r = region {{ let found = {join}; }}; output hits = r::found;")] {
+        let p = optimized(&format!("
+            feed edges : (int, int);
+            feed marks : ((int, int), int);
+            output seen = edges | distinct;
+            {reader}
+        "));
+        let root = &p.root;
+        let distinct = root.items.iter().position(|item| matches!(item, Item::Op(Node::Reduce { .. }))).unwrap();
+        let left = |scope: &Scope| scope.items.iter().find_map(|item| match item {
+            Item::Op(Node::Join { left, .. }) => Some(left.clone()),
+            _ => None,
+        });
+        let input = left(root).or_else(|| root.items.iter().find_map(|item| {
+            let Item::Sub(child) = item else { return None };
+            let Ref::Import(i) = left(child)? else { return None };
+            let Source::Parent(r) = &child.imports[i].from else { return None };
+            Some(r.clone())
+        }));
+        assert_eq!(input, Some(Ref::Local(distinct)), "{reader}");
+        root.check_indexes(None).unwrap();
+    }
+}
+
+#[test]
 fn shared_edges_and_rejected_shapes_stay() {
     let p = optimized(r#"feed 0 as x : (int, int);
         let shared = x | map((k, v) -> (k, (v, 1) add));

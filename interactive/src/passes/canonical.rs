@@ -115,8 +115,16 @@ fn undo(scope: &mut Scope, shapes: &ScopeShapes, entered: &[Option<(Ref, Lambda,
             Ref::Import(k) => entered.get(*k)?.clone(),
             Ref::Var(_) | Ref::ChildExport(..) => None,
         };
+        // An output can index the first map's rows. Look through that index for
+        // both local and nested readers, leaving it in place for publication.
+        let producer = |r: &Ref| {
+            if let Ref::Local(j) = r {
+                if let Item::Op(Node::Arrange(input)) = &scope.items[*j] { return map(input); }
+            }
+            map(r)
+        };
         if let Item::Sub(child) = &scope.items[i] {
-            let maps: Vec<_> = child.imports.iter().map(|import| match &import.from { Source::Parent(r) => map(r), _ => None }).collect();
+            let maps: Vec<_> = child.imports.iter().map(|import| match &import.from { Source::Parent(r) => producer(r), _ => None }).collect();
             let (Item::Sub(child), ItemShapes::Sub(inner)) = (&mut scope.items[i], &shapes.items[i]) else { unreachable!("a scope's shapes are a scope's") };
             let before = child.imports.len();
             let entered: Vec<_> = maps.into_iter().enumerate().map(|(k, map)| map.map(|(input, map, row)| {
@@ -134,7 +142,7 @@ fn undo(scope: &mut Scope, shapes: &ScopeShapes, entered: &[Option<(Ref, Lambda,
             continue;
         }
         let Some((read, second, _)) = map(&Ref::Local(i)) else { continue };
-        let Some((source, first, row)) = map(&read) else { continue };
+        let Some((source, first, row)) = producer(&read) else { continue };
         if compose_run(&[&first, &second], &row).is_some_and(|both| identity(&both, &row)) {
             remap[i] = if let Ref::Local(k) = source { remap[k].clone() } else { source };
             changed += 1;
