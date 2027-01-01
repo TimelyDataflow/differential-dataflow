@@ -103,11 +103,10 @@ you `peek` as `<name>::demand_<label>`, as `<name>::demand_0` for `feed 0`. `exp
   trace.
 - **`echo.ddp`** — passes input straight to output via `inspect`; used to show
   values flowing in.
-- **`arrange_idem.ddp`** — a minimal e-graph *in DDIR*: congruence closure plus
-  one rewrite rule, arrange-idempotence (`arrange(x) ≡ x` when `x` is already
-  arranged). Reads a node graph `(id, (op, [children]))` and maintains trace
-  `classes` `(id, class-leader)`. Optimizing DDIR by feeding it DDIR's own
-  e-nodes — eat-your-own-dogfood.
+- [`arrange_idem.ddp`](programs/arrange_idem.ddp) maintains an e-graph over input nodes `(id, (op, [children]))` and publishes `classes` as `(id, class-leader)`.
+  Its rewrite equates `arrange(x)` with `x` when `x` is already arranged.
+  The two expressions supply the same indexed collection.
+  Choosing whether readers should share a trace is a separate [planning decision](../../DECISIONS.md).
 
 ## The sessions — what to look for
 
