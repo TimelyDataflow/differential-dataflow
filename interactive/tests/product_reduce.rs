@@ -11,6 +11,9 @@ fn signed_products_at_incomparable_times() {
                     | map((k,v) -> ((k, ()), (1, (v, (v,v) mul))))
                     | scale
                     | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+                output expanded = x
+                    | join_function((k,v) -> ((k, ()), (0,0), (1, (v, (v,v) mul))) enlist)
+                    | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
             "#;
             let mut program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();
             if optimize { interactive::passes::optimize(&mut program); }
@@ -27,9 +30,11 @@ fn signed_products_at_incomparable_times() {
                 (time(1,1), vec![(1,"tuple(0,tuple(7,119))")]),
                 (time(2,1), vec![(1,"tuple(0,tuple(7,119))"), (3,"tuple(2,tuple(-8,32))")]),
             ] {
-                let rows = server.snapshot_as_of(worker, "p::totals", &point).unwrap().rows();
                 let expected: Vec<_> = expected.into_iter().map(|(k,v)| (k.to_string(), v.to_string(), 1)).collect();
-                assert_eq!(rows, expected, "at {point:?}, optimize={optimize}");
+                for name in ["p::totals", "p::expanded"] {
+                    let rows = server.snapshot_as_of(worker, name, &point).unwrap().rows();
+                    assert_eq!(rows, expected, "{name} at {point:?}, optimize={optimize}");
+                }
             }
         });
     }
@@ -79,6 +84,8 @@ fn unsupported_product_boundaries_are_rejected_on_install() {
             ("x + (x | reduce((_, vals) -> ((), 1) enlist))", "matching diffs"),
             ("x | join(x, (k,_) -> (k,()))", "join requires integer diffs"),
             ("x | map((k,_) -> ((k,()),(1,1))) | scale", "scalar operand"),
+            ("x | join_function(r -> (r, (0), (1,1)) enlist)", "scalar operand"),
+            ("x_in | join_function(r -> (r, (0), (1,())) enlist)", "join_function"),
         ] {
             let src = format!("{input} output answer = {output};");
             let program = lower::lower_tree(parse::pipe::parse(&src));
