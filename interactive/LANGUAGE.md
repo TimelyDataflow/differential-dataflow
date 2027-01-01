@@ -34,7 +34,7 @@ This program is the [`sum`](examples/recipes/sum.ddp) recipe.
 
 A collection is a multiset of rows that changes over time.
 A row can have any shape.
-`map`, `flatmap`, `filter`, `join_function`, `+`, `distinct` and `count` take rows of any shape.
+`map`, `flatmap`, `filter`, `join_function`, `delay`, `+`, `distinct` and `count` take rows of any shape.
 The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and the reductions `min`, `collect` and `reduce`.
 So do `lift` and `scale`, which read the value, and each program `output`, which is published as an index.
 Write `map(x -> (x, ()))` to use a whole row as the key.
@@ -80,7 +80,7 @@ struct Person = { id: int, city: int };    -- a tuple whose fields have names
 ```
 
 Types are global to the program, may appear in any order, and cannot be recursive.
-Aliases are not yet available inside lambdas.
+A `type` alias names the same shape inside lambdas, including the fields of an aliased struct.
 
 ### Structs
 
@@ -106,22 +106,26 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 
 | Statement | Meaning |
 |---|---|
-| `feed x : shape;` or `feed label as x : shape;` | open a writable [port](#inputs) named `x` |
+| `feed x : shape;` or `feed label as x : shape;` | bind a writable [port](#inputs) as `x` |
 | `input x : shape;` or `input label as x : shape;` | read an [arrangement](#inputs) as `x`, or declare a function parameter |
 | `let x = expr;` or `let x : shape = expr;` | name a collection, optionally specifying the shape of its rows |
-| `output x = expr;` | bind and publish an index as `PROGRAM::x`, or return `x` from a function |
+| `output x = expr;` or `output x : shape = expr;` | bind `x` and publish it as `PROGRAM::x` or return it from a function |
 | `let name = region { ... };` | group a computation at the enclosing time |
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
 | `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
 | `name: { ... }` | another spelling of a loop |
-| `var x;` or `var x : shape;` | declare a feedback variable, optionally specifying the shape of its rows. The binding determines the diff |
-| `set x = expr;` | bind a feedback variable |
+| `var x;` or `var x : shape;` | optionally declare a feedback variable and its row shape |
+| `set x = expr;` | feed `expr` back as `x` with the same diffs (see [Iteration](#iteration)) |
 | `enum ...;`, `type ...;` | declare types |
 
 A `--` starts a comment to the end of the line, inside lambdas too.
-Within a scope the order of statements does not matter.
+Within a scope, statement order does not matter and each name has one definition.
+A `let` or `output` binds its result throughout the scope.
+A program publishes an [index](#arrangements-and-inspection), so if `expr` supplies rows, `output x = expr;` binds `x` to `expr | arrange`.
+A function output binds the result as it stands, either rows or an index.
+Only a program or function root can declare outputs.
 
-DDIR infers the shape of a `let`, and refuses the program if the `let` declares another.
+DDIR checks a declared `let` or `output` shape against the inferred row shape.
 Declare one to say what you expect, and to have a mistake reported by the name of the collection:
 
 ```ddp
@@ -139,12 +143,6 @@ Case matters.
 A letter that Unicode can write in two ways, such as `é`, is one letter, in programs and in the names clients send.
 `_` alone is a wildcard, not a name, and a name cannot hold an invisible character, such as a joiner.
 There are no quoted names.
-
-An output's name is available throughout the body, including before its definition.
-In a program, the name refers to the published index.
-In a function, it refers to the result of the expression, which can be rows or an index.
-It belongs to the output alone: an input, `let` or loop beside it needs another name, as `input top as rows : shape;` gives an input.
-Declare outputs at the root of a program or function, not inside a region or loop.
 
 ### Inputs
 
@@ -196,6 +194,7 @@ Suppose `left` and `right` are children of `outer`, and `inner` is a child of `r
 
 If `left` and `outer` are loops, `outer::left::x` reads the fixed point of `left` for each round of `outer`.
 A path cannot leave a scope and descend back into it.
+A scope cannot shadow an ancestor or a sibling of any ancestor.
 
 Use the same rule in join fragments and call arguments.
 For example, in `right`, write `outer::left::x(k, v)` to read `x` from `left`.
@@ -272,26 +271,27 @@ A sugar's expansion is shown next to it, and writing the expansion gives the sam
 
 ### Linear operators
 
-The reference form is `join_function((k, v) -> list)`.
-Each row becomes the lambda's `List` of `(row, time, diff)`, at the row's time joined with `time`, with the two diffs multiplied.
+The reference form is `join_function(x -> list)`.
+For each input row `x`, the lambda supplies a `List` of `(row, time, diff)` updates.
+Each output time is the coordinate-wise maximum of the two times, and each output diff is the product of the two diffs.
+At least one diff must be an integer, which scales each field of the other.
 The `time` is a tuple with one integer per [time coordinate](#time-and-scopes).
 A zero leaves that coordinate unchanged.
-The expansions below assume a single coordinate.
+The expansions below assume a single coordinate and a scope where `join_function` is allowed.
 
 | Sugar | Expansion |
 |---|---|
-| `map((k, v) -> (k2, v2))` | `join_function((k, v) -> ((k2, v2), (0), 1) enlist)` |
-| `filter((k, v) -> mask)` | `join_function((k, v) -> (mask, ((k, v), (0), 1)) enlist filter)` |
-| `flatmap((k, v) -> rows)` | `join_function((k, v) -> rows map (r -> (r, (0), 1)))` |
-| `scale` with integer factor | `join_function((x, r) -> (x, (0), r) enlist)` |
-| `negate` | `join_function((k, v) -> ((k, v), (0), -1) enlist)` |
+| `map(x -> y)` | `join_function(x -> (y, (0), 1) enlist)` |
+| `filter(x -> mask)` | `join_function(x -> (mask, (x, (0), 1)) enlist filter)` |
+| `flatmap(x -> rows)` | `join_function(x -> rows map (r -> (r, (0), 1)))` |
+| `scale` | `join_function((x, r) -> (x, (0), r) enlist)` |
+| `negate` | `join_function(x -> (x, (0), -1) enlist)` |
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
 At greater widths, replace `(0)` with a tuple of zeros, such as `(0, 0)` one loop down.
 
 The `scale` operator takes `(x, r)` to the row `x`, of any shape, at the same time and multiplies the diff by `r`.
-Either the diff or `r` must be an integer. The other can be a tuple, in which case each field is scaled.
 For example, retracting two copies of `((k, v), 3)` retracts six copies of `(k, v)`.
 
 To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and count the keys.
@@ -306,7 +306,9 @@ output totals = rows | map((k, v) -> (k, (1, v)))
 Replacing a 5 with a 12 changes the pair by `(0, 7)`. The sum still changes when the count stays fixed.
 Use `count` or `reduce` to return to integer diffs before a join, a half join or publication.
 
-`delay` retracts rows after a fixed time ([`retention`](examples/recipes/retention.ddp)) and orders work within a loop ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
+For any row shape, `delay(x -> t)` expands to `join_function(x -> (x, t, 1) enlist)`.
+Subtract a delayed copy to retract rows after a fixed time ([`retention`](examples/recipes/retention.ddp)).
+Inside a loop, use `delay` to order work ([`connected_components`](examples/recipes/connected_components.ddp), [`shortest_paths`](examples/recipes/shortest_paths.ddp)).
 
 `a + b` is the union of two collections, adding diffs.
 It is its own operator, as it reads two inputs, and `a - b` is sugar for `a + (b | negate)`.
@@ -326,33 +328,32 @@ For each key it pairs every row `(k, v1)` on the left with every row `(k, v2)` o
 
 #### Join fragments
 
-A join fragment writes joins and tests as a rule.
-A plain atom names a collection and its key and value patterns.
-The `*` orders the atoms left to right.
+A join fragment is an experimental shorthand for a pipeline.
+Read the atoms separated by `*` from left to right.
 
 ```
 let revenue = orders(o, (c, _)) * customer(c, (_, n)) * nation(n, (name, r))
             |- (name, o);
 ```
 
-End each fragment with a head `|- (key, value)`.
-The turnstile `|-` introduces a pair of corgi expressions for the output key and value.
-A head can read variables bound by the atoms.
-The parser puts the head in the last join's projection when the join ends the expansion.
-The pipeline can continue after the head's closing parenthesis.
-A repeated variable tests equality, and a literal in a pattern tests that value.
-Every later plain atom's key must use a variable bound by an earlier atom.
+A plain atom `collection(key, value)` matches its value against a pattern.
+A fresh variable binds, a repeated variable or a literal tests equality, and `_` accepts anything.
+The first atom also matches its key.
+Each later plain atom looks up a key built from earlier bindings, as `customer` uses `c` from `orders`.
+That key must use at least one bound variable and can include literals, tuples and variants.
+It cannot introduce a variable or use `_`.
+
 Put selective atoms first.
-Fragments are experimental.
-The parser expands them into ordinary pipeline operators.
+End the fragment with `|- (key, value)`, two corgi expressions over the bindings.
+When the expansion ends in a join, the parser puts this head in the join's projection.
+The pipeline can continue after the closing parenthesis.
 
 Write `a(k, v) * !b(k, _) |- (k, v)` to keep rows of `a` whose key is absent from `b`.
 Write `a(k, v) * ?b(k, _) |- (k, v)` to keep rows whose key is present in `b`.
-Both tests run where written and keep the original weight of each surviving row.
-Its pattern may match fields in the key or value and may include wildcards, literals, and variants.
-It must mention at least one variable, and each variable must already be bound.
-A test cannot start a fragment.
-It looks for a row of the tested collection whose count is not zero and that agrees with the pattern's variables, literals and variants; `_` agrees with any value.
+Both tests run where written and preserve the weight of each surviving row.
+They match patterns on both key and value, including wildcards, literals and variants.
+A match needs a row with nonzero count.
+Each test must mention at least one variable and all its variables must already be bound.
 The parser uses one presence row per matched key for either test.
 A semijoin joins against that set, and an antijoin subtracts the rows from that same join.
 A plain atom multiplies the weights and acts as a semijoin when its matching rows already form a set with one row per matched key.
@@ -367,35 +368,42 @@ A new variable is allowed only in the result position of arithmetic.
 These relations accept no wildcards.
 Prefix a test with `!`, as in `!@eq(a, b)`, to keep the rows where it is false.
 Every argument of a negated relation must be bound.
-A test runs at the first point its arguments are available, and a computed field is added where written.
+The parser adds a computed field where written and puts a test as early as its arguments allow, with one exception.
+If the first two atoms join directly on the same unrestricted key, tests on the first atom wait until after the join.
+For example, `a(k, v) * @lt(v, 5) * b(k, w) |- (v, w)` can use the index on `a` before filtering.
 Neither form needs its own arrangement.
 
 ### Reductions
 
-The reference form is `reduce((k, vals) -> out)`, or `reduce(limit n, (k, vals) -> out)`.
-It groups rows by key.
-`vals` is the key's `List` of `(value, diff)` in value order, the values whose diffs do not sum to zero, and only the first `n` of them with a limit.
-`out` is a `List` of `(value, diff)`, the key's result, and a key whose `out` is empty has no row.
-Input diffs may be tuples. Output diffs must be integers.
+`reduce((k, vals) -> out)` groups rows by key and indexes the result by the same key.
+For each changed key, `vals` lists all present values in order, each once with its net diff.
+With `reduce(limit n, (k, vals) -> out)`, only the first `n` values reach the lambda, regardless of their diffs.
+`out` lists the whole result for `k`.
+Both lists hold `(value, diff)` pairs.
+Input diffs may be tuples.
+Output diffs must be integers and add for equal values.
+An empty group or an empty `out` gives no rows.
 
-| Sugar | Result per key | Expansion |
-|---|---|---|
-| `min` | the least value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
-| `collect` | a `List` of the values, each repeated by its count | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten .1, 1) enlist)` |
+| Sugar | Groups by | Result | Expansion |
+|---|---|---|---|
+| `min` | key | least present value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
+| `collect` | key | sorted list with repetitions | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten, 1) enlist)` |
+| `count` | whole row | row and its net diff | `map(x -> (x, ())) \| reduce((x, vals) -> vals map ((_, d) -> (d, 1)))` |
+| `distinct` | whole row | each present row once | `map(x -> (x, ())) \| reduce((x, vals) -> vals map ((v, _) -> (v, 1))) \| map((x, ()) -> x)` |
 
-Each sugar in the table is its expansion, whatever the shape of the value, and reads its input's index by key where there is one.
-So a change to one value of a key hands the reduce all of that key's values.
+`min` and `collect` read the input index by key where there is one.
+`collect` requires integer diffs.
+It repeats each value by its positive count and skips negative counts.
+A key with only negative diffs gives an empty list.
+A key whose values all cancel gives no row.
 
-`distinct` and `count` read whole rows, whatever their shape.
+`count` and `distinct` take rows of any shape.
+`count` indexes by the whole row and its count can be a tuple.
+To count rows per key, write `map((k, _) -> k) | count`.
 
-`count` gives `(x, n)` for each present row `x`, where `n` is the sum of its diffs, a tuple if they are.
-It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((_, d) -> (d, 1)))`, so its result is an index with `x` as the key.
-To count the rows of each key, keep only the key: `map((k, _) -> k) | count`.
-
-`distinct` gives each present row once.
-It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x)`, so it groups by the whole row.
-A change to one row reads no others, and the output is rows rather than an index.
-The optimizer lets readers share the index it groups by, where they make the row the key again: `distinct | map(x -> (x, ())) | join(..)` builds no other index of those rows.
+`distinct` drops the index in its final `map`.
+A change to one row reads no others.
+The optimizer can reuse the index when a reader makes the row the key again, as in `distinct | map(x -> (x, ())) | join(..)`.
 When the rows are `(k, ())`, it groups them by `k` instead, and a reader by `k` shares that index.
 For other rows, write `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` to have the same rows indexed by `k`.
 
@@ -452,15 +460,17 @@ See `operator.rs` for the interface, and `operator::check` to test an operator.
 | `inspect("tag")` | the collection unchanged, with its updates printed to the server's stdout |
 
 Both inputs of `join`, the lookup side of `half_join`, the input of `reduce` and each program output require an index.
-Lowering inserts `arrange` wherever the input lacks one.
-A root `input`, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
-A region also passes indexes back to its parent.
-A `feed`, a feedback variable, or a result leaving a loop supplies rows.
+Lowering inserts an `arrange` for each such use of rows.
+For example, if `rows` is a feed, `rows | join(rows)` gets two input indexes before optimization.
+
+A program `input`, an `arrange` and a `reduce` supply indexes.
+A [path](#sources) carries an index as long as it leaves no loop.
+A `feed`, a feedback variable and a result leaving a loop supply rows.
+Other operators, including `inspect`, supply rows.
+Shorthand supplies whatever its expansion does.
 
 Lowering keeps every written `arrange`.
 Each one left after optimization builds a fresh index, even on an indexed collection.
-Lowering binds the output name to the resulting index, so readers of that name share it.
-Feedback reads rows and adds no index of its own (see [Iteration](#iteration)).
 
 ```
 feed rows : (int, int);
@@ -490,7 +500,7 @@ Stages chain by juxtaposition, `xs map (x -> (x, 1) add) fold_add`, so nothing n
 | `(a, b)`, `(a)`, `()` | a tuple, a one-field tuple, unit |
 | `let p = e in body` | bind a value |
 | `7`, `-3`, `2.5`, `"text"` | literals; a string is its `List(int)` of bytes |
-| `[1, 2]`, `[] : List(int)` | a constant list |
+| `[1, 2]`, `[(x, y), (y, x)]`, `[] : List(int)` | a list of expressions of the same shape |
 | `xs map (x -> e)` | apply to each element |
 | `(seed, xs) fold ((acc, x) -> e)`, `scan` | a fold, and its running form |
 | `x inject Variant` | build a sum |
@@ -500,7 +510,9 @@ Stages chain by juxtaposition, `xs map (x -> (x, 1) add) fold_add`, so nothing n
 | `x call name` | a host function, such as `fsqrt` or `bit_length` |
 | `e : shape` | an ascription: `e` has this shape |
 
-A lambda reads only its own input and literals; to use a list beside another value inside `map`, pair them first with `cap_list`.
+Each lambda has its own bindings.
+A nested lambda cannot read a variable from an enclosing lambda.
+To use `x` beside each element of `xs`, write `(x, xs) cap_list map ((x, v) -> ...)`.
 
 ### Scalar operations
 
@@ -538,9 +550,12 @@ A region groups statements into a named timely region.
 Its bindings are available as `name::binding`.
 The enclosing scope orders the region as a unit, so a cycle of ordinary dependencies across its boundary is an error.
 A region keeps the same time as its parent.
-Each loop adds a coordinate for its round, even if it contains no feedback.
-With `width=0`, a row has time `()` outside the loop and `(round)` inside it.
-Leaving the loop removes the round and returns to `()`.
+Each loop adds a final coordinate for its round, even without feedback.
+
+Follow a [path](#sources) from definition to use.
+Drop the last coordinate for each loop left and append a zero for each loop entered.
+Suppose the root has width one and `outer`, `left` and `right` in [Sources](#sources) are loops.
+Reading `outer::left::x` in `right` takes updates from `(epoch, outer_round, left_round)` to `(epoch, outer_round, 0)`.
 
 ```
 feed 0 as rows : (int, int);
@@ -571,29 +586,23 @@ The server command `feed p 0 42 time=5` still takes a scalar for a one-coordinat
 
 ## Iteration
 
-A loop, `let name = loop { ... };`, computes a fixed point.
+`set x = expr;` feeds each update of `expr` at `(.., n)` back into `x` at `(.., n + 1)`.
+An update at the maximum of the last coordinate has no successor.
+The variable `x` starts empty at `(.., 0)` and at `(.., n + 1)` holds what `expr` held at `(.., n)`.
+Use the last coordinate of the scope containing the `set`, even when a child reads `x`.
 
-1. Each feedback variable starts empty.
-2. Each round, every variable becomes its `set` value, computed from the previous round's values.
-3. The scope's result is the value each variable stops changing at.
+- Inside a loop it is the innermost round.
+  Leaving the loop drops that coordinate, so `name::x` gives the fixed point once all updates finish.
+- Outside loops it is the last root coordinate.
+  Each step is visible ([`upsert`](examples/recipes/upsert.ddp)) and feedback requires a positive root width.
+- A region uses its parent's coordinates.
 
-From outside, `name::x` is the fixed point of `x`.
-A scope can hold negation, reductions and further scopes.
-A recursion that never stops changing never finishes, and holds up every program on the server.
+A loop can contain negation, reductions and further scopes.
+A recursion that never stops changing holds up every program on the server.
 
 Prioritized iteration uses `delay` to hold some rows back to later rounds, so that work likely to be undone waits ([`connected_components`](examples/recipes/connected_components.ddp)).
 It can make the first computation much faster, and some later edits slower.
 
-Feedback advances the **last time coordinate** by one.
-An update at the maximum of that coordinate has no successor and contributes nothing through feedback.
-For example, at time `(a, b + 1)` the variable holds the value of its `set` at `(a, b)`.
-At `(a, 0)` it is empty.
-A region can declare its own `var` and `set` and uses the same coordinates as its parent.
-Inside a loop, the last coordinate is the innermost loop's round.
-At width zero, feedback needs an enclosing loop to supply a coordinate.
-
-Outside loops each step is visible, so a reader can observe the state at a particular step without waiting for a fixed point ([`upsert`](examples/recipes/upsert.ddp)).
-Feedback advances each update separately.
 If a cycle relies on opposite updates cancelling, put an index on the cycle.
 For example, `set s = x + s | arrange;` waits for each time to close and feeds back the net change to each row.
 Without the `arrange`, even an insertion and a retraction at the same time can circulate indefinitely.

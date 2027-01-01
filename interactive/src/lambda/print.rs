@@ -25,19 +25,19 @@ pub(crate) enum Check {
 
 /// Read the graph directly. Unknown input shapes prevent compilation and checking.
 pub(crate) fn print(lambda: &Lambda, input: Option<&Shape>, check: bool) -> Printed {
-    print_named(lambda, input, check, &[])
+    print_named(lambda, input, check, &[], &[])
 }
 
-pub(crate) fn print_named(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(String, Vec<(String, Shape)>)]) -> Printed {
-    print_with(lambda, input, check, types, false)
+pub(crate) fn print_named(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(String, Vec<(String, Shape)>)], taken: &[&str]) -> Printed {
+    print_with(lambda, input, check, types, false, taken)
 }
 
 /// Compositions bind the immediate input fields.
 pub(crate) fn print_composed(lambda: &Lambda, input: &Shape) -> Printed {
-    print_with(lambda, Some(input), false, &[], true)
+    print_with(lambda, Some(input), false, &[], true, &[])
 }
 
-fn print_with(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(String, Vec<(String, Shape)>)], shallow: bool) -> Printed {
+fn print_with(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(String, Vec<(String, Shape)>)], shallow: bool, taken: &[&str]) -> Printed {
     let result = (|| {
         let original = lambda.graph()?;
         let Some(input) = input else {
@@ -51,7 +51,7 @@ fn print_with(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(Str
         // so nothing survives only as an anchor the surface syntax cannot write.
         let compiled = corgi::compile(original.as_ref().clone(), input)?.graph().clone();
         let graph = prepare(&compiled, input)?;
-        let mut printer = Printer { types: types.to_vec(), shallow, ..Printer::default() };
+        let mut printer = Printer { types: types.to_vec(), shallow, taken, ..Printer::default() };
         match printer.lambda(&graph, input) {
             Ok((pattern, body)) => {
                 let declarations = printer.declarations.join(" ");
@@ -73,13 +73,14 @@ fn print_with(lambda: &Lambda, input: Option<&Shape>, check: bool, types: &[(Str
 }
 
 #[derive(Default)]
-struct Printer {
+struct Printer<'a> {
+    taken: &'a [&'a str],
     declarations: Vec<String>,
     types: Vec<(String, Vec<(String, Shape)>)>,
     shallow: bool,
 }
 
-impl Printer {
+impl Printer<'_> {
     fn shape(&mut self, shape: &Shape) -> Result<String, String> {
         Ok(match shape {
             Shape::Opaque(_) => return Err(format!("cannot print an unresolved type parameter {shape}")),
@@ -96,7 +97,7 @@ impl Printer {
         }) { return Ok(name.clone()); }
         let shapes = lanes.iter().map(|s| s.as_ref().map(|s| self.shape(s)).transpose()).collect::<Result<Vec<_>, _>>()?;
         let mut index = self.declarations.len();
-        while self.types.iter().any(|(name, _)| *name == format!("S{index}"))
+        while self.taken.contains(&format!("S{index}").as_str()) || self.types.iter().any(|(name, _)| *name == format!("S{index}"))
             || self.declarations.iter().any(|d| d.starts_with(&format!("enum S{index} = "))) { index += 1; }
         let name = format!("S{index}");
         let variants = shapes.iter().enumerate().map(|(i, s)| match s {

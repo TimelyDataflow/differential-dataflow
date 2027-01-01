@@ -41,7 +41,7 @@ Although at the beginning, this can technically go anywhere in the root scope.
 Here we just define some types, and the number and shapes of input collections.
 The language is structurally typed, with collections containing non-recursive algebraic data types (sums, products, lists).
 Enums are structural: variant names are for reading and erase, so two enums with the same lane shapes are the same type.
-`type Name = shape;` declares an erased alias, usable in collection shapes and enum payloads, but not yet inside lambdas.
+`type Name = shape;` declares an erased alias, usable in collection shapes, enum payloads and lambdas.
 
 </details>
 <p>

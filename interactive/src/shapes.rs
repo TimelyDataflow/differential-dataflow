@@ -353,7 +353,19 @@ pub(crate) fn time_shape(width: usize) -> Shape {
 }
 
 /// The shapes a linear chain at `level` sees: before each op, then after the last.
-pub(crate) fn linear_shapes(ops: &[LinearOp], mut row: Shape, level: Level) -> Result<Vec<Shape>, String> {
+pub(crate) fn linear_shapes(ops: &[LinearOp], row: Shape, level: Level) -> Result<Vec<Shape>, String> {
+    // Row shapes are independent of the incoming diff.
+    linear_chain(ops, row, Shape::Int, level).map(|(steps, _)| steps)
+}
+
+fn scaled_diff(diff: Shape, factor: &Shape, op: &str) -> Result<Shape, String> {
+    if *factor == Shape::Int { Ok(diff) }
+    else if diff == Shape::Int { Ok(factor.clone()) }
+    else { Err(format!("{op} requires one scalar operand")) }
+}
+
+/// Infer the rows and final diff together so we only type each lambda once.
+fn linear_chain(ops: &[LinearOp], mut row: Shape, mut diff: Shape, level: Level) -> Result<(Vec<Shape>, Shape), String> {
     let mut steps = Vec::with_capacity(ops.len() + 1);
     for op in ops {
         steps.push(row.clone());
@@ -367,6 +379,7 @@ pub(crate) fn linear_shapes(ops: &[LinearOp], mut row: Shape, level: Level) -> R
             LinearOp::Scale => {
                 let (x, factor) = pair(&row).map_err(|e| format!("scale {e}"))?;
                 if !diff_shape(&factor) { return Err(format!("scale: expected (row, Int or product of Int), got {row}")); }
+                diff = scaled_diff(diff, &factor, "scale")?;
                 row = x;
             }
             LinearOp::FlatMap(t) => match slot_shape(t, &row)? {
@@ -379,12 +392,14 @@ pub(crate) fn linear_shapes(ops: &[LinearOp], mut row: Shape, level: Level) -> R
             }
             LinearOp::JoinFunction(t) => {
                 let shape = slot_shape(t, &row).map_err(|e| format!("join_function: {e}"))?;
-                row = join_function_output(&shape, level.width())?.clone();
+                let (x, factor) = join_function_output(&shape, level.width())?;
+                diff = scaled_diff(diff, factor, "join_function")?;
+                row = x.clone();
             }
         }
     }
     steps.push(row);
-    Ok(steps)
+    Ok((steps, diff))
 }
 
 /// The output value shape of `reduce(lambda)` over `input`, a key and a `List` of `(val, diff)`.
@@ -401,18 +416,19 @@ fn reduce_shape(lambda: &Lambda, input: &Shape) -> Result<Shape, String> {
 
 /// A `join_function` writes the same time tuple that `lift` reads.
 /// Inference and compilation both check the list before the backend reads its fields.
-pub(crate) fn join_function_output(shape: &Shape, width: usize) -> Result<&Shape, String> {
-    let wrong = || format!("join_function: expected a list of (row, {}, Int), got {shape}", time_shape(width));
+pub(crate) fn join_function_output(shape: &Shape, width: usize) -> Result<(&Shape, &Shape), String> {
+    let wrong = || format!("join_function: expected a list of (row, {}, Int or product of Int), got {shape}", time_shape(width));
     let Shape::List(elem) = shape else { return Err(wrong()) };
     let Shape::Prod(fields) = &**elem else { return Err(wrong()) };
-    let [row, time, Shape::Int] = fields.as_slice() else { return Err(wrong()) };
+    let [row, time, factor] = fields.as_slice() else { return Err(wrong()) };
+    if !diff_shape(factor) { return Err(wrong()); }
     if *time != time_shape(width) {
         if width == 1 && *time == Shape::Int {
             return Err("join_function: expected a one-coordinate time tuple (Int), got Int. Write `(t)` for a scalar coordinate `t`".into());
         }
         return Err(wrong());
     }
-    Ok(row)
+    Ok((row, factor))
 }
 
 fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, problems: &mut Problems) -> Option<CollShape> {
@@ -420,18 +436,8 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
     match node {
         st::Node::Linear { input, ops } => {
             let c = shapes.of(input)?;
-            match linear_shapes(ops, c.row, level) {
-                Ok(mut steps) => {
-                    let mut diff = c.diff;
-                    for (op, row) in ops.iter().zip(&steps) {
-                        if let LinearOp::Scale = op {
-                            let (_, factor) = pair(row).expect("typed above");
-                            if factor != Shape::Int {
-                                if diff != Shape::Int { return fail("scale requires one scalar operand".into()); }
-                                diff = factor;
-                            }
-                        }
-                    }
+            match linear_chain(ops, c.row, c.diff, level) {
+                Ok((mut steps, diff)) => {
                     let row = steps.pop().unwrap();
                     Some(CollShape { row, time: level.width(), diff })
                 }
@@ -498,7 +504,7 @@ fn infer_node(node: &st::Node, shapes: &ScopeShapes, level: Level, at: &str, pro
             let input = match c.reduce_row() { Ok(row) => row, Err(e) => return fail(format!("reduce {e}")) };
             let v = match reduce_shape(lambda, &input) {
                 Ok(v) => v,
-                Err(e) if c.diff != Shape::Int => return fail(format!("{e} (scale supplied diff {})", c.diff)),
+                Err(e) if c.diff != Shape::Int => return fail(format!("{e} (input diff {})", c.diff)),
                 Err(e) => return fail(e),
             };
             Some(CollShape::new(Shape::Prod(vec![c.pair().unwrap().0, v]), level))

@@ -678,7 +678,7 @@ fn scalar_explanations_sufficient_small() {
 }
 
 #[test]
-fn scale_demands_only_nonzero_products() {
+fn scale_and_join_function_demand_only_nonzero_products() {
     let src = r#"
         feed 0 as rows : ((int, ()), (int, (int, int)));
         output result = rows | scale
@@ -686,8 +686,10 @@ fn scale_demands_only_nonzero_products() {
     "#;
     let factor = |a, b| ("tuple(1,tuple())".to_string(), format!("tuple(0,tuple({a},{b}))"));
     let inputs = vec![vec![factor(0, 7), factor(1, -1), factor(0, 0)]];
-    let sizes = assert_all_rows_sufficient(src, &inputs);
-    assert_eq!(sizes, [((int(1), "tuple(0,tuple(1,6))".into()), 2)]);
+    for op in ["scale", "join_function((k, r) -> (k, (0), r) enlist)"] {
+        let sizes = assert_all_rows_sufficient(&src.replace("scale", op), &inputs);
+        assert_eq!(sizes, [((int(1), "tuple(0,tuple(1,6))".into()), 2)], "{op}");
+    }
 }
 
 /// Collect (NEST): `(a, b)` rows group to `(a, [b…])`. Reversing a demanded

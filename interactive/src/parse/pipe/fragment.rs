@@ -182,9 +182,12 @@ impl Argument {
         let text = text.trim();
         assert!(text != "_", "a computed relation cannot use a wildcard");
         if let Some(name) = crate::names::whole(text) { return Self::Name(name.into_owned()); }
-        // A corgi list accepts only constants, including nested tuples and lists.
-        corgi::parse_ml(&format!("[\n{text}\n]")).unwrap_or_else(|error|
+        // Corgi builds a list of constants, including nested tuples and lists, as one literal.
+        let list = corgi::parse_ml(&format!("[\n{text}\n]")).unwrap_or_else(|error|
             panic!("computed relation argument must be a variable or literal: {error}"));
+        assert!(matches!(list.nodes().nth(list.output()),
+            Some(corgi::NodeRef::Op(corgi::NumOp::Core(corgi::Op::Lit(_)), _))),
+            "computed relation argument must be a variable or literal: `{text}`");
         Self::Literal(text.into())
     }
 }
