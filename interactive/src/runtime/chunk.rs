@@ -148,11 +148,19 @@ impl Indexed {
     pub(crate) fn container(&self) -> CorgiContainer { self.columns.clone() }
 }
 
+#[cfg(feature = "experimental-pager")]
+mod pager;
+#[cfg(feature = "experimental-pager")]
+pub use pager::Pinned;
+
 /// Keep the information needed to plan a read alongside the resident data.
 struct Entry {
     rows: usize,
     bounds: Option<(i64, i64)>,
+    #[cfg(not(feature = "experimental-pager"))]
     data: Indexed,
+    #[cfg(feature = "experimental-pager")]
+    data: pager::Page,
 }
 
 /// Charge at least one unit per update, or one per 40 bytes of column data.
@@ -265,8 +273,10 @@ impl Default for CorgiChunk {
 /// An open read. Row positions into these columns remain valid for this pin's
 /// lifetime. A subsequent keyed read may return a different subset.
 #[must_use]
+#[cfg(not(feature = "experimental-pager"))]
 pub struct Pinned(Rc<Entry>);
 
+#[cfg(not(feature = "experimental-pager"))]
 impl std::ops::Deref for Pinned {
     type Target = Indexed;
     fn deref(&self) -> &Self::Target { &self.0.data }
@@ -277,6 +287,8 @@ impl CorgiChunk {
         let rows = data.times().len();
         let bounds = (rows != 0).then(|| endpoints(data.ids()));
         let weight = data.weight();
+        #[cfg(feature = "experimental-pager")]
+        let data = pager::Page::new(data);
         Self { entry: Rc::new(Entry { rows, bounds, data }), weight }
     }
 
@@ -295,6 +307,9 @@ impl CorgiChunk {
             });
             if !overlaps { return None; }
         }
+        #[cfg(feature = "experimental-pager")]
+        return Some(pager::full(&self.entry));
+        #[cfg(not(feature = "experimental-pager"))]
         Some(Pinned(Rc::clone(&self.entry)))
     }
 
@@ -405,7 +420,12 @@ impl CorgiChunk {
                 let (lo, hi) = ch.bounds().unwrap();
                 wanted = &wanted[wanted.partition_point(|&id| id < lo)..];
                 let end = wanted.partition_point(|&id| id <= hi);
-                if end != 0 { pins.extend(ch.pin(Some(&wanted[..end]))); }
+                if end != 0 {
+                    #[cfg(feature = "experimental-pager")]
+                    pager::selected(&ch.entry, &wanted[..end], &mut pins);
+                    #[cfg(not(feature = "experimental-pager"))]
+                    pins.extend(ch.pin(Some(&wanted[..end])));
+                }
                 chunks = tail;
             }
         }
@@ -677,6 +697,9 @@ impl Chunk for CorgiChunk {
                 chunk
             },
             |chunk, _remaining, queue| chunk.split_into(queue),
+            #[cfg(feature = "experimental-pager")]
+            pager::seal,
+            #[cfg(not(feature = "experimental-pager"))]
             std::convert::identity,
         );
     }
