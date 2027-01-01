@@ -29,7 +29,7 @@ enum Child<'a> {
 enum ItemKind { Let { publish: bool }, Scope }
 
 /// Programs publish indexes. Functions and nested scopes return the values they compute.
-enum Body<'a> { Program, Function, Nested(st::ScopeKind, &'a [PathKey]) }
+enum Body<'a> { Program(Option<&'a mut Vec<String>>), Function, Nested(st::ScopeKind, &'a [PathKey]) }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum RefName {
@@ -346,12 +346,23 @@ pub fn lower_tree_with_bindings<'a>(
 /// A call's argument may contain time as data. Its signature is only
 /// available here, before the call becomes an ordinary region.
 pub fn lower_tree_at_width<'a>(
-    mut stmts: Vec<Stmt>,
+    stmts: Vec<Stmt>,
     bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
     width: usize,
 ) -> Result<st::Program, String> {
+    lower_with_changes(stmts, bindings, width, None)
+}
+
+/// When planning from source, record the arrangements that lowering supplies.
+/// Once the graph is built these are indistinguishable from authored ones.
+pub(crate) fn lower_with_changes<'a>(
+    mut stmts: Vec<Stmt>,
+    bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
+    width: usize,
+    mut changes: Option<&mut Vec<String>>,
+) -> Result<st::Program, String> {
     let funcs = functions::definitions(&mut stmts, width)?;
-    let (mut program, pending) = lower_body(stmts, &funcs, width, Body::Program);
+    let (mut program, pending) = lower_body(stmts, &funcs, width, Body::Program(changes.as_deref_mut()));
     // Only a call's signature and a declared `let` need shapes.
     if !pending.is_empty() {
         let (shapes, problems) = crate::shapes::infer(&program, &|_| None);
@@ -359,16 +370,21 @@ pub fn lower_tree_at_width<'a>(
     }
     // Several names, or several arguments of a call, can read one definition.
     program.root.intern_imports();
-    arrange_inputs(&mut program.root, None);
-    program.bind(bindings)?;
+    // Give private scopes their printed names before reporting where we insert indexes.
     if !funcs.is_empty() {
         functions::avoid_shadowing(&mut program.root, &mut HashSet::new());
     }
+    arrange_inputs(&mut program.root, None, changes.map(|log| ("root".to_string(), log)));
+    program.bind(bindings)?;
     Ok(program)
 }
 
 /// Arrange each input that its reader needs indexed and that is not already, just before the reader.
-fn arrange_inputs(scope: &mut st::Scope, parent: Option<(&[st::Item], &[bool])>) {
+fn arrange_inputs(
+    scope: &mut st::Scope,
+    parent: Option<(&[st::Item], &[bool])>,
+    mut changes: Option<(String, &mut Vec<String>)>,
+) {
     use st::{Item, Node, Ref};
     let imports = scope.import_indexes(parent);
     let mut remap = Vec::new();
@@ -377,9 +393,22 @@ fn arrange_inputs(scope: &mut st::Scope, parent: Option<(&[st::Item], &[bool])>)
     for (mut item, label) in std::mem::take(&mut scope.items).into_iter().zip(std::mem::take(&mut scope.labels)) {
         item.for_each_ref(|r| if let Ref::Local(i) | Ref::ChildExport(i, _) = r { *i = remap[*i]; });
         match &mut item {
-            Item::Sub(child) => arrange_inputs(child, Some((&items, &imports))),
-            Item::Op(node) => for (input, access) in node.inputs_mut() {
-                if access == st::Access::Index && !st::indexed(&items, &imports, input) {
+            Item::Sub(child) => {
+                let nested = changes.as_mut().map(|(path, log)| (format!("{path}/{}", child.name), &mut **log));
+                arrange_inputs(child, Some((&items, &imports)), nested);
+            },
+            Item::Op(node) => {
+                let reader = match node {
+                    Node::Join { .. } => "join",
+                    Node::HalfJoin { .. } => "half_join",
+                    Node::Reduce { .. } => "reduce",
+                    _ => "operator",
+                };
+                for (i, (input, access)) in node.inputs_mut().enumerate() {
+                    if access != st::Access::Index || st::indexed(&items, &imports, input) { continue; }
+                    if let Some((path, log)) = &mut changes {
+                        log.push(format!("inserted arrange for {reader} input {} in {path}/{label}", i + 1));
+                    }
                     let r = Ref::Local(items.len());
                     items.push(Item::Op(Node::Arrange(input.clone())));
                     labels.push(label.clone());
@@ -489,12 +518,12 @@ fn lower_scope_tree(
     body: &[Stmt],
     parent_env: &HashMap<RefName, st::Ref>,
     plan: &PathPlan,
-    role: Body<'_>,
+    mut role: Body<'_>,
     funcs: &Functions,
     work: &mut Pending,
 ) -> st::Scope {
     let kind = match role {
-        Body::Program | Body::Function => st::ScopeKind::Region,
+        Body::Program(_) | Body::Function => st::ScopeKind::Region,
         Body::Nested(kind, _) => kind,
     };
     let scope_name = scope_label(address);
@@ -542,7 +571,7 @@ fn lower_scope_tree(
                 // An export keeps its own declared shape.
                 let shape = if let Stmt::Let(_, shape, _) = stmt { shape.as_ref() } else { None };
                 assert!(lets.insert(n.clone(), (shape, e)).is_none(), "`{n}` defined twice: `let` and `output` both name a collection");
-                let publish = matches!(role, Body::Program) && matches!(stmt, Stmt::Output(..));
+                let publish = matches!(role, Body::Program(_)) && matches!(stmt, Stmt::Output(..));
                 order.push((ItemKind::Let { publish }, n.clone()));
             },
             Stmt::Var(n, s) => { assert!(declarations.insert(n, s).is_none(), "var `{n}` declared twice"); },
@@ -626,7 +655,7 @@ fn lower_scope_tree(
 
     // Only program outputs need an index before we bind their names.
     let indexes = match role {
-        Body::Program => s.imports.iter().map(|i| i.from.indexed(None)).collect::<Vec<_>>(),
+        Body::Program(_) => s.imports.iter().map(|i| i.from.indexed(None)).collect::<Vec<_>>(),
         _ => Vec::new(),
     };
 
@@ -658,6 +687,9 @@ fn lower_scope_tree(
                 let mut r = s.lower_expr(e);
                 // Bind the published index here, before any reference to this name is lowered.
                 if publish && !st::indexed(&s.items, &indexes, &r) {
+                    if let Body::Program(Some(log)) = &mut role {
+                        log.push(format!("inserted arrange for output {name}"));
+                    }
                     r = s.push(st::Node::Arrange(r));
                 }
                 if let Some(shape) = shape { work.lets.push((work.path.clone(), name.clone(), r.clone(), shape.clone())); }
