@@ -80,7 +80,7 @@ struct Person = { id: int, city: int };    -- a tuple whose fields have names
 ```
 
 Types are global to the program, may appear in any order, and cannot be recursive.
-Aliases are not yet available inside lambdas.
+A `type` alias names the same shape inside lambdas, including the fields of an aliased struct.
 
 ### Structs
 
