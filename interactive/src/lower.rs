@@ -31,17 +31,32 @@ enum ItemKind { Let { publish: bool }, Scope }
 /// Programs publish indexes. Functions and nested scopes return the values they compute.
 enum Body<'a> { Program(Option<&'a mut Vec<String>>), Function, Nested(st::ScopeKind, &'a [PathKey]) }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-enum RefName {
-    Plain(String),
-    Path(PathKey),
-}
-
 /// The target identifies the definition. The anchor only tells us how to reach it.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct PathKey { target: Vec<String>, field: String }
 
 impl PathKey {
+    fn new(target: &[String], field: &str) -> Self {
+        Self { target: target.to_vec(), field: field.to_string() }
+    }
+
+    /// Descend directly to a child. To reach outside, name the nearest
+    /// common ancestor first, using `::` when that ancestor is the root.
+    fn spelling(&self, here: &[String]) -> String {
+        let common = here.iter().zip(&self.target).take_while(|(a, b)| a == b).count();
+        let mut path = String::new();
+        if common < here.len() {
+            if common > 0 { path.push_str(&here[common - 1]); }
+            path.push_str("::");
+        }
+        for child in &self.target[common..] {
+            path.push_str(child);
+            path.push_str("::");
+        }
+        path.push_str(&self.field);
+        path
+    }
+
     fn display(&self) -> String {
         if self.target.is_empty() { format!("::{}", self.field) }
         else { format!("::{}::{}", self.target.join("::"), self.field) }
@@ -66,23 +81,16 @@ fn scope_address(path: &[String]) -> String {
     else { format!("::{}", path.join("::")) }
 }
 
-fn export_lookup(key: &PathKey, address: &[String]) -> RefName {
-    if key.target == address { RefName::Plain(key.field.clone()) }
-    else { RefName::Path(key.clone()) }
-}
-
 fn collect_scopes(funcs: &Functions, body: &[Stmt], path: &[String], visible: &mut HashMap<String, Vec<String>>,
                   scopes: &mut HashMap<Vec<String>, ScopeNames>) {
     let mut names = ScopeNames::default();
-    let mut all = BTreeSet::new();
     for stmt in body {
         let name = match stmt {
             Stmt::Func { .. } => panic!("function declarations belong at the program root"),
             Stmt::Feed(_, n, _) | Stmt::Input(_, n, _) | Stmt::Let(n, ..) | Stmt::Output(n, ..) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => n,
-            Stmt::Var(..) => continue,
+            Stmt::Var(n, _) => n,
         };
         // Duplicate and conflicting definitions are reported while lowering.
-        all.insert(name.clone());
         match stmt {
             Stmt::Scope(..) | Stmt::Call { .. } => { names.children.insert(name.clone()); }
             _ => { names.bindings.insert(name.clone()); }
@@ -119,34 +127,21 @@ fn collect_scopes(funcs: &Functions, body: &[Stmt], path: &[String], visible: &m
 fn resolve_path(parts: &[String], absolute: bool, here: &[String],
                 scopes: &HashMap<Vec<String>, ScopeNames>) -> (Vec<String>, PathKey, String) {
     let written = format!("{}{}", if absolute { "::" } else { "" }, parts.join("::"));
-    let (anchor, skip) = if absolute { (Vec::new(), 0) } else {
-        let first = &parts[0];
-        let mut found = None;
-        for depth in (1..=here.len()).rev() {
-            let candidate = here[..depth].to_vec();
-            if scope_label(&candidate) == first {
-                found = Some((candidate, 1));
-                break;
-            }
+    let first = &parts[0];
+    let (anchor, skip) = if absolute {
+        (Vec::new(), 0)
+    } else if let Some(i) = here.iter().rposition(|s| s == first) {
+        (here[..=i].to_vec(), 1)
+    } else if let Some(i) = (0..=here.len()).rev().find(|&i| scopes[&here[..i]].children.contains(first)) {
+        // Also resolve a formerly visible sibling so the diagnostic can name its anchor.
+        (here[..i].to_vec(), 0)
+    } else {
+        if (0..=here.len()).any(|depth| scopes[&here[..depth]].bindings.contains(first)) {
+            panic!("path `{written}` needs a scope at `{first}`, but `{first}` is a binding visible from `{}` ({})",
+                scope_label(here), scope_address(here));
         }
-        if let Some(found) = found { found } else {
-            let mut found = None;
-            for depth in (0..=here.len()).rev() {
-                let candidate = here[..depth].to_vec();
-                if scopes[&candidate].children.contains(first) {
-                    found = Some((candidate, 0));
-                    break;
-                }
-            }
-            found.unwrap_or_else(|| {
-                if (0..=here.len()).any(|depth| scopes[&here[..depth]].bindings.contains(first)) {
-                    panic!("path `{written}` needs a scope at `{first}`, but `{first}` is a binding visible from `{}` ({})",
-                        scope_label(here), scope_address(here));
-                }
-                panic!("path `{written}` has unknown anchor `{first}` from scope `{}` ({})",
-                    scope_label(here), scope_address(here));
-            })
-        }
+        panic!("path `{written}` has unknown anchor `{first}` from scope `{}` ({})",
+            scope_label(here), scope_address(here));
     };
     assert!(parts.len() > skip, "path `{written}` in `{}` needs a final binding", scope_label(here));
     let mut target = anchor.clone();
@@ -161,11 +156,6 @@ fn resolve_path(parts: &[String], absolute: bool, here: &[String],
                 scope_label(&target), scope_address(&target));
         }
         target.push(component.clone());
-        if here.starts_with(&target) {
-            let suffix = parts[skip + target.len() - anchor.len()..].join("::");
-            panic!("path `{written}` descends into enclosing scope `{}` from `{}`; inside `{}`, write `{suffix}` ({} from {})",
-                scope_label(&target), scope_label(&anchor), scope_label(&target), scope_address(&target), scope_address(&anchor));
-        }
     }
     let field = parts.last().unwrap();
     let names = &scopes[&target];
@@ -177,7 +167,11 @@ fn resolve_path(parts: &[String], absolute: bool, here: &[String],
         panic!("path `{written}`: scope `{}` does not define field `{field}` ({})",
             scope_label(&target), scope_address(&target));
     }
-    (anchor, PathKey { target, field: field.clone() }, written)
+    let key = PathKey { target, field: field.clone() };
+    let suggested = key.spelling(here);
+    assert!(suggested == written,
+        "path `{written}` in `{}` must start at the nearest common scope, so write `{suggested}`", scope_address(here));
+    (anchor, key, written)
 }
 
 fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
@@ -211,7 +205,20 @@ fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
             resolve_expr(r, here, item, scopes, plan);
         }
         Expr::Concat(parts) => for part in parts { resolve_expr(part, here, item, scopes, plan); },
-        Expr::Name(_) | Expr::ResolvedPath { .. } => {},
+        Expr::Name(name) => {
+            if !scopes[here].bindings.contains(name) {
+                if let Some(i) = (0..here.len()).rev().find(|&i| scopes[&here[..i]].bindings.contains(name)) {
+                    let suggested = PathKey::new(&here[..i], name).spelling(here);
+                    panic!("bare name `{name}` is not local to `{}`, so write `{suggested}`", scope_address(here));
+                }
+            }
+            // A let referencing itself remains unresolved, as before.
+            if let Some(reader) = item.filter(|&reader| reader != name) {
+                plan.deps.entry(here.to_vec()).or_default().entry(reader.to_string()).or_default().insert(name.clone());
+            }
+            *expr = Expr::ResolvedPath { target: here.to_vec(), field: name.clone() };
+        }
+        Expr::ResolvedPath { .. } => {},
     }
 }
 
@@ -230,80 +237,6 @@ fn resolve_body(body: &mut [Stmt], here: &[String], scopes: &HashMap<Vec<String>
                 address.push(name.clone());
                 resolve_body(nested, &address, scopes, plan);
             }
-        }
-    }
-}
-
-/// Free names of `expr` that are defined at this scope level, excluding the
-/// item's own name (a let referencing its own name is just an unresolved
-/// reference for the current pass — not a self-dep).
-fn expr_deps(expr: &Expr, defined: &BTreeSet<&str>, self_name: &str) -> BTreeSet<String> {
-    let mut free = BTreeSet::new();
-    expr_free_names(expr, &mut free);
-    dependency_names(free, defined, self_name)
-}
-
-/// Free names of a scope body (names referenced inside that aren't bound
-/// inside), restricted to names defined at the enclosing level.
-fn scope_body_deps(body: &[Stmt], defined: &BTreeSet<&str>, self_name: &str) -> BTreeSet<String> {
-    let mut free = BTreeSet::new();
-    collect_body_free_names(body, &mut free);
-    dependency_names(free, defined, self_name)
-}
-
-fn dependency_names(free: BTreeSet<RefName>, defined: &BTreeSet<&str>, self_name: &str) -> BTreeSet<String> {
-    free.into_iter().filter_map(|name| match name {
-        RefName::Plain(n) if n != self_name && defined.contains(n.as_str()) => Some(n),
-        _ => None,
-    }).collect()
-}
-
-/// Names this expression refers to that the surrounding scope must resolve.
-fn expr_free_names(expr: &Expr, out: &mut BTreeSet<RefName>) {
-    match expr {
-        Expr::Name(n) => { out.insert(RefName::Plain(n.clone())); },
-        Expr::ResolvedPath { .. } => {},
-        Expr::Path(..) => unreachable!("paths must be resolved before lowering"),
-        Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
-            | Expr::Negate(e) | Expr::Scale(e)
-            | Expr::FlatMap(e, _) | Expr::Lift(e) | Expr::JoinFunction(e, _)
-            | Expr::Inspect(e, _) | Expr::Arrange(e) => expr_free_names(e, out),
-        Expr::Join(l, r, _) | Expr::HalfJoin(l, r, _, _) => { expr_free_names(l, out); expr_free_names(r, out); },
-        Expr::Concat(es) => { for e in es { expr_free_names(e, out); } },
-    }
-}
-
-/// Recursively collect names referenced in `body`'s expressions that aren't
-/// bound somewhere within `body` itself. The recursion descends through
-/// nested scopes, masking out their local bindings as it goes.
-fn collect_body_free_names(body: &[Stmt], out: &mut BTreeSet<RefName>) {
-    let mut local = BTreeSet::new();
-    for stmt in body {
-        match stmt {
-            Stmt::Func { .. } => panic!("function declarations belong at the program root"),
-            Stmt::Feed(_, n, _) | Stmt::Input(_, n, _) | Stmt::Let(n, ..) | Stmt::Output(n, ..) | Stmt::Var(n, _) | Stmt::Set(n, _) | Stmt::Scope(n, _, _) | Stmt::Call { name: n, .. } => { local.insert(n.as_str()); },
-        }
-    }
-    let mut inner = BTreeSet::new();
-    collect_body_references(body, &mut inner);
-    for name in inner {
-        let bound = match &name {
-            RefName::Plain(n) => local.contains(n.as_str()),
-            RefName::Path(_) => false,
-        };
-        if !bound { out.insert(name); }
-    }
-}
-
-/// References from this body, after each descendant masks its own bindings.
-fn collect_body_references(body: &[Stmt], out: &mut BTreeSet<RefName>) {
-    for stmt in body {
-        match stmt {
-            Stmt::Func { .. } => panic!("function declarations belong at the program root"),
-            Stmt::Let(_, _, e) | Stmt::Output(_, _, e) | Stmt::Set(_, e) => expr_free_names(e, out),
-            Stmt::Feed(..) | Stmt::Input(..) | Stmt::Var(..) => {},
-            Stmt::Call { args, .. } => for (_, arg) in args { expr_free_names(arg, out); },
-            Stmt::Scope(_, _, b) => collect_body_free_names(b, out),
         }
     }
 }
@@ -452,7 +385,7 @@ struct ScopeLower {
     /// The statement being lowered, which names the items it pushes.
     statement: String,
     imports: Vec<st::Import>,
-    env: HashMap<RefName, st::Ref>,        // local names, qualified child exports, and imports
+    env: HashMap<PathKey, st::Ref>,        // local names, qualified child exports, and imports
 }
 
 impl ScopeLower {
@@ -464,11 +397,9 @@ impl ScopeLower {
     }
     fn lower_expr(&mut self, e: &Expr) -> st::Ref {
         match e {
-            Expr::Name(name) => self.env.get(&RefName::Plain(name.clone())).cloned()
-                .unwrap_or_else(|| panic!("unresolved name `{}`", name)),
-            Expr::ResolvedPath { target, field } => self.env.get(&RefName::Path(PathKey { target: target.clone(), field: field.clone() })).cloned()
-                .unwrap_or_else(|| panic!("unresolved path `::{}::{}`", target.join("::"), field)),
-            Expr::Path(..) => unreachable!("paths must be resolved before lowering"),
+            Expr::ResolvedPath { target, field } => self.env.get(&PathKey::new(target, field)).cloned()
+                .unwrap_or_else(|| panic!("unresolved name `{field}` in `{}`", scope_address(target))),
+            Expr::Name(_) | Expr::Path(..) => unreachable!("names must be resolved before lowering"),
             Expr::Map(e, p)     => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Project(p.clone())] }) },
             Expr::Filter(e, c)  => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Filter(c.clone())] }) },
             Expr::Negate(e)     => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Negate] }) },
@@ -516,7 +447,7 @@ impl ScopeLower {
 fn lower_scope_tree(
     address: &[String],
     body: &[Stmt],
-    parent_env: &HashMap<RefName, st::Ref>,
+    parent_env: &HashMap<PathKey, st::Ref>,
     plan: &PathPlan,
     mut role: Body<'_>,
     funcs: &Functions,
@@ -535,26 +466,13 @@ fn lower_scope_tree(
         env: HashMap::new(),
     };
 
-    // Pre-create imports from this scope's transitive free names (names used
-    // here or in a descendant but not defined here). Doing it up front handles
-    // cross-level references: an outer name a grandchild needs is imported into
-    // every scope on the path.
-    if let Body::Nested(..) = role {
-        let mut free = BTreeSet::new();
-        collect_body_free_names(body, &mut free);
-        free.extend(plan.imports.get(address).into_iter().flatten().cloned().map(RefName::Path));
-        for name in free {
-            let from = parent_env.get(&name).cloned().unwrap_or_else(|| match &name {
-                RefName::Plain(n) => panic!("scope references unknown outer name `{}`", n),
-                RefName::Path(key) => panic!("path `{}` is unavailable in scope `{scope_name}`", key.display()),
-            });
-            let i = s.imports.len();
-            s.imports.push(st::Import { name: match &name {
-                RefName::Plain(n) => n.clone(),
-                RefName::Path(key) => key.display(),
-            }, from: st::Source::Parent(from), shape: None });
-            s.env.insert(name, st::Ref::Import(i));
-        }
+    // An outer name a grandchild needs is imported into every scope on the path.
+    for key in plan.imports.get(address).into_iter().flatten() {
+        let from = parent_env.get(key).cloned()
+            .unwrap_or_else(|| panic!("path `{}` is unavailable in scope `{scope_name}`", key.display()));
+        let i = s.imports.len();
+        s.imports.push(st::Import { name: key.display(), from: st::Source::Parent(from), shape: None });
+        s.env.insert(key.clone(), st::Ref::Import(i));
     }
 
     // Bucket statements.
@@ -603,9 +521,7 @@ fn lower_scope_tree(
         let r = st::Ref::Import(s.imports.len());
         s.imports.push(st::Import { name: label.label(), from, shape: Some(shape.clone()) });
         names.push((name.clone(), r.clone()));
-        let path = PathKey { target: address.to_vec(), field: name.clone() };
-        assert!(s.env.insert(RefName::Plain(name.clone()), r.clone()).is_none(), "two inputs are named `{name}`");
-        s.env.insert(RefName::Path(path), r);
+        assert!(s.env.insert(PathKey::new(address, name), r).is_none(), "two inputs are named `{name}`");
     }
 
     for name in declarations.keys() {
@@ -626,32 +542,9 @@ fn lower_scope_tree(
         let idx = vars.len();
         let shape = declarations.get(name).and_then(|shape| (*shape).clone());
         vars.push(st::Var { name: (*name).to_string(), shape });
-        s.env.insert(RefName::Plain((*name).to_string()), st::Ref::Var(idx));
-        s.env.insert(RefName::Path(PathKey { target: address.to_vec(), field: (*name).to_string() }), st::Ref::Var(idx));
+        s.env.insert(PathKey::new(address, name), st::Ref::Var(idx));
         var_id.insert(*name, idx);
     }
-
-    // Topologically lower lets and child scopes (deps restricted to local
-    // let/scope names; vars are already bound).
-    let defined: BTreeSet<&str> = lets.keys().map(|k| k.as_str())
-        .chain(child_bodies.keys().map(|k| k.as_str())).collect();
-    let mut deps: HashMap<String, BTreeSet<String>> = HashMap::new();
-    for (n, (_, e)) in &lets { deps.insert(n.clone(), expr_deps(e, &defined, n)); }
-    for (n, child) in &child_bodies {
-        let needed = match child {
-            Child::Body(_, b) => scope_body_deps(b, &defined, n),
-            Child::Call(_, args) => args.iter().flat_map(|(_, e)| expr_deps(e, &defined, n)).collect(),
-        };
-        deps.insert(n.clone(), needed);
-    }
-    if let Some(path_deps) = plan.deps.get(address) {
-        for (name, needed) in path_deps {
-            if let Some(deps) = deps.get_mut(name) {
-                deps.extend(needed.iter().filter(|n| defined.contains(n.as_str())).cloned());
-            }
-        }
-    }
-    drop(defined);
 
     // Only program outputs need an index before we bind their names.
     let indexes = match role {
@@ -666,13 +559,18 @@ fn lower_scope_tree(
         .map(|(i, it)| (it.as_ref().unwrap().1.clone(), i)).collect();
     let mut users: Vec<Vec<usize>> = vec![Vec::new(); pending.len()];
     let mut remaining: Vec<usize> = vec![0; pending.len()];
-    for (i, it) in pending.iter().enumerate() {
-        for d in &deps[&it.as_ref().unwrap().1] {
-            remaining[i] += 1;
-            if let Some(&j) = index.get(d) { users[j].push(i); }
+    // Only local lets and child scopes need scheduling. Inputs and variables are bound.
+    if let Some(deps) = plan.deps.get(address) {
+        for (reader, sources) in deps {
+            let i = index[reader];
+            for d in sources {
+                if let Some(&j) = index.get(d) {
+                    remaining[i] += 1;
+                    users[j].push(i);
+                }
+            }
         }
     }
-    drop(deps);
     let mut ready: BTreeSet<usize> = (0..pending.len()).filter(|&i| remaining[i] == 0).collect();
     while let Some(pos) = ready.pop_first() {
         for &u in &users[pos] {
@@ -694,8 +592,7 @@ fn lower_scope_tree(
                 }
                 if let Some(shape) = shape { work.lets.push((work.path.clone(), name.clone(), r.clone(), shape.clone())); }
                 names.push((name.clone(), r.clone()));
-                s.env.insert(RefName::Plain(name.clone()), r.clone());
-                s.env.insert(RefName::Path(PathKey { target: address.to_vec(), field: name }), r);
+                s.env.insert(PathKey { target: address.to_vec(), field: name }, r);
             },
             ItemKind::Scope => {
                 let mut child_address = address.to_vec();
@@ -717,7 +614,7 @@ fn lower_scope_tree(
                 s.items.push(st::Item::Sub(child));
                 s.labels.push(name.clone());
                 for (slot, key) in wanted.into_iter().enumerate() {
-                    s.env.insert(RefName::Path(key), st::Ref::ChildExport(cidx, slot));
+                    s.env.insert(key, st::Ref::ChildExport(cidx, slot));
                 }
             },
         }
@@ -746,7 +643,7 @@ fn lower_scope_tree(
     let mut exports: Vec<st::Export> = Vec::new();
     if let Body::Nested(_, exports_wanted) = role {
         for key in exports_wanted {
-            let r = s.env.get(&export_lookup(key, address)).cloned()
+            let r = s.env.get(key).cloned()
                 .unwrap_or_else(|| panic!("path `{}` is unavailable in scope `{scope_name}`", key.display()));
             let name = if key.target == address { key.field.clone() } else { key.display() };
             exports.push(st::Export { name, value: r, shape: None });
@@ -755,7 +652,7 @@ fn lower_scope_tree(
         for stmt in body {
             // The names were bound in dependency order. Publish them in declaration order.
             let Stmt::Output(name, shape, _) = stmt else { continue };
-            let value = s.env[&RefName::Plain(name.clone())].clone();
+            let value = s.env[&PathKey::new(address, name)].clone();
             exports.push(st::Export { name: name.clone(), value, shape: shape.clone() });
         }
     }
@@ -1259,7 +1156,66 @@ mod tree_tests {
     }
 
     #[test]
-    #[should_panic(expected = "path `outer::fwd::labels` descends into enclosing scope `fwd` from `outer`; inside `fwd`, write `labels`")]
+    fn rejected_references_suggest_the_path_to_the_same_binding() {
+        use crate::{passes::Config, plan};
+        for (prefix, reference, canonical) in [
+            ("", "::x", "x"),
+            ("", "::outer::left::v", "outer::left::v"),
+            ("outer", "outer::y", "y"),
+            ("outer", "outer::left::v", "left::v"),
+            ("right", "x", "::x"),
+            ("right", "y", "outer::y"),
+            ("right", "source::v", "::source::v"),
+            ("right", "left::v", "outer::left::v"),
+            ("right", "::outer::left::v", "outer::left::v"),
+            ("right", "::outer::y", "outer::y"),
+        ] {
+            let program = |name: &str| {
+                let at = |scope| if prefix == scope { format!("let read = {name};") } else { String::new() };
+                format!("
+                    feed x : (int, int);
+                    source: {{ let v = ::x; }}
+                    outer: {{
+                        let y = ::x;
+                        left: {{ let v = outer::y; }}
+                        right: {{ {} }}
+                        {}
+                    }}
+                    {}
+                ", at("right"), at("outer"), at(""))
+            };
+            let check = |name| plan::report(&program(name), &|_| None, &Config::none());
+            let error = check(reference).err().expect("nonminimal reference");
+            assert!(error.contains(&format!("write `{canonical}`")), "{error}");
+            check(canonical).unwrap();
+        }
+    }
+
+    #[test]
+    fn fragment_paths_start_at_the_function_root_or_an_enclosing_loop() {
+        use crate::{passes::Config, plan};
+        use corgi::Shape::{Int, Prod};
+        let source = "
+            func f {
+                input x : (int, int);
+                outer: {
+                    let y = ::x;
+                    left: { let key = outer::y; }
+                    right: { let z = ::x(k, v) * outer::left::key(k, w) * ?outer::y(k, _) |- (k, (v, w)); }
+                }
+                output result = outer::right::z;
+            }
+            feed x : (int, ());
+            feed rows : (int, int);
+            let q = call f { x = rows };
+            output out = q::result;
+        ";
+        let report = plan::report(source, &|_| None, &Config::none()).unwrap();
+        assert_eq!(report.exports["out"], Prod(vec![Int, Prod(vec![Int, Int])]));
+    }
+
+    #[test]
+    #[should_panic(expected = "write `labels`")]
     fn path_into_enclosing_scope_is_rejected() {
         lower_tree(parse("feed 0 as edges : (int, int); outer: { fwd: { let labels = ::edges; let x = outer::fwd::labels; } }"));
     }

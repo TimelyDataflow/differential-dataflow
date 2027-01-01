@@ -24,7 +24,7 @@ A valid program is explicit when lowering has nothing left to expand or supply.
 Lowering an explicit program at the same time width with the same declarations should preserve the graph.
 This concerns operators, edges, sharing and scope crossings.
 Renaming a local binding or reordering independent statements can change slot numbers, construction order and the identifiers seen in diagnostics.
-For example, [lowering](src/lower.rs) collects a child scope's free names in sorted order.
+For example, [lowering](src/lower.rs) collects a child scope's imports in sorted order.
 
 To [test the printer](src/plan/compare.rs), print a chosen graph, lower the text in the same context and compare the graphs up to renumbering and the grouping of linear steps.
 Running the optimizer again could conceal an extra index or discover a new rewrite.
@@ -100,10 +100,7 @@ See [#1229](https://github.com/TimelyDataflow/differential-dataflow/pull/1229).
 
 ## 2026-12-31 · Make scope crossings visible
 
-**Design goal for explicit DDP.**
-The [source language](LANGUAGE.md#sources) still accepts bare references to enclosing bindings.
-
-Use a bare name for a local binding.
+The [source language](LANGUAGE.md#sources) reserves bare names for local bindings.
 For a cross-scope reference, start the path at the least common ancestor of the reader and the definition.
 Omit the anchor when the reader is that ancestor.
 Otherwise use `::` for the root or the name of the enclosing scope.

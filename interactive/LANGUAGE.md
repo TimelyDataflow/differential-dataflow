@@ -178,10 +178,11 @@ Then use the name wherever a collection can be.
 A source names a collection in the program.
 A program does not name the traces it reads.
 
-In a lowered plan, a bare name is local.
+A bare name must be local.
 To read a child scope, prefix the binding with the child's name.
 To read outside the current scope, start at the nearest scope enclosing both the reader and the definition.
-Write `::` for the root.
+Write `::` for the root when reading it from another scope.
+Within a function, `::` names the root of the function body.
 
 Suppose `left` and `right` are children of `outer`, and `inner` is a child of `right`.
 
@@ -196,8 +197,9 @@ Suppose `left` and `right` are children of `outer`, and `inner` is a child of `r
 If `left` and `outer` are loops, `outer::left::x` reads the fixed point of `left` for each round of `outer`.
 A path cannot leave a scope and descend back into it.
 
-Source text also allows shorter paths when the lookup finds the intended binding.
-For example, `left::x` finds the visible scope `left`, and a bare `x` searches outward from the current scope.
+Use the same rule in join fragments and call arguments.
+For example, in `right`, write `outer::left::x(k, v)` to read `x` from `left`.
+From `outer` itself, write `left::x(k, v)`.
 
 ### Collection functions (experimental)
 
