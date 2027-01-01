@@ -80,6 +80,14 @@ if (!only.length) {
     const r = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
     if (r.line !== line) { failures++; console.log(`a mistake on line ${line} is reported on line ${r.line}: ${r.error}`); }
   }
+  // Point at the bare use, whether its outer declaration comes before or after it.
+  for (const [program, line] of [
+    ['let r = region {\n    -- x is outside\n    let y = x;\n};\noutput out = r::y;\nfeed x : (int, int);', 3],
+    ['feed x : (int, int);\nr: {\n    let a = ::x;\n    let y = a + x;\n}\noutput out = r::y;', 4],
+  ]) {
+    const r = runDDIR(module, { program, log: '', width: 1, horizon: [0], still: true });
+    if (r.line !== line || !r.error?.includes('write `::x`')) { failures++; console.log(`bare name on line ${line} reported on line ${r.line}: ${r.error}`); }
+  }
   // A string in the log may hold a --.
   const dashes = runDDIR(module, { program: 'feed a : (int, List(int));\noutput b = a;', log: 'a (1, "x -- y") -- note', width: 1, horizon: [0], still: true });
   if (dashes.changes?.[0].row.text !== '(1, "x -- y")') { failures++; console.log(`a string that holds a --: ${dashes.error ?? JSON.stringify(dashes.changes)}`); }

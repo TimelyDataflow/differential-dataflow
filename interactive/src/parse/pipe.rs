@@ -6,23 +6,19 @@
 //!
 //! # Collection language
 //!
-//! Sources: `name` (an input, or a `let` or `set` in this or any enclosing scope), or a scope
-//! path such as `a::b::f` or `::a::b::f`.
+//! A source is a local collection name or a path such as `a::b::f` or `::a::b::f`.
 //! A client writes to a `feed` by its label.
 //! A load binds each root `input` to a published trace, as `load p from f.ddp edges=graph::edges`.
 //! A program does not name the traces it reads.
 //! The order of declarations never matters.
-//! A leading `::` reads the rest of the path in the root. Otherwise the first
-//! component names one visible scope: the current scope, an ancestor, or a child
-//! of one of these. Scope names cannot shadow one another, so that scope is unique.
-//! If it encloses the reference, the rest of the path is read in it; otherwise the
-//! whole path is read in its parent. Every component except the last descends into
-//! a child scope, and the last names a binding that scope exports. The binding is
-//! read as converged where the path is read, and carried down to the reference
-//! through ordinary import edges. Paths may have any depth. A path cannot descend
-//! into a scope that encloses the reference; use the local name there. A scope name
-//! cannot shadow an ancestor or a sibling of any ancestor, and a binding cannot
-//! share a name with a child scope. Disjoint subtrees may reuse scope names.
+//! A path starts in the nearest scope enclosing both reader and definition.
+//! Omit that scope's name if the reader is already there.
+//! Otherwise write its name or `::` for the program or function root.
+//! Each remaining component descends into a child until the last names a binding.
+//! The binding is read as converged where the path starts, then carried down to the reader through ordinary imports.
+//! A scope name cannot shadow an ancestor or a sibling of any ancestor.
+//! A binding cannot share a name with a child scope.
+//! Disjoint subtrees may reuse scope names.
 //! An input declares its shape, using the shape syntax below, as a table
 //! declares its columns: the server refuses to install a program with an undeclared
 //! input. The shape is the column encoding, also for empty lists and inactive sum
