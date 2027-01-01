@@ -444,7 +444,8 @@ let rows = (documents | map((k, v) -> (k, v inject Document))) + (queries | map(
 output top = rows | host text_search;
 ```
 
-`host f` can stand at the root of a program or in a `region` there, but not in a loop or where times have more than one coordinate.
+`host f` needs times of exactly one coordinate.
+By default that is the root of a program and the `region`s there, but not a loop, which adds a coordinate.
 The `reduce` can stand anywhere.
 It may do far more work, as it starts again from all of a key's rows whenever one of them changes.
 DDIR never exchanges one for the other, except in the programs that `explain` makes.

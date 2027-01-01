@@ -12,8 +12,9 @@
 //! The author writes the second, as [`HostState::step`], which may keep any state it likes.
 //! [`register`] makes the function that the first calls from it: a new state, given all of a key's
 //! rows in one step. That does a key's work again whenever one of its rows changes, but it can stand
-//! wherever a `reduce` can. `host` needs times that are totally ordered, so it cannot stand in a
-//! loop: a step there would have to answer for a time that is not after the one before it.
+//! wherever a `reduce` can. `host` needs times of exactly one coordinate, which are totally ordered: in
+//! others, a step would have to answer for a time that is not after the one before it. So in a program
+//! whose root times have one coordinate, as they do by default, it cannot stand in a loop.
 //!
 //! An operator over several collections reads their union, each row tagged with where it is from:
 //!

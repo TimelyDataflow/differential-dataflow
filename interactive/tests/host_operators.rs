@@ -328,6 +328,43 @@ fn a_loop_can_reduce_by_one() {
     }
 }
 
+/// A loop has one coordinate if the root has none. There the steps follow the rounds, also through
+/// feedback, and give what the reduce gives.
+#[test]
+fn a_loop_can_hold_one_if_the_root_has_no_time() {
+    register();
+    let source = |kept: &str| format!(r#"
+        enum Row = Value int | Limit int;
+        feed edges : (int, int);
+        feed labels : (int, int);
+        feed one : (int, int);
+        spread: {{
+            var all : (int, int);
+            let kept = all | map((k, v) -> (k, v inject Value)) + (::one | map((k, n) -> (k, n inject Limit))) | {kept};
+            set all = ::labels + (kept | join(::edges, (_, (label, to)) -> (to, label)));
+        }}
+        output found = spread::kept;
+    "#);
+    for workers in [1, 3] {
+        let [steps, reduce] = [source("host best"), source(BY_REDUCE)].map(|text| {
+            timely::execute(timely::Config::process(workers), move |worker| {
+                let mut server = Server::new();
+                let program = lower::lower_tree_at_width(parse::pipe::parse(&text), [], 0).unwrap();
+                server.install(worker, "p", &program).unwrap();
+                // A ring, and the greatest label goes around it.
+                let lines = |f: &dyn Fn(usize) -> usize| (0..12).filter(|k| k % worker.peers() == worker.index()).map(|k| format!("{k} val={}", f(k))).collect::<Vec<_>>().join("\n");
+                let inputs = [("edges", lines(&|k| (k + 1) % 12)), ("labels", lines(&|k| k * 7 % 12)), ("one", lines(&|_| 1))];
+                for (input, rows) in &inputs { server.feed_now("p", &(*input).into(), rows).unwrap(); }
+                for (input, _) in &inputs { server.seal("p", &(*input).into(), &Antichain::new()).unwrap(); }
+                server.snapshot(worker, "p::found").unwrap().rows()
+            }).unwrap().join().into_iter().next().unwrap().unwrap()
+        });
+        assert_eq!(steps.len(), 12);
+        assert!(steps.iter().all(|(_, label, diff)| label == "11" && *diff == 1), "{steps:?}");
+        assert_eq!(steps, reduce, "{workers} workers");
+    }
+}
+
 /// A collection function can use one. Its shapes and its caller's times are checked as anywhere.
 #[test]
 fn a_function_can_use_one() {

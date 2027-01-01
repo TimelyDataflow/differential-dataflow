@@ -16,10 +16,12 @@ type Rule<'a> = &'a dyn Fn(&Updates, &Updates) -> Result<(), String>;
 /// Check `operator` on a random history for each seed, as [`check_history`] does. `rows` has the
 /// rows that the input may hold; their diffs are ignored. A history adds and removes them with diffs
 /// of either sign and any small size, and ends by removing everything. The error has the smallest
-/// history found to fail.
+/// history found to fail. An operator that panics does so again for every attempt to find a smaller
+/// one, and each is reported as the process reports its panics.
 ///
 /// Choose rows that collide: few keys, and values that differ in one part only.
 pub fn check(operator: &dyn HostOperator, rows: &Updates, rule: Rule, seeds: Range<u64>) -> Result<(), String> {
+    if rows.is_empty() { return Err(format!("{}: a check needs rows to choose from", operator.name())); }
     for seed in seeds {
         let history = random(rows, seed);
         if let Err(why) = check_history(operator, &history, rule) {
@@ -45,7 +47,7 @@ pub fn check(operator: &dyn HostOperator, rows: &Updates, rule: Rule, seeds: Ran
 pub fn check_history(operator: &dyn HostOperator, history: &[Updates], rule: Rule) -> Result<(), String> {
     let input = operator.input();
     let output = (input.0.clone(), operator.output());
-    quietly(|| {
+    caught(|| {
         let mut whole = Running::new(operator, &output);
         let mut halves = [Running::new(operator, &output), Running::new(operator, &output)];
         let mut late: Vec<(usize, Running)> = Vec::new();
@@ -84,7 +86,7 @@ pub fn check_history(operator: &dyn HostOperator, history: &[Updates], rule: Rul
 }
 
 /// The panic of `f`, as an error.
-fn quietly(f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+fn caught(f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|e| {
         let text = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
         Err(format!("a panic: {}", text.unwrap_or_default()))
@@ -167,9 +169,6 @@ fn random(rows: &Updates, seed: u64) -> Vec<Updates> {
 
 /// Drop steps and then rows for as long as the history still fails.
 fn shrink(operator: &dyn HostOperator, mut history: Vec<Updates>, rule: Rule, mut why: String) -> (Vec<Updates>, String) {
-    // Each attempt may panic.
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
     let mut attempt = |smaller: Vec<Updates>, history: &mut Vec<Updates>| match check_history(operator, &smaller, rule) {
         Err(e) => { *history = smaller; why = e; true }
         Ok(()) => false,
@@ -189,7 +188,6 @@ fn shrink(operator: &dyn HostOperator, mut history: Vec<Updates>, rule: Rule, mu
             if !attempt(smaller, &mut history) { row += 1; }
         }
     }
-    std::panic::set_hook(hook);
     (history, why)
 }
 
@@ -250,6 +248,13 @@ mod tests {
             assert!(found.contains(why), "{mistake:?}: {found}");
             assert!(found.lines().count() <= 4, "{mistake:?}: {found}");
         }
+    }
+
+    #[test]
+    fn a_check_needs_rows() {
+        let none = Updates::empty(&(Shape::Int, Shape::Int));
+        let error = check(&Present(Mistake::None), &none, &|_, _| Ok(()), 0..1).unwrap_err();
+        assert!(error.contains("needs rows"), "{error}");
     }
 
     /// An operator that is always wrong agrees with itself. Only a rule can tell.

@@ -113,7 +113,7 @@ fn clone_rec(orig: &Scope, out: &mut Scope, import_map: &[Ref], path: &[usize], 
             Item::Op(node) => {
                 let mut cloned = clone_node(node, |r| map_ref(r, &locals, &subs, import_map, var_base));
                 if forward {
-                    // The copy is inside a loop, where the steps of an operator cannot run. A reduce
+                    // The copy has one more coordinate, where the steps of an operator cannot run. A reduce
                     // by its function gives the same.
                     if let Node::Host { input, operator } = &cloned {
                         let reducer = Reducer::Expr(crate::lambda::operator_lambda(operator));
