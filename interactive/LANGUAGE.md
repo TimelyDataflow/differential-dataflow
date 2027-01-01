@@ -367,35 +367,42 @@ A new variable is allowed only in the result position of arithmetic.
 These relations accept no wildcards.
 Prefix a test with `!`, as in `!@eq(a, b)`, to keep the rows where it is false.
 Every argument of a negated relation must be bound.
-A test runs at the first point its arguments are available, and a computed field is added where written.
+The parser adds a computed field where written and puts a test as early as its arguments allow, with one exception.
+If the first two atoms join directly on the same unrestricted key, tests on the first atom wait until after the join.
+For example, `a(k, v) * @lt(v, 5) * b(k, w) |- (v, w)` can use the index on `a` before filtering.
 Neither form needs its own arrangement.
 
 ### Reductions
 
-The reference form is `reduce((k, vals) -> out)`, or `reduce(limit n, (k, vals) -> out)`.
-It groups rows by key.
-`vals` is the key's `List` of `(value, diff)` in value order, the values whose diffs do not sum to zero, and only the first `n` of them with a limit.
-`out` is a `List` of `(value, diff)`, the key's result, and a key whose `out` is empty has no row.
-Input diffs may be tuples. Output diffs must be integers.
+`reduce((k, vals) -> out)` groups rows by key and indexes the result by the same key.
+For each changed key, `vals` lists all present values in order, each once with its net diff.
+With `reduce(limit n, (k, vals) -> out)`, only the first `n` values reach the lambda, regardless of their diffs.
+`out` lists the whole result for `k`.
+Both lists hold `(value, diff)` pairs.
+Input diffs may be tuples.
+Output diffs must be integers and add for equal values.
+An empty group or an empty `out` gives no rows.
 
-| Sugar | Result per key | Expansion |
-|---|---|---|
-| `min` | the least value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
-| `collect` | a `List` of the values, each repeated by its count | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten .1, 1) enlist)` |
+| Sugar | Groups by | Result | Expansion |
+|---|---|---|---|
+| `min` | key | least present value | `reduce(limit 1, (k, vals) -> (vals head .0, 1) enlist)` |
+| `collect` | key | sorted list with repetitions | `reduce((k, vals) -> (vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) flatten, 1) enlist)` |
+| `count` | whole row | row and its net diff | `map(x -> (x, ())) \| reduce((x, vals) -> vals map ((_, d) -> (d, 1)))` |
+| `distinct` | whole row | each present row once | `map(x -> (x, ())) \| reduce((x, vals) -> vals map ((v, _) -> (v, 1))) \| map((x, ()) -> x)` |
 
-Each sugar in the table is its expansion, whatever the shape of the value, and reads its input's index by key where there is one.
-So a change to one value of a key hands the reduce all of that key's values.
+`min` and `collect` read the input index by key where there is one.
+`collect` requires integer diffs.
+It repeats each value by its positive count and skips negative counts.
+A key with only negative diffs gives an empty list.
+A key whose values all cancel gives no row.
 
-`distinct` and `count` read whole rows, whatever their shape.
+`count` and `distinct` take rows of any shape.
+`count` indexes by the whole row and its count can be a tuple.
+To count rows per key, write `map((k, _) -> k) | count`.
 
-`count` gives `(x, n)` for each present row `x`, where `n` is the sum of its diffs, a tuple if they are.
-It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((_, d) -> (d, 1)))`, so its result is an index with `x` as the key.
-To count the rows of each key, keep only the key: `map((k, _) -> k) | count`.
-
-`distinct` gives each present row once.
-It is sugar for `map(x -> (x, ())) | reduce((x, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x)`, so it groups by the whole row.
-A change to one row reads no others, and the output is rows rather than an index.
-The optimizer lets readers share the index it groups by, where they make the row the key again: `distinct | map(x -> (x, ())) | join(..)` builds no other index of those rows.
+`distinct` drops the index in its final `map`.
+A change to one row reads no others.
+The optimizer can reuse the index when a reader makes the row the key again, as in `distinct | map(x -> (x, ())) | join(..)`.
 When the rows are `(k, ())`, it groups them by `k` instead, and a reader by `k` shares that index.
 For other rows, write `reduce((k, vals) -> vals map ((v, _) -> (v, 1)))` to have the same rows indexed by `k`.
 
@@ -474,7 +481,9 @@ Stages chain by juxtaposition, `xs map (x -> (x, 1) add) fold_add`, so nothing n
 | `x call name` | a host function, such as `fsqrt` or `bit_length` |
 | `e : shape` | an ascription: `e` has this shape |
 
-A lambda reads only its own input and literals; to use a list beside another value inside `map`, pair them first with `cap_list`.
+Each lambda has its own bindings.
+A nested lambda cannot read a variable from an enclosing lambda.
+To use `x` beside each element of `xs`, write `(x, xs) cap_list map ((x, v) -> ...)`.
 
 ### Scalar operations
 
