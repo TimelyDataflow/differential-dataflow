@@ -110,3 +110,36 @@ fn struct_errors_say_what_is_wrong() {
         rejects(src, expected);
     }
 }
+
+#[test]
+fn aliases_keep_fields_and_survive_printing() {
+    let src = r#"
+        type Text = List(int);
+        type User = Person;
+        struct Person = { name: Text, city: int };
+        type Resident = User;
+        struct Home = { who: Resident };
+        feed 0 as people : (int, Home);
+        output by_city = people | map((k, h : Home) -> (h.who.city, h.who.name : Text));
+        output names = people | map((k, h : Home) -> (k, h.who))
+            | map((k, p : Resident) -> (k, p.name));
+    "#;
+    for (stage, emitted) in report(src).emit_ddp_stages().unwrap() {
+        assert!(emitted.text.contains("type Text = List(int);"), "{}", emitted.text);
+        interactive::validate::validate(&program(&emitted.text), &|_| None)
+            .unwrap_or_else(|e| panic!("{stage:?}: {e:?}\n{}", emitted.text));
+    }
+}
+
+#[test]
+fn aliases_reserve_their_names_for_generated_enums() {
+    let src = r#"
+        type Sum0 = int;
+        type __sum0 = Option(int);
+        feed 0 as data : (Sum0, __sum0);
+        output out = data | map((k : Sum0, v : __sum0) -> (k, v));
+    "#;
+    for (_, emitted) in report(src).emit_ddp_stages().unwrap() {
+        interactive::validate::validate(&program(&emitted.text), &|_| None).unwrap();
+    }
+}

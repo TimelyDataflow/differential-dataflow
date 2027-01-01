@@ -9,7 +9,7 @@ use crate::names::identifier;
 use crate::scope_ir::{Export, Item, Node, Ref, Scope, Source};
 use crate::shapes::{self, ItemShapes, ScopeShapes};
 use super::Report;
-use crate::parse::{Expr, Stmt};
+use crate::parse::{Expr, Stmt, pipe::NamedShape};
 
 mod parsed;
 
@@ -17,12 +17,18 @@ pub(crate) struct Context {
     types: Vec<(String, Vec<(String, Shape)>)>,
     /// The declared structs, which lambda source may name: each field's shape, and the struct
     /// it is declared as, if one.
-    structs: Vec<(String, Vec<(String, Shape, Option<String>)>)>,
+    structs: Vec<(String, Vec<NamedShape>)>,
+    aliases: Vec<NamedShape>,
     scope: corgi::Scope,
     pub(super) parsed: Option<Vec<Stmt>>,
 }
 
 impl Context {
+    /// Struct and alias names share the namespace of generated enums.
+    fn reserved(&self) -> impl Iterator<Item = &str> {
+        self.structs.iter().map(|(n, _)| n.as_str()).chain(self.aliases.iter().map(|(n, ..)| n.as_str()))
+    }
+
     pub(super) fn for_program() -> Self {
         let mut context = Self::new("");
         context.parsed = None;
@@ -30,8 +36,8 @@ impl Context {
     }
 
     pub(super) fn new(text: &str) -> Self {
-        let (types, scope, structs) = crate::parse::pipe::print_context(text);
-        Self { types, structs, scope, parsed: Some(crate::parse::pipe::parse(text)) }
+        let (types, scope, structs, aliases) = crate::parse::pipe::print_context(text);
+        Self { types, structs, aliases, scope, parsed: Some(crate::parse::pipe::parse(text)) }
     }
 }
 
@@ -96,15 +102,19 @@ impl Report {
         } else {
             printer.statements(self.context.parsed.as_deref().ok_or("parsed syntax unavailable for a program supplied as IR")?, 0, &mut body)?;
         }
-        // Lambda source kept as written may name structs, so the program declares them all.
-        let mut structs = String::new();
+        // Lambda source kept as written may name structs and aliases, so the program declares them all.
+        let mut declarations = String::new();
         for (name, fields) in &self.context.structs {
             let fields = fields.iter().map(|(f, s, named)| Ok(format!("{f}: {}", match named { Some(n) => n.clone(), None => printer.shape(s)? })));
-            writeln!(structs, "struct {name} = {{ {} }};", fields.collect::<Result<Vec<_>, String>>()?.join(", ")).unwrap();
+            writeln!(declarations, "struct {name} = {{ {} }};", fields.collect::<Result<Vec<_>, String>>()?.join(", ")).unwrap();
+        }
+        for (name, shape, target) in &self.context.aliases {
+            let body = match target { Some(n) => n.clone(), None => printer.shape(shape)? };
+            writeln!(declarations, "type {name} = {body};").unwrap();
         }
         let mut text = String::new();
         for i in 0..printer.types.len() { printer.declare_type(i, &mut text)?; }
-        text.push_str(&structs);
+        text.push_str(&declarations);
         text.push_str(&body);
         Ok(Emitted { text, lambdas: printer.counts })
     }
@@ -335,7 +345,7 @@ impl Printer<'_> {
             Shape::Sum(lanes) => {
                 if let Some((name, _)) = self.types.iter().find(|(_, v)| v.iter().map(|(_, s)| s).eq(lanes)) { return Ok(name.clone()); }
                 let mut n = self.types.len();
-                while self.types.iter().any(|(name, _)| *name == format!("Sum{n}")) { n += 1; }
+                while self.types.iter().map(|(name, _)| name.as_str()).chain(self.context.reserved()).any(|name| name == format!("Sum{n}")) { n += 1; }
                 let name = format!("Sum{n}");
                 self.types.push((name.clone(), lanes.iter().enumerate().map(|(i, s)| (format!("V{i}"), s.clone())).collect()));
                 name
@@ -354,7 +364,8 @@ impl Printer<'_> {
                 return Ok(slot_text(&src));
             }
         }
-        let printed = crate::lambda::print::print_named(lambda, Some(&input), false, &self.context.types);
+        let reserved: Vec<_> = self.context.reserved().collect();
+        let printed = crate::lambda::print::print_named(lambda, Some(&input), false, &self.context.types, &reserved);
         if printed.fallback { return Err(printed.text); }
         self.counts.graph += 1;
         let (pat, body) = printed.text.split_once(" -> ").ok_or("graph printer did not produce a slot")?;

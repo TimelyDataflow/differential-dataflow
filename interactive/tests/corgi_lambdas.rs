@@ -5,12 +5,11 @@
 use interactive::{lower, parse};
 
 #[test]
-fn aliases_inside_lambdas_explain_the_limit() {
+fn aliases_inside_lambdas() {
     timely::execute_directly(|worker| {
         let src = r#"type Text = List(int); feed 0 as rows : (int, Text); output out = rows | map((k, x : Text) -> (k, x));"#;
         let program = lower::lower_tree(parse::pipe::parse(src));
-        let error = interactive::server::Server::new().install(worker, "p", &program).unwrap_err();
-        assert!(error.contains("alias `Text`: aliases are not yet available inside lambdas"), "{error}");
+        interactive::server::Server::new().install(worker, "p", &program).unwrap();
     });
 }
 
