@@ -357,10 +357,8 @@ pub(crate) enum CorgiImport<'s> {
 }
 
 /// Render a valid program with the corgi substrate ([`crate::backend::render_tree`]), using the
-/// lambdas validation compiled, and arrange each export. A published export arrives as its
-/// producer's arrangement, which joins and reductions read in place.
-/// An export that is already an arrangement is returned as it is. Validation has
-/// already checked the shapes the program declares.
+/// lambdas validation compiled, and return each output's index.
+/// Validation has already checked the shapes and that each output names an index.
 pub(crate) fn render_program<'s>(
     valid: crate::validate::Valid<'_>,
     scope: Scope<'s, Time>,
@@ -375,25 +373,9 @@ pub(crate) fn render_program<'s>(
     }).collect();
     let level = Level::root(program.root_width());
     let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, level, imports, code);
-    // An export that is not already an arrangement is arranged here, after its statement has
-    // rendered: label those operators with the export, for diagnostics.
-    let logger = scope.worker().logger_for::<crate::backend::LabelEventBuilder>("ddir/labels");
-    let arranged = rendered.into_iter().zip(&s.exports).map(|(r, export)| {
-        let first = scope.worker().peek_identifier();
-        // Re-export the producer's arrangement when supplied. Its own readers
-        // import it as of the times they start.
-        let arranged = match r {
-            Rendered::Collection(rows) => arrange_export(rows, level),
-            indexed => indexed.index().arranged,
-        };
-        if let Some(logger) = &logger {
-            let end = scope.worker().peek_identifier();
-            logger.log(crate::backend::LabelEvent { first, end, label: format!("output {}", export.name) });
-        }
-        arranged
-    }).collect();
-    if let Some(logger) = &logger { logger.flush(); }
-    arranged
+    // Re-export the producer's arrangement when an output names an import.
+    // Its own readers import it as of the times they start.
+    rendered.into_iter().map(|export| export.index().arranged).collect()
 }
 
 /// A published export: a trace of corgi chunks at the program time, as the program built it.

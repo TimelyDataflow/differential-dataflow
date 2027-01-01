@@ -996,8 +996,9 @@ mod tests {
                     output counts = counted | map(((a, _), n) -> (a, n));";
         let mut program = lower::lower_tree(parse::pipe::parse(text));
         crate::passes::optimize(&mut program);
+        // Each output statement ends with its index.
         assert_eq!(program.root.labels, [
-            "merged", "merged", "counted", "counted", "counts",
+            "merged", "merged", "merged", "counted", "counted", "counts", "counts",
         ]);
         assert!(pushdown(&mut program, &|_| None).unwrap() > 0);
         crate::passes::optimize(&mut program);
@@ -1005,7 +1006,7 @@ mod tests {
         // mask. It keeps the statement it serves; reduce keeps its grouping key.
         assert_eq!(program.root.labels.len(), program.root.items.len());
         assert_eq!(program.root.labels, [
-            "merged", "merged", "merged", "counted", "counted", "counts",
+            "merged", "merged", "merged", "merged", "counted", "counted", "counts", "counts",
         ]);
     }
 

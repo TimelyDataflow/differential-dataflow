@@ -112,6 +112,16 @@ pub enum Source {
     Input(InputId),
 }
 
+impl Source {
+    pub(crate) fn indexed(&self, parent: Option<(&[Item], &[bool])>) -> bool {
+        match self {
+            Self::Feed(_) => false,
+            Self::Input(_) | Self::Trace(_) => true,
+            Self::Parent(r) => parent.is_some_and(|(items, imports)| indexed(items, imports, r)),
+        }
+    }
+}
+
 /// The shape of a collection's rows. An operator that reads an index needs a `(key, val)` pair.
 pub type RowShape = corgi::Shape;
 
@@ -164,8 +174,8 @@ pub enum Node {
     Concat(Vec<Ref>),
     /// Build a fresh index from rows. Direct IR constructors must
     /// provide an indexed input to both sides of Join, the second input of
-    /// HalfJoin, and the input of Reduce. Arrange, Reduce and bound traces
-    /// guarantee one, including through imports and region exports.
+    /// HalfJoin, the input of Reduce, and each root export. Arrange, Reduce
+    /// and bound traces guarantee one, including through imports and region exports.
     /// Re-lower old programs that relied on implicit reader builds.
     Arrange(Ref),
     /// `projection` is a lambda over `(key, (left val, right val))` giving `(key', val')`.
@@ -257,14 +267,11 @@ impl Scope {
 
     /// A parent edge retains its representation on entry into a child.
     pub(crate) fn import_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Vec<bool> {
-        self.imports.iter().map(|i| match &i.from {
-            Source::Feed(_) => false,
-            Source::Input(_) | Source::Trace(_) => true,
-            Source::Parent(r) => parent.is_some_and(|(items, imports)| indexed(items, imports, r)),
-        }).collect()
+        self.imports.iter().map(|i| i.from.indexed(parent)).collect()
     }
 
     /// Assumes a well-linked tree. No inference or repair of missing Arrange nodes.
+    /// Only the root, which has no parent, publishes its exports. Any other scope can export rows.
     pub(crate) fn check_indexes(&self, parent: Option<(&[Item], &[bool])>) -> Result<(), String> {
         let imports = self.import_indexes(parent);
         for (i, item) in self.items.iter().enumerate() {
@@ -276,6 +283,13 @@ impl Scope {
                         return Err(format!("{}/n{i} ({}) requires an arrangement of {r:?}", self.name,
                             self.labels.get(i).map_or("unlabelled", String::as_str)));
                     }
+                }
+            }
+        }
+        if parent.is_none() {
+            for export in &self.exports {
+                if !indexed(&self.items, &imports, &export.value) {
+                    return Err(format!("{}: output `{}` requires an arrangement of {:?}", self.name, export.name, export.value));
                 }
             }
         }
@@ -601,17 +615,18 @@ mod tests {
                 Import { name: "0".into(), from: Source::Input(0.into()), shape: None },
                 Import { name: "1".into(), from: Source::Input(1.into()), shape: None },
             ],
-            items: vec![Item::Sub(inner)], // item 0 = the reach sub-scope
-            exports: vec![Export { name: "result".into(), value: Ref::ChildExport(0, 0), shape: None }],
+            // item 0 = the reach sub-scope, which exports rows, and item 1 their index, to publish
+            items: vec![Item::Sub(inner), Item::Op(Node::Arrange(Ref::ChildExport(0, 0)))],
+            exports: vec![Export { name: "result".into(), value: Ref::Local(1), shape: None }],
             ..Scope::new(ScopeKind::Region, "root")
         };
         let prog = Program::new(root, 1);
 
-        assert_eq!(prog.root.items.len(), 1);
+        assert_eq!(prog.root.items.len(), 2);
         assert!(matches!(prog.root.items[0], Item::Sub(_)));
         let Item::Sub(reach) = &prog.root.items[0] else { unreachable!() };
         assert_eq!(reach.vars.len(), 1);
-        assert!(matches!(prog.root.exports[0].value, Ref::ChildExport(0, 0)));
+        assert!(matches!(prog.root.items[1], Item::Op(Node::Arrange(Ref::ChildExport(0, 0)))));
         assert_eq!(prog.root.imports[0].from, Source::Input(0.into()));
         assert!(matches!(reach.binds[0].value, Ref::Local(3)));
         prog.root.check_indexes(None).unwrap();

@@ -52,6 +52,14 @@ fn install(p: &Program, config: Config) -> Result<Result<(), String>, String> {
 type Break = fn(&mut Program);
 
 #[test]
+fn a_reexport_still_requires_pairs() {
+    let mut program = lowered("input rows : int; output relay = rows;");
+    program.bind([("rows", "p::rows")]).unwrap();
+    let Err(problems) = validate(&program, &|_| Some(corgi::Shape::Int)) else { panic!("published a scalar") };
+    assert!(problems.iter().any(|e| e.contains("output `relay` needs rows of (key, val)")), "{problems:?}");
+}
+
+#[test]
 fn each_property_is_checked_and_named() {
     let good = lowered(PROGRAM);
     assert!(validate(&good, &|_| None).is_ok());
@@ -70,7 +78,7 @@ fn each_property_is_checked_and_named() {
         }),
         ("which is not a scope", |p| p.root.exports[0].value = Ref::ChildExport(0, 0)),
         ("export 7 of scope", |p| {
-            let Ref::ChildExport(_, e) = &mut p.root.exports[0].value else { panic!() };
+            let Node::Arrange(Ref::ChildExport(_, e)) = op(&mut p.root, |n| matches!(n, Node::Arrange(Ref::ChildExport(..)))) else { unreachable!() };
             *e = 7;
         }),
         ("reads import 9, which does not exist", |p| p.root.exports[0].value = Ref::Import(9)),
@@ -105,6 +113,16 @@ fn each_property_is_checked_and_named() {
         ("requires an arrangement", |p| {
             let Node::Reduce { input, .. } = op(child(p), is_reduce) else { unreachable!() };
             *input = Ref::Var(0);
+        }),
+        // A loop exit, a feed and a linear operator supply rows.
+        ("output `reached` requires an arrangement", |p| {
+            let Node::Arrange(rows) = op(&mut p.root, |n| matches!(n, Node::Arrange(Ref::ChildExport(..)))) else { unreachable!() };
+            p.root.exports[0].value = rows.clone();
+        }),
+        ("output `low` requires an arrangement", |p| p.root.exports[1].value = Ref::Import(0)),
+        ("output `reached` requires an arrangement", |p| {
+            let rows = p.root.items.iter().position(|i| matches!(i, Item::Op(Node::Linear { .. }))).unwrap();
+            p.root.exports[0].value = Ref::Local(rows);
         }),
         // Shapes.
         ("conflicting shapes", |p| {

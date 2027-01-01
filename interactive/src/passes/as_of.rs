@@ -208,6 +208,14 @@ mod tests {
         }).collect()
     }
 
+    /// The item whose rows the output `name` arranges to publish.
+    fn published_rows(s: &Scope, name: &str) -> usize {
+        let export = s.exports.iter().find(|e| e.name == name).unwrap();
+        let Ref::Local(i) = export.value else { panic!("a local index") };
+        let Item::Op(Node::Arrange(Ref::Local(rows))) = s.items[i] else { panic!("an arrange of a local item") };
+        rows
+    }
+
     /// The half join reading item `i`'s output as its stream, and whether it is strict.
     fn stream_reader(s: &Scope, i: usize) -> Vec<bool> {
         s.items.iter().filter_map(|item| match item {
@@ -279,7 +287,7 @@ mod tests {
         let Item::Op(Node::Linear { ops: shared_ops, .. }) = &prog.root.items[*shared] else { panic!("shared lift") };
         assert!(matches!(shared_ops.as_slice(), [.., LinearOp::Lift, LinearOp::Filter(_), LinearOp::Negate]));
         assert_eq!(stream_reader(&prog.root, filtered), vec![true]);
-        assert!(matches!(prog.root.exports.iter().find(|e| e.name == "live").unwrap().value, Ref::Local(i) if i == *shared));
+        assert_eq!(published_rows(&prog.root, "live"), *shared);
     }
 
     #[test]
@@ -292,9 +300,7 @@ mod tests {
             output lifted = la;
         "#);
         assert_eq!(inserted, 1, "the edge to the strict half join is filtered");
-        let lifted = prog.root.exports.iter().find(|e| e.name == "lifted").unwrap();
-        let Ref::Local(i) = lifted.value else { panic!("a local") };
-        let Item::Op(Node::Linear { ops, .. }) = &prog.root.items[i] else { panic!("the lift") };
+        let Item::Op(Node::Linear { ops, .. }) = &prog.root.items[published_rows(&prog.root, "lifted")] else { panic!("the lift") };
         assert!(matches!(ops.last(), Some(LinearOp::Lift)), "the export reads the lift unfiltered");
         let (_, live) = rewrite(r#"
             input a : ((int, int), ());

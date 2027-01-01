@@ -97,7 +97,8 @@ fn dead_child_exports_remap_parent_and_sibling_readers() {
     assert!(dead_code::run(&mut p.root) > 0);
     let Item::Sub(s) = &p.root.items[0] else { panic!("expected s") };
     assert_eq!(s.exports.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["b", "c"]);
-    assert_eq!(p.root.exports[0].value, Ref::ChildExport(0, 0));
+    let Ref::Local(out) = p.root.exports[0].value else { panic!("expected an index") };
+    assert!(matches!(p.root.items[out], Item::Op(Node::Arrange(Ref::ChildExport(0, 0)))));
     let Item::Sub(t) = &p.root.items[1] else { panic!("expected t") };
     assert_eq!(t.imports[0].from, Source::Parent(Ref::ChildExport(0, 0)));
     assert_eq!(t.imports[1].from, Source::Parent(Ref::ChildExport(0, 1)));

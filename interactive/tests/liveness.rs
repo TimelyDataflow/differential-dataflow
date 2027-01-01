@@ -24,8 +24,9 @@ fn unread_operators_and_recursive_scopes_are_removed() {
     interactive::passes::optimize(&mut optimized);
     assert_eq!(optimized.root.imports.len(), 1);
     assert_eq!(optimized.root.imports[0].from, Source::Feed(0.into()));
-    assert_eq!(optimized.root.items.len(), 1);
-    assert_eq!(optimized.root.labels, ["used"]);
+    // The map, and the index to publish.
+    assert_eq!(optimized.root.items.len(), 2);
+    assert_eq!(optimized.root.labels, ["used", "out"]);
     let inputs = vec![vec!["1 val=2".to_string(), "2 val=3".to_string()]];
     let run = |p: &Program| {
         let mut rows = interactive::server::evaluate(timely::Config::process(1), p, &inputs)["out"].rows();
@@ -105,6 +106,6 @@ fn dead_code_switch_controls_pruning_before_fusion() {
     let pruned = run(on);
     assert_eq!(pruned.root.imports.len(), 2);
     assert!(pruned.root.imports.iter().all(|i| matches!(i.from, Source::Feed(_))));
-    assert_eq!(pruned.root.items.len(), 1); // Removing the dead reader exposes fusion.
+    assert_eq!(pruned.root.items.len(), 2); // Removing the dead reader exposes fusion. The output's index stays.
     assert!(!pruned.root.names.iter().any(|(name, _)| name == "alias"));
 }

@@ -469,7 +469,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
     }
     for export in &scope.exports {
         if let Ref::Import(i) = &export.value {
-            let mode = if depth == 0 { if imports[*i] { "publish index" } else { "arrange rows" } }
+            let mode = if depth == 0 { "publish index" }
                 else if scope.kind == crate::scope_ir::ScopeKind::Region { "pass through" } else { "rows" };
             readers[*i].push(format!("output {} ({mode})", quote(&export.name)));
         }
@@ -518,7 +518,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
         let action = if scope.kind == crate::scope_ir::ScopeKind::Loop { "read rows; leave scope and truncate its time coordinate" }
         else if depth > 0 { form(crate::scope_ir::indexed(&scope.items, &imports, &export.value)) }
         else if crate::scope_ir::indexed(&scope.items, &imports, &export.value) { "publish existing arrangement" }
-        else { "build export arrangement" };
+        else { "missing arrangement" };
         writeln!(out, "{indent}  output {} = {} : {}; renderer: {action}", quote(&export.name), names.of(&export.value), shape(shapes.exports[i].clone())).unwrap();
     }
     writeln!(out, "{indent}}}").unwrap();

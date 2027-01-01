@@ -153,7 +153,8 @@ fn two_readers_reuse_the_producers_index() {
                 &|t| server.source_shape(t), &passes).unwrap();
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
-            assert!(!ddp.contains("| arrange;"), "{ddp}");
+            // Only the two outputs, which leave the loop as rows.
+            assert_eq!(ddp.matches("| arrange;").count(), 2, "{ddp}");
             // The plan can be authored directly, without any passes.
             let replay = report(&ddp, Config::none());
             assert!(plan.compare_final(&replay).is_empty());

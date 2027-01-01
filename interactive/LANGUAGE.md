@@ -35,7 +35,7 @@ A collection is a multiset of rows that changes over time.
 A row can have any shape.
 `map`, `flatmap`, `filter`, `join_function`, `+`, `distinct` and `count` take rows of any shape.
 The operators that read or build an index need rows that are `(key, value)` pairs: `arrange`, `join`, `half_join` and the reductions `min`, `collect` and `reduce`.
-So do `lift` and `scale`, which read the value, and each `output`, which is published as an index.
+So do `lift` and `scale`, which read the value, and each program `output`, which is published as an index.
 Write `map(x -> (x, ()))` to use a whole row as the key.
 Each update carries a row, a time and a diff. Inputs and published outputs use signed integer diffs.
 Inside a program, a diff can also be a nonempty tuple of diffs. Addition and negation act field by field.
@@ -108,7 +108,7 @@ A join fragment takes a struct apart with the same pattern, as the tuple of its 
 | `feed x : shape;` or `feed label as x : shape;` | open a writable [port](#inputs) named `x` |
 | `input x : shape;` or `input label as x : shape;` | read an [arrangement](#inputs) as `x`, or declare a function parameter |
 | `let x = expr;` or `let x : shape = expr;` | name a collection, optionally specifying the shape of its rows |
-| `output x = expr;` | bind `x` like a `let`, and export it from the function or publish it as `PROGRAM::x` |
+| `output x = expr;` | bind and publish an index as `PROGRAM::x`, or return `x` from a function |
 | `let name = region { ... };` | group a computation at the enclosing time |
 | `let name = loop { ... };` | add a round coordinate and iterate to a fixed point (see [Iteration](#iteration)) |
 | `let name = call f { arg = expr, ... };` | bind the named outputs of a [collection function](#collection-functions-experimental) |
@@ -140,6 +140,8 @@ A letter that Unicode can write in two ways, such as `é`, is one letter, in pro
 There are no quoted names.
 
 An output's name is available throughout the body, including before its definition.
+In a program, the name refers to the published index.
+In a function, it refers to the result of the expression, which can be rows or an index.
 It belongs to the output alone: an input, `let` or loop beside it needs another name, as `input top as rows : shape;` gives an input.
 Declare outputs at the root of a program or function, not inside a region or loop.
 
@@ -402,7 +404,7 @@ A loop's round is the last coordinate of `lift`'s time.
 | `arrange` | a fresh index of the collection by key |
 | `inspect("tag")` | the collection unchanged, with its updates printed to the server's stdout |
 
-Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
+Both inputs of `join`, the lookup side of `half_join`, the input of `reduce` and each program output require an index.
 Lowering inserts `arrange` wherever the input lacks one.
 A root `input`, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
 A region also passes indexes back to its parent.
@@ -410,18 +412,20 @@ A `feed`, a feedback variable, or a result leaving a loop supplies rows.
 
 Lowering keeps every written `arrange`.
 Each one left after optimization builds a fresh index, even on an indexed collection.
-Publishing a root output uses its existing index or builds one from rows.
+Lowering binds the output name to the resulting index, so readers of that name share it.
 Root feedback also arranges its updates to cancel opposite weights before advancing time.
 
 ```
 feed rows : (int, int);
-let low = rows | min;
-output direct = low;
-output copy = low | arrange;
+output first = rows;
+output low = first | min;
+output copy = first | arrange;
 ```
 
-With passes off, `direct` publishes the index maintained by `min` and `copy` builds a separate index over the same rows.
-The default passes remove the extra `arrange`, so the two outputs share an index.
+Lowering inserts `arrange` for `first`.
+The `min` reads that index and supplies its own for `low`.
+With passes off, `copy` builds a separate index over the same rows as `first`.
+The default passes remove the extra `arrange`, so `first` and `copy` share an index.
 Use `ddir-plan --passes none` to inspect the unoptimized plan and `DDIR_PASSES=none` to run it on the server.
 
 ## Lambdas

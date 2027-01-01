@@ -321,11 +321,12 @@ The implementation has four parts.
 Consider `output pairs = x | join(y);` with two declared inputs.
 With `feed x` and `input y`, lowering inserts an `arrange` on `x`.
 The join uses the index supplied by `y` directly.
-Changing `y` to a `feed` asks the client to supply its updates and makes lowering insert a second `arrange`.
+Changing `y` to a `feed` asks the client to supply its updates and makes lowering insert an `arrange` for `y` too.
 The same rule applies when a loop or region reads an index from its parent.
 An index can also leave a region intact.
 Leaving a loop drops the round coordinate and produces rows.
-The host publishes the join result by building a separate index.
+The join produces rows, so lowering inserts an `arrange` for `pairs`.
+A reader of `pairs` inside the program uses the same index the host publishes.
 
 1. Parsing expands join fragments into ordinary expressions.
 2. `lower_tree_at_width` resolves dependencies into an ordered scope tree.
@@ -338,7 +339,8 @@ The host publishes the join result by building a separate index.
 4. The renderer reads each index where the tree supplies it.
    A row reader of an arrangement receives its updates.
    Each `arrange` left in the tree reads rows and builds a fresh index.
-   The renderer may still build indexes for root publication and to net root feedback.
+   The renderer publishes each output's index directly.
+   It still builds indexes to net root feedback.
 
 Both checks in step 3 are in [`validate`](src/validate.rs), which lists what must hold for a program to render.
 The renderer takes only a program that has passed it, and uses the lambdas it compiled.

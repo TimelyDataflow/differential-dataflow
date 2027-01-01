@@ -14,8 +14,9 @@ fn alpha_renamed_maps_keep_the_first_text_and_label() {
     let Item::Op(Node::Linear { ops, .. }) = &p.root.items[0] else { panic!() };
     let original = format!("{ops:?}");
     interactive::passes::optimize(&mut p);
-    assert_eq!(p.op_count(), 1);
-    assert_eq!(p.root.labels, ["a"]);
+    // The map, and the index that both outputs publish.
+    assert_eq!(p.op_count(), 2);
+    assert_eq!(p.root.labels, ["a", "a"]);
     let Item::Op(Node::Linear { ops, .. }) = &p.root.items[0] else { panic!() };
     assert_eq!(format!("{ops:?}"), original);
     assert_eq!(p.root.exports[0].value, p.root.exports[1].value);

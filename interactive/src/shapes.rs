@@ -181,10 +181,10 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
             let shape = match item {
                 st::Item::Op(node) => {
                     if let st::Node::Arrange(r) = node {
-                        // Lowering arranges what an operator reads as an index, so name that
-                        // operator: the author may not have written an `arrange`.
+                        // Lowering arranges what an operator or a root output reads as an index, so
+                        // name that reader: the author may not have written an `arrange`.
                         if let Some(Err(e)) = shapes.of(r).map(|c| c.pair()) {
-                            pass.conflicts.push(format!("{here}: {} {e}", index_reader(s, i)));
+                            pass.conflicts.push(format!("{here}: {} {e}", index_reader(s, i, at == "root")));
                         }
                     }
                     ItemShapes::Op(infer_node(node, &shapes, level, &here, &mut pass))
@@ -247,19 +247,24 @@ fn infer_scope(s: &st::Scope, mut imports: Vec<Option<CollShape>>, parent: Level
     }
 }
 
-/// The word for the first operator in `s` that reads item `i` as an index, or `arrange` if none does.
-fn index_reader(s: &st::Scope, i: usize) -> &'static str {
+/// The word for the first operator in `s` that reads item `i` as an index, or the output that
+/// publishes it if `s` is the root, or `arrange` if neither does.
+fn index_reader(s: &st::Scope, i: usize, root: bool) -> String {
     use crate::parse::Reducer as Word;
     let reads = |node: &st::Node| node.inputs().any(|(r, access)| access == st::Access::Index && *r == st::Ref::Local(i));
     let reader = s.items.iter().find_map(|item| match item { st::Item::Op(node) if reads(node) => Some(node), _ => None });
-    match reader {
+    let word = match reader {
         Some(st::Node::Join { .. }) => "join",
         Some(st::Node::HalfJoin { .. }) => "half_join",
         Some(st::Node::Reduce { reducer: Reducer::Expr(lambda), .. }) =>
             [(Word::Min, "min"), (Word::Collect, "collect")]
                 .into_iter().find(|(word, _)| word.lambda() == *lambda).map_or("reduce", |(_, name)| name),
-        _ => "arrange",
-    }
+        _ => match s.exports.iter().find(|e| root && e.value == st::Ref::Local(i)) {
+            Some(export) => return format!("output `{}`", export.name),
+            None => "arrange",
+        },
+    };
+    word.to_string()
 }
 
 /// Propagate new shapes only to their readers. Rescanning the whole scope per

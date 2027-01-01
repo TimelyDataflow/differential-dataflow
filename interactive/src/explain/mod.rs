@@ -946,8 +946,10 @@ pub fn try_explain_with(p: &Program, options: Options) -> Result<Program, String
     // become the program's exports.
     let ex_idx = root.s.items.len();
     root.s.items.push(Item::Sub(ex.s));
+    // The loop gives rows, and a program publishes indexes.
     for (name, j) in demand_exports {
-        root.export(name, Ref::ChildExport(ex_idx, j));
+        let index = root.op(Node::Arrange(Ref::ChildExport(ex_idx, j)));
+        root.export(name, index);
     }
     Ok(Program::new(root.s, width))
 }
