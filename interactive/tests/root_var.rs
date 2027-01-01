@@ -25,11 +25,12 @@ fn run(src: &'static str, epochs: Vec<Vec<&'static str>>) -> Vec<(Vec<(String, S
 
 /// `seen` is everything `x` ever held: it takes what is new at each epoch, one epoch later, and
 /// keeps it after `x` lets go.
+/// When `seen_set` gains a row and `fresh` loses it, the two updates must cancel before the next epoch.
 const REMEMBER: &str = r#"
     feed 0 as x : (int, ());
     var seen_set : (int, ());
     output fresh = x - (x | join(seen_set, (k, ((), ())) -> (k, ())));
-    set seen_set = seen_set + fresh;
+    set seen_set = seen_set + fresh | arrange;
     output seen = seen_set;
 "#;
 
@@ -64,7 +65,7 @@ const NESTED: &str = r#"
         let history = region {
             var seen : (int, ());
             let fresh = x - (x | join(seen, (k, ((), ())) -> (k, ())));
-            set seen = seen + fresh;
+            set seen = seen + fresh | arrange;
         };
     };
     output seen = bundle::history::seen;
