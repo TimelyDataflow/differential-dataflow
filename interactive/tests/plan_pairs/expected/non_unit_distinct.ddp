@@ -1,7 +1,3 @@
 -- Time lanes: epoch.
 feed 0 as rows : (int, int);
-let out_map = rows | map(x -> (x, ()));
-let out_idx = out_map | arrange;
-let out_reduce = out_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-let out_map2 = out_reduce | map((x, ()) -> x);
-output out = out_map2 | arrange;
+output out = rows | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x) | arrange;

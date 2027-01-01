@@ -1,5 +1,4 @@
 -- Time lanes: epoch.
 -- Imported histories advance to G = [0].
 input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
-let sent_from_map = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created)));
-output sent_from = sent_from_map | arrange;
+output sent_from = message | map((_, (_, created, author, country, _, _, _, _, _, _, _, _, _)) -> (country, (author, created))) | arrange;

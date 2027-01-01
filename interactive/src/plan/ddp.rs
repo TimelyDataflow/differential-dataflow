@@ -246,23 +246,58 @@ impl Names {
     }
 }
 
-/// Parent edges can remain unread when dead-code is off. DDP normally recreates
-/// these edges from readers, so spell an unused edge as an alias to retain it.
-fn unread_imports(scope: &Scope, names: &Names) -> Vec<(String, Ref)> {
-    if names.root { return Vec::new(); }
-    let mut read = vec![false; scope.imports.len()];
-    let mut mark = |r: &Ref| if let Ref::Import(i) = r { read[*i] = true; };
-    for (_, r) in &scope.names { mark(r); }
-    for bind in &scope.binds { mark(&bind.value); }
-    for export in &scope.exports { mark(&export.value); }
-    for item in &scope.items {
+/// Only an unnamed result read once along the same statement's pipeline can be inlined.
+/// Count aliases, exports and child imports too, as each needs a name to refer to.
+fn readers(scope: &Scope) -> (Vec<bool>, Vec<bool>) {
+    let labels = if scope.labels.len() == scope.items.len() { &scope.labels[..] } else { &[] };
+    let mut imports = vec![false; scope.imports.len()];
+    let mut seen = vec![false; scope.items.len()];
+    let mut inline = vec![false; scope.items.len()];
+    let mut mark = |r: &Ref, statement: Option<&String>| match r {
+        Ref::Import(i) => imports[*i] = true,
+        Ref::Local(i) => {
+            inline[*i] = !seen[*i] && statement.is_some_and(|label| labels.get(*i) == Some(label));
+            seen[*i] = true;
+        }
+        _ => {}
+    };
+    for (_, r) in &scope.names { mark(r, None); }
+    for bind in &scope.binds { mark(&bind.value, Some(&scope.vars[bind.var].name)); }
+    for export in &scope.exports { mark(&export.value, None); }
+    for (i, item) in scope.items.iter().enumerate() {
         match item {
-            Item::Op(node) => for r in node.refs() { mark(r); },
+            Item::Op(node) => {
+                let mut inputs = node.refs();
+                // Continue only from the preceding item. Moving a left input past
+                // the right one can reverse the two index builds of a self-join.
+                if !matches!(node, Node::Concat(_)) {
+                    if let Some(left) = inputs.next() {
+                        let adjacent = matches!(left, Ref::Local(j) if *j + 1 == i);
+                        mark(left, labels.get(i).filter(|_| adjacent));
+                    }
+                }
+                for r in inputs { mark(r, None); }
+            }
             Item::Sub(child) => for import in &child.imports {
-                if let Source::Parent(r) = &import.from { mark(r); }
+                if let Source::Parent(r) = &import.from { mark(r, None); }
             },
         }
     }
+    // Lowering puts set bodies after all the definitions. Only the trailing
+    // pipelines can stay in set statements without crossing another definition.
+    let tail = inline.iter().rposition(|&step| !step).map_or(0, |i| i + 1);
+    for bind in &scope.binds {
+        if let Ref::Local(i) = bind.value {
+            if i < tail { inline[i] = false; }
+        }
+    }
+    (inline, imports)
+}
+
+/// Parent edges can remain unread when dead-code is off. DDP normally recreates
+/// these edges from readers, so spell an unused edge as an alias to retain it.
+fn unread_imports(scope: &Scope, names: &Names, read: &[bool]) -> Vec<(String, Ref)> {
+    if names.root { return Vec::new(); }
     if read.iter().all(|&read| read) { return Vec::new(); }
     let mut used = scope.names.iter().map(|(name, _)| name.clone())
         .chain(names.items.iter().cloned()).chain(names.vars.iter().cloned())
@@ -376,7 +411,8 @@ impl Printer<'_> {
         let exports = scope.exports.iter().zip(&local_exports)
             .filter(|(export, _)| !names.root && passes_on(export).is_none())
             .map(|(export, name)| (name, &export.value));
-        let unread = unread_imports(scope, &names);
+        let (inline, read) = readers(scope);
+        let unread = unread_imports(scope, &names, &read);
         // An output that names an item is printed as that item's definition.
         let mut heads: Vec<Option<String>> = vec![None; scope.items.len()];
         let mut outputs = BTreeMap::new();
@@ -393,6 +429,12 @@ impl Printer<'_> {
             let at = match r { Ref::Local(i) | Ref::ChildExport(i, _) => i + 1, _ => 0 };
             aliases_at[at].push((name, r));
         }
+        // Move each prefix into its sole reader so a long pipeline needs no repeated copying.
+        let start = |r: &Ref, prefixes: &mut [Option<String>]| match r {
+            Ref::Local(i) if inline[*i] => prefixes[*i].take().unwrap(),
+            _ => names.of(r),
+        };
+        let mut prefixes = vec![None; scope.items.len()];
         aliases(&aliases_at[0], &names, &mut defined, &indent, out);
         for (i, item) in scope.items.iter().enumerate() {
             match item {
@@ -403,16 +445,21 @@ impl Printer<'_> {
                     writeln!(out, "{indent}}};").unwrap();
                 }
                 Item::Op(node) => {
-                    let name = names.items[i].clone();
-                    let head = heads[i].take().unwrap_or_else(|| format!("let {name}"));
-                    self.node(node, &head, &names, shapes, level, &indent, out)?;
-                    defined.insert(name);
+                    let expr = self.node(node, |r| start(r, &mut prefixes), &names, shapes, level)?;
+                    if inline[i] {
+                        prefixes[i] = Some(expr);
+                    } else {
+                        let name = names.items[i].clone();
+                        let head = heads[i].take().unwrap_or_else(|| format!("let {name}"));
+                        writeln!(out, "{indent}{head} = {expr};").unwrap();
+                        defined.insert(name);
+                    }
                 }
             }
             aliases(&aliases_at[i + 1], &names, &mut defined, &indent, out);
         }
         for bind in &scope.binds {
-            writeln!(out, "{indent}set {} = {};", names.vars[bind.var], names.of(&bind.value)).unwrap();
+            writeln!(out, "{indent}set {} = {};", names.vars[bind.var], start(&bind.value, &mut prefixes)).unwrap();
         }
         for (export, local) in scope.exports.iter().zip(local_exports) {
             let value = names.of(&export.value);
@@ -426,11 +473,11 @@ impl Printer<'_> {
         Ok(())
     }
 
-    fn node(&mut self, node: &Node, head: &str, names: &Names, shapes: &ScopeShapes, level: crate::level::Level, indent: &str, out: &mut String) -> Result<(), String> {
-        let expr = match node {
+    fn node(&mut self, node: &Node, start: impl FnOnce(&Ref) -> String, names: &Names, shapes: &ScopeShapes, level: crate::level::Level) -> Result<String, String> {
+        Ok(match node {
             Node::Linear { input, ops } => {
                 let mut row = shapes.of(input).map(|s| s.row);
-                let mut expr = names.of(input);
+                let mut expr = start(input);
                 for op in ops {
                     let shape = row.clone();
                     let (word, lambda) = match op {
@@ -446,16 +493,16 @@ impl Printer<'_> {
                 expr
             }
             Node::Concat(refs) => refs.iter().map(|r| names.of(r)).collect::<Vec<_>>().join(" + "),
-            Node::Arrange(r) => format!("{} | arrange", names.of(r)),
-            Node::Join { left, right, projection } if projection.returns_input() => format!("{} | join({})", names.of(left), names.of(right)),
+            Node::Arrange(r) => start(r) + " | arrange",
+            Node::Join { left, right, projection } if projection.returns_input() => start(left) + &format!(" | join({})", names.of(right)),
             Node::Join { left, right, projection } => {
                 let input = shapes.of(left).zip(shapes.of(right)).and_then(|(l, r)| l.join_row(&r).ok());
-                format!("{} | join({}, {})", names.of(left), names.of(right), self.lambda(projection, input)?)
+                start(left) + &format!(" | join({}, {})", names.of(right), self.lambda(projection, input)?)
             }
-            Node::HalfJoin { stream, arrangement, strict, projection } if projection.returns_input() => format!("{} | half_join({}, {})", names.of(stream), names.of(arrangement), u8::from(*strict)),
+            Node::HalfJoin { stream, arrangement, strict, projection } if projection.returns_input() => start(stream) + &format!(" | half_join({}, {})", names.of(arrangement), u8::from(*strict)),
             Node::HalfJoin { stream, arrangement, strict, projection } => {
                 let input = shapes.of(stream).zip(shapes.of(arrangement)).and_then(|(s, a)| s.half_join_row(&a).ok());
-                format!("{} | half_join({}, {}, {})", names.of(stream), names.of(arrangement), u8::from(*strict), self.lambda(projection, input)?)
+                start(stream) + &format!(" | half_join({}, {}, {})", names.of(arrangement), u8::from(*strict), self.lambda(projection, input)?)
             }
             Node::Reduce { input, reducer, limit } => {
                 let word = match reducer {
@@ -464,14 +511,12 @@ impl Printer<'_> {
                         format!("reduce({}{})", limit_text(*limit), self.lambda(l, input)?)
                     }
                 };
-                format!("{} | {word}", names.of(input))
+                start(input) + " | " + &word
             }
             Node::Inspect { input, label } => {
-                format!("{} | inspect({})", names.of(input), quoted(label)?)
+                start(input) + &format!(" | inspect({})", quoted(label)?)
             }
-        };
-        writeln!(out, "{indent}{head} = {expr};").unwrap();
-        Ok(())
+        })
     }
 }
 
@@ -582,7 +627,7 @@ mod tests {
         let ddp = report.emit_ddp().unwrap().text;
         assert!(ddp.contains("output relay = x;"), "{ddp}");
         assert!(ddp.contains("Reuse the bound trace's index."), "{ddp}");
-        assert!(!ddp.contains("| arrange;"), "{ddp}");
+        assert!(!ddp.contains("| arrange"), "{ddp}");
     }
 
     #[test]
@@ -615,6 +660,53 @@ mod tests {
             stages: vec![super::super::stage("as lowered", program, &|_| None)],
             unresolved: Vec::new(), exports, context: Context::new(text), as_of: vec![0],
         }
+    }
+
+    #[test]
+    fn same_graph_preserves_different_definition_boundaries() {
+        let inline = "output out = merged | map(((a, _), ()) -> (a, ())) | arrange;";
+        let named = "let selected = merged | map(((a, _), ()) -> (a, ()));\noutput out = selected | arrange;";
+        let program = |body| lowered(&format!("feed merged : ((int, int), ());\n{body}"));
+        assert!(program(inline).compare_final(&program(named)).is_empty());
+        for body in [inline, named] {
+            let before = program(body);
+            let printed = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+            assert!(printed.ends_with(&format!("\n{body}\n")), "{printed}");
+            let after = lowered(&printed);
+            assert!(before.compare_final(&after).is_empty(), "{printed}");
+            assert_eq!(printed, after.emit_ddp_at(DdpStage::Lowered).unwrap().text);
+        }
+    }
+
+    #[test]
+    fn self_join_keeps_both_indexes_in_order_without_optimization() {
+        let before = lowered("feed x : (int, int); output out = x | join(x);");
+        let text = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+        assert_eq!(text.matches("| arrange").count(), 3, "{text}");
+        assert!(before.compare_final(&lowered(&text)).is_empty(), "{text}");
+    }
+
+    #[test]
+    fn set_pipeline_stays_before_the_next_sets_index_builds() {
+        let before = lowered("feed x : (int, int);
+            var a : (int, int);
+            var b : (int, (int, int));
+            set a = x | min;
+            set b = x | join(x);
+            output out = a;
+            output out2 = b;");
+        let text = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+        assert!(before.compare_final(&lowered(&text)).is_empty(), "{text}");
+    }
+
+    #[test]
+    fn shared_anonymous_prefix_gets_one_binding() {
+        let before = plan("feed x : (int, int); output out = x | join(x);");
+        let text = before.emit_ddp().unwrap().text;
+        assert_eq!(text.matches("| arrange").count(), 2, "{text}"); // the shared input and the output
+        assert!(text.contains("let x_idx = x | arrange;"), "{text}");
+        assert!(text.contains("output out = x_idx | join(x_idx) | arrange;"), "{text}");
+        assert!(before.compare_final(&lowered(&text)).is_empty(), "{text}");
     }
 
     #[test]
@@ -734,7 +826,7 @@ mod tests {
             output rows = a + more + shared;
         "#);
         assert!(text.contains("let shared = a + b;"), "{text}");
-        assert!(text.contains("a + b + shared + a + shared;"), "{text}");
+        assert!(text.contains("a + b + shared + a + shared | arrange;"), "{text}");
     }
 
     #[test]
@@ -847,7 +939,8 @@ mod tests {
     fn composed_reductions_and_as_of_filters_are_printed() {
         let before = plan(include_str!("../../bench/txn/maintained.ddp"));
         let output = before.emit_ddp().unwrap();
-        assert!(output.text.contains("let best = best_idx | reduce("));
+        let best = output.text.lines().find(|line| line.trim().starts_with("let best = ")).unwrap();
+        assert!(best.contains("| arrange | reduce(limit 1,"), "{best}");
         assert!(!output.text.contains("Added by"));
         assert_eq!(output.lambdas.graph_changed, 0);
         assert_eq!(lowered(&output.text).exports, before.exports);

@@ -1,14 +1,9 @@
 --- lowered
 +++ optimized
-@@ -1,9 +1,4 @@
+@@ -1,4 +1,4 @@
  -- Time lanes: epoch.
  feed 0 as rows : (int, ());
--let rows_idx = rows | arrange;
--let arranged = rows_idx | arrange;
--let counts_map = arranged | map((k, ()) -> k);
--let counts_map2 = counts_map | map(x -> (x, ()));
--let counts_idx = counts_map2 | arrange;
--let counts_reduce = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
--output counts = counts_reduce | arrange;
+-let arranged = rows | arrange | arrange;
+-output counts = arranged | map((k, ()) -> k) | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1))) | arrange;
 +let arranged = rows | arrange;
 +output counts = arranged | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));

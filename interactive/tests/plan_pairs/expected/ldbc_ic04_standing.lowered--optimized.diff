@@ -1,16 +1,10 @@
 --- lowered
 +++ optimized
-@@ -1,11 +1,9 @@
+@@ -1,7 +1,6 @@
  -- Time lanes: epoch.
  -- Imported histories advance to G = [0].
  input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int)); -- Reuse the bound trace's index.
 -input friend : (int, (int, int)); -- Reuse the bound trace's index.
  input tag : (int, (List(int), int)); -- Reuse the bound trace's index.
  input mtag_by_tag as mtag : (int, int); -- Reuse the bound trace's index.
--let posts_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq);
--let posts_map = posts_filter | map((id, (_, created, who, _, _, _, _, _, _, _, _, _, _)) -> (who, (id, created)));
--output posts = posts_map | arrange;
-+let posts_rows = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((id, (_, created, who, _, _, _, _, _, _, _, _, _, _)) -> (who, (id, created)));
-+output posts = posts_rows | arrange;
- let tags_join = mtag | join(tag, (t, (m, (name, _))) -> (m, (t, name)));
- output tags = tags_join | arrange;
+ output posts = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((id, (_, created, who, _, _, _, _, _, _, _, _, _, _)) -> (who, (id, created))) | arrange;

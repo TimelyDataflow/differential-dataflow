@@ -190,7 +190,7 @@ fn scale_and_count_make_a_sum() {
     for config in [Config::none(), Config::default(), Config::all()] { assert_eq!(run(text, config, 2), expected); }
     // One index, whose key is the row `scale` makes, and no map after it. The output publishes the count's.
     let plan = plan::report("feed 0 as rows : (int, int); output out = rows | scale | count;", &|_| None, &Config::default()).unwrap().emit_ddp().unwrap().text;
-    assert_eq!((plan.matches("| arrange;").count(), plan.matches("| map(").count()), (1, 1), "{plan}");
+    assert_eq!((plan.matches("| arrange").count(), plan.matches("| map(").count()), (1, 1), "{plan}");
 }
 
 /// A `distinct` of bare rows is an index, and each reader that pairs the rows again uses that index:
@@ -201,7 +201,7 @@ fn a_distinct_is_the_index_its_readers_use() {
         let text = format!("feed 0 as edges : (int, int); let nodes = edges | map((a, _) -> a) | distinct; {body}");
         let count = |config: Config| {
             let text = plan::report(&text, &|_| None, &config).unwrap().emit_ddp().unwrap().text;
-            (text.matches("| arrange;").count(), text.matches("| map(").count())
+            (text.matches("| arrange").count(), text.matches("| map(").count())
         };
         (count(Config { compose_maps: false, ..Config::default() }).0, count(Config::default()))
     };

@@ -1,4 +1,3 @@
 -- Time lanes: epoch.
 feed 0 as rows : (int, ());
-let out_map = rows | map((k, ()) -> (k call plan_pair_identity, ()));
-output out = out_map | arrange;
+output out = rows | map((k, ()) -> (k call plan_pair_identity, ())) | arrange;

@@ -1,10 +1,9 @@
 --- lowered
 +++ optimized
-@@ -1,6 +1,5 @@
+@@ -1,5 +1,4 @@
  -- Time lanes: epoch.
  feed 0 as rows : ((int, int), ());
 -let left = rows | map((row, ()) -> (row, ()));
 -let merged = rows + left;
 +let merged = rows + rows;
- let out_map = merged | map(((a, _), ()) -> (a, ()));
- output out = out_map | arrange;
+ output out = merged | map(((a, _), ()) -> (a, ())) | arrange;

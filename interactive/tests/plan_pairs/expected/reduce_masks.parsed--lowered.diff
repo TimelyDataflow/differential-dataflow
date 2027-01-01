@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,10 +1,33 @@
+@@ -1,10 +1,11 @@
 +-- Time lanes: epoch.
  feed 0 as rows : ((int, int), ());
 -let counted_rows = rows | map((k, ()) -> k) | count;
@@ -12,33 +12,11 @@
 -output collected = values | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | map((k, _) -> (k, ()));
 -let custom_rows = values | reduce((_, vals) -> vals map ((v, d) -> (v, (d, 2) mul)));
 -output custom = custom_rows | map((k, (_, v)) -> ((k, v), ()));
-+let counted_rows_map = rows | map((k, ()) -> k);
-+let counted_rows_map2 = counted_rows_map | map(x -> (x, ()));
-+let counted_rows_idx = counted_rows_map2 | arrange;
-+let counted_rows = counted_rows_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
-+let out_map = counted_rows | map(((a, _), n) -> (a, n));
-+output out = out_map | arrange;
-+let values_idx = values | arrange;
-+let minimum_reduce = values_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
-+let minimum_map = minimum_reduce | map((k, (_, v)) -> (k, ((), v)));
-+output minimum = minimum_map | arrange;
-+let unique_map = values | map(x -> (x, ()));
-+let unique_idx = unique_map | arrange;
-+let unique_reduce = unique_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
-+let unique_map2 = unique_reduce | map((x, ()) -> x);
-+let unique_map3 = unique_map2 | map((k, (_, v)) -> (k, ((), v)));
-+output unique = unique_map3 | arrange;
-+let counted_map = values | map((k, _) -> k);
-+let counted_map2 = counted_map | map(x -> (x, ()));
-+let counted_idx = counted_map2 | arrange;
-+let counted_reduce = counted_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
-+let counted_map3 = counted_reduce | map((k, _) -> (k, ()));
-+output counted = counted_map3 | arrange;
-+let values_idx2 = values | arrange;
-+let collected_reduce = values_idx2 | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist);
-+let collected_map = collected_reduce | map((k, _) -> (k, ()));
-+output collected = collected_map | arrange;
-+let values_idx3 = values | arrange;
-+let custom_rows = values_idx3 | reduce((_, vals) -> vals map ((v, d) -> (v, (d, 2) mul)));
-+let custom_map = custom_rows | map((k, (_, v)) -> ((k, v), ()));
-+output custom = custom_map | arrange;
++let counted_rows = rows | map((k, ()) -> k) | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
++output out = counted_rows | map(((a, _), n) -> (a, n)) | arrange;
++output minimum = values | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | map((k, (_, v)) -> (k, ((), v))) | arrange;
++output unique = values | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x) | map((k, (_, v)) -> (k, ((), v))) | arrange;
++output counted = values | map((k, _) -> k) | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1))) | map((k, _) -> (k, ())) | arrange;
++output collected = values | arrange | reduce((_, vals) -> let lists = vals map ((v, d) -> (v, (0, d) range) cap_list map ((v, _) -> v)) in let flat = lists flatten in (flat, 1) enlist) | map((k, _) -> (k, ())) | arrange;
++let custom_rows = values | arrange | reduce((_, vals) -> vals map ((v, d) -> (v, (d, 2) mul)));
++output custom = custom_rows | map((k, (_, v)) -> ((k, v), ())) | arrange;

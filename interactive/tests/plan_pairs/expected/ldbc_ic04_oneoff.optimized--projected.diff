@@ -1,15 +1,15 @@
 --- optimized
 +++ projected
-@@ -16,9 +16,10 @@
- let before = before_idx | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+@@ -7,8 +7,10 @@
+ let seen = request | map(((rid, who, start, days), ()) -> (who, (rid, start, (start, (days, 86400000) mul) add))) | arrange | join(friend, (_, (req, (f, _))) -> (f, req)) | arrange | join(posts, (_, ((rid, start, end), (m, created))) -> (m, (rid, created, start, end))) | arrange | join(tags, (_, ((rid, created, start, end), (t, name))) -> ((rid, t), (name, created, start, end)));
+ let before = seen | filter((_, (_, created, start, _)) -> (created, start) lt) | map((key, _) -> (key, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let during = seen | filter((_, (_, created, start, end)) -> ((created, start) ge, (created, end) lt) all);
- let during_idx = during | arrange;
--let fresh_join = during_idx | join(before, (key, (row, ())) -> (key, row));
-+let fresh_join = during_idx | join(before, arg -> let _call0 = let input = arg in let (key, (row, ())) = input in (key, row) in ((_call0.0.0, ()), (_call0.1.0, (), (), ())));
-+let fresh_map = during | map(arg -> let _call0 = let input = arg in input in ((_call0.0.0, ()), (_call0.1.0, (), (), ())));
- let fresh_neg = fresh_join | negate;
+-let fresh_neg = during | arrange | join(before, (key, (row, ())) -> (key, row)) | negate;
 -let fresh = during + fresh_neg;
++let fresh_join = during | arrange | join(before, arg -> let _call0 = let input = arg in let (key, (row, ())) = input in (key, row) in ((_call0.0.0, ()), (_call0.1.0, (), (), ())));
++let fresh_map = during | map(arg -> let _call0 = let input = arg in input in ((_call0.0.0, ()), (_call0.1.0, (), (), ())));
++let fresh_neg = fresh_join | negate;
 +let fresh = fresh_map + fresh_neg;
- let counts_map = fresh | map(((a, _), (b, _, _, _)) -> ((a, b), ()));
- let counts_idx = counts_map | arrange;
- let counts = counts_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+ let counts = fresh | map(((a, _), (b, _, _, _)) -> ((a, b), ())) | arrange | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
+ let ranked = counts | map(((rid, name), n) -> (rid, (n neg, name))) | arrange | reduce((_, vals) -> let positive = (vals map ((_, d) -> (d, 0) gt), (0, vals len) range) zip filter in let indices = ((0, (positive len, 10) min) range, positive) gather in let prefix = (indices, vals) gather in let ends = prefix map ((_, d) -> (d, 10) min) scan_add in let chosen = (prefix, ends) zip map (((item, d), end) -> let count = (d, 10) min in let before = (end, count) sub in let keep = (((10, before) sub, 0) max, count) min in ((keep, 0) gt, (item, keep))) filter in let ends = chosen map ((_, d) -> d) scan_add in (chosen, ends) zip map (((item, d), end) -> (item, ((end, d) sub, end) range) cap_list map ((item, rank) -> ((rank, item), 1))) flatten);
+ output answer = ranked | map((rid, (rank, (neg, name))) -> ((rid, rank), (name, neg neg))) | arrange;

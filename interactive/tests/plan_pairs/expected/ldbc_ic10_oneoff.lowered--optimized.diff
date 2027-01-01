@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -1,12 +1,8 @@
+@@ -1,21 +1,17 @@
  -- Time lanes: epoch.
  -- Imported histories advance to G = [0].
  feed 0 as request : ((int, int, int), ());
@@ -13,48 +13,15 @@
  input people : (int, (List(int), List(int), List(int), List(int), int, int)); -- Reuse the bound trace's index.
  input posts : (int, int); -- Reuse the bound trace's index.
  input likes : ((int, int), ()); -- Reuse the bound trace's index.
-@@ -16,16 +12,13 @@
- let hop1_idx2 = hop1 | arrange;
- let hop2 = hop1_idx2 | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
- let twohop_rows = hop1 + hop2;
--let twohop_filter = twohop_rows | filter((node, ((_, who, _), _)) -> (node, who) ne);
--let twohop_map = twohop_filter | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d));
--let twohop_idx = twohop_map | arrange;
-+let twohop_rows2 = twohop_rows | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d));
-+let twohop_idx = twohop_rows2 | arrange;
- let twohop_reduce = twohop_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
--let twohop = twohop_reduce | filter((_, d) -> (d, 2) eq);
--let cands_map = twohop | map(((rid, who, month, node), _) -> (node, (rid, who, month)));
--let cands_idx = cands_map | arrange;
-+let cands_rows = twohop_reduce | filter((_, d) -> (d, 2) eq) | map(((rid, who, month, node), _) -> (node, (rid, who, month)));
-+let cands_idx = cands_rows | arrange;
- let cands_join = cands_idx | join(people, (node, ((rid, who, month), (first, last, gender, town, bmonth, bday))) -> ((rid, who, node), (first, last, gender, town, month, bmonth, bday)));
--let cands_filter = cands_join | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any);
--let cands = cands_filter | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
-+let cands = cands_join | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any) | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
- let wrote_map = cands | map(((rid, who, node), _) -> (node, (rid, who)));
- let wrote_idx = wrote_map | arrange;
- let wrote = wrote_idx | join(posts, (node, ((rid, who), m)) -> ((rid, who, node, m), ()));
-@@ -34,18 +27,15 @@
- let liked_join = liked_idx | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m)));
- let liked_idx2 = liked_join | arrange;
- let liked_join2 = liked_idx2 | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ()));
--let liked_map2 = liked_join2 | map(x -> (x, ()));
--let liked_idx3 = liked_map2 | arrange;
--let liked_reduce = liked_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--let liked = liked_reduce | map((x, ()) -> x);
-+let liked_idx3 = liked_join2 | arrange;
-+let liked = liked_idx3 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
+ let hop1 = request | map(((rid, who, month), ()) -> (who, (rid, who, month))) | arrange | join(friend, (_, (req, (f, _))) -> (f, (req, 1)));
+ let hop2 = hop1 | arrange | join(friend, (_, ((req, _), (g, _))) -> (g, (req, 2)));
+-let twohop = hop1 + hop2 | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d)) | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist) | filter((_, d) -> (d, 2) eq);
+-let cands = twohop | map(((rid, who, month, node), _) -> (node, (rid, who, month))) | arrange | join(people, (node, ((rid, who, month), (first, last, gender, town, bmonth, bday))) -> ((rid, who, node), (first, last, gender, town, month, bmonth, bday))) | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any) | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
++let twohop_reduce = hop1 + hop2 | filter((node, ((_, who, _), _)) -> (node, who) ne) | map((node, ((rid, who, month), d)) -> ((rid, who, month, node), d)) | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
++let cands = twohop_reduce | filter((_, d) -> (d, 2) eq) | map(((rid, who, month, node), _) -> (node, (rid, who, month))) | arrange | join(people, (node, ((rid, who, month), (first, last, gender, town, bmonth, bday))) -> ((rid, who, node), (first, last, gender, town, month, bmonth, bday))) | filter((_, (_, _, _, _, month, bmonth, bday)) -> (((bmonth, month) eq, (bday, 21) ge) all, ((bmonth, ((month, 12) eq, 1, (month, 1) add) select) eq, (bday, 22) lt) all) any) | map((key, (first, last, gender, town, _, _, _)) -> (key, (first, last, gender, town)));
+ let wrote = cands | map(((rid, who, node), _) -> (node, (rid, who))) | arrange | join(posts, (node, ((rid, who), m)) -> ((rid, who, node, m), ()));
+-let liked = wrote | map(((rid, who, node, m), ()) -> (m, (rid, who, node))) | arrange | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m))) | arrange | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ())) | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x);
++let liked = wrote | map(((rid, who, node, m), ()) -> (m, (rid, who, node))) | arrange | join(tags_of, (m, ((rid, who, node), t)) -> ((who, t), (rid, node, m))) | arrange | join(likes, ((who, _), ((rid, node, m), ())) -> ((rid, who, node, m), ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  let points_map = liked | map(((rid, who, node, _), ()) -> ((rid, who, node), 1));
  let points_neg = liked | negate;
- let points_rows = wrote + points_neg;
- let points_map2 = points_rows | map(((rid, who, node, _), ()) -> ((rid, who, node), -1));
- let points = points_map + points_map2;
--let summed_rows = points | scale;
--let summed_map = summed_rows | map(x -> (x, ()));
--let summed_idx = summed_map | arrange;
-+let summed_rows = points | scale | map(x -> (x, ()));
-+let summed_idx = summed_rows | arrange;
- let summed = summed_idx | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
- let keys = cands | map((key, _) -> (key, ()));
- let keys_idx = keys | arrange;
+ let points_map2 = wrote + points_neg | map(((rid, who, node, _), ()) -> ((rid, who, node), -1));

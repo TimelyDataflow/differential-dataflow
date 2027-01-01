@@ -1,9 +1,8 @@
 --- parsed
 +++ lowered
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,4 @@
  enum Node = Leaf int | Pair (int, int);
 +-- Time lanes: epoch.
  feed 0 as fed : (Node, ());
 -output out = fed | inspect("echo");
-+let out_inspect = fed | inspect("echo");
-+output out = out_inspect | arrange;
++output out = fed | inspect("echo") | arrange;
