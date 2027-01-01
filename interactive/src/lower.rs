@@ -8,7 +8,7 @@
 //! (each emitting a `Bind`).
 //!
 //! Renaming local bindings or reordering independent statements can change slot numbers
-//! and construction order. For example, child scopes collect free names in sorted order.
+//! and construction order. For example, child scopes collect imports in sorted order.
 //! Each parent reference enters a child once, even if several names refer to it.
 //! Distinct computations remain distinct. Only an optimizer may decide to share them.
 

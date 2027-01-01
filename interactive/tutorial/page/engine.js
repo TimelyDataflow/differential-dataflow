@@ -163,11 +163,17 @@ function locate(module, { nameIn }, program, width, message) {
     const at = packed.indexOf('->' + body);
     if (at >= 0) return line(where[at]);
   }
-  if ((m = message.match(/unresolved name `([^`]+)`/))) {
-    for (let at = 0; at < program.length;) {
-      const [name, after] = nameIn(program.slice(at));
-      if (name === m[1]) return line(at);
-      at = name ? program.length - after.length : at + 1;
+  const bare = message.match(/bare name `([^`]+)` is not local to `::([^`]+)`/);
+  if ((m = bare ?? message.match(/unresolved name `([^`]+)`/))) {
+    // An outer declaration can precede or follow the use. Start inside the named scope.
+    const path = bare ? bare[2].split('::') : [];
+    const code = program.replace(/"[^"]*"|--.*|#.*/g, s => ' '.repeat(s.length));
+    for (let at = 0; at < code.length;) {
+      const [name, after] = nameIn(code.slice(at));
+      if (path.length) {
+        if (name === path[0] && /^\s*(?:=\s*(?:region|loop)|:)\s*\{/.test(after)) path.shift();
+      } else if (name === m[1] && !code.slice(0, at).trimEnd().endsWith('::')) return line(at);
+      at = name ? code.length - after.length : at + 1;
     }
     return;
   }
