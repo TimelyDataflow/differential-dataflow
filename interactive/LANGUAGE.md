@@ -272,26 +272,27 @@ A sugar's expansion is shown next to it, and writing the expansion gives the sam
 
 ### Linear operators
 
-The reference form is `join_function((k, v) -> list)`.
-Each row becomes the lambda's `List` of `(row, time, diff)`, at the row's time joined with `time`, with the two diffs multiplied.
+The reference form is `join_function(x -> list)`.
+For each input row `x`, the lambda supplies a `List` of `(row, time, diff)` updates.
+Each output time is the coordinate-wise maximum of the two times, and each output diff is the product of the two diffs.
+At least one diff must be an integer, which scales each field of the other.
 The `time` is a tuple with one integer per [time coordinate](#time-and-scopes).
 A zero leaves that coordinate unchanged.
-The expansions below assume a single coordinate.
+The expansions below assume a single coordinate and a scope where `join_function` is allowed.
 
 | Sugar | Expansion |
 |---|---|
-| `map((k, v) -> (k2, v2))` | `join_function((k, v) -> ((k2, v2), (0), 1) enlist)` |
-| `filter((k, v) -> mask)` | `join_function((k, v) -> (mask, ((k, v), (0), 1)) enlist filter)` |
-| `flatmap((k, v) -> rows)` | `join_function((k, v) -> rows map (r -> (r, (0), 1)))` |
-| `scale` with integer factor | `join_function((x, r) -> (x, (0), r) enlist)` |
-| `negate` | `join_function((k, v) -> ((k, v), (0), -1) enlist)` |
+| `map(x -> y)` | `join_function(x -> (y, (0), 1) enlist)` |
+| `filter(x -> mask)` | `join_function(x -> (mask, (x, (0), 1)) enlist filter)` |
+| `flatmap(x -> rows)` | `join_function(x -> rows map (r -> (r, (0), 1)))` |
+| `scale` | `join_function((x, r) -> (x, (0), r) enlist)` |
+| `negate` | `join_function(x -> (x, (0), -1) enlist)` |
 | `delay((k, v) -> t)` | `join_function((k, v) -> ((k, v), t, 1) enlist)` |
 
 A `filter` keeps the rows where `mask` is a nonzero `int`.
 At greater widths, replace `(0)` with a tuple of zeros, such as `(0, 0)` one loop down.
 
 The `scale` operator takes `(x, r)` to the row `x`, of any shape, at the same time and multiplies the diff by `r`.
-Either the diff or `r` must be an integer. The other can be a tuple, in which case each field is scaled.
 For example, retracting two copies of `((k, v), 3)` retracts six copies of `(k, v)`.
 
 To maintain a count and a sum in one arrangement, give each value `v` the weight `(1, v)` and count the keys.

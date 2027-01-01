@@ -347,6 +347,12 @@ fn projection(key: String, val: String, arity: usize) -> Lambda {
 /// A filter of explain's own, from the lambda text of its 0/1 mask.
 fn predicate(body: String) -> Lambda { slot(2, &[], |_| body) }
 
+// Reading past the singleton gives zero at the factor's shape.
+// Compare the whole factor so (0, 7) and (1, -1) both contribute.
+fn nonzero_factor(factor: &str) -> String {
+    format!("({factor}, (1, {factor} enlist) get) ne")
+}
+
 /// A user row `(K, V)` as an envelope row `(K, (V))`, with an empty chain.
 fn envelope() -> Lambda { projection(var(0), tup(vec![var(1)]), 2) }
 
@@ -541,7 +547,7 @@ impl Sb {
             format!("({}, {}) cap_list map ((source, row) -> (source, row))", var(0), out[0]));
         let exploded = self.linear(rekeyed, vec![LinearOp::FlatMap(list)]);
         // FlatMap's value is ((key, val), time, diff).
-        let nonzero = self.filter(exploded, predicate(format!("({}.2, 0) ne", var(1))));
+        let nonzero = self.filter(exploded, predicate(nonzero_factor("v.2")));
         let pair = self.project(nonzero, projection(format!("{}.0", var(1)), tup(vec![var(0), format!("{}.1", var(1))]), 2));
         let dep_keyed = self.project(dep_y, projection(tup(vec![var(0), f(1, 0)]), tup(fidx(1, 1, out_len + 2)), 2));
         // Wide value: (V_in, chain_in..., chain_out..., q, time).
@@ -1092,9 +1098,7 @@ impl<'a> Reverse<'a> {
                         let list = if let LinearOp::FlatMap(list) = op {
                             slot(2, &[(list, tup(vec![f(0, 0), var(1)]))], |out| out[0].clone())
                         } else {
-                            // Reading past the singleton gives zero at the factor's shape.
-                            // Compare the whole factor so (0, 7) and (1, -1) both contribute.
-                            slot(2, &[], |_| "let zero = (1, v enlist) get in ((v, zero) ne, k.0) enlist filter".into())
+                            slot(2, &[], |_| format!("({}, k.0) enlist filter", nonzero_factor("v")))
                         };
                         let (dep, out_len) = align(self.orig, ex, dep_this, path, target_path(&target));
                         let contrib = ex.emit_lookup_flatmap(dep, &side, out_len, &list);
