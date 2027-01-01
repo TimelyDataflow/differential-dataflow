@@ -15,8 +15,8 @@ const PROGRAM: &str = r#"
     let nodes = edges | map((a, _) -> (a, ())) | distinct;
     reach: {
         var seen : (int, ());
-        let next = seen | join(edges, (_, (_, dst)) -> (dst, ()));
-        set seen = nodes + next | distinct;
+        let next = seen | join(::edges, (_, (_, dst)) -> (dst, ()));
+        set seen = ::nodes + next | distinct;
     }
     output reached = reach::seen;
     output low = edges | lift | half_join(edges, 1, (k, ((_, v), t)) -> (k, (v, t))) | min;
@@ -131,8 +131,8 @@ fn each_property_is_checked_and_named() {
             ops.push(LinearOp::Scale);
         }),
         ("has no shape", |p| p.root.items.push(Item::Op(Node::Concat(Vec::new())))),
-        ("import `edges` is declared", |p| {
-            let import = child(p).imports.iter_mut().find(|i| i.name == "edges").unwrap();
+        ("import `::edges` is declared", |p| {
+            let import = child(p).imports.iter_mut().find(|i| i.name == "::edges").unwrap();
             import.shape = Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Unit]));
         }),
         // A lambda that cannot be typed at the shape it reads.

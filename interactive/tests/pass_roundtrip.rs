@@ -10,14 +10,14 @@ const REPROS: [(&str, &str); 9] = [
         output out = a | lift | half_join(b, 1, (k, ((x, _), t)) -> (k, (x, t)));"#),
     ("F1",
     r#"feed 0 as rows : (int, ());
-        s: { set x = rows; }
+        s: { set x = ::rows; }
         output out = rows;
         let unused = s::x;"#),
     ("F2",
     r#"feed 0 as rows : (int, int);
         s: {
-            let step = x | join(rows, (k,(l,r)) -> (k,l));
-            set x = (rows + step) | min;
+            let step = x | join(::rows, (k,(l,r)) -> (k,l));
+            set x = (::rows + step) | min;
         }
         let dead = rows | map((k,v) -> (v,k));
         output out = rows;"#),
@@ -28,7 +28,7 @@ const REPROS: [(&str, &str); 9] = [
     ("F4",
     r#"feed 0 as rows : (int, int);
         let alias = rows | map((k,v) -> (k,v));
-        s: { let both = rows + alias; }
+        s: { let both = ::rows + ::alias; }
         output out = s::both;"#),
     ("hoisted statements, exported aliases, and nested feedback",
     r#"feed 0 as rows : (int, int);
@@ -42,7 +42,7 @@ const REPROS: [(&str, &str); 9] = [
             set x = inner::reduced;
         }
         output out = outer::x;
-        output invariant = ::outer::inner::reduced;"#),
+        output invariant = outer::inner::reduced;"#),
     ("local arrangements survive ancestor reuse without structural cleanup (seed 20864)",
     r#"feed 0 as rows : (int, int);
         let twice = rows | arrange | arrange;
@@ -97,7 +97,7 @@ fn minimized_findings_roundtrip_with_every_pass_subset() {
 fn variable_declarations_remain_distinct_from_inferred_shapes() {
     for declaration in ["", "var x : (int, int);"] {
         let text = format!(r#"feed 0 as rows : (int, int);
-            s: {{ {declaration} set x = rows | map((k,v) -> (k,v)); }}
+            s: {{ {declaration} set x = ::rows | map((k,v) -> (k,v)); }}
             output out = rows;"#);
         let config = Config::parse("none,projection").unwrap();
         let report = plan::report(&text, &|_| None, &config).unwrap();
@@ -114,8 +114,8 @@ fn loop_and_region_remain_distinct_without_feedback() {
     let src = r#"
         feed 0 as region : (int, int);
         let loop = region;
-        let timed = loop { let x = loop | lift; };
-        let plain = region { let x = loop | lift; };
+        let timed = loop { let x = ::loop | lift; };
+        let plain = region { let x = ::loop | lift; };
         output one = plain::x;
         output two = timed::x;
     "#;
@@ -133,7 +133,7 @@ fn loop_and_region_remain_distinct_without_feedback() {
 fn region_participates_in_dependency_ordering_as_a_unit() {
     let src = r#"
         feed 0 as rows : (int, ());
-        let bundle = region { let a = rows; let b = c | negate; };
+        let bundle = region { let a = ::rows; let b = ::c | negate; };
         let c = bundle::a | negate;
         output out = bundle::b;
     "#;
@@ -145,13 +145,13 @@ fn region_participates_in_dependency_ordering_as_a_unit() {
 fn feedback_breaks_cycles_in_its_own_scope() {
     let parent = r#"
         feed 0 as x : (int, ());
-        let r = region { let next = x + s; };
+        let r = region { let next = ::x + ::s; };
         set s = r::next;
         output previous = s;
     "#;
     let nested = r#"
         feed 0 as x : (int, ());
-        let r = region { set s = next; };
+        let r = region { set s = ::next; };
         let next = x + r::s;
         output previous = r::s;
     "#;

@@ -517,9 +517,9 @@ Leaving the loop removes the round and returns to `()`.
 ```
 feed 0 as rows : (int, int);
 let bundle = region {
-    let low = rows | min;
+    let low = ::rows | min;
     let traversal = loop {
-        let scheduled = low | delay((_, d) -> (0, d)) | lift;
+        let scheduled = bundle::low | delay((_, d) -> (0, d)) | lift;
     };
 };
 output low = bundle::low;
@@ -585,7 +585,7 @@ For example, the parent can read a region's output to update a variable that the
 
 ```
 feed 0 as x : (int, ());
-let r = region { let next = x + s | arrange; };
+let r = region { let next = ::x + ::s | arrange; };
 set s = r::next;
 output previous = s;
 ```

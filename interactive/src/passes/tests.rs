@@ -32,9 +32,9 @@ fn composition_discards_arithmetic_and_uses_graphs() {
 
 #[test]
 fn a_join_reuses_the_index_behind_a_published_distinct() {
-    let join = "seen | map((a, b) -> ((a, b), ())) | join(marks, (k, ((), m)) -> (k, m))";
-    for reader in [format!("output hits = {join};"),
-                   format!("let r = region {{ let found = {join}; }}; output hits = r::found;")] {
+    let join = |path: &str| format!("{path}seen | map((a, b) -> ((a, b), ())) | join({path}marks, (k, ((), m)) -> (k, m))");
+    for reader in [format!("output hits = {};", join("")),
+                   format!("let r = region {{ let found = {}; }}; output hits = r::found;", join("::"))] {
         let p = optimized(&format!("
             feed edges : (int, int);
             feed marks : ((int, int), int);
@@ -96,7 +96,7 @@ fn dead_imports_keep_contracts_inputs_inspects_and_nested_readers() {
         input observed as observed_in : (int, int);
         let observed = observed_in | inspect("observed");
         input nested : (int, int);
-        child_scope: { let result = nested; }
+        child_scope: { let result = ::nested; }
         output out = republished;
         output child = child_scope::result;
     "#);
@@ -114,12 +114,12 @@ fn dead_imports_keep_contracts_inputs_inspects_and_nested_readers() {
 fn dead_child_exports_remap_parent_and_sibling_readers() {
     let mut p = program(r#"feed 0 as rows : (int, int);
         s: {
-            let a = rows | map((k,v) -> (v,k));
-            let b = rows | map((k,v) -> (k,(v,1) add));
-            let c = rows | map((k,v) -> (k,(v,2) add));
+            let a = ::rows | map((k,v) -> (v,k));
+            let b = ::rows | map((k,v) -> (k,(v,1) add));
+            let c = ::rows | map((k,v) -> (k,(v,2) add));
         }
         let unused = s::a;
-        t: { set x = s::b; let observed = s::c | inspect("observed"); }
+        t: { set x = ::s::b; let observed = ::s::c | inspect("observed"); }
         output out = s::b;
     "#);
     assert!(dead_code::run(&mut p.root) > 0);
@@ -138,7 +138,7 @@ fn dead_child_exports_remap_parent_and_sibling_readers() {
 #[test]
 fn identical_imports_merge_but_different_contracts_remain() {
     let mut p = program(r#"feed 0 as rows : (int, int);
-        s: { let a = rows; }
+        s: { let a = ::rows; }
         output out = rows;"#);
     let mut duplicate = p.root.imports[0].clone();
     duplicate.name = "alias".into();

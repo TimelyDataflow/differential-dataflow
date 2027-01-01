@@ -350,7 +350,7 @@ mod tests {
             input a : ((int, int), ());
             input b : ((int, int), ());
             s: {
-                let r = a | lift | half_join(b, 1, (k, ((x, y), t)) -> (k, (x, t))) | map((k, (x, _)) -> (k, x));
+                let r = ::a | lift | half_join(::b, 1, (k, ((x, y), t)) -> (k, (x, t))) | map((k, (x, _)) -> (k, x));
                 set x = (r + x) | distinct;
             }
             output r = s::x;

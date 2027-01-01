@@ -18,8 +18,8 @@ fn consumer() -> String {
         feed 0 as roots_in : ((int), ());
         let roots = roots_in | map(((n), ()) -> (n, ()));
         r: {{
-            let step = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-            set reach = roots + step | distinct;
+            let step = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+            set reach = ::roots + step | distinct;
         }}
         output hop = roots | join(edges, (n, (_, dst)) -> (dst, n));
         output degree = edges | map((k, _) -> k) | count;
@@ -163,7 +163,7 @@ fn two_readers_reuse_the_producers_index() {
     use interactive::plan;
     let text = r#"
         input edges as x : (int, int);
-        s: { let low = x | min; let bag = x | collect; }
+        s: { let low = ::x | min; let bag = ::x | collect; }
         output low = s::low;
         output bag = s::bag;
     "#;
@@ -260,8 +260,8 @@ fn regions_pass_indexes_in_both_directions() {
         input edges as x : (int, int);
         let bundle = region {
             let inner = region {
-                let rows = x;
-                let low = x | min;
+                let rows = ::x;
+                let low = ::x | min;
             };
         };
         output low = bundle::inner::low;

@@ -13,7 +13,7 @@ let seeds = literals + blank;
 -- This leaves precisely the cycles and their dependents without a value.
 let evaluation = loop {
     var values : (int, (float, int));
-    let ready = operations(i, (_, op, l, r)) * values(l, a) * values(r, b)
+    let ready = ::operations(i, (_, op, l, r)) * values(l, a) * values(r, b)
         |- (i, (op, a, b));
     let computed = ready | map((i, (op, (a, ea), (b, eb))) ->
         let zero = (b, 0.0) call feq in
@@ -29,7 +29,7 @@ let evaluation = loop {
         let fault = (((op, 3) eq, zero) all, 3, (finite, 0, 6) select) select in
         let err = (prior, prior, fault) select in
         (i, (((err, (v, 0.0) call feq) any, 0.0, v) select, err)));
-    set values = seeds + computed;
+    set values = ::seeds + computed;
 };
 
 -- One row per HTML cell, including errors and empty cells.
@@ -48,8 +48,8 @@ let edges = (refs | map((a, b) -> ((a, 0), b))) + (refs | map((a, b) -> ((b, 1),
 let starts = selected | flatmap((id, _) -> (id, [0, 1]) cap_list);
 let trace = loop {
     var visited : ((int, int), ());
-    let next = visited | join(edges, ((_, side), (_, id)) -> ((id, side), ()));
-    set visited = (starts | map(pair -> (pair, ()))) + next | distinct;
+    let next = visited | join(::edges, ((_, side), (_, id)) -> ((id, side), ()));
+    set visited = (::starts | map(pair -> (pair, ()))) + next | distinct;
 };
 let linked = trace::visited | map(((id, side), _) -> (id, side));
 output related = linked(id, side) * !selected(id, _) |- (id, side);

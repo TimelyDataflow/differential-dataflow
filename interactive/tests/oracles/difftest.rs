@@ -659,19 +659,19 @@ impl Gen {
             (l, self.expr(&seed.val, &env, true))
         };
         let mut src = "x".to_string();
-        let mut seed_src = seed.name.clone();
+        let mut seed_src = format!("::{}", seed.name);
         if self.rng.chance(30) {
             // This op is one scope below the root: epoch, then the loop's coordinate.
             let mut e = Env::new();
             let input = format!("({}, {})", self.pattern(&seed.key, &mut e), self.pattern(&seed.val, &mut e));
             body.push(Stmt::Let(Let {
-                name: "seeds".into(), var: false, src: seed.name.clone(),
+                name: "seeds".into(), var: false, src: seed_src,
                 ops: vec![Op::Plain { text: format!("delay({input} -> (0, (256, ({}, 0) max call bit_length) mul))", self.int(&e, 1, true)), same_shape: true }],
                 key: seed.key.clone(), val: seed.val.clone(),
             }));
             seed_src = "seeds".into();
         }
-        let mut step_ops = vec![Op::Join { other: edge.name.clone(), k, l, r, body: format!("({new_key}, {new_val})") }];
+        let mut step_ops = vec![Op::Join { other: format!("::{}", edge.name), k, l, r, body: format!("({new_key}, {new_val})") }];
         if self.rng.chance(30) {
             // A `min` loop's filter reads the node or the label, not both. One that weighs a label
             // against the node it flows to lets a node hold a label it cannot pass on, in place of
@@ -713,9 +713,10 @@ impl Gen {
     /// Every op is monotone and keeps ints bounded, so the loops end.
     fn unit_step(&mut self, key: &Sh, edge: &Coll, scope: &str) -> Vec<Stmt> {
         let mut out = Vec::new();
-        let (mut edge_name, mut edge_val) = (edge.name.clone(), edge.val.clone());
+        let mut edge_val = edge.val.clone();
         let parents: Vec<Coll> = self.colls.iter().filter(|c| c.positive).cloned().collect();
-        if self.rng.chance(50) {
+        let derived = self.rng.chance(50);
+        if derived {
             let parent = self.rng.pick(&parents).clone();
             let mut ops = Vec::new();
             let (pk, mut pv) = (parent.key.clone(), parent.val.clone());
@@ -730,11 +731,15 @@ impl Gen {
             let input = format!("({}, {})", self.pattern(&pk, &mut env), self.pattern(&pv, &mut env));
             let val = self.rng.pick(&[Sh::Int, Sh::Unit, Sh::pair()]).clone();
             ops.push(Op::Plain { text: format!("map({input} -> ({}, {}))", self.expr(key, &env, true), self.expr(&val, &env, true)), same_shape: false });
-            out.push(Stmt::Let(Let { name: "e".into(), var: false, src: parent.name.clone(), ops, key: key.clone(), val: val.clone() }));
-            edge_name = "e".into();
+            out.push(Stmt::Let(Let { name: "e".into(), var: false, src: format!("::{}", parent.name), ops, key: key.clone(), val: val.clone() }));
             edge_val = val;
         }
         let nested = self.rng.chance(30);
+        let edge_name = match (derived, nested) {
+            (false, _) => format!("::{}", edge.name),
+            (true, false) => "e".into(),
+            (true, true) => format!("{scope}::e"),
+        };
         let reader = if nested { "y" } else { "x" };
         let mut env = Env::new();
         let k = self.pattern(key, &mut env);
@@ -759,7 +764,7 @@ impl Gen {
             let inner = format!("{scope}n");
             out.push(Stmt::Scope { name: inner.clone(), body: vec![
                 Stmt::Let(Let { name: "st".into(), var: false, src: reader.into(), ops, key: key.clone(), val: Sh::Unit }),
-                Stmt::Let(Let { name: "y".into(), var: true, src: "(x + st)".into(), ops: vec![Op::Plain { text: "distinct".into(), same_shape: true }], key: key.clone(), val: Sh::Unit }),
+                Stmt::Let(Let { name: "y".into(), var: true, src: format!("({scope}::x + st)"), ops: vec![Op::Plain { text: "distinct".into(), same_shape: true }], key: key.clone(), val: Sh::Unit }),
             ]});
             out.push(Stmt::Let(Let { name: "step".into(), var: false, src: format!("{inner}::y"), ops: vec![], key: key.clone(), val: Sh::Unit }));
         } else {
@@ -1460,7 +1465,10 @@ fn prune(c: &mut Case) {
             Stmt::Export { value, .. } => value.clone(),
             Stmt::Input { .. } | Stmt::Raw(_) => String::new(),
         }).collect();
-        let mentions = |name: &str, from: usize| texts.iter().skip(from + 1).any(|t| t.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == ':')).any(|w| w == name || w.starts_with(&format!("{name}::"))));
+        let mentions = |name: &str, from: usize| texts.iter().skip(from + 1).any(|t| t.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == ':')).any(|w| {
+            let w = w.strip_prefix("::").unwrap_or(w);
+            w == name || w.starts_with(&format!("{name}::"))
+        }));
         let dead = c.stmts.iter().enumerate().position(|(i, s)| match s {
             Stmt::Let(l) => !mentions(&l.name, i),
             Stmt::Scope { name, .. } => !mentions(name, i),
@@ -1554,7 +1562,7 @@ let edges_idx = edges_in | arrange;
 let reduced = roots_in | distinct;
 reader: { let reduced_idx = ::reduced | arrange; }
 output result = left::reached;
-output nested = ::outer::right::reached;
+output nested = outer::right::reached;
 output rows = left::rows;
 output edges = edges_idx;
 output roots = reader::reduced_idx;
@@ -1593,8 +1601,8 @@ outer: {
     }
     set again = inner::reached | filter((_, ()) -> 0);
 }
-output result = ::outer::inner::reached;
-output invariant = ::outer::inner::reduced;
+output result = outer::inner::reached;
+output invariant = outer::inner::reduced;
 -- epoch 0, input 0: 1 val=2 diff=1 | 2 val=3 diff=1 | 3 val=4 diff=1
 -- epoch 0, input 1: 1 diff=1
 -- epoch 1, input 0: 2 val=3 diff=-1 | 2 val=5 diff=1

@@ -603,7 +603,7 @@ mod tests {
             func 集計 { input 行 : (int, int); output 合計 = 行 | scale | count; }
             let état = v | map((k, o : 注文) -> (k, o.数量 inject Payée));
             let s = call 集計 { 行 = v | map((k, 注文 { 数量, 単価 }) -> (k, (数量, 単価) mul)) };
-            let β = loop { var α : (int, int); set α = α + s::合計 | distinct; };
+            let β = loop { var α : (int, int); set α = α + ::s::合計 | distinct; };
             output été = β::α;
             output вид = état;
         "#);
@@ -639,8 +639,8 @@ mod tests {
             let index = edges | arrange;
             s: {
                 var seen : (int, ());
-                let step = seen | join(index, (_, ((), dst)) -> (dst, ()));
-                set seen = seed + step | distinct;
+                let step = seen | join(::index, (_, ((), dst)) -> (dst, ()));
+                set seen = ::seed + step | distinct;
             }
             output seen = s::seen;
         "#);
@@ -712,12 +712,12 @@ mod tests {
     #[test]
     fn renaming_and_reordering_preserve_both_computations() {
         let before = lowered(r#"feed i : (int, int); feed j : (int, int);
-            p: { let x = i | negate; let y = j | min; let v = x + y; }
-            q: { let x = i | negate; let y = j | min; let v = x + y; }
+            p: { let x = ::i | negate; let y = ::j | min; let v = x + y; }
+            q: { let x = ::i | negate; let y = ::j | min; let v = x + y; }
             output out = p::v + q::v;"#);
         let after = lowered(r#"feed i as z : (int, int); feed j : (int, int);
-            q: { let y = j | min; let x = z | negate; let v = x + y; }
-            p: { let a = z | negate; let b = j | min; let c = a + b; }
+            q: { let y = ::j | min; let x = ::z | negate; let v = x + y; }
+            p: { let a = ::z | negate; let b = ::j | min; let c = a + b; }
             output out = p::c + q::v;"#);
         assert_eq!(before.stages[0].program.root.items.iter().filter(|i| matches!(i, Item::Sub(_))).count(), 2);
         assert_eq!(before.compare_final(&after), Vec::<String>::new());
@@ -729,21 +729,21 @@ mod tests {
     fn nested_exports_are_paths_from_their_readers() {
         for text in [
             r#"feed 0 as i : (int, int);
-               u: { q: { let a = i + ::i; } }
+               u: { q: { let a = ::i + ::i; } }
                output out = u::q::a;"#,
             r#"feed 0 as i : (int, int);
-               u: { q: { s: { let a = i | negate; } } let b = q::s::a | negate; r: { let c = q::s::a | min; } }
+               u: { q: { s: { let a = ::i | negate; } } let b = q::s::a | negate; r: { let c = u::q::s::a | min; } }
                output out = u::b + u::r::c;"#,
             r#"feed 0 as i : (int, int);
-               u: { q: { s: { t: { let a = i | negate; } } } let b = q::s::t::a | negate; }
+               u: { q: { s: { t: { let a = ::i | negate; } } } let b = q::s::t::a | negate; }
                output out = u::q::s::t::a + u::b;"#,
             r#"feed 0 as i : (int, int);
                func f {
                    input p : (int, int);
-                   u: { q: { s: { let b = p | min; let a = p | negate; } } let c = q::s::a + q::s::b; }
+                   u: { q: { s: { let b = ::p | min; let a = ::p | negate; } } let c = q::s::a + q::s::b; }
                    output o = u::c + u::q::s::a;
                }
-               s: { let c = call f { p = i }; let d = call f { p = c::o }; }
+               s: { let c = call f { p = ::i }; let d = call f { p = c::o }; }
                output out = s::c::o + s::d::o;"#,
         ] {
             let before = lowered(text);
@@ -759,14 +759,14 @@ mod tests {
     fn cross_scope_paths_start_at_the_common_ancestor() {
         let before = lowered(r#"
             feed x : (int, int);
-            let source = region { let value = x; };
+            let source = region { let value = ::x; };
             let outer = loop {
-                let x = source::value | negate;
-                let left = loop { let value = x; };
+                let x = ::source::value | negate;
+                let left = loop { let value = outer::x; };
                 let right = region {
                     let inner = loop {
                         let x = outer::x | negate;
-                        let result = x + outer::x + ::x + left::value + source::value;
+                        let result = x + outer::x + ::x + outer::left::value + ::source::value;
                     };
                 };
             };
@@ -805,7 +805,7 @@ mod tests {
         roundtrip(r#"
             feed 0 as source : (int, ());
             outer: {
-                first: { let result = source; }
+                first: { let result = ::source; }
                 second: { let result = outer::first::result; }
                 let result = second::result;
             }
@@ -933,7 +933,7 @@ mod tests {
             feed 1 as b : (int, int);
             feed 2 as unused : (int, int);
             empty: {}
-            nested: { let both = (a + b) + (a | negate); }
+            nested: { let both = (::a + ::b) + (::a | negate); }
             let x = nested::both + (b | map((k, v) -> (v, k)));
             output all = x | map((k, v) -> (v, k));
             output other = a | map((k, v) -> (k, (v, 1) add));

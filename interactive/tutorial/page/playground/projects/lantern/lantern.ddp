@@ -21,8 +21,8 @@ let walk = loop {
         | flatmap((at, d) -> ((at, d), [(0,-1), (-1,0), (1,0), (0,1)]) cap_list)
         | map((((x, y), d), (dx, dy)) -> (((x, dx) add, (y, dy) add), (d, 1) add))
         | filter(((x, y), _) -> ((x, 0) ge, (x, 32) lt, ((y, 0) ge, (y, 20) lt) and) all);
-    let blocked = steps | join(stone, (at, (d, ())) -> (at, d));
-    let lamp = mouse | map((at, _) -> (at, 0));      -- it shines even from a wall
+    let blocked = steps | join(::stone, (at, (d, ())) -> (at, d));
+    let lamp = ::mouse | map((at, _) -> (at, 0));      -- it shines even from a wall
     set reached = lamp + steps - blocked | min;
 };
 

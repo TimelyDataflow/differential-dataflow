@@ -591,7 +591,7 @@ mod tests {
     fn reports_only_inserted_arrangements_before_passes() {
         let text = "
             feed x : (int, int);
-            let r = region { let hits = x | join(x | arrange); };
+            let r = region { let hits = ::x | join(::x | arrange); };
             output pairs = r::hits;
             output low = x | min;
             output timed = x | lift | half_join(x, 1) | arrange;

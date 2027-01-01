@@ -176,7 +176,7 @@ mod tests {
                     func lowest<K> { input data : (K, int); output low = data | min; }
                     feed rows : (int, int);
                     let low = rows | min;
-                    let r = region { let low = rows | min; };
+                    let r = region { let low = ::rows | min; };
                     let f = call lowest { data = rows | negate };
                     output direct = low;
                     output copy = low | arrange;

@@ -12,8 +12,8 @@ let by_owner = balance | join(owners, (acct, (bal, owner)) -> (owner, (bal, acct
 let roots = balance | filter((_, bal) -> (bal, 0) gt) | map((acct, _) -> (acct, ()));
 
 search: {
-    let proposals = reach | join(links, (_, (_, dst)) -> (dst, ()));
-    set reach = roots + proposals | distinct;
+    let proposals = reach | join(::links, (_, (_, dst)) -> (dst, ()));
+    set reach = ::roots + proposals | distinct;
 }
 
 output owner_total = deposits | join(owners, (acct, ((), owner)) -> owner) | count;

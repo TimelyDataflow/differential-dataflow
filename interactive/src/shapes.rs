@@ -517,8 +517,8 @@ mod tests {
         feed 1 as roots_in : ((int), ());
         let roots = roots_in | map(((n), ()) -> ((n), ()));
         reach: {
-            let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-            set reach = roots + proposals | distinct;
+            let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+            set reach = ::roots + proposals | distinct;
         }
         output result = reach::reach | map(_ -> ((), ())) | arrange;
     "#;

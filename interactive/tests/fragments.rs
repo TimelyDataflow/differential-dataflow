@@ -125,8 +125,8 @@ fn nested_open_variants_and_early_key_extraction() {
 fn paths_feedback_pipeline_union_and_difference() {
     let src = r#"
         feed 0 as a : (int, int);
-        looped: { var x : (int,int); set x = a; }
-        let b = ::looped::x;
+        looped: { var x : (int,int); set x = ::a; }
+        let b = looped::x;
         output out = (looped::x(x,y) * b(x,z) |- (y,z))
             + (a(x,y) |- (x,y)) - a;
     "#;
@@ -221,7 +221,7 @@ fn fragments_read_their_own_feedback_variable() {
         feed 0 as edges : (int,int);
         feed 1 as roots : (int,());
         s: {
-            set x = roots + (x(src,()) * edges(src,dst) |- (dst,())) | distinct;
+            set x = ::roots + (x(src,()) * ::edges(src,dst) |- (dst,())) | distinct;
         }
         output out = s::x;
     "#;
@@ -647,8 +647,8 @@ fn antijoin_rows_take_names_the_source_does_not_write() {
         feed 0 as fragment_rows0 : (int, int);
         feed 1 as a : (int, int);
         inner: {
-            let keep = a(k, v) * !a(v, _) |- (k, v);
-            let copied = fragment_rows0;
+            let keep = ::a(k, v) * !::a(v, _) |- (k, v);
+            let copied = ::fragment_rows0;
         }
         output out = inner::copied;
     "#;
@@ -730,7 +730,7 @@ fn absence_in_a_loop_can_test_the_feedback_collection() {
         feed 2 as blocked : (int,int);
         s: {
             var reached : (int,());
-            set reached = seed + (reached(x,()) * edges(x,y) * !blocked(y,_) |- (y,())) | distinct;
+            set reached = ::seed + (reached(x,()) * ::edges(x,y) * !::blocked(y,_) |- (y,())) | distinct;
         }
         output out = s::reached;
     "#;

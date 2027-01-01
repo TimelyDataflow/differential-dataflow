@@ -28,20 +28,20 @@ fn nested_recursive_scopes_share_only_with_the_same_inputs() {
     for (name, input) in [("a", "x"), ("b", "x"), ("c", "y")] {
         src += &format!(r#"
             scope_{name}: {{
-                let seed_{name} = {input} | map((k_{name}, v_{name}) -> (k_{name}, ()));
+                let seed_{name} = ::{input} | map((k_{name}, v_{name}) -> (k_{name}, ()));
                 inner_{name}: {{
-                    let step_{name} = reach_{name} | join({input}, (k_{name}, (v_{name}, w_{name})) -> (w_{name}, ()));
-                    set reach_{name} = (seed_{name} + step_{name}) | distinct;
+                    let step_{name} = reach_{name} | join(::{input}, (k_{name}, (v_{name}, w_{name})) -> (w_{name}, ()));
+                    set reach_{name} = (scope_{name}::seed_{name} + step_{name}) | distinct;
                 }}
                 let out_{name} = inner_{name}::reach_{name};
-                let raw_{name} = {input} | map((k_{name}, v_{name}) -> (v_{name}, k_{name}));
+                let raw_{name} = ::{input} | map((k_{name}, v_{name}) -> (v_{name}, k_{name}));
             }}
             output {name} = scope_{name}::out_{name};
             output raw_{name} = scope_{name}::raw_{name};
         "#);
     }
     // A later child imports exports redirected from the duplicate child.
-    src += r#"reader: { let both = scope_a::out_a + scope_b::out_b; } output both = reader::both;"#;
+    src += r#"reader: { let both = ::scope_a::out_a + ::scope_b::out_b; } output both = reader::both;"#;
     let original = program(&src);
     let mut optimized = original.clone();
     interactive::passes::optimize(&mut optimized);

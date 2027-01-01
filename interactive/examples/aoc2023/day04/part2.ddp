@@ -12,16 +12,16 @@ let cards = numbers | map(((card, _, _, _), _) -> (card, ())) | distinct;
 
 -- prize targets: key (card, target) for target in card+1 .. card+m
 wt: {
-    let step = t | map(((card, target), _) -> (card, target)) | join(matches, (card, (target, m)) -> ((card, (target, 1) add, m), ()))
+    let step = t | map(((card, target), _) -> (card, target)) | join(::matches, (card, (target, m)) -> ((card, (target, 1) add, m), ()))
                  | filter(((card, target, m), _) -> (target, (card, m) add) le) | map(((card, target, _), _) -> ((card, target), ()));
-    set t = (matches | filter((_, m) -> (m, 1) ge) | map((card, _) -> ((card, (card, 1) add), ()))) + step | distinct;
+    set t = (::matches | filter((_, m) -> (m, 1) ge) | map((card, _) -> ((card, (card, 1) add), ()))) + step | distinct;
 }
 let wtflat = wt::t | map(((card, target), _) -> (card, target));
 
 -- instances: multiplicity of (card, ()) = copies of that card
 insts: {
-    let spawned = inst | join(wtflat, (_, (_, target)) -> (target, ()));
-    set inst = cards + spawned | arrange;
+    let spawned = inst | join(::wtflat, (_, (_, target)) -> (target, ()));
+    set inst = ::cards + spawned | arrange;
 }
 
 output result = insts::inst | map(_ -> ()) | count | arrange | inspect("part2");

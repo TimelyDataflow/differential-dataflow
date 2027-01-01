@@ -5,7 +5,7 @@ feed 0 as edges_in : ((int, int, int, int), ());
 let edges = edges_in | map(((a, b, c, d), ()) -> (a, (b, c, d)));
 
 matching: {
-    let active = edges + removals;
+    let active = ::edges + removals;
     let props = active | min;
     let by_b = props | map((l, (lp, r, rp)) -> (r, (rp, l, lp)));
     let accpt = by_b | min;

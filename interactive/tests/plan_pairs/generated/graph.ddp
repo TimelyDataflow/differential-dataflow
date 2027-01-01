@@ -64,8 +64,8 @@ let replies = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, 
                       | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
 thread: {
     let below  = thread | map(((mid, root), ()) -> (mid, root))
-                        | join(replies, (_, (root, child)) -> ((child, root), ()));
-    set thread = (posts + below) | distinct;
+                        | join(::replies, (_, (root, child)) -> ((child, root), ()));
+    set thread = (::posts + below) | distinct;
 }
 output message_root = thread::thread | map(((mid, root), ()) -> (mid, root)) | arrange;
 output message_by_root = thread::thread | map(((mid, root), ()) -> (root, mid)) | arrange;

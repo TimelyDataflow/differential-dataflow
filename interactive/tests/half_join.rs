@@ -22,14 +22,14 @@ const PROGRAM: &str = r#"
     -- Reachability from `a`'s keys along `b`'s edges, joining by each method.
     let roots = a | map((k, _) -> (k, ()));
     joined: {
-        let step = reach | join(b, (_, ((), dst)) -> (dst, ()));
-        set reach = roots + step | distinct;
+        let step = reach | join(::b, (_, ((), dst)) -> (dst, ()));
+        set reach = ::roots + step | distinct;
     }
     halved: {
-        let fwd = reach | lift | half_join(b, 0, (_, (((), dst), t)) -> (dst, ((), t)));
-        let rev = b | lift | half_join(reach, 1, (_, ((dst, ()), t)) -> (dst, ((), t)));
+        let fwd = reach | lift | half_join(::b, 0, (_, (((), dst), t)) -> (dst, ((), t)));
+        let rev = ::b | lift | half_join(reach, 1, (_, ((dst, ()), t)) -> (dst, ((), t)));
         let step = (fwd + rev) | delay((_, (_, t)) -> t) | map((n, _) -> (n, ()));
-        set reach = roots + step | distinct;
+        set reach = ::roots + step | distinct;
     }
     output reach_join = joined::reach;
     output reach_delta = halved::reach;

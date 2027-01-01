@@ -86,8 +86,8 @@
  let posts = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 0) eq) | map(((id, _, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> ((id, id), ()));
  let replies = message_rows | filter(((_, kind, _, _, _, _, _, _, _, _, _, _, _, _), ()) -> (kind, 1) eq) | map(((id, _, _, _, _, _, _, _, _, _, parent, _, _, _), ()) -> (parent, id));
  let thread = loop {
--    let below = thread | map(((mid, root), ()) -> (mid, root)) | join(replies, (_, (root, child)) -> ((child, root), ()));
--    set thread = posts + below | distinct;
+-    let below = thread | map(((mid, root), ()) -> (mid, root)) | join(::replies, (_, (root, child)) -> ((child, root), ()));
+-    set thread = ::posts + below | distinct;
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var thread;
 +    let below_idx = thread | map(((mid, root), ()) -> (mid, root)) | arrange;

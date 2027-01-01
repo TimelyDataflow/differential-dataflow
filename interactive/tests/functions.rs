@@ -104,7 +104,7 @@ fn composition_rebinds_parameters_and_keeps_the_callers_time() {
             output result = rows | map((x,y) -> (y,x));
         }
         let answers = loop {
-            let call = call forward { x = data };
+            let call = call forward { x = ::data };
             let tagged = call::swapped | lift;
         };
         feed 0 as data : (int, List(int));
@@ -141,7 +141,7 @@ fn arguments_match_the_whole_signature_even_if_unused() {
 fn errors_in_unused_definitions_are_reported() {
     let def = |body: &str| format!("func f<T> {{ input x : (T,()); {body} }}");
     reject(&def("output y = x | map((k,v) -> ((k,1) add,v));"), "got (T, Int)");
-    reject(&def("let r = region { output hidden = x; }; output y = x;"), "function root");
+    reject(&def("let r = region { output hidden = ::x; }; output y = x;"), "function root");
     reject(&def("set y = x; output z = y;"), "explicit loop");
     reject(&def("let again = call f { x = x }; output y = again::y;"), "recursive function");
     reject(&def("output y = x;").replace("<T>", "<T,U>"), "parameter `U`");
@@ -197,7 +197,7 @@ fn deep_exports_are_relative_to_the_instance() {
             input x : (K, ());
             let outer = region {
                 let nested = region {
-                    let a = x | negate;
+                    let a = ::x | negate;
                 };
             };
             output y = outer::nested::a;
@@ -372,8 +372,8 @@ fn a_let_may_declare_its_shape() {
         let back = call swap { rows = edges };
         let near_scope = loop {
             var reach : (int, int);
-            let next : (int, int) = reach | join(edges, (_, (a, b)) -> (b, a));
-            set reach = edges + next | distinct;
+            let next : (int, int) = reach | join(::edges, (_, (a, b)) -> (b, a));
+            set reach = ::edges + next | distinct;
         };
         output near = near_scope::next + back::out + (starts | map(k -> (k, k)));
         output sizes = sizes_in;

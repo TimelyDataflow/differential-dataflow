@@ -13,7 +13,7 @@ let seeds = seeds_in | map((n, ()) -> (n, ()));
 -- Refine: each cell's children are `cell call grow`, until `grow` returns none.
 refine: {
     let kids = cells | flatmap((n, ()) -> n call grow map ((kid, _) -> (kid, ())));
-    set cells = seeds + kids | distinct;
+    set cells = ::seeds + kids | distinct;
 }
 let cell_rows = refine::cells;
 

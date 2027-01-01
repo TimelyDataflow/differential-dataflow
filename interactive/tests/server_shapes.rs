@@ -28,7 +28,7 @@ fn aliases_erase_in_collection_shapes_and_enum_payloads() {
         let mut server = Server::new();
         let src = r#"
             feed 0 as rows : (Key, Named);
-            s: { var v : (Key, Named); set v = rows; }
+            s: { var v : (Key, Named); set v = ::rows; }
             output out : (Key, Named) = s::v;
             type Named = Entry;
             enum Entry = Value Payload | Empty;

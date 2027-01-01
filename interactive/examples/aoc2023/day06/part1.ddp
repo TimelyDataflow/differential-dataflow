@@ -9,7 +9,7 @@ let races = races_in | map(((t, d), ()) -> (t, d));
 
 cands: {
     let step = c | filter(((t, h), ()) -> ((h, 1) add, t) lt) | map(((t, h), ()) -> ((t, (h, 1) add), ()));
-    set c = (races | map((t, _) -> ((t, 1), ()))) + step | distinct;
+    set c = (::races | map((t, _) -> ((t, 1), ()))) + step | distinct;
 }
 
 let wins = cands::c

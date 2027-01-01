@@ -25,8 +25,8 @@ let symm = e1 + e2 + r1 + r2 + s4 | map((link, ()) -> link) | count | filter((_,
 -- ((r1, c1), (r2, c2)), mutual links only
 
 reach: {
-    let next = r | join(symm, (_, ((), rc)) -> (rc, ()));
-    set r = (scell | map(((r, c), _) -> ((r, c), ()))) + next | distinct;
+    let next = r | join(::symm, (_, ((), rc)) -> (rc, ()));
+    set r = (::scell | map(((r, c), _) -> ((r, c), ()))) + next | distinct;
 }
 
 output result = reach::r

@@ -5,13 +5,12 @@
  feed 0 as edges : (int, int);
  feed 1 as seeds : (int, ());
  let outer = loop {
--    let starts = seeds + again;
 +    -- Loop depth 1. The new coordinate starts at zero.
 +    var again;
-+    let starts = ::seeds + again;
+     let starts = ::seeds + again;
      let inner = loop {
--        let step = reached | join(edges, (_, ((), dst)) -> (dst, ()));
--        set reached = starts + step | distinct;
+-        let step = reached | join(::edges, (_, ((), dst)) -> (dst, ()));
+-        set reached = outer::starts + step | distinct;
 +        -- Loop depth 2. The new coordinate starts at zero.
 +        var reached;
 +        let reached_idx = reached | arrange;

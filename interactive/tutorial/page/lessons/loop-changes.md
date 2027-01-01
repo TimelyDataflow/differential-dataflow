@@ -17,8 +17,8 @@ feed starts : (int, ());
 
 let search = loop {
     var seen : (int, ());
-    let next = seen | join(links, (from, ((), to)) -> (to, ()));
-    set seen = starts + next | distinct;
+    let next = seen | join(::links, (from, ((), to)) -> (to, ()));
+    set seen = ::starts + next | distinct;
 };
 
 output reached = search::seen;
@@ -56,8 +56,8 @@ feed starts : (int, ());
 
 let search = loop {
     var seen : (int, ());
-    let next = seen | join(links, (from, ((), to)) -> (to, ()));
-    set seen = starts + next | distinct;
+    let next = seen | join(::links, (from, ((), to)) -> (to, ()));
+    set seen = ::starts + next | distinct;
 };
 
 output reached = search::seen;
