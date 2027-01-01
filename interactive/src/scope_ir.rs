@@ -487,8 +487,15 @@ impl Scope {
             if index == next { self.imports.push(import); }
             remap.push(index);
         }
-        let mut changed = remap.len() != self.imports.len();
+        let changed = remap.len() != self.imports.len();
         if changed { self.for_each_ref(|r| if let Ref::Import(i) = r { *i = remap[*i]; }); }
+        changed | self.intern_child_imports()
+    }
+
+    /// Repeated references to a parent binding share an edge, even when the root's
+    /// separate input declarations happen to bind the same trace.
+    pub(crate) fn intern_child_imports(&mut self) -> bool {
+        let mut changed = false;
         for item in &mut self.items {
             if let Item::Sub(child) = item { changed |= child.intern_imports(); }
         }

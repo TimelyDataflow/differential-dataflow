@@ -300,7 +300,7 @@ The implementation has four parts.
    shape of every collection. `ir.rs` is the vocabulary all of these are written in: lambdas,
    operator steps, reducers, and registered functions. `lambda.rs` is where the expression
    language plugs in: it parses, types, compiles and composes the lambdas in a program's slots.
-2. **Rewrites** turn a program into another program. `passes/` holds the passes install runs,
+2. **Rewrites** turn a program into another program. `passes/` holds the passes used in preparation,
    through one entry point, `passes::run`: dead-code removal, structural optimization, map
    composition, arrangement sharing, invariant motion, projection (fields nothing reads
    become `()`), and the as-of drop. None is needed to run a program, and each can be switched off: `DDIR_PASSES` on the server and
@@ -333,9 +333,9 @@ A reader of `pairs` inside the program uses the same index the host publishes.
    It supplies the indexes each reader needs before applying the load's bindings.
    The resulting `Program` records the root time width used to check the calls, even after their signatures disappear.
    No step depends on the shapes of the data: `count` and `distinct` are each one reduce, by the whole row.
-3. The server checks the submitted tree, runs `passes::run`, and checks the result.
-   The optional passes may share or remove arrangements.
-   With all of them off, the lowered tree already supplies every required index.
+3. Preparation checks the submitted tree and applies the selected rewrites.
+   The structural pass can merge two inputs bound to the same trace.
+   Installation checks the chosen tree against the current catalog and renders it without further rewriting.
 4. The renderer reads each index where the tree supplies it.
    A row reader of an arrangement receives its updates.
    Each `arrange` left in the tree reads rows and builds a fresh index.
@@ -473,8 +473,24 @@ Use `plan::report_at_width` to choose the width and supply a read floor.
 In Rust, choose the root width once with `lower::lower_tree_at_width(stmts, bindings, width)`.
 The shorthand `lower_tree` and `lower_tree_with_bindings` use one coordinate.
 Inference, optimization, explanation, planning and installation read `Program::root_width()`.
-Use `Server::install` for the read floor implied by the imports or `Server::install_at` to supply a point.
 To run the same source at another width, lower it again.
+
+`Server::install` prepares and installs at the read floor implied by the imports.
+`Server::install_at` takes an explicit point.
+With all passes off, both install the submitted program directly.
+To inspect the choice first, split these steps.
+
+```rust,ignore
+let floor = server.install_read_floor(&program);
+let plan = server.prepare_at("q", &program, floor)?;
+println!("{:?}", plan.program());
+server.install_plan(worker, "q", &plan)?;
+```
+
+To choose the program yourself, use `server::InstallPlan::new(&program, floor)` in place of `prepare_at`.
+Either way, `install_plan` uses the chosen graph and read floor even if the pass settings change.
+A plan holds no trace handles.
+Installation fails if compaction has advanced past the chosen floor.
 
 `Report::print` prints diagnostics for all stages and `Stage::print` prints one.
 Renderer notes describe known storage conversions.

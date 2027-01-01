@@ -146,3 +146,55 @@ fn standalone_planner_checks_import_widths_before_trimming_zeros() {
     assert!(!narrow.status.success());
     assert!(String::from_utf8_lossy(&narrow.stderr).contains("of width 2 into width 1"));
 }
+
+#[test]
+fn two_labels_bound_to_one_trace_remain_distinct_without_passes() {
+    use interactive::{passes::Config, plan};
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        server.install(worker, "p", &program("feed x : (int, int); output rows = x;")).unwrap();
+        let text = "input a : (int, int); input b : (int, int); output out = a + b;";
+        let bindings = [("a", "p::rows"), ("b", "p::rows")];
+        let shape = |t: &str| server.source_shape(t);
+        let report = plan::report_bound(text, &bindings, &shape, &Config::none()).unwrap();
+        let bound = &report.stages.last().unwrap().program;
+        let ir = plan::report_program(bound.clone(), &shape, &Config::none()).unwrap();
+        for view in [&report, &ir] {
+            let emitted = view.emit_ddp().unwrap().text;
+            assert_eq!(view.stages.last().unwrap().program.root.imports.len(), 2, "{emitted}");
+            let replay = lower::lower_tree_with_bindings(parse::pipe::parse(&emitted), bindings).unwrap();
+            let changes = view.compare_lowered(plan::ddp::DdpStage::AsOf, replay, &|_| server.source_shape("p::rows"));
+            assert!(changes.is_empty(), "{changes:?}");
+        }
+        let direct = interactive::server::InstallPlan::new(bound, host_time(0));
+        let shared = server.prepare_at("shared", bound, host_time(0)).unwrap();
+        assert_eq!(shared.program().root.imports.len(), 1);
+        server.install_plan(worker, "q", &direct).unwrap();
+        assert_eq!(server.trace_info(), [("p::rows".into(), 1), ("q::out".into(), 0)]);
+        server.feed("p", &"x".into(), "1 val=2", 0).unwrap();
+        server.advance_input("p", &"x".into(), &host_time(1)).unwrap();
+        assert_eq!(server.snapshot(worker, "q::out").unwrap().rows(), [("1".into(), "2".into(), 2)]);
+        server.drop_program(worker, "q").unwrap();
+        server.drop_program(worker, "p").unwrap();
+    });
+}
+
+#[test]
+fn installation_rechecks_the_prepared_read_floor() {
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        server.install(worker, "p", &program("feed x : (int, int); output rows = x;")).unwrap();
+        let mut bound = program("input x : (int, int); output rows = x;");
+        bound.bind([("x", "p::rows")]).unwrap();
+        let next = worker.next_dataflow_index();
+        let old = server.prepare_at("q", &bound, host_time(3)).unwrap();
+        assert_eq!(old.as_of(), &host_time(3));
+        server.trim("p::rows", Some(&host_time(4))).unwrap();
+        let error = server.install_plan(worker, "q", &old).unwrap_err();
+        assert!(error.contains("before trace"), "{error}");
+        assert_eq!(worker.next_dataflow_index(), next);
+        let new = server.prepare_at("q", &bound, host_time(5)).unwrap();
+        server.install_plan(worker, "q", &new).unwrap();
+        assert_eq!(server.trace_since("q::rows"), Some(&host_time(5)));
+    });
+}

@@ -48,7 +48,7 @@ type Observe<'a> = dyn FnMut(&str, &Scope, &[usize], &'static str, usize, usize)
 pub struct Config {
     /// Remove unread computations, child exports, imports, and aliases; keep root inputs.
     pub dead_code: bool,
-    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators,
+    /// Collapse arranges of arrangements, fuse linear chains, flatten concats, merge identical operators and imports,
     /// group a `distinct` of unit values by key.
     pub structural: bool,
     /// Remove arranges of indexed imports and region exports.
@@ -131,8 +131,7 @@ pub enum Change {
 /// Each loop adds one coordinate to the program’s root time.
 /// All row and arrangement times must be at or beyond `as_of`.
 ///
-/// Identical import slots are always interned, as in lowering, even with all optional
-/// passes off. This also normalizes programs supplied directly as IR.
+/// Only structural cleanup merges inputs bound to the same trace.
 /// Optimization runs before checking providers so unread imports can disappear.
 /// Projection and as-of candidates must infer without problems and preserve the optimizer's
 /// export shapes. A rejected candidate leaves the last accepted program in place.
@@ -262,9 +261,12 @@ fn optimize_with(program: &mut Program, source: &dyn Fn(&Source) -> Option<RowSh
             }
             changed |= canonical::canonical_linear(&mut program.root, &shapes, crate::level::Level::root(root)) > 0;
         }
-        // Import slots name edges, not distinct computations. Keep them interned even
-        // with optional rewrites off, including programs supplied directly as IR.
-        changed |= program.root.intern_imports();
+        // A rewrite can redirect two child imports to the same parent definition.
+        // Sharing root imports that happen to bind the same trace is a separate choice.
+        if config.structural { changed |= program.root.intern_imports(); }
+        else if config.compose_maps || config.hoist_invariant || config.collapse_parent_arranges {
+            changed |= program.root.intern_child_imports();
+        }
         if !changed { break; }
     }
 }
