@@ -1,5 +1,5 @@
 //! Feedback advances the last time coordinate, including at the root and inside regions.
-use interactive::{lower, parse, server::{host_time, Server}};
+use interactive::{lower, parse, passes::Config, server::{host_time, Server}};
 use timely::progress::Antichain;
 
 /// `seen` and `fresh` after each epoch, the epoch's rows fed at it and the input sealed past it.
@@ -113,4 +113,43 @@ fn check_product_time(src: &'static str) {
         assert!(seen(1, 2).is_empty());
         assert_eq!(seen(1, 3), [("2".into(), 1)]);
     });
+}
+
+/// An inverse pair of maps can cancel, but bypassing the index between them
+/// lets a row and its retraction circulate after the last input has closed.
+#[test]
+fn inverse_maps_keep_the_index_on_the_feedback_path() {
+    let kept = "let kept = before - (before | join(x, (k, (old, _)) -> (k, old)));";
+    let indexed = "let table = kept + x | map((k, v) -> (v, k)) | arrange;";
+    let next = "table | map((v, k) -> (k, v))";
+    for body in [
+        format!("var before : (int, int); {kept}
+            output table = kept + x | map((k, v) -> (v, k));
+            set before = {next};"),
+        format!("let r = loop {{
+            var before : (int, int); {kept} {indexed} set before = {next};
+        }}; output table = r::table;"),
+        format!("var before : (int, int);
+            let r = region {{ {kept} {indexed} let next = {next}; }};
+            set before = r::next; output table = r::table;"),
+    ] {
+        for passes in [Config::none(), Config::default(), Config::all()] {
+            let program = lower::lower_tree(parse::pipe::parse(&format!("feed x : (int, int); {body}")));
+            let finished = timely::execute_directly(move |worker| {
+                let mut server = Server::new();
+                server.set_passes(passes);
+                server.install(worker, "p", &program).unwrap();
+                server.feed("p", &"x".into(), "1 val=2", 0).unwrap();
+                server.seal("p", &"x".into(), &Antichain::new()).unwrap();
+                // A broken cycle would hang spin and worker shutdown.
+                let finished = (0..100).any(|_| {
+                    worker.step();
+                    server.finished("p::table").unwrap()
+                });
+                for id in worker.installed_dataflows() { worker.drop_dataflow(id); }
+                finished
+            });
+            assert!(finished, "{passes:?}: {body}");
+        }
+    }
 }
