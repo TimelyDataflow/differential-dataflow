@@ -442,7 +442,7 @@ fn form(indexed: bool) -> &'static str {
 }
 
 fn access_name(access: Access) -> &'static str {
-    match access { Access::Rows => "rows", Access::Index => "index", Access::Ensure => "arrange/reuse" }
+    match access { Access::Rows => "rows", Access::Index => "index" }
 }
 
 fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[Item], &[bool])>, unresolved: &BTreeSet<String>, depth: usize, level: crate::level::Level, path: &str, slots: &mut Slots, out: &mut String) {
@@ -469,7 +469,9 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
     }
     for export in &scope.exports {
         if let Ref::Import(i) = &export.value {
-            readers[*i].push(format!("output {} ({})", quote(&export.name), if depth == 0 { "arrange/reuse" } else if scope.kind == crate::scope_ir::ScopeKind::Region { "pass through" } else { "rows" }));
+            let mode = if depth == 0 { if imports[*i] { "publish index" } else { "arrange rows" } }
+                else if scope.kind == crate::scope_ir::ScopeKind::Region { "pass through" } else { "rows" };
+            readers[*i].push(format!("output {} ({mode})", quote(&export.name)));
         }
     }
     for (i, import) in scope.imports.iter().enumerate() {
@@ -501,8 +503,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
                         (Access::Rows, true) => "flatten arrangement to rows",
                         (Access::Rows, false) => "rows",
                         (Access::Index, false) => "missing arrangement",
-                        (Access::Ensure, false) => "build arrangement",
-                        (Access::Index | Access::Ensure, true) => "reuse arrangement",
+                        (Access::Index, true) => "reuse arrangement",
                     };
                     writeln!(out, "{indent}    reads {} as {mode}: {conversion}", names.of(r)).unwrap();
                 }

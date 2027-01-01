@@ -28,7 +28,7 @@ use crate::runtime::diffs::Diffs;
 use crate::runtime::times::{self, Times};
 use crate::runtime::feed::Column;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Rendered};
 use crate::runtime::chunk::{CorgiChunk, CorgiChunker};
 use crate::runtime::container::CorgiContainer;
 use crate::runtime::exchange::CorgiPact;
@@ -358,8 +358,8 @@ pub(crate) enum CorgiImport<'s> {
 
 /// Render a valid program with the corgi substrate ([`crate::backend::render_tree`]), using the
 /// lambdas validation compiled, and arrange each export. A published export arrives as its
-/// producer's arrangement, which the program's `arrange`s, joins, and reduces read in place; an
-/// export that is already an arrangement is returned as it is. Validation has
+/// producer's arrangement, which joins and reductions read in place.
+/// An export that is already an arrangement is returned as it is. Validation has
 /// already checked the shapes the program declares.
 pub(crate) fn render_program<'s>(
     valid: crate::validate::Valid<'_>,
@@ -370,8 +370,8 @@ pub(crate) fn render_program<'s>(
     let s = &program.root;
     assert_eq!(s.imports.len(), imports.len());
     let imports = imports.into_iter().map(|imp| match imp {
-        CorgiImport::Columns(c) => crate::backend::Rendered::Collection(c),
-        CorgiImport::Export(a) => crate::backend::Rendered::Arrangement(a),
+        CorgiImport::Columns(c) => Rendered::Collection(c),
+        CorgiImport::Export(a) => Rendered::Arrangement(a),
     }).collect();
     let level = Level::root(program.root_width());
     let rendered = crate::backend::render_tree::<CorgiBackend>(s, scope, level, imports, code);
@@ -382,7 +382,10 @@ pub(crate) fn render_program<'s>(
         let first = scope.worker().peek_identifier();
         // Re-export the producer's arrangement when supplied. Its own readers
         // import it as of the times they start.
-        let arranged = r.ensure_index(level).index().arranged;
+        let arranged = match r {
+            Rendered::Collection(rows) => arrange_export(rows, level),
+            indexed => indexed.index().arranged,
+        };
         if let Some(logger) = &logger {
             let end = scope.worker().peek_identifier();
             logger.log(crate::backend::LabelEvent { first, end, label: format!("output {}", export.name) });

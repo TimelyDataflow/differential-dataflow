@@ -445,8 +445,8 @@ impl ScopeLower {
             Expr::Lift(e)       => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::Lift] }) },
             Expr::JoinFunction(e, t) => { let r = self.lower_expr(e); self.push(st::Node::Linear { input: r, ops: vec![LinearOp::JoinFunction(t.clone())] }) },
             Expr::Arrange(e)    => { let r = self.lower_expr(e); self.push(st::Node::Arrange(r)) },
-            // Once inputs are bound, arrange_inputs arranges join and reduce
-            // inputs, reusing local arrangements. Explicit arranges stay where written.
+            // Before binding, arrange_inputs supplies missing indexes for joins and reductions.
+            // Explicit arranges stay where written.
             Expr::Join(l, r, p) => {
                 let left = self.lower_expr(l);
                 let right = self.lower_expr(r);

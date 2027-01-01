@@ -104,7 +104,7 @@ pub type LabelEventBuilder = timely::container::CapacityContainerBuilder<Vec<(st
 /// A rendered item's value: a collection, or an arrangement.
 ///
 /// Imports are rendered values too, so a driver can hand a scope an arrangement it already
-/// maintains (a published trace) and the scope's `arrange`s and joins of it reuse it as is.
+/// maintains (a published trace). Joins and reductions can use it directly.
 pub(crate) enum Rendered<'s, B: Backend> {
     Collection(Collection<'s, Time, B::Container>),
     Arrangement(B::Arr<'s>),
@@ -161,13 +161,6 @@ impl<'s, B: Backend> Rendered<'s, B> {
             Rendered::Collection(_) => unreachable!("validated index input"),
         }
     }
-    /// Only explicit Arrange and root publication can request a build here.
-    fn ensure_index(self, level: Level) -> Self {
-        match self {
-            Self::Collection(c) => Self::Arrangement(B::arrange(c, level)),
-            indexed => indexed, // Preserve any shared row stream on reuse.
-        }
-    }
 }
 
 /// A rendered scope item: an operator's value, or a child scope's surrendered
@@ -205,14 +198,10 @@ fn row_readers(s: &st::Scope) -> std::collections::HashSet<st::Ref> {
     if s.kind == st::ScopeKind::Loop {
         rows.extend(s.exports.iter().map(|e| e.value.clone()));
     }
-    // An Arrange may reuse its input. Propagate its readers back to share
-    // one flattening even across several names for the same index.
-    for (i, item) in s.items.iter().enumerate().rev() {
+    for item in &s.items {
         if let st::Item::Op(n) = item {
             for (r, access) in n.inputs() {
-                if access == st::Access::Rows || (access == st::Access::Ensure && rows.contains(&st::Ref::Local(i))) {
-                    rows.insert(r.clone());
-                }
+                if access == st::Access::Rows { rows.insert(r.clone()); }
             }
         }
     }
@@ -259,7 +248,10 @@ pub(crate) fn render_tree<'s, B: Backend>(
                             _ => differential_dataflow::collection::concatenate(scope, refs.iter().map(collection)),
                         })
                     },
-                    (st::Node::Arrange(r), _) => resolve(&items, &imports, &var_cols, r).ensure_index(level),
+                    (st::Node::Arrange(r), _) => {
+                        let rows = resolve(&items, &imports, &var_cols, r).collection();
+                        Rendered::Arrangement(B::arrange(rows, level))
+                    },
                     (st::Node::Join { left, right, .. }, Code::Join(projection)) => {
                         let l = resolve(&items, &imports, &var_cols, left).index();
                         let r = resolve(&items, &imports, &var_cols, right).index();

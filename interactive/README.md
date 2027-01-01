@@ -337,6 +337,7 @@ The host publishes the join result by building a separate index.
    With all of them off, the lowered tree already supplies every required index.
 4. The renderer reads each index where the tree supplies it.
    A row reader of an arrangement receives its updates.
+   Each `arrange` left in the tree reads rows and builds a fresh index.
    The renderer may still build indexes for root publication and to net root feedback.
 
 Both checks in step 3 are in [`validate`](src/validate.rs), which lists what must hold for a program to render.

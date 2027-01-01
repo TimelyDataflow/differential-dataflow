@@ -162,7 +162,7 @@ pub struct Bind {
 pub enum Node {
     Linear { input: Ref, ops: Vec<LinearOp> },
     Concat(Vec<Ref>),
-    /// Ensure an index, reusing one if supplied. Direct IR constructors must
+    /// Build a fresh index from rows. Direct IR constructors must
     /// provide an indexed input to both sides of Join, the second input of
     /// HalfJoin, and the input of Reduce. Arrange, Reduce and bound traces
     /// guarantee one, including through imports and region exports.
@@ -183,10 +183,9 @@ pub enum Node {
     Inspect { input: Ref, label: String },
 }
 
-/// Only Index demands an indexed predecessor. Ensure is the Arrange boundary
-/// itself, which can reuse an index or build one from rows.
+/// A row reader can flatten an index. An index reader requires an indexed predecessor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Access { Rows, Index, Ensure }
+pub(crate) enum Access { Rows, Index }
 
 // One edge order and policy for read-only walks and in-place remapping.
 // The same match borrows the node either immutably or mutably.
@@ -194,8 +193,7 @@ macro_rules! inputs {
     ($node:expr) => {{
         use Access::*;
         let (first, second, rest) = match $node {
-            Node::Linear { input, .. } | Node::Inspect { input, .. } => (Some((input, Rows)), None, None),
-            Node::Arrange(input) => (Some((input, Ensure)), None, None),
+            Node::Linear { input, .. } | Node::Inspect { input, .. } | Node::Arrange(input) => (Some((input, Rows)), None, None),
             Node::Reduce { input, .. } => (Some((input, Index)), None, None),
             Node::Join { left, right, .. } => (Some((left, Index)), Some((right, Index)), None),
             Node::HalfJoin { stream, arrangement, .. } => (Some((stream, Rows)), Some((arrangement, Index)), None),

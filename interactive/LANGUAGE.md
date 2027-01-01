@@ -399,7 +399,7 @@ A loop's round is the last coordinate of `lift`'s time.
 
 | Operator | Result |
 |---|---|
-| `arrange` | the collection indexed by key, reusing an existing index when available |
+| `arrange` | a fresh index of the collection by key |
 | `inspect("tag")` | the collection unchanged, with its updates printed to the server's stdout |
 
 Both inputs of `join`, the lookup side of `half_join`, and the input of `reduce` require an index.
@@ -407,11 +407,22 @@ Lowering inserts `arrange` wherever the input lacks one.
 A root `input`, `arrange`, or `reduce` supplies an index, which a child can use directly through a parent reference.
 A region also passes indexes back to its parent.
 A `feed`, a feedback variable, or a result leaving a loop supplies rows.
-A written `arrange` stays in the lowered program even if redundant.
-Optional passes can share arrangements and remove redundant or unused work.
 
-Publishing a root output requires an index.
+Lowering keeps every written `arrange`.
+Each one left after optimization builds a fresh index, even on an indexed collection.
+Publishing a root output uses its existing index or builds one from rows.
 Root feedback also arranges its updates to cancel opposite weights before advancing time.
+
+```
+feed rows : (int, int);
+let low = rows | min;
+output direct = low;
+output copy = low | arrange;
+```
+
+With passes off, `direct` publishes the index maintained by `min` and `copy` builds a separate index over the same rows.
+The default passes remove the extra `arrange`, so the two outputs share an index.
+Use `ddir-plan --passes none` to inspect the unoptimized plan and `DDIR_PASSES=none` to run it on the server.
 
 ## Lambdas
 
