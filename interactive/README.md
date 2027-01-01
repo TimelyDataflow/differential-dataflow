@@ -437,6 +437,12 @@ Run `cargo run -p interactive --bin ddir-plan -- file.ddp` to print the lowering
 `--passes LIST` switches passes off as the server's `DDIR_PASSES` does.
 A switched-off stage is shown unchanged.
 
+For DDP text the changes under `as lowered` list each `arrange` that lowering supplied.
+For example, `feed x : (int, int); output out = x;` reports an insertion for `output out`.
+Writing `output out = x | arrange;` produces the same graph with no insertion.
+This list covers arrangements only.
+Other shorthand, such as join fragments, can still expand.
+
 Earlier files supply their inferred output shapes and root widths to later files as `<name>::<output>`.
 Use `name=file.ddp` to override the file stem.
 `--bind label=trace` and `--width N` apply to the next file.

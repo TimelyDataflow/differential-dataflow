@@ -31,6 +31,8 @@ pub struct Stage {
     pub name: &'static str,
     pub program: Program,
     pub shapes: ScopeShapes,
+    /// For text plans the lowered stage lists arrangements supplied by lowering.
+    /// Later stages report the changes made by their passes.
     pub changes: Vec<String>,
     pub problems: Vec<String>,
     unresolved: Vec<String>,
@@ -77,10 +79,13 @@ pub fn report_at_width(
 ) -> Result<Report, String> {
     caught_report(|| {
         let parsed = crate::parse::pipe::parse(text);
-        let program = crate::lower::lower_tree_at_width(parsed, bindings.iter().copied(), width)?;
+        let mut changes = Vec::new();
+        let program = crate::lower::lower_with_changes(parsed, bindings.iter().copied(), width, Some(&mut changes))?;
         let context = ddp::Context::new(text);
         let as_of = read_floor(&program)?;
-        build_report(program, context, source, passes, as_of)
+        let mut report = build_report(program, context, source, passes, as_of)?;
+        report.stages[0].changes = changes;
+        Ok(report)
     })
 }
 
@@ -581,6 +586,46 @@ fn changed_statements(before: &Stage, after: &Stage, action: &str) -> Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_only_inserted_arrangements_before_passes() {
+        let text = "
+            feed x : (int, int);
+            let r = region { let hits = x | join(x | arrange); };
+            output pairs = r::hits;
+            output low = x | min;
+            output timed = x | lift | half_join(x, 1) | arrange;
+        ";
+        for passes in [Config::none(), Config::default()] {
+            let plan = report(text, &|_| None, &passes).unwrap();
+            assert_eq!(plan.stages[0].changes, [
+                "inserted arrange for output pairs",
+                "inserted arrange for join input 1 in root/r/hits",
+                "inserted arrange for reduce input 1 in root/low",
+                "inserted arrange for half_join input 2 in root/timed",
+            ]);
+            let lowered = plan.emit_ddp_at(ddp::DdpStage::Lowered).unwrap().text;
+            let replay = report(&lowered, &|_| None, &passes).unwrap();
+            assert!(replay.stages[0].changes.is_empty(), "{lowered}");
+            let graph = crate::lower::lower_tree(crate::parse::pipe::parse(text));
+            assert!(plan.compare_lowered(ddp::DdpStage::Lowered, graph, &|_| None).is_empty());
+        }
+    }
+
+    #[test]
+    fn reports_arrangements_per_call_site() {
+        let text = "
+            func least { input xs : (int, int); output result = xs | min; }
+            input i : (int, int);
+            feed f : (int, int);
+            let a = call least { xs = i };
+            let b = call least { xs = f };
+            output x = a::result;
+            output y = b::result;
+        ";
+        let plan = report(text, &|_| None, &Config::none()).unwrap();
+        assert_eq!(plan.stages[0].changes, ["inserted arrange for reduce input 1 in root/b/result"]);
+    }
 
     #[test]
     fn unbound_inputs_allow_inspection_but_cannot_supply_traces() {
