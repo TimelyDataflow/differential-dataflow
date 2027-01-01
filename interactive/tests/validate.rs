@@ -131,8 +131,8 @@ fn each_property_is_checked_and_named() {
             ops.push(LinearOp::Scale);
         }),
         ("has no shape", |p| p.root.items.push(Item::Op(Node::Concat(Vec::new())))),
-        ("import `edges` is declared", |p| {
-            let import = child(p).imports.iter_mut().find(|i| i.name == "edges").unwrap();
+        ("import `::edges` is declared", |p| {
+            let import = child(p).imports.iter_mut().find(|i| i.name == "::edges").unwrap();
             import.shape = Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Unit]));
         }),
         // A lambda that cannot be typed at the shape it reads.
