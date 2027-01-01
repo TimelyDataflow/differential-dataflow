@@ -309,13 +309,9 @@ pub(crate) fn render_tree<'s, B: Backend>(
     }
 
     for bind in &s.binds {
-        let mut c = resolve(&items, &imports, &var_cols, &bind.value).collection();
-        // Outside loops each step is visible. An update and its retraction at the same time
-        // could both circulate at every later step along the last coordinate.
-        // Arranging the bound value nets them first.
-        if level.depth == 0 {
-            c = B::as_collection(B::arrange(c, level));
-        }
+        // An update and its retraction can circulate together indefinitely.
+        // A cycle that needs cancellation supplies its own index, as in `set s = x + s | arrange;`.
+        let c = resolve(&items, &imports, &var_cols, &bind.value).collection();
         var_handles[bind.var].take().expect("bind: variable already bound").set(c);
     }
 

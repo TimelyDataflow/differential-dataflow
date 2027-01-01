@@ -340,7 +340,7 @@ A reader of `pairs` inside the program uses the same index the host publishes.
    A row reader of an arrangement receives its updates.
    Each `arrange` left in the tree reads rows and builds a fresh index.
    The renderer publishes each output's index directly.
-   It still builds indexes to net root feedback.
+   Feedback advances the time of each update without building an index.
 
 Both checks in step 3 are in [`validate`](src/validate.rs), which lists what must hold for a program to render.
 The renderer takes only a program that has passed it, and uses the lambdas it compiled.

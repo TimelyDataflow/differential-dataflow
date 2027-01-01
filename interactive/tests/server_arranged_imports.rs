@@ -137,6 +137,28 @@ fn install_operators(server: &mut Server, worker: &mut timely::worker::Worker, p
 }
 
 #[test]
+fn feedback_builds_only_the_indexes_in_the_plan() {
+    for passes in [Config::none(), Config::default()] {
+        // Each output builds one index. Only an independent arrange on the cycle builds another.
+        for (body, expected) in [
+            ("set s = x; output out = s;", 1),
+            ("set s = x + s | filter((k, _) -> (k, 9) lt) | map((k, v) -> ((k, 1) add, v)); output out = s;", 1),
+            ("set s = x + s | arrange; output out = s;", 2),
+            ("output out = x + s; set s = out;", 1),
+        ] {
+            timely::execute_directly(move |worker| {
+                let text = format!("feed x : (int, int); var s : (int, int); {body}");
+                let program = lower::lower_tree(parse::pipe::parse(&text));
+                let mut server = Server::new();
+                server.set_passes(passes);
+                let ops = install_operators(&mut server, worker, &program);
+                assert_eq!(ops.iter().filter(|n| *n == "CorgiArrange").count(), expected, "{text}\n{ops:?}");
+            });
+        }
+    }
+}
+
+#[test]
 fn two_readers_reuse_the_producers_index() {
     use interactive::plan;
     let text = r#"

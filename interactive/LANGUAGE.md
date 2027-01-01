@@ -413,7 +413,7 @@ A `feed`, a feedback variable, or a result leaving a loop supplies rows.
 Lowering keeps every written `arrange`.
 Each one left after optimization builds a fresh index, even on an indexed collection.
 Lowering binds the output name to the resulting index, so readers of that name share it.
-Root feedback also arranges its updates to cancel opposite weights before advancing time.
+Feedback reads rows and adds no index of its own (see [Iteration](#iteration)).
 
 ```
 feed rows : (int, int);
@@ -546,7 +546,17 @@ Inside a loop, the last coordinate is the innermost loop's round.
 At width zero, feedback needs an enclosing loop to supply a coordinate.
 
 Outside loops each step is visible, so a reader can observe the state at a particular step without waiting for a fixed point ([`upsert`](examples/recipes/upsert.ddp)).
-Consider `set s = x + s;` with a single insertion in `x` at `(0, 0)`.
+Feedback advances each update separately.
+If a cycle relies on opposite updates cancelling, put an index on the cycle.
+For example, `set s = x + s | arrange;` waits for each time to close and feeds back the net change to each row.
+Without the `arrange`, even an insertion and a retraction at the same time can circulate indefinitely.
+The worker can also run ahead of the input frontier and accumulate updates for future times.
+
+A cycle that already reads an index can use it.
+In the upsert recipe, `set before = table;` reads the index that `output table` publishes.
+A cycle whose updates die out can run without an index.
+
+Consider `set s = x + s | arrange;` with a single insertion in `x` at `(0, 0)`.
 At `(0, 5)` the inserted row has multiplicity five in `s`.
 Sealing the input to `[[1,0],[0,6]]` lets `spin` finish after those first steps.
 Sealing to `[1,0]` alone asks `spin` to finish every step at first coordinate zero, while this recurrence keeps producing updates.
@@ -556,7 +566,7 @@ For example, the parent can read a region's output to update a variable that the
 
 ```
 feed 0 as x : (int, ());
-let r = region { let next = x + s; };
+let r = region { let next = x + s | arrange; };
 set s = r::next;
 output previous = s;
 ```

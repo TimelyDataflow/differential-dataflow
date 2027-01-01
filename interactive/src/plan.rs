@@ -511,8 +511,7 @@ fn print_scope(scope: &Scope, shapes: &ScopeShapes, parent: Option<(&Names, &[It
         }
     }
     for bind in &scope.binds {
-        let net = if level.depth == 0 { "arrange to net updates, then " } else { "" };
-        writeln!(out, "{indent}  set {} = {}; {net}feedback advances scope lane {} by 1", names.vars[bind.var], names.of(&bind.value), level.width() - 1).unwrap();
+        writeln!(out, "{indent}  set {} = {}; feedback advances scope lane {} by 1", names.vars[bind.var], names.of(&bind.value), level.width() - 1).unwrap();
     }
     for (i, export) in scope.exports.iter().enumerate() {
         let action = if scope.kind == crate::scope_ir::ScopeKind::Loop { "read rows; leave scope and truncate its time coordinate" }
