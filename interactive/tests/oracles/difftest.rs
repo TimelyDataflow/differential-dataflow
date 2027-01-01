@@ -16,7 +16,7 @@
 //! - `optimize`: the program unoptimized, installed with every pass switched off.
 //! - `subset`: the lowered program installed with a reproducible random pass subset.
 //! - `subset-asof`: the delta form installed over compacted history, with all versus random passes.
-//! - `plan`: emit DDP with a random pass subset and run it with all optional passes off.
+//! - `plan`: emit the delta form with a random pass subset and run it with all optional passes off.
 //! - `delta`: every `join` written as a delta join (two `half_join`s, delayed to their data times).
 //! - `asof`: the delta form, installed after its input traces have history, with and without
 //!   dropping dead as-of updates.
@@ -215,8 +215,8 @@ impl Case {
         out
     }
 
-    fn describe(&self) -> String {
-        let mut out = format!("-- seed {}\n{}", self.seed, self.render(false));
+    fn describe(&self, delta: bool) -> String {
+        let mut out = format!("-- seed {}\n{}", self.seed, self.render(delta));
         for (e, feeds) in self.epochs.iter().enumerate() {
             for (input, lines) in feeds {
                 writeln!(out, "-- epoch {e}, input {input}: {}", lines.join(" | ")).unwrap();
@@ -1223,7 +1223,7 @@ fn check(case: &Case, oracles: &[Oracle]) -> Outcome {
                 run_with_options(&[("p".to_string(), p, 0)], 1, case,
                     RunOptions { ahead: false, cycle: None, passes: subset(case.seed) })
             }),
-            Oracle::Plan => plan_round_trip(&src, subset(case.seed)).and_then(|p| {
+            Oracle::Plan => plan_round_trip(&case.render(true), subset(case.seed)).and_then(|p| {
                 run_with_options(&[("p".to_string(), p, 0)], 1, case, RunOptions { ahead: false, cycle: None, passes: Config::none() })
             }),
             Oracle::Delta => {
@@ -1471,7 +1471,7 @@ fn report(small: &Case, seed: u64, oracle: Oracle, why_small: &str, why: &str) -
     let saved = if std::env::var("DIFFTEST_MINIMIZE").as_deref() == Ok("0") { "saved (not minimized)" } else { "minimized" };
     format!(
         "-- the {name} oracle failed on seed {seed}\n-- passes: {passes}\n-- replay the case:      DIFFTEST_PASSES={passes} DIFFTEST_SEED={seed} DIFFTEST_CASES=1 DIFFTEST_ORACLES={name} {run}\n-- replay this file:      DIFFTEST_PASSES={passes} DIFFTEST_CASE_FILE=finding-{seed}.txt DIFFTEST_ORACLES={name} {run}\n{}-- the {saved} case disagrees:\n{}-- the original case disagreed:\n{}",
-        small.describe(), comment(why_small), comment(why),
+        small.describe(oracle == Oracle::Plan), comment(why_small), comment(why),
     )
 }
 
@@ -1643,7 +1643,7 @@ fn difftest() {
         end = s + 1;
         tick();
         let case = generate(s);
-        if let Some(dir) = &out { std::fs::write(dir.join("current.txt"), case.describe()).unwrap(); }
+        if let Some(dir) = &out { std::fs::write(dir.join("current.txt"), case.describe(false)).unwrap(); }
         let outcome = check(&case, &oracles);
         if let Some(dir) = &out { std::fs::write(dir.join("progress.txt"), s.to_string()).unwrap(); }
         println!("case {s}: passes={} {outcome:?}", pass_names(subset(s)));

@@ -19,7 +19,7 @@ pub(crate) struct Context {
     /// it is declared as, if one.
     structs: Vec<(String, Vec<(String, Shape, Option<String>)>)>,
     scope: corgi::Scope,
-    parsed: Option<Vec<Stmt>>,
+    pub(super) parsed: Option<Vec<Stmt>>,
 }
 
 impl Context {
@@ -49,7 +49,7 @@ impl DdpStage {
         }
     }
 
-    fn ir_index(self) -> Option<usize> {
+    pub(super) fn ir_index(self) -> Option<usize> {
         match self {
             Self::Parsed => None, Self::Lowered => Some(0), Self::Optimized => Some(1),
             Self::Projected => Some(2), Self::AsOf => Some(3),

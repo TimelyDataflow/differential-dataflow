@@ -33,7 +33,10 @@ refreshes those inputs. It checks all cases before writing expected outputs.
 
 Every run checks shapes, exports, references, dependency order, scope boundaries, feedback bindings and source labels.
 For each valid program, every emitted view must lower and validate with the same output names and shapes.
-No optimization is needed to read it back.
+We compare the result with the stage that was printed, using the lowered stage for parsed syntax.
+Each linear instruction gets its own node for comparison, as it does in lowering.
+For programs supplied as IR, we also intern repeated imports as lowering does.
+No optimizer runs during this comparison.
 Planning the same source twice must give the same graph and emitted bytes.
 Applying the optimizer to its own output may change both.
 

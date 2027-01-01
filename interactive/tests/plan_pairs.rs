@@ -166,7 +166,7 @@ fn check_report(case: &Case, report: &Report) {
 }
 
 /// Check the emitted program with its providers, before any pass can repair it.
-fn check_emitted(text: &str, report: &Report, catalog: &Catalog) -> Result<(), String> {
+fn check_emitted(text: &str, report: &Report, stage: DdpStage, catalog: &Catalog) -> Result<(), String> {
     let bindings = bindings(text, catalog);
     let program = interactive::lower::lower_tree_with_bindings(
         interactive::parse::pipe::parse(text),
@@ -179,7 +179,24 @@ fn check_emitted(text: &str, report: &Report, catalog: &Catalog) -> Result<(), S
     let valid = interactive::validate::validate(&program, &source).map_err(|errors| errors.join("; "))?;
     let outputs: Catalog = valid.outputs().map(|(name, shape)| (name.to_owned(), shape)).collect();
     if outputs != report.exports { return Err(format!("expected exports {:?}, found {outputs:?}", report.exports)); }
+    let differences = report.compare_lowered(stage, program, &source);
+    if !differences.is_empty() { return Err(differences.join("; ")); }
     Ok(())
+}
+
+#[test]
+fn same_shapes_can_hide_different_operators() {
+    let text = r#"input rows : (int, int);
+        output joined = rows | lift | half_join(rows, 1);
+        output top = rows | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);"#;
+    let catalog = Catalog::new();
+    let report = plan_text(text, &catalog, &Config::none()).unwrap();
+    check_emitted(text, &report, DdpStage::Lowered, &catalog).unwrap();
+    for changed in [text.replace("rows, 1)", "rows, 0)"), text.replace("limit 1, ", "")] {
+        let other = plan_text(&changed, &catalog, &Config::none()).unwrap();
+        assert_eq!(report.exports, other.exports);
+        assert!(check_emitted(&changed, &report, DdpStage::Lowered, &catalog).is_err(), "{changed}");
+    }
 }
 
 fn snapshot(path: &Path, actual: &str, update: bool, differences: &mut Vec<String>) {
@@ -236,7 +253,7 @@ fn emitted(case: &Case, report: &Report, catalog: &Catalog) -> Vec<(String, Stri
             let parsed = plan_text(&text, catalog, &Config::none()).unwrap();
             assert!(parsed.stages[0].problems.iter().any(|p| p.contains(problem)), "{}", case.name);
         } else {
-            check_emitted(&text, report, catalog).unwrap_or_else(|e| panic!("{}: {}: {e}", case.name, stage.name()));
+            check_emitted(&text, report, stage, catalog).unwrap_or_else(|e| panic!("{}: {}: {e}", case.name, stage.name()));
         }
         if stage == DdpStage::Parsed || (case.explain && stage == DdpStage::Lowered) {
             output.push((format!("{}.{}.ddp", case.name, stage.name()), text.clone()));
@@ -384,7 +401,7 @@ fn all_pass_subsets() {
             let result = report.emit_ddp().and_then(|printed| {
                 emitted = printed.text;
                 if printed.lambdas.graph_changed != 0 { return Err(format!("{} scalar graphs changed", printed.lambdas.graph_changed)); }
-                check_emitted(&emitted, &report, &catalog)
+                check_emitted(&emitted, &report, DdpStage::AsOf, &catalog)
             });
             println!("mask={mask:02} passes={names} case={} {result:?}", case.name);
             if result.is_ok() { valid += 1; } else {
