@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,9 +1,17 @@
+@@ -1,9 +1,11 @@
 -input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int));
 -input message : (int, (int, int, int, int, List(int), List(int), int, List(int), int, int, int, int, int));
 -input friend : (int, (int, int));
@@ -8,8 +8,6 @@
 -input mtag_by_message as tags_of : (int, int);
 -input interest_by_person as interest : (int, int);
 -output people = person | map((id, (first, last, gender, _, _, _, _, home, bmonth, bday, _)) -> (home, (id, first, last, gender, bmonth, bday))) | join(place, (_, ((id, first, last, gender, bmonth, bday), (town, _, _))) -> (id, (first, last, gender, town, bmonth, bday))) | arrange;
--output posts = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((id, (_, _, who, _, _, _, _, _, _, _, _, _, _)) -> (who, id)) | arrange;
--output likes = interest | map((p, t) -> ((p, t), ())) | arrange;
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
 +input person : (int, (List(int), List(int), List(int), int, int, List(int), List(int), int, int, int, int)); -- Reuse the bound trace's index.
@@ -18,12 +16,6 @@
 +input place : (int, (List(int), List(int), int)); -- Reuse the bound trace's index.
 +input mtag_by_message as tags_of : (int, int); -- Reuse the bound trace's index.
 +input interest_by_person as interest : (int, int); -- Reuse the bound trace's index.
-+let people_map = person | map((id, (first, last, gender, _, _, _, _, home, bmonth, bday, _)) -> (home, (id, first, last, gender, bmonth, bday)));
-+let people_idx = people_map | arrange;
-+let people_join = people_idx | join(place, (_, ((id, first, last, gender, bmonth, bday), (town, _, _))) -> (id, (first, last, gender, town, bmonth, bday)));
-+output people = people_join | arrange;
-+let posts_filter = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq);
-+let posts_map = posts_filter | map((id, (_, _, who, _, _, _, _, _, _, _, _, _, _)) -> (who, id));
-+output posts = posts_map | arrange;
-+let likes_map = interest | map((p, t) -> ((p, t), ()));
-+output likes = likes_map | arrange;
++output people = person | map((id, (first, last, gender, _, _, _, _, home, bmonth, bday, _)) -> (home, (id, first, last, gender, bmonth, bday))) | arrange | join(place, (_, ((id, first, last, gender, bmonth, bday), (town, _, _))) -> (id, (first, last, gender, town, bmonth, bday))) | arrange;
+ output posts = message | filter((_, (kind, _, _, _, _, _, _, _, _, _, _, _, _)) -> (kind, 0) eq) | map((id, (_, _, who, _, _, _, _, _, _, _, _, _, _)) -> (who, id)) | arrange;
+ output likes = interest | map((p, t) -> ((p, t), ())) | arrange;

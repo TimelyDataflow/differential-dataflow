@@ -1,16 +1,10 @@
 --- lowered
 +++ optimized
-@@ -8,11 +8,9 @@
-     let reach_idx = reach | arrange;
-     let proposals = reach_idx | join(::edges, (_, (_, dst)) -> (dst, ()));
-     let reach_rows = ::roots + proposals;
--    let reach_map = reach_rows | map(x -> (x, ()));
--    let reach_idx2 = reach_map | arrange;
-+    let reach_idx2 = reach_rows | arrange;
-     let reach_reduce = reach_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--    let reach_map2 = reach_reduce | map((x, ()) -> x);
--    set reach = reach_map2;
-+    set reach = reach_reduce;
+@@ -6,6 +6,6 @@
+     -- Loop depth 1. The new coordinate starts at zero.
+     var reach;
+     let proposals = reach | arrange | join(::edges, (_, (_, dst)) -> (dst, ()));
+-    set reach = ::roots + proposals | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x);
++    set reach = ::roots + proposals | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  };
- let result_inspect = reach::reach | inspect("reach");
- output result = result_inspect | arrange;
+ output result = reach::reach | inspect("reach") | arrange;

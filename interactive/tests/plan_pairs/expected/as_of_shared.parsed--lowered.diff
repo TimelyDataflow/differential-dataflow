@@ -1,6 +1,6 @@
 --- parsed
 +++ lowered
-@@ -1,4 +1,8 @@
+@@ -1,4 +1,6 @@
 -input rows : (int, int);
 +-- Time lanes: epoch.
 +-- Imported histories advance to G = [0].
@@ -8,7 +8,5 @@
  let lifted = rows | lift;
 -output strict = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
 -output inclusive = lifted | half_join(rows, 0, (k, ((v, _), t)) -> (k, (v, t)));
-+let strict_join = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t)));
-+output strict = strict_join | arrange;
-+let inclusive_join = lifted | half_join(rows, 0, (k, ((v, _), t)) -> (k, (v, t)));
-+output inclusive = inclusive_join | arrange;
++output strict = lifted | half_join(rows, 1, (k, ((v, _), t)) -> (k, (v, t))) | arrange;
++output inclusive = lifted | half_join(rows, 0, (k, ((v, _), t)) -> (k, (v, t))) | arrange;

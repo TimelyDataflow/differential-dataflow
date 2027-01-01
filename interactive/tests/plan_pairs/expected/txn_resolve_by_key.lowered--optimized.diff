@@ -1,20 +1,17 @@
 --- lowered
 +++ optimized
-@@ -2,20 +2,16 @@
+@@ -2,17 +2,15 @@
  -- Imported histories advance to G = [0].
  input store : (int, (int, int)); -- Reuse the bound trace's index.
  feed 0 as intents : ((int, int, int), int);
--let reads_filter = intents | filter(((_, r, _), _) -> (r, 1) eq);
--let reads = reads_filter | map(((rid, _, k), e) -> ((rid, k), e));
--let wr_all_filter = intents | filter(((_, r, _), _) -> (r, 0) eq);
--let wr_all = wr_all_filter | map(((wid, _, k), v) -> ((wid, k), v));
+-let reads = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((rid, _, k), e) -> ((rid, k), e));
+-let wr_all = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((wid, _, k), v) -> ((wid, k), v));
 -let wid = wr_all | map(((wid, k), v) -> (wid, (k, v)));
 -let read_entries = reads | map(((rid, k), e) -> (k, (1, rid, e)));
 +let wid = intents | filter(((_, r, _), _) -> (r, 0) eq) | map(((a, _, b), c) -> (a, (b, c)));
 +let wid_idx = wid | arrange;
 +let read_entries = intents | filter(((_, r, _), _) -> (r, 1) eq) | map(((a, _, b), c) -> (b, (1, a, c)));
- let read_entries_idx = read_entries | arrange;
- let store_entries = read_entries_idx | join(store, (k, (_, (sw, v))) -> (k, (0, sw, v)));
+ let store_entries = read_entries | arrange | join(store, (k, (_, (sw, v))) -> (k, (0, sw, v)));
  let res = loop {
      -- Loop depth 1. The new coordinate starts at zero.
      var rollback;
@@ -25,17 +22,12 @@
      let writes_neg = wr_bad | negate;
      let writes = ::wid + writes_neg;
      let write_entries = writes | map((wid, (k, v)) -> (k, (0, wid, v)));
-@@ -31,16 +27,13 @@
+@@ -25,17 +23,15 @@
+             let (bid, bv) = best in
              (((bid, -1) eq, (x, -1) ne, (bv, x) ne) select, (i, 1))) in
          (judged map ((b, _) -> b), judged map ((_, o) -> o)) zip filter);
-     let rollback_map = bad | map((_, rid) -> (rid, ()));
--    let rollback_map2 = rollback_map | map(x -> (x, ()));
--    let rollback_idx2 = rollback_map2 | arrange;
-+    let rollback_idx2 = rollback_map | arrange;
-     let rollback_reduce = rollback_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--    let rollback_map3 = rollback_reduce | map((x, ()) -> x);
--    set rollback = rollback_map3;
-+    set rollback = rollback_reduce;
+-    set rollback = bad | map((_, rid) -> (rid, ())) | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x);
++    set rollback = bad | map((_, rid) -> (rid, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
  };
  let rb = res::rollback;
 -let wid_idx = wid | arrange;
@@ -45,12 +37,9 @@
 +let wbad = wid_idx | join(rollback, (wid, (kv, ())) -> (wid, kv));
  let committed_neg = wbad | negate;
  let committed = wid + committed_neg;
- let latest_map = committed | map((wid, (k, v)) -> (k, (wid neg, v)));
-@@ -48,7 +41,6 @@
- let latest = latest_idx | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
+ let latest = committed | map((wid, (k, v)) -> (k, (wid neg, v))) | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
  let new_rows = latest | map((k, (nw, v)) -> (k, (nw neg, v)));
  let old_rows = latest | join(store, (k, (_, (sw, sv))) -> (k, (sw, sv)));
 -output rollback = rb | arrange;
  let delta_neg = old_rows | negate;
- let delta_rows = new_rows + delta_neg;
- output delta = delta_rows | arrange;
+ output delta = new_rows + delta_neg | arrange;

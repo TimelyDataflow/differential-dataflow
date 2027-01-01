@@ -1,6 +1,6 @@
 --- lowered
 +++ optimized
-@@ -4,34 +4,33 @@
+@@ -4,28 +4,24 @@
  feed 0 as grants : (int, (Member, Access));
  feed 1 as groups : (int, Member);
  feed 2 as blocks : (int, Member);
@@ -11,40 +11,30 @@
  let barring = loop {
      -- Loop depth 1. The new coordinate starts at zero.
      var barred : (Member, int);
-     let barred_idx = barred | arrange;
+-    let barred_idx = barred | arrange;
 -    let members_idx = ::members | arrange;
 -    let beyond = barred_idx | join(members_idx, (_grp, (doc, who)) -> (who, doc));
 -    let barred_map = ::blocks | map((doc, who) -> (who, doc));
--    let barred_rows = barred_map + beyond;
--    let barred_map2 = barred_rows | map(x -> (x, ()));
--    let barred_idx2 = barred_map2 | arrange;
-+    let beyond = barred_idx | join(::members_idx, (_grp, (doc, who)) -> (who, doc));
-+    let barred_rows = ::blocks_map + beyond;
-+    let barred_map = barred_rows | map(x -> (x, ()));
-+    let barred_idx2 = barred_map | arrange;
-     let barred_reduce = barred_idx2 | reduce((_, vals) -> vals map ((v, _) -> (v, 1)));
--    let barred_map3 = barred_reduce | map((x, ()) -> x);
--    set barred = barred_map3;
-+    let barred_map2 = barred_reduce | map((x, ()) -> x);
-+    set barred = barred_map2;
+-    set barred = barred_map + beyond | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x);
++    let beyond = barred | arrange | join(::members_idx, (_grp, (doc, who)) -> (who, doc));
++    set barred = ::blocks_map + beyond | map(x -> (x, ())) | arrange | reduce((_, vals) -> vals map ((v, _) -> (v, 1))) | map((x, ()) -> x);
  };
  let barred = barring::barred | map((who, doc) -> ((who, doc), ()));
 +let barred_idx = barred | arrange;
  let sharing = loop {
      -- Loop depth 1. The new coordinate starts at zero.
      var allowed : ((Member, int), Access);
-     let inherited_map = allowed | map(((who, doc), acc) -> (who, (doc, acc)));
-     let inherited_idx = inherited_map | arrange;
+-    let inherited_idx = allowed | map(((who, doc), acc) -> (who, (doc, acc))) | arrange;
 -    let members_idx = ::members | arrange;
 -    let inherited = inherited_idx | join(members_idx, (_grp, ((doc, acc), who)) -> ((who, doc), acc));
 -    let offered_map = ::grants | map((doc, (who, acc)) -> ((who, doc), acc));
 -    let offered = offered_map + inherited;
-+    let inherited = inherited_idx | join(::members_idx, (_grp, ((doc, acc), who)) -> ((who, doc), acc));
-+    let offered = ::grants_map + inherited;
-     let offered_idx = offered | arrange;
+-    let offered_idx = offered | arrange;
 -    let barred_idx = ::barred | arrange;
--    let allowed_join = offered_idx | join(barred_idx, (pair, (acc, ())) -> (pair, acc));
-+    let allowed_join = offered_idx | join(::barred_idx, (pair, (acc, ())) -> (pair, acc));
-     let allowed_neg = allowed_join | negate;
-     let allowed_rows = offered + allowed_neg;
-     let allowed_idx = allowed_rows | arrange;
+-    let allowed_neg = offered_idx | join(barred_idx, (pair, (acc, ())) -> (pair, acc)) | negate;
++    let inherited = allowed | map(((who, doc), acc) -> (who, (doc, acc))) | arrange | join(::members_idx, (_grp, ((doc, acc), who)) -> ((who, doc), acc));
++    let offered = ::grants_map + inherited;
++    let allowed_neg = offered | arrange | join(::barred_idx, (pair, (acc, ())) -> (pair, acc)) | negate;
+     set allowed = offered + allowed_neg | arrange | reduce(limit 1, (_, vals) -> let first = vals head in (first.0, 1) enlist);
+ };
+ output access = sharing::allowed | arrange;
