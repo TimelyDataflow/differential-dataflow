@@ -166,6 +166,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_optimizer_can_share_an_explicit_arrange_with_its_input() {
+        use crate::passes::Config;
+        for (passes, shared) in [(Config::none(), false), (Config::default(), true)] {
+            timely::execute_directly(move |worker| {
+                let mut server = Server::new();
+                server.set_passes(passes);
+                let program = crate::lower::lower_tree(crate::parse::pipe::parse("
+                    feed rows : (int, int);
+                    let low = rows | min;
+                    output direct = low;
+                    output copy = low | arrange;
+                "));
+                server.install(worker, "p", &program).unwrap();
+                let trace = |name: &str| server.traces[name].trace_box_unstable();
+                assert_eq!(Rc::ptr_eq(&trace("p::direct"), &trace("p::copy")), shared);
+            });
+        }
+    }
+
+    #[test]
     fn releasing_the_last_reader_frees_the_trace_but_keeps_the_tap() {
         timely::execute_directly(|worker| {
             let mut server = Server::new();

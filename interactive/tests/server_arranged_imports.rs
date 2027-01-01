@@ -25,6 +25,7 @@ fn consumer() -> String {
         output degree = edges | map((k, _) -> k) | count;
         output reach = r::reach;
         output flipped = edges | map((src, dst) -> (dst, src));
+        output copy = edges | arrange;
 
         "#
     )
@@ -69,7 +70,7 @@ fn scenario(passes: Config) -> Vec<Snapshot> {
 
         // An importer installed over an existing trace.
         install(&mut server, worker, "early", &consumer());
-        exports.extend(["early::hop", "early::degree", "early::reach", "early::flipped"].map(String::from));
+        exports.extend(["early::hop", "early::degree", "early::reach", "early::flipped", "early::copy"].map(String::from));
         root(&mut server, "early", 1, 1);
         for name in ["prod", "early"] {
             server.seal(name, &0.into(), &Antichain::from_elem(host_time(2))).unwrap();
@@ -89,7 +90,7 @@ fn scenario(passes: Config) -> Vec<Snapshot> {
 
         // An importer installed after the trace has history.
         install(&mut server, worker, "late", &consumer());
-        exports.extend(["late::hop", "late::degree", "late::reach", "late::flipped"].map(String::from));
+        exports.extend(["late::hop", "late::degree", "late::reach", "late::flipped", "late::copy"].map(String::from));
         root(&mut server, "late", 2, 3);
         edge(&mut server, 2, 3, 1, 3);
         for name in ["prod", "early", "late"] {
@@ -207,8 +208,8 @@ fn concat_reads_each_occurrence_of_an_arranged_input() {
 
 #[test]
 fn row_readers_flatten_each_index_once() {
-    // Both written Arranges reuse the trace, even with passes off.
-    for passes in [Config::none(), Config::all()] {
+    // Both builds read the same rows. The default passes can remove both builds.
+    for (passes, builds) in [(Config::none(), 2), (Config::default(), 0)] {
         timely::execute_directly(move |worker| {
             let mut server = Server::new();
             install(&mut server, worker, "prod", PRODUCER);
@@ -222,8 +223,10 @@ fn row_readers_flatten_each_index_once() {
             "#));
             p.bind([("edges", "prod::edges")]).unwrap();
             let ops = install_operators(&mut server, worker, &p);
-            assert_eq!(ops.iter().filter(|n| *n == "CorgiAsCollection").count(), 1, "{ops:?}");
-            assert_eq!(ops.iter().filter(|n| *n == "CorgiArrange").count(), 2, "{ops:?}");
+            // Publishing a and b builds two more indexes.
+            assert_eq!(ops.iter().filter(|n| *n == "CorgiArrange").count(), builds + 2, "{ops:?}");
+            // Flatten the import once and each surviving index once.
+            assert_eq!(ops.iter().filter(|n| *n == "CorgiAsCollection").count(), builds + 1, "{ops:?}");
         });
     }
 }
