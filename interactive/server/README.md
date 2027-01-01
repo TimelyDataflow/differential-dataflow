@@ -62,13 +62,16 @@ becomes the `diag.*` collections, sampled by `diag` (see `interactive/src/diag.r
 the views in [`diag.ddp`](diag.ddp) are installed as program `diag`, so
 `peek diag::time_by_statement` reads time by program statement like any other
 trace. `DDIR_WORKERS` selects the number of worker
-threads (default 1). `DDIR_PASSES` chooses the passes install runs on each program
-(default `all,-projection`; for example `none` or `all,-projection`, with names `dead-code`, `structural`,
-`collapse-parent-arranges`, `hoist-invariant`, `compose-maps`,
-`projection` and `as-of-drop`; `hoist-arranges` is an alias for `hoist-invariant`).
+threads (default 1).
+`DDIR_PASSES` chooses the passes that prepare each program and defaults to `all,-projection`.
+The available passes are `dead-code`, `structural`, `collapse-parent-arranges`, `hoist-invariant`, `compose-maps`, `projection` and `as-of-drop`.
+`hoist-arranges` is an alias for `hoist-invariant`.
 `dead-code` is on by default and runs before structural fusion in every optimizer
 round, removing unread computations and bindings while keeping root inputs.
-`all,-projection,-dead-code` disables that cleanup. None is needed to run a program; the server's `plan` command reports with the same choice.
+`all,-projection,-dead-code` disables that cleanup.
+The server's `plan` command reports with the same choice.
+With `DDIR_PASSES=none`, `load` installs the lowered program directly.
+Two inputs bound to the same trace keep separate imports unless `structural` merges them.
 
 Installed programs render on the Corgi backend.
 Fed text becomes columns at each input's declared shape.

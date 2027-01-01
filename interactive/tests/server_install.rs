@@ -146,3 +146,94 @@ fn standalone_planner_checks_import_widths_before_trimming_zeros() {
     assert!(!narrow.status.success());
     assert!(String::from_utf8_lossy(&narrow.stderr).contains("of width 2 into width 1"));
 }
+
+#[test]
+fn two_labels_bound_to_one_trace_remain_distinct_without_passes() {
+    use interactive::{passes::Config, plan};
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        server.install(worker, "p", &program("feed x : (int, int); output rows = x;")).unwrap();
+        let text = "input a : (int, int); input b : (int, int); output out = a + b;";
+        let bindings = [("a", "p::rows"), ("b", "p::rows")];
+        let shape = |t: &str| server.source_shape(t);
+        let report = plan::report_bound(text, &bindings, &shape, &Config::none()).unwrap();
+        let bound = &report.stages.last().unwrap().program;
+        let ir = plan::report_program(bound.clone(), &shape, &Config::none()).unwrap();
+        for view in [&report, &ir] {
+            let emitted = view.emit_ddp().unwrap().text;
+            assert_eq!(view.stages.last().unwrap().program.root.imports.len(), 2, "{emitted}");
+            let replay = lower::lower_tree_with_bindings(parse::pipe::parse(&emitted), bindings).unwrap();
+            let changes = view.compare_lowered(plan::ddp::DdpStage::AsOf, replay, &|_| server.source_shape("p::rows"));
+            assert!(changes.is_empty(), "{changes:?}");
+        }
+        let direct = interactive::server::InstallPlan::new(bound, host_time(0));
+        let shared = server.prepare_at("shared", bound, host_time(0)).unwrap();
+        assert_eq!(shared.program().root.imports.len(), 1);
+        server.install_plan(worker, "q", &direct).unwrap();
+        assert_eq!(server.trace_info(), [("p::rows".into(), 1), ("q::out".into(), 0)]);
+        server.feed("p", &"x".into(), "1 val=2", 0).unwrap();
+        server.advance_input("p", &"x".into(), &host_time(1)).unwrap();
+        assert_eq!(server.snapshot(worker, "q::out").unwrap().rows(), [("1".into(), "2".into(), 2)]);
+        server.drop_program(worker, "q").unwrap();
+        server.drop_program(worker, "p").unwrap();
+    });
+}
+
+#[test]
+fn installation_rechecks_the_prepared_read_floor() {
+    timely::execute_directly(|worker| {
+        let mut server = Server::new();
+        server.install(worker, "p", &program("feed x : (int, int); output rows = x;")).unwrap();
+        let mut bound = program("input x : (int, int); output rows = x;");
+        bound.bind([("x", "p::rows")]).unwrap();
+        let next = worker.next_dataflow_index();
+        let old = server.prepare_at("q", &bound, host_time(3)).unwrap();
+        assert_eq!(old.as_of(), &host_time(3));
+        server.trim("p::rows", Some(&host_time(4))).unwrap();
+        let error = server.install_plan(worker, "q", &old).unwrap_err();
+        assert!(error.contains("before trace"), "{error}");
+        assert_eq!(worker.next_dataflow_index(), next);
+        let new = server.prepare_at("q", &bound, host_time(5)).unwrap();
+        server.install_plan(worker, "q", &new).unwrap();
+        assert_eq!(server.trace_since("q::rows"), Some(&host_time(5)));
+    });
+}
+
+#[test]
+fn prepared_ir_remembers_the_trace_shape() {
+    use interactive::passes::Config;
+    for passes in [Config::default(), Config::none()] {
+        timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            server.set_passes(passes);
+            let source = |value| program(&format!("feed x : (int, {value}); output rows = x;"));
+            server.install(worker, "p", &source("()")).unwrap();
+            let mut query = lower::lower_tree(parse::pipe::parse("
+                input x : (int, ());
+                feed y : (int, int);
+                let d = x | distinct;
+                output out = y(k, v) * !d(k, _) |- (k, v);
+            "));
+            query.bind([("x", "p::rows")]).unwrap();
+            // Only hand-built IR can omit a trace's shape. With unit values the
+            // optimizer can replace a distinct by row with a distinct by key.
+            query.root.imports[0].shape = None;
+            let old = server.prepare_at("q", &query, host_time(0)).unwrap();
+            server.drop_program(worker, "p").unwrap();
+            server.install(worker, "p", &source("int")).unwrap();
+            let next = worker.next_dataflow_index();
+            let error = server.install_plan(worker, "q", &old).unwrap_err();
+            assert!(error.contains("p::rows") && error.contains("published as"), "{error}");
+            assert_eq!(worker.next_dataflow_index(), next);
+
+            // The original IR can still be prepared for the replacement.
+            let new = server.prepare_at("q", &query, host_time(0)).unwrap();
+            server.install_plan(worker, "q", &new).unwrap();
+            server.feed("p", &"x".into(), "1 val=2\n1 val=3", 0).unwrap();
+            server.feed("q", &"y".into(), "1 val=7", 0).unwrap();
+            server.advance_input("p", &"x".into(), &host_time(1)).unwrap();
+            server.advance_input("q", &"y".into(), &host_time(1)).unwrap();
+            assert!(server.snapshot(worker, "q::out").unwrap().rows().is_empty());
+        });
+    }
+}

@@ -2,8 +2,8 @@
 //!
 //! Hosts a long-running timely worker group into which interpreted DDIR
 //! programs are *installed* one at a time, and lets them share results by name.
-//! An install parses, lowers, and renders a [`crate::scope_ir::Program`]
-//! against a live registry of shared traces.
+//! [`Server::install`] prepares a lowered [`crate::scope_ir::Program`] and installs the resulting plan.
+//! [`Server::install_plan`] renders a chosen plan against a live registry of shared traces.
 //!
 //! # Typed commands
 //!
@@ -86,6 +86,7 @@ mod time;
 mod progress;
 
 pub use self::evaluate::{evaluate, evaluate_labelled};
+pub use self::install::InstallPlan;
 pub use crate::coordinate::Coord;
 pub use self::time::{host_dataflow, host_point, host_time, parse_point, parse_width, HostTime};
 use self::sources::{InputContainer, ServerInput, COLUMN_BATCH};
@@ -260,7 +261,7 @@ pub struct Server {
     shapes: HashMap<String, ColumnShapes>,
     /// Trace name -> number of installed programs importing it (the drop gate).
     importers: HashMap<String, usize>,
-    /// The passes install runs on programs installed afterwards (default all except projection).
+    /// The passes used in preparation (default all except projection).
     passes: crate::passes::Config,
     /// Next epoch for a sample of worker diagnostics.
     diagnostics_epoch: Coord,
@@ -289,13 +290,13 @@ impl Server {
         self.outputs.contains_key(name)
     }
 
-    /// The passes install runs on programs installed afterwards (default all except projection). None of them is
-    /// needed to run a program; they change how, not what, it computes.
+    /// Select the optional passes for subsequent preparations (default all except projection).
+    /// They preserve the answers and leave existing plans unchanged.
     pub fn set_passes(&mut self, passes: crate::passes::Config) {
         self.passes = passes;
     }
 
-    /// The passes install runs, for reports that describe an install.
+    /// The passes used in preparation, for reports that describe an install.
     pub fn passes(&self) -> crate::passes::Config {
         self.passes
     }

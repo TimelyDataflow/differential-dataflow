@@ -35,7 +35,8 @@ Every run checks shapes, exports, references, dependency order, scope boundaries
 For each valid program, every emitted view must lower and validate with the same output names and shapes.
 We compare the result with the stage that was printed, using the lowered stage for parsed syntax.
 Each linear instruction gets its own node for comparison, as it does in lowering.
-For programs supplied as IR, we also intern repeated imports as lowering does.
+For programs supplied as IR, we also intern repeated references to a parent binding as lowering does.
+Two root inputs bound to the same trace still count as separate inputs.
 No optimizer runs during this comparison.
 Planning the same source twice must give the same graph and emitted bytes.
 Applying the optimizer to its own output may change both.

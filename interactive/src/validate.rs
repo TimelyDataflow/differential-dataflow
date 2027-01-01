@@ -11,7 +11,7 @@
 //!    exports and source names may read any item. Nested scopes import only from their parent,
 //!    and the root, which is a region, imports only inputs and traces.
 //! 2. **Feedback.** Every variable is bound exactly once, and has a time coordinate to advance.
-//! 3. **Names.** No two outputs share a name. An input imported twice has one shape.
+//! 3. **Names.** No two outputs share a name. Each input label is declared once.
 //! 4. **Limits.** Every `reduce(limit n, ..)` has `n` at least one.
 //! 5. **Indexes.** Joins, reductions, the lookup side of a half join and program outputs require indexes.
 //!    The renderer builds none on their behalf.
@@ -121,12 +121,12 @@ pub(crate) fn structure(program: &Program) -> Result<(), Vec<String>> {
     for export in &root.exports {
         if !outputs.insert(&export.name) { problems.push(format!("root: two outputs are named {:?}", export.name)); }
     }
-    let mut inputs = std::collections::HashMap::new();
+    let mut inputs = std::collections::HashSet::new();
     for import in &root.imports {
         match &import.from {
             Source::Feed(input) | Source::Input(input) => {
-                if *inputs.entry(input).or_insert(&import.shape) != &import.shape {
-                    problems.push(format!("root: input {input} is declared at two shapes"));
+                if !inputs.insert(input) {
+                    problems.push(format!("root: input {input} is declared twice"));
                 }
             }
             Source::Trace(_) => {}

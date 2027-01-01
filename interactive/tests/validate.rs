@@ -93,7 +93,8 @@ fn each_property_is_checked_and_named() {
         ("binds variable 5", |p| child(p).binds[0].var = 5),
         // Names.
         ("two outputs are named", |p| p.root.exports[1].name = p.root.exports[0].name.clone()),
-        ("declared at two shapes", |p| {
+        ("declared twice", |p| p.root.imports.push(p.root.imports[0].clone())),
+        ("declared twice", |p| {
             let mut import = p.root.imports[0].clone();
             import.shape = Some(corgi::Shape::Prod(vec![corgi::Shape::Int, corgi::Shape::Unit]));
             p.root.imports.push(import);

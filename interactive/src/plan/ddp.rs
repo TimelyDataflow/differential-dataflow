@@ -650,8 +650,7 @@ mod tests {
         assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, text);
     }
 
-    // Compare the lowered graphs directly. Even with optional passes off, preparation
-    // interns imports and could hide duplicate scope crossings.
+    // Compare the lowered graphs directly to catch duplicate scope crossings.
     fn lowered(text: &str) -> Report {
         let program = crate::lower::lower_tree(crate::parse::pipe::parse(text));
         let valid = crate::validate::validate(&program, &|_| None).unwrap();

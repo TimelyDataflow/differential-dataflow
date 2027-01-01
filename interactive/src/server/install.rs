@@ -1,9 +1,32 @@
 //! Installing a program: shapes checked, imports bound, the dataflow built, exports published.
 
+use std::borrow::Cow;
 use super::*;
 
+/// A chosen program and the read floor its rewrites may assume.
+/// The plan holds no traces.
+/// Installation checks the current catalog at this same floor.
+#[derive(Debug)]
+pub struct InstallPlan<'a> {
+    program: Cow<'a, st::Program>,
+    as_of: HostTime,
+}
+
+impl<'a> InstallPlan<'a> {
+    /// Choose a program directly, without running any passes.
+    pub fn new(program: &'a st::Program, as_of: HostTime) -> Self {
+        Self { program: Cow::Borrowed(program), as_of }
+    }
+
+    /// The program that installation will render.
+    pub fn program(&self) -> &st::Program { &self.program }
+
+    /// The time at which imports are read and new feeds start.
+    pub fn as_of(&self) -> &HostTime { &self.as_of }
+}
+
 impl Server {
-    /// Install `prog` under `name`: build its dataflow in `worker`, wiring each
+    /// Prepare and install `prog` under `name`: build its dataflow in `worker`, wiring each
     /// root `Source::Trace` to a registered trace and registering each output's
     /// trace for later imports, as `<name>::<output>` (see [`output_name`]). New
     /// inputs start at the join of their imports’ read floors, or at zero for a
@@ -31,15 +54,57 @@ impl Server {
         floor
     }
 
-    /// Install at an explicit import/read floor within the program’s root time.
+    /// Prepare and install at an explicit import/read floor within the program’s root time.
     /// Wider imports are refused; narrower imports share their trace unchanged.
     /// New inputs start at `as_of`.
     pub fn install_at(
         &mut self, worker: &mut Worker, name: &str, prog: &st::Program,
         as_of: HostTime,
     ) -> Result<(), String> {
-        let root_width = prog.root_width();
-        if as_of.len() > root_width {
+        let plan = if self.passes == crate::passes::Config::none() {
+            InstallPlan::new(prog, as_of)
+        } else {
+            self.prepare_at(name, prog, as_of)?
+        };
+        self.install_plan(worker, name, &plan)
+    }
+
+    /// Check a bound program and apply the configured passes without creating a dataflow.
+    /// Use [`Server::install_read_floor`] for the floor that [`Server::install`] would use.
+    /// The plan records any trace shapes inferred from the catalog.
+    /// Preparation reserves neither the name nor the traces.
+    pub fn prepare_at<'a>(&mut self, name: &str, prog: &'a st::Program, as_of: HostTime) -> Result<InstallPlan<'a>, String> {
+        self.preflight(name, prog, &as_of)?;
+        // Validate the submitted program before any pass can remove an invalid binding.
+        let published = |source: &st::Source| self.published_shape(source);
+        let imports = crate::validate::check(prog, &published).map_err(|e| invalid(name, e))?.imports;
+        let mut plan = InstallPlan::new(prog, as_of);
+        // Rewrites can depend on a trace's shape even when the submitted IR omits it.
+        // Keep that assumption for installation if the producer is replaced.
+        for (i, shape) in imports.into_iter().enumerate() {
+            if prog.root.imports[i].shape.is_none() {
+                plan.program.to_mut().root.imports[i].shape = shape.map(|s| s.row);
+            }
+        }
+        if self.passes != crate::passes::Config::none() {
+            // Workers have the current provider shapes and as-of. A pass panic must return
+            // an install error, before creating sources or changing the server's catalog.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::passes::run(plan.program.to_mut(), &published, &self.passes, &plan.as_of, &mut |_, _, _| {});
+            })).map_err(|_| format!("program {:?} panicked during preparation", name))?;
+        }
+        Ok(plan)
+    }
+
+    fn published_shape(&self, source: &st::Source) -> Option<st::RowShape> {
+        match source {
+            st::Source::Trace(t) => self.source_shape(t),
+            _ => None,
+        }
+    }
+
+    fn preflight(&mut self, name: &str, prog: &st::Program, as_of: &HostTime) -> Result<(), String> {
+        if as_of.len() > prog.root_width() {
             return Err("root width must contain the as-of point".into());
         }
         if self.programs.contains_key(name) {
@@ -59,17 +124,13 @@ impl Server {
                 ));
             }
         }
-        // Nothing below may walk the program's references until they are known to lead somewhere.
-        let invalid = |problems: Vec<String>| format!("program {name:?} is not valid: {}", problems.join("; "));
-        crate::validate::structure(prog).map_err(invalid)?;
         // Validate every import before installing any diagnostic source.
-        let mut diagnostics = Vec::new();
         for imp in &prog.root.imports {
             if let st::Source::Trace(t) = &imp.from {
                 let key = t;
                 if let Some(output) = self.outputs.get(key) {
-                    if !output.since.less_equal(&as_of) || !self.traces.get_mut(key).unwrap().get_logical_compaction().less_equal(&as_of) {
-                        return Err(format!("as-of {} is before trace {key:?}'s compaction frontier", progress::coordinates(&as_of)));
+                    if !output.since.less_equal(as_of) || !self.traces.get_mut(key).unwrap().get_logical_compaction().less_equal(as_of) {
+                        return Err(format!("as-of {} is before trace {key:?}'s compaction frontier", progress::coordinates(as_of)));
                     }
                 } else {
                     if crate::diag::is_source(key) && self.diagnostics.is_none() {
@@ -84,42 +145,33 @@ impl Server {
                             name, imp.name, t
                         ));
                     }
-                    if !HostTime::from(self.diagnostics_epoch).less_equal(&as_of) {
-                        return Err(format!("as-of {} is before diagnostic source {key:?}'s compaction frontier", progress::coordinates(&as_of)));
+                    if !HostTime::from(self.diagnostics_epoch).less_equal(as_of) {
+                        return Err(format!("as-of {} is before diagnostic source {key:?}'s compaction frontier", progress::coordinates(as_of)));
                     }
-                    diagnostics.push(key.clone());
                 }
             }
         }
-        let published = |source: &st::Source| match source {
-            st::Source::Trace(t) => self.source_shape(t),
-            _ => None,
-        };
-        crate::validate::check(prog, &published).map_err(invalid)?;
-        // Validate the submitted program before any pass can remove an invalid binding.
-        // Workers have the current provider shapes and as-of. A pass panic must return
-        // an install error, before creating sources or changing the server's catalog.
-        let mut optimized = prog.clone();
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::passes::run(&mut optimized, &published, &self.passes, &as_of, &mut |_, _, _| {});
-        })).map_err(|_| format!("program {:?} panicked during preparation", name))?;
-        let prog = &optimized;
-        // What is rendered is what is validated: from here on nothing about the program can fail.
-        let valid = crate::validate::validate(prog, &published).map_err(invalid)?;
-        let output_shapes: Vec<_> = valid.outputs().map(|(export, shape)| (output_name(name, export), crate::shapes::columns(&shape))).collect();
-        for key in diagnostics {
-            if !self.is_published(&key) { self.install_diagnostics(worker, &key); }
-        }
+        Ok(())
+    }
 
-        let import_names: Vec<String> = prog
-            .root
-            .imports
-            .iter()
-            .filter_map(|imp| match &imp.from {
-                st::Source::Trace(t) => Some(t.to_string()),
-                _ => None,
-            })
-            .collect();
+    /// Install the exact program at its chosen read floor, regardless of the current pass settings.
+    /// Use [`InstallPlan::new`] to supply an authored plan or [`Server::prepare_at`] to apply passes first.
+    pub fn install_plan(&mut self, worker: &mut Worker, name: &str, plan: &InstallPlan<'_>) -> Result<(), String> {
+        let (prog, as_of) = (plan.program(), plan.as_of());
+        let root_width = prog.root_width();
+        self.preflight(name, prog, as_of)?;
+        // What is rendered is what is validated: from here on nothing about the program can fail.
+        let valid = crate::validate::validate(prog, &|s| self.published_shape(s)).map_err(|e| invalid(name, e))?;
+        let output_shapes: Vec<_> = valid.outputs().map(|(export, shape)| (output_name(name, export), crate::shapes::columns(&shape))).collect();
+        // Count each importing program once, even if it reads a trace through several inputs.
+        let mut seen = std::collections::HashSet::new();
+        let mut import_names = Vec::new();
+        for imp in &prog.root.imports {
+            let st::Source::Trace(key) = &imp.from else { continue };
+            if !seen.insert(key) { continue; }
+            if !self.is_published(key) { self.install_diagnostics(worker, key); }
+            import_names.push(key.clone());
+        }
         let export_names: Vec<String> = prog.root.exports.iter().map(|e| output_name(name, &e.name)).collect();
 
         let mut output_probes = HashMap::new();
@@ -161,7 +213,7 @@ impl Server {
                             // of the program's start.
                             let key = t;
                             let trace = traces.get_mut(key).expect("validated above");
-                            debug_assert!(trace.get_logical_compaction().less_equal(&as_of), "an import as of {as_of:?}, before its trace's compaction frontier");
+                            debug_assert!(trace.get_logical_compaction().less_equal(as_of), "an import as of {as_of:?}, before its trace's compaction frontier");
                             let arranged = trace.import(scope);
                             CorgiImport::Export(Arr { arranged, since: as_of.clone() })
                         }
@@ -203,7 +255,7 @@ impl Server {
         }
         let mut by_label: HashMap<InputId, ServerInput> = HashMap::new();
         for (label, mut handle) in inputs {
-            handle.advance_to_point(&as_of);
+            handle.advance_to_point(as_of);
             by_label.insert(label, handle);
         }
         self.programs.insert(
@@ -218,4 +270,8 @@ impl Server {
         );
         Ok(())
     }
+}
+
+fn invalid(name: &str, problems: Vec<String>) -> String {
+    format!("program {name:?} is not valid: {}", problems.join("; "))
 }

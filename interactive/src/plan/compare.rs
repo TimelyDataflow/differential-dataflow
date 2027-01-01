@@ -16,13 +16,13 @@ impl Report {
 
     /// Compare a view with the result of lowering its DDP with the same bindings.
     /// Compare parsed syntax at the lowered stage.
-    /// Expand linear chains into individual instructions and intern repeated imports in supplied IR.
+    /// Expand linear chains into individual instructions and intern repeated parent references in supplied IR.
     /// No optimizer runs on either side.
     pub fn compare_lowered(&self, view: DdpStage, lowered: Program, source: &dyn Fn(&Source) -> Option<RowShape>) -> Vec<String> {
         let mut original = self.stages[view.ir_index().unwrap_or(0)].program.clone();
-        // Programs supplied as IR can have several slots for the same import.
+        // Programs supplied as IR can have several slots for the same parent reference.
         // Lowering already interns these for programs supplied as text.
-        if self.context.parsed.is_none() { original.root.intern_imports(); }
+        if self.context.parsed.is_none() { original.root.intern_child_imports(); }
         split_linear(&mut original.root);
         let a = super::stage(view.name(), original, source);
         let b = super::stage("lowered again", lowered, source);

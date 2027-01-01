@@ -185,7 +185,10 @@ mod tests {
                     output call_direct = f::low;
                     output call_copy = f::low | arrange;
                 "));
-                server.install(worker, "p", &program).unwrap();
+                let plan = server.prepare_at("p", &program, host_time(0)).unwrap();
+                // Installation must preserve the choice even if the server defaults change.
+                server.set_passes(if shared { Config::none() } else { Config::default() });
+                server.install_plan(worker, "p", &plan).unwrap();
                 let trace = |name: &str| server.traces[name].trace_box_unstable();
                 for prefix in ["", "region_", "call_"] {
                     let direct = trace(&format!("p::{prefix}direct"));
