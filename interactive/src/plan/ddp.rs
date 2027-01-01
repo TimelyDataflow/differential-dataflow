@@ -194,8 +194,9 @@ impl Names {
                 let (scope, names) = parent.expect("nested scope has a parent");
                 let name = names.of(r);
                 // An enclosing scope is an anchor, not a path to descend through.
-                if name.contains("::") { name }
-                else if names.root { format!("::{name}") }
+                // Only a forwarded import already names the common ancestor.
+                if names.root { format!("::{name}") }
+                else if matches!(r, Ref::Import(_)) { name }
                 else { format!("{}::{name}", scope.name) }
             }
             _ => authored(&Ref::Import(i)).unwrap_or_else(|| fresh(&import.name, &mut used, &mut next)),
@@ -752,6 +753,29 @@ mod tests {
             assert_eq!(after.emit_ddp_at(DdpStage::Lowered).unwrap().text, first);
             roundtrip(text);
         }
+    }
+
+    #[test]
+    fn cross_scope_paths_start_at_the_common_ancestor() {
+        let before = lowered(r#"
+            feed x : (int, int);
+            let source = region { let value = x; };
+            let outer = loop {
+                let x = source::value | negate;
+                let left = loop { let value = x; };
+                let right = region {
+                    let inner = loop {
+                        let x = outer::x | negate;
+                        let result = x + outer::x + ::x + left::value + source::value;
+                    };
+                };
+            };
+            output out = outer::right::inner::result;
+        "#);
+        let text = before.emit_ddp_at(DdpStage::Lowered).unwrap().text;
+        assert!(text.contains("let result = x + outer::x + ::x + outer::left::value + ::source::value;"), "{text}");
+        assert!(text.contains("output out = outer::right::inner::result"), "{text}");
+        assert!(before.compare_final(&lowered(&text)).is_empty(), "{text}");
     }
 
     /// Inputs print by their labels, and keep them, also when the program reads them in another order.

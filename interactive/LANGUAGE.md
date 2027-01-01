@@ -174,11 +174,29 @@ Then use the name wherever a collection can be.
 
 ### Sources
 
-| Source | Meaning |
-|---|---|
-| `name`, `scope::name` | an input or binding in this scope, an enclosing one, or a child scope's result |
-
+A source names a collection in the program.
 A program does not name the traces it reads.
+
+In a lowered plan, a bare name is local.
+To read a child scope, prefix the binding with the child's name.
+To read outside the current scope, start at the nearest scope enclosing both the reader and the definition.
+Write `::` for the root.
+
+Suppose `left` and `right` are children of `outer`, and `inner` is a child of `right`.
+
+| Source in `right` | Where `x` is defined |
+|---|---|
+| `x` | `right` |
+| `inner::x` | `inner` |
+| `outer::x` | `outer` |
+| `outer::left::x` | `left` |
+| `::x` | the root |
+
+If `left` and `outer` are loops, `outer::left::x` reads the fixed point of `left` for each round of `outer`.
+A path cannot leave a scope and descend back into it.
+
+Source text also allows shorter paths when the lookup finds the intended binding.
+For example, `left::x` finds the visible scope `left`, and a bare `x` searches outward from the current scope.
 
 ### Collection functions (experimental)
 
