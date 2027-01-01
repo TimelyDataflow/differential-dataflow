@@ -154,7 +154,7 @@ fn two_readers_reuse_the_producers_index() {
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
             // Only the two outputs, which leave the loop as rows.
-            assert_eq!(ddp.matches("| arrange;").count(), 2, "{ddp}");
+            assert_eq!(ddp.matches("| arrange").count(), 2, "{ddp}");
             // The plan can be authored directly, without any passes.
             let replay = report(&ddp, Config::none());
             assert!(plan.compare_final(&replay).is_empty());
@@ -255,7 +255,7 @@ fn regions_pass_indexes_in_both_directions() {
             let plan = report(text, passes);
             let ddp = plan.emit_ddp().unwrap().text;
             assert!(ddp.contains("let bundle = region {"), "{ddp}");
-            assert!(!ddp.contains("| arrange;"), "{ddp}");
+            assert!(!ddp.contains("| arrange"), "{ddp}");
             let replay = report(&ddp, Config::none());
             assert!(plan.compare_final(&replay).is_empty(), "{ddp}");
             server.set_passes(Config::none());

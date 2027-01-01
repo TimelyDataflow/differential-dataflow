@@ -457,6 +457,9 @@ For example, `ddir-plan --width 2 --as-of '[7,3]' q.ddp` uses two coordinates.
 The declared width determines the shape of `lift` even when the floor ends in zeros.
 When reloading emitted DDP, supply the same width, bindings and read floor.
 To inspect the emitted plan without further optimization, use `ddir-plan --passes none`.
+The printer keeps adjacent, unnamed, single-use steps of a statement together in a pipeline.
+A named intermediate or a result shared by several readers gets its own binding.
+These printing choices leave the operator graph unchanged.
 
 For an opt-in diagnostic, add `--check-roundtrip` to `--emit-ddp`.
 It plans the emitted text again with the same width, bindings, read floor and passes.
