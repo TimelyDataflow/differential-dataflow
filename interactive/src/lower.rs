@@ -198,7 +198,7 @@ fn resolve_expr(expr: &mut Expr, here: &[String], item: Option<&str>,
         }
         Expr::Map(e, _) | Expr::Reduce(e, _) | Expr::Filter(e, _)
         | Expr::Negate(e) | Expr::Scale(e) | Expr::FlatMap(e, _)
-        | Expr::Lift(e) | Expr::JoinFunction(e, _) | Expr::Inspect(e, _) | Expr::Arrange(e) =>
+        | Expr::Lift(e) | Expr::JoinFunction(e, _) | Expr::Inspect(e, _) | Expr::Host(e, _) | Expr::Arrange(e) =>
             resolve_expr(e, here, item, scopes, plan),
         Expr::Join(l, r, _) | Expr::HalfJoin(l, r, _, _) => {
             resolve_expr(l, here, item, scopes, plan);
@@ -439,6 +439,7 @@ impl ScopeLower {
                 self.push(st::Node::Reduce { input: r, reducer: crate::ir::Reducer::Expr(red.lambda()), limit: red.limit() })
             },
             Expr::Inspect(e, l) => { let r = self.lower_expr(e); self.push(st::Node::Inspect { input: r, label: l.clone() }) },
+            Expr::Host(e, operator) => { let input = self.lower_expr(e); self.push(st::Node::Host { input, operator: operator.clone() }) },
             Expr::Concat(es)    => { let rs: Vec<st::Ref> = es.iter().map(|e| self.lower_expr(e)).collect(); self.push(st::Node::Concat(rs)) },
         }
     }

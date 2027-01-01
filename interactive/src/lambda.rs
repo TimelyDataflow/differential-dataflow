@@ -271,28 +271,59 @@ impl Projection {
 /// retraction must cancel exactly.
 pub type Function = std::sync::Arc<dyn corgi::HostKernel>;
 
-fn functions() -> &'static std::sync::RwLock<std::collections::HashMap<String, Function>> {
-    static REGISTRY: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, Function>>> = std::sync::OnceLock::new();
+/// A registered function, and the host operator that keeps a reduce by it current, if there is one.
+#[derive(Clone)]
+struct Registration { function: Function, operator: Option<std::sync::Arc<crate::runtime::host::Registered>> }
+
+fn functions() -> &'static std::sync::RwLock<std::collections::HashMap<String, Registration>> {
+    static REGISTRY: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, Registration>>> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(Default::default)
 }
 
 /// Register `f` under its name, for programs parsed afterwards (the parser resolves calls
-/// against the registry). Registering a name again replaces it; a name may not shadow a builtin.
+/// against the registry). Registering a name again replaces it, unless it is the name of a [host
+/// operator](crate::operator); a name may not shadow a builtin.
 pub fn register(f: Function) {
+    insert(Registration { function: f, operator: None });
+}
+
+/// Register the function of a host operator, and the operator, under its name, which must be free.
+pub(crate) fn register_operator(operator: std::sync::Arc<crate::runtime::host::Registered>) {
+    insert(Registration { function: operator.clone(), operator: Some(operator) });
+}
+
+fn insert(new: Registration) {
+    let f = &new.function;
     let name = crate::names::whole(f.name()).unwrap_or_else(|| panic!("`{}` is not a name, and cannot be registered", f.name())).into_owned();
     assert!(!is_base_word(&name) && !crate::ir::KEYWORDS.contains(&name.as_str()), "`{}` is a builtin or keyword and cannot be registered", f.name());
     assert!(matches!(f.input(), corgi::Shape::Unit | corgi::Shape::Prod(_)), "`{}`: a function's input is `()` or the tuple of its arguments", f.name());
-    functions().write().unwrap().insert(name, f);
+    let mut functions = functions().write().unwrap();
+    let taken = functions.get(&name).is_some_and(|old| old.operator.is_some() || new.operator.is_some());
+    if !taken { functions.insert(name.clone(), new); }
+    drop(functions);
+    assert!(!taken, "`{name}` is registered, and an operator cannot be replaced or replace a function");
 }
 
 /// Every registered function.
 pub(crate) fn registered() -> Vec<Function> {
-    functions().read().unwrap().values().cloned().collect()
+    functions().read().unwrap().values().map(|r| r.function.clone()).collect()
 }
 
 /// The registered function called `name`, if any.
 pub fn lookup(name: &str) -> Option<Function> {
-    functions().read().unwrap().get(crate::names::whole(name)?.as_ref()).cloned()
+    functions().read().unwrap().get(crate::names::whole(name)?.as_ref()).map(|r| r.function.clone())
+}
+
+/// The registered host operator called `name`, if any.
+pub(crate) fn lookup_operator(name: &str) -> Option<std::sync::Arc<crate::runtime::host::Registered>> {
+    functions().read().unwrap().get(crate::names::whole(name)?.as_ref())?.operator.clone()
+}
+
+/// The reducer that computes what the host operator called `name` maintains.
+pub(crate) fn operator_lambda(name: &str) -> Lambda {
+    let mut scope = base_scope();
+    if let Some(f) = lookup(name) { scope.word(name, function_word(&f)).expect("a registered name is free"); }
+    Lambda::new(format!("let (k, vs) = input in (k, vs) call {name}"), &scope)
 }
 
 // ---------------------------------------------------------------------------

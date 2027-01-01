@@ -119,7 +119,7 @@ fn hoist_statements(scope: &mut Scope, invariant: &[bool], path: &str, observe: 
                 Node::Linear { ops, .. } => ops.iter().all(|op| matches!(op,
                     LinearOp::Project(_) | LinearOp::Filter(_) | LinearOp::FlatMap(_) | LinearOp::Negate | LinearOp::Scale)),
                 Node::Concat(_) | Node::Join { .. } | Node::Reduce { .. } => true,
-                Node::Arrange(_) | Node::HalfJoin { .. } | Node::Inspect { .. } => false,
+                Node::Arrange(_) | Node::HalfJoin { .. } | Node::Inspect { .. } | Node::Host { .. } => false,
             };
             if !movable { continue; }
             let parent = |r: &Ref| {

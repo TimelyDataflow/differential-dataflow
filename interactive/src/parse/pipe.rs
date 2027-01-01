@@ -59,6 +59,8 @@
 //!   Write `(t)` for one coordinate.
 //!   A zero leaves a coordinate unchanged.
 //!   Inside one loop at root width one, `delay((_, n) -> (0, (256, n call bit_length) mul))` schedules by integer bit length.
+//! - `| host name` — the operator registered as `name`: see [`crate::operator`]. It gives the same
+//!   rows as `| reduce((k, vs) -> (k, vs) call name)`, and keeps them current in its own way.
 //! - `a + b` (concat), `a - b` (concat with `b` negated). `+ b` and `- b` are stages like `| op`,
 //!   and each stage applies to everything to its left: `a | map(f) + b | distinct` is
 //!   `((a | map(f)) + b) | distinct`. To add a pipeline, parenthesize it or put it first.
@@ -973,6 +975,10 @@ impl Parser {
                 };
                 self.expect(&Token::RParen);
                 Expr::Inspect(Box::new(lhs), tag)
+            },
+            Token::Ident(word) if word == "host" => {
+                self.next();
+                Expr::Host(Box::new(lhs), self.parse_ident())
             },
             other => panic!("expected a step after `|`, got {other}"),
         }

@@ -231,6 +231,7 @@ impl Names {
                 Item::Op(Node::Reduce { .. }) => "reduce",
                 Item::Op(Node::Concat(_)) => "rows",
                 Item::Op(Node::Inspect { .. }) => "inspect",
+                Item::Op(Node::Host { operator, .. }) => operator,
                 Item::Sub(_) => unreachable!(),
             };
             fresh(&format!("{}_{role}", scope.labels.get(i).map(String::as_str).unwrap_or("item")), &mut used, &mut next)
@@ -528,6 +529,7 @@ impl Printer<'_> {
             Node::Inspect { input, label } => {
                 start(input) + &format!(" | inspect({})", quoted(label)?)
             }
+            Node::Host { input, operator } => start(input) + &format!(" | host {operator}"),
         })
     }
 }

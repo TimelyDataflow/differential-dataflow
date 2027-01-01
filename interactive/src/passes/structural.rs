@@ -53,7 +53,7 @@ pub(super) fn use_counts(scope: &Scope, dead: &[bool]) -> Vec<usize> {
         match item {
             Item::Op(node) => match node {
                 Node::Linear { input, .. } | Node::Arrange(input)
-                | Node::Reduce { input, .. } | Node::Inspect { input, .. } => tally(input),
+                | Node::Reduce { input, .. } | Node::Inspect { input, .. } | Node::Host { input, .. } => tally(input),
                 Node::Join { left, right, .. } => { tally(left); tally(right); },
                 Node::HalfJoin { stream, arrangement, .. } => { tally(stream); tally(arrangement); },
                 Node::Concat(refs) => for r in refs { tally(r); },

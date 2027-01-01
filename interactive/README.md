@@ -300,6 +300,7 @@ The implementation has four parts.
    shape of every collection. `ir.rs` is the vocabulary all of these are written in: lambdas,
    operator steps, reducers, and registered functions. `lambda.rs` is where the expression
    language plugs in: it parses, types, compiles and composes the lambdas in a program's slots.
+   `operator.rs` is where an embedding program adds reductions that it maintains itself.
 2. **Rewrites** turn a program into another program. `passes/` holds the passes used in preparation,
    through one entry point, `passes::run`: dead-code removal, structural optimization, map
    composition, arrangement sharing, invariant motion, projection (fields nothing reads
@@ -413,7 +414,7 @@ protocol and configuration.
 `tests/oracles/difftest.rs` generates random lambda programs over random streams of inserts and
 retractions, and checks each against other ways of computing the same answers: more workers,
 evaluation from scratch, the unoptimized program, delta joins, a producer and consumer sharing
-traces, and explanations. It is ignored by default; run a sweep with
+traces, host operators in place of joins and reductions, and explanations. It is ignored by default; run a sweep with
 
 ```
 DIFFTEST_SEED=0 DIFFTEST_CASES=1000 cargo test --release -p interactive --test oracles -- difftest:: --ignored --nocapture

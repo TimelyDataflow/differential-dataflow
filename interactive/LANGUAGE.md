@@ -426,6 +426,33 @@ None of them is sugar.
 A loop's round is the last coordinate of `lift`'s time.
 `lift` with `delay` makes an input row count at its own time only ([`upsert`](examples/recipes/upsert.ddp)).
 
+### Host operators
+
+A program embedding DDIR can add reductions that it keeps current in its own way.
+It registers them by name with `operator::register`, which also registers the function each one computes.
+
+| Operator | Result |
+|---|---|
+| `host f` | the same rows as `reduce((k, vs) -> (k, vs) call f)`, kept current by the operator `f` |
+
+An operator reads one collection of rows `(k, v)` with integer diffs, at the shapes it was made for.
+One that is about several collections reads their union, tagged:
+
+```
+enum Row = Document (int, List(int)) | Query (int, (List(int), int));
+let rows = (documents | map((k, v) -> (k, v inject Document))) + (queries | map((k, v) -> (k, v inject Query)));
+output top = rows | host text_search;
+```
+
+`host f` needs times of exactly one coordinate.
+By default that is the root of a program and the `region`s there, but not a loop, which adds a coordinate.
+The `reduce` can stand anywhere.
+It may do far more work, as it starts again from all of a key's rows whenever one of them changes.
+DDIR never exchanges one for the other, except in the programs that `explain` makes.
+
+A program can be parsed and printed without its operators, but not validated or run.
+See `operator.rs` for the interface, and `operator::check` to test an operator.
+
 ### Arrangements and inspection
 
 | Operator | Result |

@@ -94,6 +94,7 @@ impl Printer<'_> {
                 format!("{} | {word}", self.expression(input)?)
             }
             Expr::Inspect(input, label) => format!("{} | inspect({})", self.expression(input)?, quoted(label)?),
+            Expr::Host(input, operator) => format!("{} | host {operator}", self.expression(input)?),
             Expr::Concat(parts) => parts.iter().map(|part| self.atom(part)).collect::<Result<Vec<_>, _>>()?.join(" + "),
         })
     }
