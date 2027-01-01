@@ -490,7 +490,8 @@ server.install_plan(worker, "q", &plan)?;
 To choose the program yourself, use `server::InstallPlan::new(&program, floor)` in place of `prepare_at`.
 Either way, `install_plan` uses the chosen graph and read floor even if the pass settings change.
 A plan holds no trace handles.
-Installation fails if compaction has advanced past the chosen floor.
+Preparation records the published shape of any trace whose shape the supplied IR omits.
+Installation fails if a trace has changed shape or compaction has advanced past the chosen floor.
 
 `Report::print` prints diagnostics for all stages and `Stage::print` prints one.
 Renderer notes describe known storage conversions.

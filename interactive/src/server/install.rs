@@ -71,13 +71,21 @@ impl Server {
 
     /// Check a bound program and apply the configured passes without creating a dataflow.
     /// Use [`Server::install_read_floor`] for the floor that [`Server::install`] would use.
+    /// The plan records any trace shapes inferred from the catalog.
     /// Preparation reserves neither the name nor the traces.
     pub fn prepare_at<'a>(&mut self, name: &str, prog: &'a st::Program, as_of: HostTime) -> Result<InstallPlan<'a>, String> {
         self.preflight(name, prog, &as_of)?;
         // Validate the submitted program before any pass can remove an invalid binding.
         let published = |source: &st::Source| self.published_shape(source);
-        crate::validate::check(prog, &published).map_err(|e| invalid(name, e))?;
+        let imports = crate::validate::check(prog, &published).map_err(|e| invalid(name, e))?.imports;
         let mut plan = InstallPlan::new(prog, as_of);
+        // Rewrites can depend on a trace's shape even when the submitted IR omits it.
+        // Keep that assumption for installation if the producer is replaced.
+        for (i, shape) in imports.into_iter().enumerate() {
+            if prog.root.imports[i].shape.is_none() {
+                plan.program.to_mut().root.imports[i].shape = shape.map(|s| s.row);
+            }
+        }
         if self.passes != crate::passes::Config::none() {
             // Workers have the current provider shapes and as-of. A pass panic must return
             // an install error, before creating sources or changing the server's catalog.

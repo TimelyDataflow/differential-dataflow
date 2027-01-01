@@ -198,3 +198,42 @@ fn installation_rechecks_the_prepared_read_floor() {
         assert_eq!(server.trace_since("q::rows"), Some(&host_time(5)));
     });
 }
+
+#[test]
+fn prepared_ir_remembers_the_trace_shape() {
+    use interactive::passes::Config;
+    for passes in [Config::default(), Config::none()] {
+        timely::execute_directly(move |worker| {
+            let mut server = Server::new();
+            server.set_passes(passes);
+            let source = |value| program(&format!("feed x : (int, {value}); output rows = x;"));
+            server.install(worker, "p", &source("()")).unwrap();
+            let mut query = lower::lower_tree(parse::pipe::parse("
+                input x : (int, ());
+                feed y : (int, int);
+                let d = x | distinct;
+                output out = y(k, v) * !d(k, _) |- (k, v);
+            "));
+            query.bind([("x", "p::rows")]).unwrap();
+            // Only hand-built IR can omit a trace's shape. With unit values the
+            // optimizer can replace a distinct by row with a distinct by key.
+            query.root.imports[0].shape = None;
+            let old = server.prepare_at("q", &query, host_time(0)).unwrap();
+            server.drop_program(worker, "p").unwrap();
+            server.install(worker, "p", &source("int")).unwrap();
+            let next = worker.next_dataflow_index();
+            let error = server.install_plan(worker, "q", &old).unwrap_err();
+            assert!(error.contains("p::rows") && error.contains("published as"), "{error}");
+            assert_eq!(worker.next_dataflow_index(), next);
+
+            // The original IR can still be prepared for the replacement.
+            let new = server.prepare_at("q", &query, host_time(0)).unwrap();
+            server.install_plan(worker, "q", &new).unwrap();
+            server.feed("p", &"x".into(), "1 val=2\n1 val=3", 0).unwrap();
+            server.feed("q", &"y".into(), "1 val=7", 0).unwrap();
+            server.advance_input("p", &"x".into(), &host_time(1)).unwrap();
+            server.advance_input("q", &"y".into(), &host_time(1)).unwrap();
+            assert!(server.snapshot(worker, "q::out").unwrap().rows().is_empty());
+        });
+    }
+}
