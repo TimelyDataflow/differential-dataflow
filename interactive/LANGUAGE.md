@@ -464,7 +464,7 @@ Stages chain by juxtaposition, `xs map (x -> (x, 1) add) fold_add`, so nothing n
 | `(a, b)`, `(a)`, `()` | a tuple, a one-field tuple, unit |
 | `let p = e in body` | bind a value |
 | `7`, `-3`, `2.5`, `"text"` | literals; a string is its `List(int)` of bytes |
-| `[1, 2]`, `[] : List(int)` | a constant list |
+| `[1, 2]`, `[(x, y), (y, x)]`, `[] : List(int)` | a list of expressions of the same shape |
 | `xs map (x -> e)` | apply to each element |
 | `(seed, xs) fold ((acc, x) -> e)`, `scan` | a fold, and its running form |
 | `x inject Variant` | build a sum |

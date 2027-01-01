@@ -131,8 +131,9 @@
 //! `(key, vals)` for `reduce`. For example, `map(((src, dst), ()) -> (src, dst))` keys each row
 //! of pairs by its first field. Operators are postfix (`(a, b) add`, `xs len`,
 //! `(mask, a, b) select`); `x.N` is a tuple's field, `(e)` a one-field tuple and `()` unit;
-//! `[1, 2]` is a list of constants and `(xs, ys) append` concatenates. A `--` comment may sit
-//! inside a lambda. The language is corgi's (its `frontend/ml.rs` and `NOTES.md`).
+//! `[a, b, (a, b) add]` builds a list and `(xs, ys) append` concatenates lists.
+//! A `--` comment may sit inside a lambda.
+//! The language is corgi's (its `frontend/ml.rs` and `NOTES.md`).
 //!
 //! A lambda is parsed in its program's scope, which names what the program has not defined:
 //!
