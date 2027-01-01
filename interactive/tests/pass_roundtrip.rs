@@ -1,4 +1,4 @@
-//! Minimized optional-pass round trips: validate emitted programs and check exports and scalar graphs.
+//! Check that each emitted program lowers to the graph that produced it.
 
 use std::collections::BTreeMap;
 use interactive::{explain, lower, parse, plan};
@@ -71,6 +71,8 @@ fn roundtrip(first: plan::Report, context: &str) {
     let valid = interactive::validate::validate(&program, &|_| None).unwrap_or_else(|e| panic!("{context}: {e:?}"));
     let outputs: BTreeMap<_, _> = valid.outputs().map(|(name, shape)| (name.to_owned(), shape)).collect();
     assert_eq!(first.exports, outputs, "{context}");
+    let differences = first.compare_lowered(plan::ddp::DdpStage::AsOf, program, &|_| None);
+    assert!(differences.is_empty(), "{context}: {differences:?}");
 }
 
 #[test]

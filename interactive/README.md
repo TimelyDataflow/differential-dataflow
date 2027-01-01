@@ -417,7 +417,9 @@ traces, and explanations. It is ignored by default; run a sweep with
 DIFFTEST_SEED=0 DIFFTEST_CASES=1000 cargo test --release -p interactive --test oracles -- difftest:: --ignored --nocapture
 ```
 
-The `plan` oracle writes generated joins as pairs of half joins, emits DDP with a seed-selected set of passes and runs it with all optional passes off.
+The `plan` oracle checks generated joins both as plain joins and as pairs of half joins.
+It emits DDP with a seed-selected set of passes and checks that lowering the text reconstructs the graph.
+It then runs the emitted program with all optional passes off.
 It compares the exports at every epoch with those of the original program run with all passes on.
 The module documentation lists the oracles and how to pick them and replay a failure.
 
