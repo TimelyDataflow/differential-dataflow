@@ -441,7 +441,10 @@ Each file defaults to one root coordinate.
 Use `--width 0` to plan a program whose only time outside loops is `()`.
 For example, `ddir-plan p=p.ddp --width 2 --bind edges=p::edges q.ddp` plans a two-coordinate consumer of a one-coordinate trace.
 A wider trace cannot be imported into a narrower program.
-A missing provider is unresolved even though the bound input declares a shape.
+You can inspect the lowered plan before choosing bindings.
+Each `input` supplies an index of its declared shape.
+A missing binding or an unresolved trace in the final plan leaves planning incomplete.
+An incomplete plan supplies no outputs to subsequent files.
 The tool prints the partial report and exits unsuccessfully.
 It installs no dataflow or generated source.
 

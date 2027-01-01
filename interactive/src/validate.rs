@@ -15,6 +15,7 @@
 //! 4. **Limits.** Every `reduce(limit n, ..)` has `n` at least one.
 //! 5. **Indexes.** Every join, reduce, and arranged side of a half join reads an index. None is
 //!    built on its behalf.
+//!    Each root `input` must be bound to a trace before rendering.
 //! 6. **Shapes.** Every collection has a known, concrete shape, and all uses of it agree: with
 //!    each other, with declarations, and with what the program's sources supply.
 //! 7. **Lambdas.** Every lambda compiles at the shapes it reads.
@@ -84,6 +85,10 @@ pub(crate) fn check(program: &Program, source: &dyn Fn(&Source) -> Option<RowSha
     let mut problems = Vec::new();
     if let Err(e) = program.root.check_indexes(None) { problems.push(e); }
     for import in &program.root.imports {
+        if let Source::Input(label) = &import.from {
+            problems.push(format!("input {label} needs a binding, as `{}=program::output`; use `feed` for a writable port", label.label()));
+            continue;
+        }
         let (Source::Trace(trace), Some(declared), Some(shape)) = (&import.from, &import.shape, source(&import.from)) else { continue };
         if shape != *declared {
             problems.push(format!("input {:?}, bound to {trace:?}, is declared {} but it is published as {}",
@@ -119,8 +124,7 @@ pub(crate) fn structure(program: &Program) -> Result<(), Vec<String>> {
     let mut inputs = std::collections::HashMap::new();
     for import in &root.imports {
         match &import.from {
-            Source::Input(label) => problems.push(format!("input {label} needs a binding, as `{}=program::output`; use `feed` for a writable port", label.label())),
-            Source::Feed(input) => {
+            Source::Feed(input) | Source::Input(input) => {
                 if *inputs.entry(input).or_insert(&import.shape) != &import.shape {
                     problems.push(format!("root: input {input} is declared at two shapes"));
                 }

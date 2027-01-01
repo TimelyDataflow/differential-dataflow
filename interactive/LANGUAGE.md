@@ -130,6 +130,7 @@ let totals : (int, int) = sales | map((store, (_, dollars)) -> (store, dollars))
 
 A `let` that names a region, a loop or a call takes no shape, because each may hold several collections.
 
+The reserved words are `let`, `var`, `set`, `output`, `type`, `enum`, `struct`, `input`, `feed` and `import`.
 The words of the operators, such as `count` and `join`, are ordinary names wherever an operator cannot be, so `output count = rows | count;` is fine.
 
 A name is letters, digits and `_`, in any script, and does not start with a digit: `person_by_city`, `数量`, `α`.
@@ -176,6 +177,7 @@ Then use the name wherever a collection can be.
 | `name`, `scope::name` | an input or binding in this scope, an enclosing one, or a child scope's result |
 
 A program does not name the traces it reads.
+
 ### Collection functions (experimental)
 
 A `func` names a collection computation with named inputs and outputs.

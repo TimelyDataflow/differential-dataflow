@@ -95,8 +95,13 @@ fn run() -> Result<(), String> {
             }
             writeln!(out, "Program {}\n{}", i + 1, printed.text).map_err(|e| e.to_string())?;
         }
+        // Earlier views can print even when the final stage is missing bindings.
+        let problems = &report.stages.last().unwrap().problems;
+        if emit_ddp {
+            for problem in problems { eprintln!("{file}: {problem}"); }
+        }
         // Lowered diagnostics can mention an unread bound input that cleanup removed.
-        incomplete |= !report.unresolved.is_empty() || !report.stages.last().unwrap().problems.is_empty();
+        incomplete |= !report.unresolved.is_empty() || !problems.is_empty();
         for (name, shape) in report.exports {
             let name = interactive::server::output_name(program, &name);
             if catalog.insert(name.clone(), (shape, *width)).is_some() { return Err(format!("duplicate output {name:?}")); }
