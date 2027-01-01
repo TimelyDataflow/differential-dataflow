@@ -21,7 +21,7 @@ const PROGRAM: &str = r#"
     chain: {
         var seen : int;
         let more = seen | map(x -> (x, 1) sub) | filter(x -> (x, 0) gt);
-        set seen = (kept | map((a, _, _) -> a)) + more | distinct;
+        set seen = (::kept | map((a, _, _) -> a)) + more | distinct;
     }
     output out = chain::seen | map(x -> (x, ())) | join(kept | map((a, b, _) -> (a, b)), (a, ((), b)) -> (a, b));
 "#;
@@ -39,7 +39,7 @@ const PAIRS: &str = r#"
     chain: {
         var seen : (int, ());
         let more = seen | map((x, ()) -> ((x, 1) sub, ())) | filter((x, ()) -> (x, 0) gt);
-        set seen = (kept | map(((a, _, _), ()) -> (a, ()))) + more | distinct;
+        set seen = (::kept | map(((a, _, _), ()) -> (a, ()))) + more | distinct;
     }
     output out = chain::seen | join(kept | map(((a, b, _), ()) -> (a, b)), (a, ((), b)) -> (a, b));
 "#;
@@ -115,7 +115,7 @@ fn functions_take_and_give_any_row() {
         chain: {
             var seen : int;
             let more = seen | map(x -> (x, 1) sub) | filter(x -> (x, 0) gt);
-            let all = call unique { rows = near + more };
+            let all = call unique { rows = ::near + more };
             set seen = all::once;
         }
         let pairs = call unique { rows = chain::seen | map(x -> (0, x)) };
@@ -214,14 +214,14 @@ fn a_distinct_is_the_index_its_readers_use() {
     let sum = "let both = nodes + (edges | map((_, b) -> b)) | distinct; output a = both | map(k -> (k, ())) | join(edges);";
     assert_eq!(indexes(sum), (5, (4, 4)));
     // The loop's variable is not an index, so its reader builds one.
-    let reach = "r: { set seen = nodes + (seen | map(k -> (k, ())) | join(edges, (_, ((), b)) -> b)) | distinct; }
+    let reach = "r: { set seen = ::nodes + (seen | map(k -> (k, ())) | join(::edges, (_, ((), b)) -> b)) | distinct; }
         output a = r::seen | map(k -> (k, ()));";
     assert_eq!(indexes(reach), (5, (5, 6)));
     // A key that is itself a pair, with a reader that wants it so, and one that wants its fields.
     let pairs = "let d = edges | distinct; let w = d | map((a, b) -> ((a, b), ()));
         output a = w | join(edges | map(e -> (e, 1))); output b = d | map((a, b) -> (b, a)) | join(edges);";
     assert_eq!(indexes(pairs), (7, (6, 3)));
-    let region = "let r = region { let a = nodes | map(k -> (k, ())) | join(edges); }; output a = r::a;";
+    let region = "let r = region { let a = ::nodes | map(k -> (k, ())) | join(::edges); }; output a = r::a;";
     assert_eq!(indexes(region), (4, (3, 1)));
     let nested = "let r = region { let s = region { let a = ::nodes | map(k -> (k, ())) | join(::edges); }; let a = s::a; }; output a = r::a; output b = nodes | map(k -> (k, k));";
     assert_eq!(indexes(nested).1.0, 4);
@@ -241,9 +241,9 @@ fn whole_rows_as_keys_keep_every_answer() {
         let mixed = (once + (rows | negate) + rows) | filter(({pattern}) -> (a, 0) gt);
         loop1: {{
             let near = seen | map(({pattern}) -> (a, 1) sub) | filter(x -> (x, 0) gt) | map(x -> {row});
-            set seen = once + near | distinct;
+            set seen = ::once + near | distinct;
         }}
-        let r = region {{ let joined = wrapped | join(mixed | map(r -> (r, 1)), (r, ((), n)) -> (r, n)); let same = once; }};
+        let r = region {{ let joined = ::wrapped | join(::mixed | map(r -> (r, 1)), (r, ((), n)) -> (r, n)); let same = ::once; }};
         output out = (r::joined | map((({pattern}), n) -> (0, (a, n))))
             + (loop1::seen | map(r -> (r, ())) | map((({pattern}), ()) -> (1, (a, 0))))
             + (r::same | count | map((({pattern}), n) -> (2, (a, n))))

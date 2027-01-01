@@ -41,12 +41,12 @@ fn inspect_keeps_its_input_and_enclosing_scopes() {
         feed 0 as unused : (int, int);
         feed 1 as x : (int, int);
         values: {
-            let dead = unused | map((k, v) -> (v, k));
-            let used = x | map((k, v) -> (v, k));
+            let dead = ::unused | map((k, v) -> (v, k));
+            let used = ::x | map((k, v) -> (v, k));
         }
         let unread = values::dead | arrange;
         observer: {
-            inner: { let seen = values::used | inspect("seen"); }
+            inner: { let seen = ::values::used | inspect("seen"); }
         }
     "#);
     interactive::passes::optimize(&mut p);

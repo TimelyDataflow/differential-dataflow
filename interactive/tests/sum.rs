@@ -9,7 +9,7 @@ fn signed_sums_at_product_times() {
         let src = r#"
             feed amounts : (int, int);
             output root = amounts | scale | count;
-            nested_scope: { set total = amounts | scale | count; }
+            nested_scope: { set total = ::amounts | scale | count; }
             output nested = nested_scope::total;
         "#;
         let mut program = lower::lower_tree_at_width(parse::pipe::parse(src), [], 2).unwrap();

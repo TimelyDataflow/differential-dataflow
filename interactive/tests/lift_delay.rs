@@ -13,8 +13,8 @@ const PROGRAM: &str = r#"
     output epoch = pairs | delay((_, b) -> (b)) | lift;
     output join_function = pairs | join_function((a, b) -> (((b, a), (0), 2) enlist, ((a, a), (0), -1) enlist) append);
     stepped: {
-        set at = pairs | delay((_, b) -> (0, b)) | lift;
-        set below = pairs | delay((_, b) -> (0, (0, b) sub)) | lift;
+        set at = ::pairs | delay((_, b) -> (0, b)) | lift;
+        set below = ::pairs | delay((_, b) -> (0, (0, b) sub)) | lift;
     }
     output delay = stepped::at;
     output negative = stepped::below;
@@ -96,12 +96,12 @@ fn regions_preserve_times() {
         feed 0 as pairs_in : ((int, int), ());
         let pairs = pairs_in | map(((a, b), ()) -> (a, b));
         let bundle = region {
-            let lifted = pairs | lift;
-            let epoch = pairs | delay((_, b) -> (b)) | lift;
+            let lifted = ::pairs | lift;
+            let epoch = ::pairs | delay((_, b) -> (b)) | lift;
             let stepped = loop {
                 let work = region {
-                    set at = pairs | delay((_, b) -> (0, b)) | lift;
-                    set below = pairs | delay((_, b) -> (0, (0, b) sub)) | lift;
+                    set at = ::pairs | delay((_, b) -> (0, b)) | lift;
+                    set below = ::pairs | delay((_, b) -> (0, (0, b) sub)) | lift;
                 };
             };
         };
@@ -135,7 +135,7 @@ fn ill_shaped_times_are_refused_at_install() {
     timely::execute_directly(|worker| {
         for (src, says) in [
             (r#"feed 0 as rows : ((int, int), ()); output a = rows | delay((_, _) -> (0, 0));"#, "join_function"),
-            (r#"feed 0 as i : ((int, int), ()); s: { set a = i | delay((_, _) -> (0)); } output a = s::a;"#, "join_function"),
+            (r#"feed 0 as i : ((int, int), ()); s: { set a = ::i | delay((_, _) -> (0)); } output a = s::a;"#, "join_function"),
             (r#"feed 0 as rows : ((int, int), ()); output a = rows | join_function((k, v) -> ((k, v), (0)) enlist);"#, "join_function"),
         ] {
             let mut program = lower::lower_tree(parse::pipe::parse(src));

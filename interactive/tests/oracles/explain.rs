@@ -27,28 +27,28 @@ const SCC_ROW: &str = r#"
     let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     let trans = edges | map((src, dst) -> (dst, src));
     outer: {
-        let scc = edges + trim;
+        let scc = ::edges + trim;
         fwd: {
-            let nodes = edges | map((_, dst) -> (dst, dst)) | delay((_, (n)) -> (0, 0, (256, n call bit_length) mul));
+            let nodes = ::edges | map((_, dst) -> (dst, dst)) | delay((_, (n)) -> (0, 0, (256, n call bit_length) mul));
             let labels = proposals + nodes | min;
-            set proposals = labels | join(scc, (_, (label, dst)) -> (dst, label));
+            set proposals = labels | join(outer::scc, (_, (label, dst)) -> (dst, label));
         }
-        let trim_fwd = edges
+        let trim_fwd = ::edges
             | join(fwd::labels, ((src), ((dst), (l))) -> ((dst), (src, l)))
             | join(fwd::labels, (dst, ((src, l), (m))) -> (dst, (src, l, m)))
             | filter((_, (_, l, m)) -> (l, m) eq)
             | map((dst, (src, _, _)) -> (dst, (src)));
         bwd: {
-            let nodes = trans | map((_, dst) -> (dst, dst)) | delay((_, (n)) -> (0, 0, (256, n call bit_length) mul));
+            let nodes = ::trans | map((_, dst) -> (dst, dst)) | delay((_, (n)) -> (0, 0, (256, n call bit_length) mul));
             let labels = proposals + nodes | min;
-            set proposals = labels | join(trim_fwd, (_, (label, dst)) -> (dst, label));
+            set proposals = labels | join(outer::trim_fwd, (_, (label, dst)) -> (dst, label));
         }
-        let trim_bwd = trans
+        let trim_bwd = ::trans
             | join(bwd::labels, ((src), ((dst), (l))) -> ((dst), (src, l)))
             | join(bwd::labels, (dst, ((src, l), (m))) -> (dst, (src, l, m)))
             | filter((_, (_, l, m)) -> (l, m) eq)
             | map((dst, (src, _, _)) -> (dst, (src)));
-        set trim = trim_bwd - edges;
+        set trim = trim_bwd - ::edges;
     }
     output result = outer::scc;
 "#;
@@ -58,13 +58,13 @@ const TC_ROW: &str = r#"
     feed 0 as edges_in : ((int, int), ());
     let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     outer: {
-        let tc = edges + more
+        let tc = ::edges + more
             | map(((a), (b)) -> ((a, b), ()))
             | distinct
             | map(((a, b), ()) -> ((a), (b)));
         set more = tc
             | map((a, b) -> (b, a))
-            | join(edges, (_, (a, c)) -> (a, c));
+            | join(::edges, (_, (a, c)) -> (a, c));
     }
     output result = outer::tc;
 "#;
@@ -76,8 +76,8 @@ const REACH_ROW: &str = r#"
     feed 1 as roots_in : ((int), ());
     let roots = roots_in | map(((n), ()) -> ((n), ()));
     reach: {
-        let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-        set reach = roots + proposals | distinct;
+        let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+        set reach = ::roots + proposals | distinct;
     }
     output result = reach::reach;
 "#;
@@ -414,8 +414,8 @@ fn unread_loop_explanations_sufficient() {
         let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
         let roots = edges | map((src, _) -> (src, ()));
         reach_scope: {
-            let step = x | join(edges, (_, ((), dst)) -> (dst, ()));
-            set x = (roots + step) | distinct;
+            let step = x | join(::edges, (_, ((), dst)) -> (dst, ()));
+            set x = (::roots + step) | distinct;
         }
         output result = edges;
         output reach = reach_scope::x;
@@ -435,13 +435,13 @@ fn sibling_scope_explanations_sufficient() {
         let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
         let roots = edges | map((src, _) -> (src, ()));
         reach: {
-            let step = x | join(edges, (_, ((), dst)) -> (dst, ()));
-            set x = (roots + step) | distinct;
+            let step = x | join(::edges, (_, ((), dst)) -> (dst, ()));
+            set x = (::roots + step) | distinct;
         }
         let reached = reach::x;
         again: {
-            let step = y | join(edges, (_, ((), dst)) -> (dst, ()));
-            set y = (reached + step) | distinct;
+            let step = y | join(::edges, (_, ((), dst)) -> (dst, ()));
+            set y = (::reached + step) | distinct;
         }
         output result = again::y;
     "#;
@@ -459,9 +459,9 @@ fn flatmap_of_a_parent_explanations_sufficient() {
         let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
         let roots = edges | map((src, _) -> (src, ()));
         reach: {
-            let hops = edges | flatmap((k, (dst)) -> (k, (dst enlist, (dst, 1) add enlist) append) cap_list) | map((src, dst) -> (src, (dst)));
+            let hops = ::edges | flatmap((k, (dst)) -> (k, (dst enlist, (dst, 1) add enlist) append) cap_list) | map((src, dst) -> (src, (dst)));
             let step = x | join(hops, (_, ((), (dst))) -> ((dst), ()));
-            set x = (roots + step) | distinct;
+            set x = (::roots + step) | distinct;
         }
         output result = reach::x;
     "#;
@@ -494,7 +494,7 @@ fn negated_fanout_explanations_sufficient() {
 fn min_then_count_explanations_sufficient() {
     const MIN_COUNT: &str = r#"
         feed 0 as i0 : (int, int);
-        s: { let step = x | join(i0, (k, (l, e)) -> (e, l)); set x = (i0 + step) | min; }
+        s: { let step = x | join(::i0, (k, (l, e)) -> (e, l)); set x = (::i0 + step) | min; }
         output result = s::x | map((k, l) -> (l)) | count;
     "#;
     let sizes = assert_all_rows_sufficient(MIN_COUNT, &[vec![(int(2), int(4)), (int(4), int(1))]]);
@@ -639,8 +639,8 @@ const LAMBDAS: &str = r#"
     feed 1 as roots_in : ((int), ());
     let roots = roots_in | map(((n), ()) -> ((n), ()));
     reach: {
-        let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
-        set reach = roots + proposals | distinct;
+        let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
+        set reach = ::roots + proposals | distinct;
     }
     output result = reach::reach | map((k, _) -> (k, k)) | flatmap(((a), (b)) -> let l = (a enlist, b enlist) append in ((a), ((0, l len) range, l) zip) cap_list);
 "#;
@@ -662,7 +662,7 @@ const SCALARS: &str = r#"
     let lists = pairs | map((k, v) -> (k, (v, 2) mul)) | collect;
     let flat = lists | flatmap((k, l) -> (k, l) cap_list);
     inner: {
-        set low = (flat | filter((_, x) -> (x, 15) lt)) + (low | filter((k, _) -> (k, k) eq)) | min;
+        set low = (::flat | filter((_, x) -> (x, 15) lt)) + (low | filter((k, _) -> (k, k) eq)) | min;
     }
     output result = inner::low | join(counted);
 "#;
@@ -719,8 +719,8 @@ const REACH_DELAY: &str = r#"
     feed 1 as roots_in : ((int), ());
     let roots = roots_in | map(((n), ()) -> ((n), ()));
     reach: {
-        let seeds = roots | delay(((n), ()) -> (0, (256, n call bit_length) mul));
-        let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));
+        let seeds = ::roots | delay(((n), ()) -> (0, (256, n call bit_length) mul));
+        let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));
         set reach = seeds + proposals | distinct;
     }
     output result = reach::reach;
@@ -751,9 +751,9 @@ const MIN_LOOP: &str = r#"
     feed 0 as edges_in : ((int, int), ());
     let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     outer: {
-        let nodes = edges | map((_, dst) -> (dst, dst));
+        let nodes = ::edges | map((_, dst) -> (dst, dst));
         let labels = proposals + nodes | min;
-        set proposals = labels | join(edges, (_, (label, dst)) -> (dst, label));
+        set proposals = labels | join(::edges, (_, (label, dst)) -> (dst, label));
     }
     output result = outer::labels;
 "#;
@@ -769,13 +769,13 @@ const SCC_ONE_SCOPE: &str = r#"
     feed 0 as edges_in : ((int, int), ());
     let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     outer: {
-        let scc = edges + trim;
+        let scc = ::edges + trim;
         fwd: {
-            let nodes = edges | map((_, dst) -> (dst, dst));
+            let nodes = ::edges | map((_, dst) -> (dst, dst));
             let labels = proposals + nodes | min;
-            set proposals = labels | join(scc, (_, (label, dst)) -> (dst, label));
+            set proposals = labels | join(outer::scc, (_, (label, dst)) -> (dst, label));
         }
-        let trim_fwd = edges
+        let trim_fwd = ::edges
             | join(fwd::labels, ((src), ((dst), (l))) -> ((dst), (src, l)))
             | join(fwd::labels, (dst, ((src, l), (m))) -> (dst, (src, l, m)))
             | filter((_, (_, l, m)) -> (l, m) eq)
@@ -790,18 +790,18 @@ const SCC_ONE_SCOPE_NEGATED: &str = r#"
     feed 0 as edges_in : ((int, int), ());
     let edges = edges_in | map(((src, dst), ()) -> ((src), (dst)));
     outer: {
-        let scc = edges + trim;
+        let scc = ::edges + trim;
         fwd: {
-            let nodes = edges | map((_, dst) -> (dst, dst));
+            let nodes = ::edges | map((_, dst) -> (dst, dst));
             let labels = proposals + nodes | min;
-            set proposals = labels | join(scc, (_, (label, dst)) -> (dst, label));
+            set proposals = labels | join(outer::scc, (_, (label, dst)) -> (dst, label));
         }
-        let trim_fwd = edges
+        let trim_fwd = ::edges
             | join(fwd::labels, ((src), ((dst), (l))) -> ((dst), (src, l)))
             | join(fwd::labels, (dst, ((src, l), (m))) -> (dst, (src, l, m)))
             | filter((_, (_, l, m)) -> (l, m) eq)
             | map((dst, (src, _, _)) -> (dst, (src)));
-        set trim = trim_fwd - edges;
+        set trim = trim_fwd - ::edges;
     }
     output result = outer::scc;
 "#;
@@ -865,11 +865,11 @@ fn explanations_count_only_loop_rounds() {
         feed 1 as roots_in : ((int), ());
         let roots = roots_in | map(((n), ()) -> ((n), ()));
         let bundle = region {
-            let seeds = roots | delay((_, _) -> (0));
+            let seeds = ::roots | delay((_, _) -> (0));
             let reach = loop {
                 let work = region {
-                    let proposals = found | join(edges, (_, (_, dst)) -> (dst, ()));
-                    set found = seeds + proposals | distinct;
+                    let proposals = found | join(::edges, (_, (_, dst)) -> (dst, ()));
+                    set found = bundle::seeds + proposals | distinct;
                 };
             };
         };

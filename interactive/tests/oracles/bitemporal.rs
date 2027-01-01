@@ -458,7 +458,7 @@ fn independent_inputs_and_time_shapes() {
                 feed 0 as a : (int, int);
                 feed 1 as b : (int, int);
                 s: {
-                    let seen = a | delay((_, v) -> (0, 0, (256, v call bit_length) mul)) | lift
+                    let seen = ::a | delay((_, v) -> (0, 0, (256, v call bit_length) mul)) | lift
                         | map((k, (_, (s, e, i))) -> (k, (s, e, i)));
                 }
                 output left = a;
@@ -556,10 +556,10 @@ fn regions_keep_both_root_coordinates_and_only_loops_add_rounds() {
     let src = r#"
         feed 0 as rows : (int, int);
         let bundle = region {
-            let raw = rows | lift;
+            let raw = ::rows | lift;
             let traversal = loop {
                 let work = region {
-                    set next = rows | delay((_, d) -> (0, 0, d)) | lift;
+                    set next = ::rows | delay((_, d) -> (0, 0, d)) | lift;
                 };
             };
         };

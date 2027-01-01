@@ -36,8 +36,8 @@ const CONSUMER: &str = r#"
     input seeds : ((int, int), ());
     input edges : ((int, int), ());
     s: {
-        let step = x | join(edges, ((_, b), ((), ())) -> (((b, 5) rem, b), ()));
-        set x = (seeds + step) | distinct;
+        let step = x | join(::edges, ((_, b), ((), ())) -> (((b, 5) rem, b), ()));
+        set x = (::seeds + step) | distinct;
     }
     output result = s::x;
 "#;
@@ -114,8 +114,8 @@ const ARRANGED_CONSUMER: &str = r#"
     input weights : (int, float);
     let r = pairs | join(pairs, ((a, b), ((), _)) -> ((b, (a, b) min) eq, 0)) | distinct;
     s: {
-        let step = x | join(weights, (k, (v, _)) -> (k, v));
-        set x = (r + step) | min;
+        let step = x | join(::weights, (k, (v, _)) -> (k, v));
+        set x = (::r + step) | min;
     }
     output result = s::x;
     output least = weights | min;
@@ -175,8 +175,8 @@ const DELTA_CONSUMER: &str = r#"
            + (pairs | lift | half_join(pairs, 1, ((a, b), (((), _), t)) -> ((b, (a, b) min) eq, (0, t)))))
           | delay((_, (_, t)) -> t) | map((k, (v, _)) -> (k, v)) | distinct;
     s: {
-        let step = x | join(weights, (k, (v, _)) -> (k, v));
-        set x = (r + step) | min;
+        let step = x | join(::weights, (k, (v, _)) -> (k, v));
+        set x = (::r + step) | min;
     }
     output result = s::x;
     output least = weights | min;

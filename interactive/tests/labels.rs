@@ -13,8 +13,8 @@ feed 0 as edges : ((int) ; (int));
 let pairs = edges | join(edges, (k, (a, b)) -> (a, b));
 output counts = pairs | map((k, _) -> k) | count | map((k, n) -> (k, n));
 reach_scope: {
-    let step = reach | join(edges, (k, ((), b)) -> (b, ()));
-    set reach = (edges | map((a, _) -> (a, ()))) + step | distinct;
+    let step = reach | join(::edges, (k, ((), b)) -> (b, ()));
+    set reach = (::edges | map((a, _) -> (a, ()))) + step | distinct;
 }
 output reach = reach_scope::reach;
 ";

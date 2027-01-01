@@ -64,7 +64,7 @@ const NESTED: &str = r#"
     let bundle = region {
         let history = region {
             var seen : (int, ());
-            let fresh = x - (x | join(seen, (k, ((), ())) -> (k, ())));
+            let fresh = ::x - (::x | join(seen, (k, ((), ())) -> (k, ())));
             set seen = seen + fresh | arrange;
         };
     };
@@ -119,19 +119,19 @@ fn check_product_time(src: &'static str) {
 /// lets a row and its retraction circulate after the last input has closed.
 #[test]
 fn inverse_maps_keep_the_index_on_the_feedback_path() {
-    let kept = "let kept = before - (before | join(x, (k, (old, _)) -> (k, old)));";
-    let indexed = "let table = kept + x | map((k, v) -> (v, k)) | arrange;";
+    let kept = |before: &str, x: &str| format!("let kept = {before} - ({before} | join({x}, (k, (old, _)) -> (k, old)));");
+    let indexed = "let table = kept + ::x | map((k, v) -> (v, k)) | arrange;";
     let next = "table | map((v, k) -> (k, v))";
     for body in [
-        format!("var before : (int, int); {kept}
+        format!("var before : (int, int); {}
             output table = kept + x | map((k, v) -> (v, k));
-            set before = {next};"),
+            set before = {next};", kept("before", "x")),
         format!("let r = loop {{
-            var before : (int, int); {kept} {indexed} set before = {next};
-        }}; output table = r::table;"),
+            var before : (int, int); {} {indexed} set before = {next};
+        }}; output table = r::table;", kept("before", "::x")),
         format!("var before : (int, int);
-            let r = region {{ {kept} {indexed} let next = {next}; }};
-            set before = r::next; output table = r::table;"),
+            let r = region {{ {} {indexed} let next = {next}; }};
+            set before = r::next; output table = r::table;", kept("::before", "::x")),
     ] {
         for passes in [Config::none(), Config::default(), Config::all()] {
             let program = lower::lower_tree(parse::pipe::parse(&format!("feed x : (int, int); {body}")));

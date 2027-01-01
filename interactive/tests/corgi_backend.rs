@@ -167,17 +167,15 @@ fn serializing(n: usize) -> timely::Config {
 #[test] fn scc() { assert_matches_expected("scc"); }
 
 #[test]
-fn scc_with_explicit_anchors_matches_shorthand() {
+fn scc_with_a_sibling_reference_matches_the_original() {
     let src = include_str!("../examples/programs/scc.ddp");
-    let explicit = src.replace("join(fwd::labels", "join(outer::fwd::labels")
-        .replace("join(bwd::labels", "join(outer::bwd::labels")
-        .replace("output result = outer::scc", "output result = ::outer::scc")
-        .replace("bwd: {", "bwd: { let observed = outer::fwd::labels;");
+    let sibling = src.replace("bwd: {", "bwd: { let observed = outer::fwd::labels;");
+    assert_ne!(src, sibling);
     let inputs = inputs_for("scc");
     let original = lower::lower_tree(parse::pipe::parse(src));
-    let anchored = lower::lower_tree(parse::pipe::parse(&explicit));
+    let modified = lower::lower_tree(parse::pipe::parse(&sibling));
     let want = render(&evaluate(timely::Config::process(1), &original, &inputs));
-    let got = render(&evaluate(timely::Config::process(1), &anchored, &inputs));
+    let got = render(&evaluate(timely::Config::process(1), &modified, &inputs));
     assert_eq!(got, want);
     assert_eq!(got, include_str!("../examples/programs/scc.expected").trim_end());
 }

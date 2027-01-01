@@ -31,7 +31,8 @@ fn call_contracts_use_the_ambient_width() {
         ("n2", 2, "int,int", true),
         ("n3", 2, "int,int,int", true),
     ] {
-        let call = "let f = call id { x = a | lift }; let result = f::result;";
+        let a = if nested { "::a" } else { "a" };
+        let call = format!("let f = call id {{ x = {a} | lift }}; let result = f::result;");
         let body = if nested {
             format!("let r = region {{ let l = loop {{ {call} }}; }}; output out = r::l::result;")
         } else {
@@ -108,7 +109,7 @@ func pick<K,V> {
     output counts = rows | map((k, _) -> k) | count;
     output least = rows | min;
 }
-let r = region { let rows = x; };
+let r = region { let rows = ::x; };
 input x : (int,int);
 let p = call pick { rows = r::rows };
 output answer = p::least;
@@ -131,7 +132,7 @@ fn explain_inserts_its_round_after_the_whole_root_time() {
 func pick<K,V> { input rows : (K,V); output least = rows | min; }
 feed x : (int,int);
 let rounds = loop {
-    let p = call pick { rows = x | delay((_,_) -> (0,5,2)) };
+    let p = call pick { rows = ::x | delay((_,_) -> (0,5,2)) };
     let found = p::least;
 };
 output answer = rounds::found;

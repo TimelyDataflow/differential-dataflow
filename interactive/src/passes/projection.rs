@@ -910,7 +910,7 @@ mod tests {
     #[test]
     fn declared_feedback_shapes_keep_their_fields() {
         let text = r#"feed 0 as rows : (int, int);
-            s: { var x : (int, int); set x = rows | map((k,v) -> (k,v)); }
+            s: { var x : (int, int); set x = ::rows | map((k,v) -> (k,v)); }
             let dead = rows | map((k,v) -> (v,k));
             output out = rows;"#;
         let mut program = lower::lower_tree(parse::pipe::parse(text));
@@ -1041,7 +1041,7 @@ mod tests {
         let text = "feed 0 as source : ((int, int), ());
                     let initial = source | map((row, ()) -> ((row.0, row.1), ()));
                     toy: {
-                        set state = (initial) + (state | filter((row, ()) -> 0));
+                        set state = (::initial) + (state | filter((row, ()) -> 0));
                     }
                     output out = toy::state | map((row, ()) -> (row.0)) | count;";
         let mut program = lower::lower_tree(parse::pipe::parse(text));

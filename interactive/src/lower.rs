@@ -944,7 +944,7 @@ mod tree_tests {
         let program = lower_tree_with_bindings(parse(r#"
             feed 0 as rows_in : (int, ());
             let rows = rows_in | arrange | arrange;
-            inner: { let reduced = rows | min; }
+            inner: { let reduced = ::rows | min; }
             output local = rows | min | arrange;
             output child = inner::reduced | min;
             input trace as trace_in : (int, ());
@@ -969,7 +969,7 @@ mod tree_tests {
             let text = format!(r#"
                 feed 0 as rows_in : (int, {value});
                 let rows = rows_in | collect;
-                child: {{ let low = rows | min; }}
+                child: {{ let low = ::rows | min; }}
                 output low = child::low;
             "#);
             let program = lower_tree(parse(&text));
@@ -983,11 +983,11 @@ mod tree_tests {
         let src = "\
             feed 0 as seed : (int, int);\n\
             outer: {\n\
-                set a = seed + from_inner;\n\
-                inner: { set c = a + c; var c; }\n\
+                set a = ::seed + from_inner;\n\
+                inner: { set c = outer::a + c; var c; }\n\
                 let from_inner = inner::c;\n\
                 var a : ((int), ());\n\
-                set b = seed + from_inner;\n\
+                set b = ::seed + from_inner;\n\
                 var b;\n\
             }\n\
             output out = outer::a;";
@@ -1021,14 +1021,14 @@ mod tree_tests {
         }
     }
 
-    /// An alias or a second spelling can change the slot order, but each source enters once.
+    /// Repeated references and aliases of the same parent value use one import.
     #[test]
     fn one_import_per_parent_reference() {
         let p = lower_tree(parse(r#"
             feed 0 as rows : (int, int);
             let z = rows | negate;
             let a = z;
-            s: { t: { let v = rows + ::rows + a + z; } let o = t::v; }
+            s: { t: { let v = ::rows + ::rows + ::a + ::z; } let o = t::v; }
             output out = s::o;"#));
         let s = child(&p.root, "s");
         assert_eq!(s.imports.len(), 2);
@@ -1043,7 +1043,7 @@ mod tree_tests {
         for (args, count) in [("a = rows, b = rows", 1), ("a = a, b = z", 1), ("a = rows, b = z", 2)] {
             let p = lower_tree(parse(&format!(r#"
                 feed 0 as rows : (int, int);
-                func pair {{ input a : (int, int); input b : (int, int); t: {{ let v = a + b; }} output o = t::v; }}
+                func pair {{ input a : (int, int); input b : (int, int); t: {{ let v = ::a + ::b; }} output o = t::v; }}
                 let z = rows | negate;
                 let a = z;
                 let s = call pair {{ {args} }};
@@ -1062,8 +1062,8 @@ mod tree_tests {
             feed 1 as roots_in : ((int), ());\n\
             let roots = roots_in | map(((n), ()) -> (n, ()));\n\
             reach: {\n\
-                let proposals = reach | join(edges, (_, (_, dst)) -> (dst, ()));\n\
-                set reach = roots + proposals | distinct;\n\
+                let proposals = reach | join(::edges, (_, (_, dst)) -> (dst, ()));\n\
+                set reach = ::roots + proposals | distinct;\n\
             }\n\
             output result = reach::reach | map(_ -> ((), ())) | arrange | inspect(\"total\");";
         let prog = lower_tree(parse(src));
@@ -1097,7 +1097,7 @@ mod tree_tests {
             let i = i_in | map(((a, b), ()) -> (a, b));\n\
             outer: {\n\
                 inner: {\n\
-                    set x = i | distinct;\n\
+                    set x = ::i | distinct;\n\
                 }\n\
                 let y = inner::x;\n\
             }\n\
@@ -1109,8 +1109,8 @@ mod tree_tests {
         let inner = subs(outer)[0];
         assert_eq!(inner.vars.len(), 1);                    // x
         // `i` is threaded as an import through both levels.
-        assert!(outer.imports.iter().any(|im| im.name == "i"));
-        assert!(inner.imports.iter().any(|im| im.name == "i"));
+        assert!(outer.imports.iter().any(|im| im.name == "::i"));
+        assert!(inner.imports.iter().any(|im| im.name == "::i"));
     }
 
     #[test]
@@ -1131,8 +1131,8 @@ mod tree_tests {
 
     #[test]
     fn grandchild_reads_uncle_export_through_parent() {
-        let src = "feed 0 as source : (int, int); uncle: { let value = source; } \
-            parent: { child: { let result = uncle::value; } let result = child::result; } \
+        let src = "feed 0 as source : (int, int); uncle: { let value = ::source; } \
+            parent: { child: { let result = ::uncle::value; } let result = child::result; } \
             output out = parent::result;";
         let prog = lower_tree(parse(src));
         let uncle = child(&prog.root, "uncle");
@@ -1149,17 +1149,17 @@ mod tree_tests {
     #[should_panic(expected = "scope `X` in `outer` (::outer) shadows visible scope `X` in `X` (::X)")]
     fn local_child_shadows_outer_scope() {
         let src = "feed 0 as source0 : (int, int); feed 1 as source1 : (int, int); \
-            X: { let value = source0; } \
-            outer: { X: { let value = source1; } \
-                inner: { let picked = X::value; } let result = inner::picked; } \
+            X: { let value = ::source0; } \
+            outer: { X: { let value = ::source1; } \
+                inner: { let picked = outer::X::value; } let result = inner::picked; } \
             output out = outer::result;";
         lower_tree(parse(src));
     }
 
     #[test]
     fn var_body_reads_sibling_var() {
-        let src = "feed 0 as source : (int, int); first: { set result = second::value; } \
-            second: { set value = source; } output out = first::result;";
+        let src = "feed 0 as source : (int, int); first: { set result = ::second::value; } \
+            second: { set value = ::source; } output out = first::result;";
         let prog = lower_tree(parse(src));
         let first = child(&prog.root, "first");
         assert!(matches!(first.imports.iter().find(|i| i.name == "::second::value").unwrap().from,
@@ -1169,8 +1169,8 @@ mod tree_tests {
 
     #[test]
     fn local_binding_does_not_hide_outer_scope_qualifier() {
-        let src = "feed 0 as source : (int, int); X: { let value = source; } \
-            middle: { let X = source; let result = X::value; } \
+        let src = "feed 0 as source : (int, int); X: { let value = ::source; } \
+            middle: { let X = ::source; let result = ::X::value; } \
             output out = middle::result;";
         let prog = lower_tree(parse(src));
         let middle = child(&prog.root, "middle");
@@ -1181,34 +1181,34 @@ mod tree_tests {
     #[test]
     #[should_panic(expected = "cycle between scopes or lets in `root` (::): [\"first\", \"second\"]")]
     fn sibling_scope_cycle_is_rejected() {
-        lower_tree(parse("first: { let x = second::y; } second: { let y = first::x; }"));
+        lower_tree(parse("first: { let x = ::second::y; } second: { let y = ::first::x; }"));
     }
 
     #[test]
     fn scope_cycle_names_both_paths() {
         let error = std::panic::catch_unwind(|| {
-            lower_tree(parse("first: { let x = second::y; } second: { let y = first::x; }"));
+            lower_tree(parse("first: { let x = ::second::y; } second: { let y = ::first::x; }"));
         }).unwrap_err();
         let message = error.downcast_ref::<String>().unwrap();
         assert!(message.contains("first::x") && message.contains("second::y"), "{message}");
     }
 
     #[test]
-    #[should_panic(expected = "path `second::missing`: scope `second` does not define field `missing`")]
+    #[should_panic(expected = "path `::second::missing`: scope `second` does not define field `missing`")]
     fn missing_sibling_field_names_scope_and_field() {
-        lower_tree(parse("feed 0 as source : (int, int); first: { let x = second::missing; } second: { let value = source; }"));
+        lower_tree(parse("feed 0 as source : (int, int); first: { let x = ::second::missing; } second: { let value = ::source; }"));
     }
 
     #[test]
     #[should_panic(expected = "`X` is both a let or output and a child scope")]
     fn binding_and_scope_cannot_share_a_name() {
-        lower_tree(parse("feed 0 as a : (int, int); let X = a; X: { let value = a; }"));
+        lower_tree(parse("feed 0 as a : (int, int); let X = a; X: { let value = ::a; }"));
     }
 
     #[test]
     fn root_path_descends_three_scopes() {
-        let src = "feed 0 as source : (int, int); a: { b: { c: { let value = source; } } } \
-            output out = ::a::b::c::value;";
+        let src = "feed 0 as source : (int, int); a: { b: { c: { let value = ::source; } } } \
+            output out = a::b::c::value;";
         let prog = lower_tree(parse(src));
         assert_eq!(child(child(child(&prog.root, "a"), "b"), "c").exports[0].name, "value");
         // The scope's rows are indexed at the root, to publish.
@@ -1218,8 +1218,8 @@ mod tree_tests {
 
     #[test]
     fn grandchild_reads_uncles_child() {
-        let src = "feed 0 as source : (int, int); uncle: { branch: { let value = source; } } \
-            parent: { child: { let result = uncle::branch::value; } let result = child::result; } \
+        let src = "feed 0 as source : (int, int); uncle: { branch: { let value = ::source; } } \
+            parent: { child: { let result = ::uncle::branch::value; } let result = child::result; } \
             output out = parent::result;";
         let prog = lower_tree(parse(src));
         let parent = child(&prog.root, "parent");
@@ -1232,7 +1232,7 @@ mod tree_tests {
 
     #[test]
     fn enclosing_scope_reads_the_rest_inside_it() {
-        let src = "feed 0 as source : (int, int); outer: { fwd: { let labels = source; } \
+        let src = "feed 0 as source : (int, int); outer: { fwd: { let labels = ::source; } \
             bwd: { let result = outer::fwd::labels; } let result = bwd::result; } \
             output out = outer::result;";
         let prog = lower_tree(parse(src));
@@ -1244,7 +1244,7 @@ mod tree_tests {
 
     #[test]
     fn one_field_can_be_read_at_two_anchors() {
-        let src = "feed 0 as source : (int, int); outer: { fwd: { let labels = source; } \
+        let src = "feed 0 as source : (int, int); outer: { fwd: { let labels = ::source; } \
             bwd: { let result = outer::fwd::labels; } let result = bwd::result; } \
             other: { let result = ::outer::fwd::labels; } \
             output out = outer::result + other::result;";
@@ -1252,7 +1252,7 @@ mod tree_tests {
         assert_eq!(child(child(&prog.root, "outer"), "fwd").exports.len(), 1);
         assert!(child(&prog.root, "other").imports.iter().any(|i| i.name == "::outer::fwd::labels"));
         // Nor does a scope between the readers and the definition pass it on twice.
-        let nested = "feed 0 as source : (int, int); outer: { mid: { fwd: { let labels = source; } } \
+        let nested = "feed 0 as source : (int, int); outer: { mid: { fwd: { let labels = ::source; } } \
             let result = mid::fwd::labels; } output out = outer::result + outer::mid::fwd::labels;";
         let tree = lower_tree(parse(nested));
         assert_eq!(child(child(&tree.root, "outer"), "mid").exports.len(), 1);
@@ -1261,13 +1261,13 @@ mod tree_tests {
     #[test]
     #[should_panic(expected = "path `outer::fwd::labels` descends into enclosing scope `fwd` from `outer`; inside `fwd`, write `labels`")]
     fn path_into_enclosing_scope_is_rejected() {
-        lower_tree(parse("feed 0 as edges : (int, int); outer: { fwd: { let labels = edges; let x = outer::fwd::labels; } }"));
+        lower_tree(parse("feed 0 as edges : (int, int); outer: { fwd: { let labels = ::edges; let x = outer::fwd::labels; } }"));
     }
 
     #[test]
     fn disjoint_subtrees_can_reuse_scope_name() {
-        let src = "feed 0 as source : (int, int); left: { shared: { let value = source; } \
-            let result = shared::value; } right: { shared: { let value = source; } \
+        let src = "feed 0 as source : (int, int); left: { shared: { let value = ::source; } \
+            let result = shared::value; } right: { shared: { let value = ::source; } \
             let result = shared::value; } output out = left::result + right::result;";
         let prog = lower_tree(parse(src));
         assert_eq!(child(child(&prog.root, "left"), "shared").exports[0].name, "value");
@@ -1276,7 +1276,7 @@ mod tree_tests {
 
     #[test]
     fn root_is_available_as_a_child_scope_name() {
-        let prog = lower_tree(parse("feed 0 as source : (int, int); root: { let value = source; } output out = root::value;"));
+        let prog = lower_tree(parse("feed 0 as source : (int, int); root: { let value = ::source; } output out = root::value;"));
         assert_eq!(child(&prog.root, "root").exports[0].name, "value");
     }
 
@@ -1289,19 +1289,19 @@ mod tree_tests {
     #[test]
     #[should_panic(expected = "path `a::missing::value` has unknown child scope `missing` in `a`")]
     fn unknown_child_names_path_and_scope() {
-        lower_tree(parse("feed 0 as x : (int, int); a: { let value = x; } output out = a::missing::value;"));
+        lower_tree(parse("feed 0 as x : (int, int); a: { let value = ::x; } output out = a::missing::value;"));
     }
 
     #[test]
     #[should_panic(expected = "path `a::value::field` needs a scope at `value` in `a`, but it is a binding")]
     fn binding_cannot_be_path_scope() {
-        lower_tree(parse("feed 0 as x : (int, int); a: { let value = x; } output out = a::value::field;"));
+        lower_tree(parse("feed 0 as x : (int, int); a: { let value = ::x; } output out = a::value::field;"));
     }
 
     #[test]
     #[should_panic(expected = "path `a::b` needs a binding at `b` in `a`, but it is a scope")]
     fn scope_cannot_be_path_field() {
-        lower_tree(parse("feed 0 as x : (int, int); a: { b: { let value = x; } } output out = a::b;"));
+        lower_tree(parse("feed 0 as x : (int, int); a: { b: { let value = ::x; } } output out = a::b;"));
     }
 }
 
@@ -1368,7 +1368,7 @@ mod optimize_tests {
             feed 0 as edges : ((int, int), ());\n\
             let e = edges | map(((a, b), ()) -> (a, b));\n\
             s: {\n\
-                set x = (e + x) | map((a, b) -> (b, a)) | filter((a, b) -> (a, b) ne) | distinct;\n\
+                set x = (::e + x) | map((a, b) -> (b, a)) | filter((a, b) -> (a, b) ne) | distinct;\n\
             }\n\
             output result = s::x;";
         let mut p = lower_tree(parse(src));

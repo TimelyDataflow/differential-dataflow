@@ -125,7 +125,7 @@ fn feedback_annotation_preserves_the_bound_diff() {
         let src = format!(r#"
             feed 0 as x_in : (int, int);
             let x = x_in | map((k,v) -> ((k,()),(1,v))) | scale;
-            r: {{ {declaration} set y = x; }}
+            r: {{ {declaration} set y = ::x; }}
             output totals = r::y | reduce((_, vals) -> vals map ((_, d) -> (d, 1)));
         "#);
         let mut program = lower::lower_tree(parse::pipe::parse(&src));

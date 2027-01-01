@@ -15,8 +15,8 @@ const PROGRAM: &str = r#"
     let nodes = edges | map((a, _) -> (a, ())) | distinct;
     reach: {
         var seen : (int, ());
-        let next = seen | join(edges, (_, (_, dst)) -> (dst, ()));
-        set seen = nodes + next | distinct;
+        let next = seen | join(::edges, (_, (_, dst)) -> (dst, ()));
+        set seen = ::nodes + next | distinct;
     }
     output reached = reach::seen;
     output low = edges | lift | half_join(edges, 1, (k, ((_, v), t)) -> (k, (v, t))) | min;
